@@ -9,11 +9,22 @@ import type { BackendEvent, BackendHooks, BackendRunInput } from "../backend";
 const sdk = vi.hoisted(() => ({
   options: undefined as Options | undefined,
   prompt: undefined as AsyncIterable<SDKUserMessage> | undefined,
+  submitted: undefined as SDKUserMessage | undefined,
   tool: undefined as ((args: unknown) => Promise<{ content: { text: string }[] }>) | undefined,
   close: vi.fn(),
   nativePermission: undefined as string | undefined,
+  setModel: vi.fn(async () => undefined),
+  setPermissionMode: vi.fn(async () => undefined),
+  applyFlagSettings: vi.fn(async () => undefined),
+  messages: [] as unknown[],
 }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
+  resolveSettings: async () => ({
+    model: "cli-model",
+    effortLevel: "medium",
+    permissions: { defaultMode: "plan" },
+  }),
+  filterEscalatingDefaultMode: (settings: unknown) => settings,
   tool: (
     _name: string,
     _description: string,
@@ -38,6 +49,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
       await new Promise((resolve) => child.on("spawn" as "exit", resolve));
       // Give the job launcher time to create/assign the native process.
       await new Promise((resolve) => setTimeout(resolve, 900));
+      sdk.submitted = (await prompt[Symbol.asyncIterator]().next()).value;
       yield { type: "system", subtype: "init", session_id: "claude-native" };
       const hook = options.hooks?.PreToolUse?.[0]?.hooks[0];
       const hookResult = await hook?.(
@@ -59,6 +71,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
         !denied && options.mcpServers
           ? await sdk.tool!({ backend: "codex", task: "child" })
           : { content: [{ text: "delegation-disabled" }] };
+      yield* sdk.messages;
       yield {
         type: "stream_event",
         session_id: "claude-native",
@@ -90,6 +103,11 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
     return {
       next: () => stream.next() as Promise<IteratorResult<SDKMessage>>,
       interrupt: async () => undefined,
+      initializationResult: async () => ({ models: [] }),
+      setModel: sdk.setModel,
+      setPermissionMode: sdk.setPermissionMode,
+      applyFlagSettings: sdk.applyFlagSettings,
+      getContextUsage: async () => ({ totalTokens: 3200, maxTokens: 200000 }),
       close: sdk.close,
     };
   },
@@ -103,6 +121,7 @@ afterEach(async () => {
     await rm(directory, { recursive: true, force: true });
   vi.clearAllMocks();
   sdk.nativePermission = undefined;
+  sdk.messages = [];
 });
 
 async function fixture() {
@@ -155,6 +174,65 @@ describe("Claude SDK bridge", () => {
       size: 3,
     });
     test.input.nativeSessionId = "resume-native";
+    test.input.reasoningEffort = "high";
+    sdk.messages = [
+      { type: "stream_event", event: { type: "message_start", message: { id: "details" } } },
+      {
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "thinking_delta", thinking: "streamed thought" },
+        },
+      },
+      {
+        type: "stream_event",
+        event: {
+          type: "content_block_start",
+          index: 1,
+          content_block: { type: "tool_use", id: "read", name: "Read" },
+        },
+      },
+      {
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: 1,
+          delta: { type: "input_json_delta", partial_json: '{"path":' },
+        },
+      },
+      {
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: 1,
+          delta: { type: "input_json_delta", partial_json: '"a.ts"}' },
+        },
+      },
+      {
+        type: "assistant",
+        message: {
+          id: "details",
+          content: [
+            { type: "thinking", thinking: "streamed thought" },
+            { type: "tool_use", id: "read", name: "Read", input: { path: "a.ts" } },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "read", content: "file contents" }],
+        },
+      },
+      {
+        type: "assistant",
+        message: {
+          id: "fallback",
+          content: [{ type: "thinking", thinking: "unstreamed thought" }],
+        },
+      },
+    ];
     const result = await new ClaudeAdapter(test.info).run(test.input, test.hooks);
     expect(result.text).toContain("child-result");
     expect(result.text.match(/child-result/g)).toHaveLength(1);
@@ -163,9 +241,26 @@ describe("Claude SDK bridge", () => {
       expect.objectContaining({ requestId: "claude-call", backend: "codex", task: "child" }),
     );
     expect(sdk.options?.resume).toBe("resume-native");
+    expect(sdk.options?.effort).toBe("high");
+    expect(sdk.setModel).toHaveBeenCalledWith("test-model");
+    expect(sdk.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "high" });
+    expect(test.events.filter((event) => event.type === "reasoning")).toEqual([
+      { type: "reasoning", text: "streamed thought" },
+      { type: "reasoning", text: "unstreamed thought" },
+    ]);
+    expect(test.events.filter((event) => event.type === "tool" && event.id === "read")).toEqual([
+      { type: "tool", id: "read", name: "Read", input: "", status: "running" },
+      { type: "tool", id: "read", name: "Read", input: '{"path":', status: "running" },
+      { type: "tool", id: "read", name: "Read", input: '{"path":"a.ts"}', status: "running" },
+      { type: "tool", id: "read", name: "Read", input: '{"path":"a.ts"}', status: "running" },
+      { type: "tool", id: "read", name: "Read", output: "file contents", status: "completed" },
+    ]);
+    expect(test.events).toContainEqual({
+      type: "usage",
+      usage: { contextTokens: 3200, contextWindow: 200000, estimated: true },
+    });
     expect(sdk.options?.pathToClaudeCodeExecutable).toBe(process.execPath);
-    const submitted = await sdk.prompt![Symbol.asyncIterator]().next();
-    expect(JSON.stringify(submitted.value)).toContain('"type":"image"');
+    expect(JSON.stringify(sdk.submitted)).toContain('"type":"image"');
     expect(sdk.close).toHaveBeenCalled();
   }, 25_000);
 
@@ -200,5 +295,19 @@ describe("Claude SDK bridge", () => {
     expect(sdk.options?.allowDangerouslySkipPermissions).toBeUndefined();
     expect(test.hooks.delegate).not.toHaveBeenCalled();
     expect(result.text).toBe("delegation-disabled");
+  }, 25_000);
+
+  it("resets resumed overrides to resolved CLI defaults before releasing the prompt", async () => {
+    const test = await fixture();
+    Object.assign(test.input, {
+      model: "",
+      permissionMode: "",
+      reasoningEffort: "",
+      nativeSessionId: "old-session",
+    });
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(sdk.setModel).toHaveBeenCalledWith("cli-model");
+    expect(sdk.setPermissionMode).toHaveBeenCalledWith("plan");
+    expect(sdk.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "medium" });
   }, 25_000);
 });

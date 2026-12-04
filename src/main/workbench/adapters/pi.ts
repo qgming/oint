@@ -11,6 +11,7 @@ import {
   DELEGATION_SCHEMA,
   DELEGATION_TOOL_NAME,
 } from "../backend";
+import { readPiDefaults } from "../options";
 import { delegatePaused, delegationInput } from "./delegation";
 import {
   array,
@@ -66,11 +67,20 @@ export class PiAdapter implements BackendAdapter {
     hooks.signal.throwIfAborted();
     const token = randomUUID();
     const args = ["--mode", "rpc"];
+    const defaults =
+      input.nativeSessionFile && (!input.model || !input.reasoningEffort)
+        ? await readPiDefaults(this.info.path, input.cwd, input.model)
+        : undefined;
     const sessionDir = path.join(input.dataDir, "native", "pi", input.sessionId);
     await mkdir(sessionDir, { recursive: true });
     if (input.nativeSessionFile) args.push("--session", input.nativeSessionFile);
     else args.push("--session-dir", sessionDir);
-    if (input.model) args.push("--model", input.model);
+    const model = input.model || defaults?.model;
+    const effort = input.reasoningEffort || defaults?.reasoningEffort;
+    if (defaults && (!model || !effort))
+      throw new Error("无法读取 Pi 默认模型与思考强度。 / Could not resolve Pi defaults.");
+    if (model) args.push("--model", model);
+    if (effort) args.push("--thinking", effort);
     if (input.allowDelegation) {
       const bridge = path.join(sessionDir, "oint-delegate.mjs");
       await writeFile(bridge, piBridgeSource(token), "utf8");
@@ -87,6 +97,7 @@ export class PiAdapter implements BackendAdapter {
     let nativeSessionId = input.nativeSessionId;
     let nativeSessionFile = input.nativeSessionFile;
     let streamedText = false;
+    let streamedThinking = false;
     let completed = false;
     const abort = () => {
       void this.abort().catch((reason: unknown) => done.reject(reason));
@@ -99,6 +110,7 @@ export class PiAdapter implements BackendAdapter {
       switch (message.type) {
         case "message_start":
           streamedText = false;
+          streamedThinking = false;
           break;
         case "message_update": {
           const event = object(message.assistantMessageEvent);
@@ -107,13 +119,35 @@ export class PiAdapter implements BackendAdapter {
             text += delta;
             streamedText = true;
             hooks.event({ type: "text", text: delta });
-          } else if (event.type === "thinking_delta")
+          } else if (event.type === "thinking_delta") {
+            streamedThinking = true;
             hooks.event({ type: "reasoning", text: string(event.delta) });
+          }
           break;
         }
         case "message_end": {
           const messageBody = object(message.message);
           if (messageBody.role === "assistant") {
+            if (!streamedThinking)
+              for (const part of array(messageBody.content).map(object)) {
+                if (part.type === "thinking")
+                  hooks.event({ type: "reasoning", text: string(part.thinking) });
+              }
+            const usage = object(messageBody.usage);
+            if (messageBody.usage)
+              hooks.event({
+                type: "usage",
+                usage: {
+                  inputTokens:
+                    Number(usage.input ?? 0) +
+                    Number(usage.cacheRead ?? 0) +
+                    Number(usage.cacheWrite ?? 0),
+                  outputTokens: Number(usage.output ?? 0),
+                  cachedInputTokens: Number(usage.cacheRead ?? 0),
+                  contextTokens: Number(usage.totalTokens ?? 0),
+                  estimated: false,
+                },
+              });
             if (!streamedText) {
               const answer = contentText(messageBody.content);
               if (answer) {
@@ -181,6 +215,9 @@ export class PiAdapter implements BackendAdapter {
 
     try {
       const state = await transport.request("get_state");
+      const contextWindow = object(state.model).contextWindow;
+      if (typeof contextWindow === "number")
+        hooks.event({ type: "usage", usage: { contextWindow } });
       nativeSessionId = string(state.sessionId) || nativeSessionId;
       nativeSessionFile = string(state.sessionFile) || nativeSessionFile;
       if (nativeSessionId)
@@ -203,6 +240,17 @@ export class PiAdapter implements BackendAdapter {
       hooks.signal.throwIfAborted();
       if (error) throw new Error(error);
       const finalState = await transport.request("get_state");
+      const stats = await transport.request("get_session_stats", {}, 3000).catch(() => undefined);
+      const context = object(stats?.contextUsage);
+      if (typeof context.tokens === "number")
+        hooks.event({
+          type: "usage",
+          usage: {
+            contextTokens: context.tokens,
+            contextWindow: Number(context.contextWindow),
+            estimated: true,
+          },
+        });
       nativeSessionId = string(finalState.sessionId) || nativeSessionId;
       nativeSessionFile = string(finalState.sessionFile) || nativeSessionFile;
       if (nativeSessionId)

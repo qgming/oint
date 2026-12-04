@@ -1,10 +1,13 @@
 import { readFile } from "node:fs/promises";
 import {
   createSdkMcpServer,
+  type EffortLevel,
+  filterEscalatingDefaultMode,
   type HookCallback,
   type PermissionMode,
   type Query,
   query,
+  resolveSettings,
   type SDKUserMessage,
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -48,6 +51,7 @@ export class ClaudeAdapter implements BackendAdapter {
     const controller = new AbortController();
     this.controller = controller;
     const inputClosed = deferred<void>();
+    const configurationReady = deferred<void>();
     let nativeSessionId = input.nativeSessionId;
     let text = "";
     let resultSeen = false;
@@ -56,6 +60,8 @@ export class ClaudeAdapter implements BackendAdapter {
     const delegated = new Map<string, Promise<string>>();
     const toolNames = new Map<string, string>();
     const blocks = new Map<string, string>();
+    const thinkingBlocks = new Set<string>();
+    const streamingTools = new Map<string, { id: string; name: string; input: string }>();
     let streamingMessageId = "";
     const abort = () => {
       void this.abort().catch(() => undefined);
@@ -188,6 +194,8 @@ export class ClaudeAdapter implements BackendAdapter {
       }
       hooks.signal.throwIfAborted();
       async function* prompt(): AsyncGenerator<SDKUserMessage> {
+        await configurationReady.promise;
+        if (controller.signal.aborted) return;
         yield {
           type: "user",
           message: { role: "user", content },
@@ -204,6 +212,7 @@ export class ClaudeAdapter implements BackendAdapter {
           cwd: input.cwd,
           pathToClaudeCodeExecutable: executable,
           ...(input.model ? { model: input.model } : {}),
+          ...(input.reasoningEffort ? { effort: input.reasoningEffort as EffortLevel } : {}),
           ...(input.nativeSessionId ? { resume: input.nativeSessionId } : {}),
           ...(input.permissionMode
             ? { permissionMode: input.permissionMode as PermissionMode }
@@ -341,6 +350,42 @@ export class ClaudeAdapter implements BackendAdapter {
       });
       this.query = active;
       if (hooks.signal.aborted) abort();
+      if (input.nativeSessionId) {
+        const [initialized, resolved] = await Promise.all([
+          active.initializationResult(),
+          resolveSettings({ cwd: input.cwd, settingSources: ["user", "project", "local"] }),
+        ]);
+        const settings = filterEscalatingDefaultMode(resolved);
+        const model =
+          input.model ||
+          settings.env?.ANTHROPIC_MODEL ||
+          process.env.ANTHROPIC_MODEL ||
+          settings.model;
+        const physicalModel =
+          initialized.models.find((item) => item.value === (model || "default"))?.resolvedModel ||
+          model ||
+          "";
+        const perModel = Object.entries(settings.modelSettings ?? {}).find(
+          ([id]) =>
+            physicalModel === id ||
+            physicalModel.startsWith(`${id}[`) ||
+            physicalModel.startsWith(`${id}-20`),
+        )?.[1];
+        // Apply before releasing the prompt; these are session-only control calls.
+        await active.setModel(model);
+        await active.setPermissionMode(
+          (input.permissionMode ||
+            settings.permissions?.defaultMode ||
+            "default") as PermissionMode,
+        );
+        await active.applyFlagSettings({
+          effortLevel: (input.reasoningEffort ||
+            perModel?.effortLevel ||
+            settings.effortLevel ||
+            null) as EffortLevel | null,
+        });
+      }
+      configurationReady.resolve();
       // Read explicitly: breaking for-await would call Query.return() and close
       // the root before the owned process-tree finalizer can stop descendants.
       while (true) {
@@ -365,6 +410,16 @@ export class ClaudeAdapter implements BackendAdapter {
           if (message.parent_tool_use_id) continue;
           const event = object(message.event);
           if (event.type === "message_start") streamingMessageId = string(object(event.message).id);
+          const blockKey = `${streamingMessageId}:${String(event.index)}`;
+          if (event.type === "content_block_start") {
+            const block = object(event.content_block);
+            if (block.type === "tool_use") {
+              const tool = { id: string(block.id), name: string(block.name), input: "" };
+              streamingTools.set(blockKey, tool);
+              toolNames.set(tool.id, tool.name);
+              hooks.event({ type: "tool", ...tool, status: "running" });
+            }
+          }
           if (event.type === "content_block_delta") {
             const delta = object(event.delta);
             if (delta.type === "text_delta") {
@@ -373,13 +428,45 @@ export class ClaudeAdapter implements BackendAdapter {
               const key = `${streamingMessageId}:${String(event.index)}`;
               blocks.set(key, (blocks.get(key) ?? "") + part);
               hooks.event({ type: "text", text: part });
-            } else if (delta.type === "thinking_delta")
+            } else if (delta.type === "thinking_delta") {
+              thinkingBlocks.add(blockKey);
               hooks.event({ type: "reasoning", text: string(delta.thinking) });
+            } else if (delta.type === "input_json_delta") {
+              const tool = streamingTools.get(blockKey);
+              if (tool) {
+                tool.input += string(delta.partial_json);
+                hooks.event({ type: "tool", ...tool, status: "running" });
+              }
+            }
           }
         } else if (message.type === "assistant") {
           const body = object(message.message);
+          if (!message.parent_tool_use_id && body.usage) {
+            const usage = object(body.usage);
+            const inputTokens =
+              Number(usage.input_tokens ?? 0) +
+              Number(usage.cache_read_input_tokens ?? 0) +
+              Number(usage.cache_creation_input_tokens ?? 0);
+            hooks.event({
+              type: "usage",
+              usage: {
+                inputTokens,
+                outputTokens: Number(usage.output_tokens ?? 0),
+                cachedInputTokens: Number(usage.cache_read_input_tokens ?? 0),
+                contextTokens: inputTokens + Number(usage.output_tokens ?? 0),
+                estimated: false,
+              },
+            });
+          }
           for (const [index, value] of array(body.content).entries()) {
             const block = object(value);
+            if (
+              block.type === "thinking" &&
+              !message.parent_tool_use_id &&
+              !thinkingBlocks.has(`${string(body.id)}:${index}`)
+            ) {
+              hooks.event({ type: "reasoning", text: string(block.thinking) });
+            }
             if (block.type === "tool_use") {
               const id = string(block.id);
               const name = string(block.name);
@@ -438,6 +525,21 @@ export class ClaudeAdapter implements BackendAdapter {
             text = string(message.result);
             hooks.event({ type: "text", text, replace: true });
           }
+          // Read the native /context summary; older CLIs can omit this capability.
+          const context = await timeout(
+            active.getContextUsage({ detail: "summary" }),
+            3000,
+            "Context unavailable",
+          ).catch(() => undefined);
+          if (context)
+            hooks.event({
+              type: "usage",
+              usage: {
+                contextTokens: context.totalTokens,
+                contextWindow: context.maxTokens,
+                estimated: true,
+              },
+            });
           break;
         } else if (message.type === "system") {
           if (message.subtype === "notification")
@@ -462,6 +564,7 @@ export class ClaudeAdapter implements BackendAdapter {
       inputClosed.resolve();
       this.query?.close();
       controller.abort();
+      configurationReady.resolve();
       this.query = undefined;
       this.process = undefined;
       this.controller = undefined;

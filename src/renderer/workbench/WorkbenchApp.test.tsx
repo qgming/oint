@@ -95,12 +95,32 @@ function mockApi(initial: WorkbenchSnapshot) {
       return created;
     }),
     renameSession: vi.fn(async () => {}),
+    configureSession: vi.fn(async (id, configuration) => {
+      const updated = {
+        ...current.sessions.find((session) => session.id === id)!,
+        ...configuration,
+      };
+      publish({
+        ...current,
+        revision: current.revision + 1,
+        sessions: current.sessions.map((session) => (session.id === id ? updated : session)),
+      });
+      return updated;
+    }),
     deleteSession: vi.fn(async () => {}),
     send: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
     respondApproval: vi.fn(async () => {}),
     pickAttachments: vi.fn(async () => []),
     importAttachments: vi.fn(async () => []),
+    importAttachmentData: vi.fn(async () => ({
+      id: "paste",
+      name: "image.png",
+      path: "D:\\state\\attachments\\image.png",
+      mimeType: "image/png",
+      size: 12,
+    })),
+    attachmentPreview: vi.fn(async () => "data:image/png;base64,iVBORw0KGgo="),
     filePath: vi.fn(() => ""),
     openPath: vi.fn(async () => {}),
     window: vi.fn(async () => {}),
@@ -218,6 +238,308 @@ describe("CLI workbench", () => {
     expect(
       (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
     ).toBe("My unfinished task");
+  });
+
+  it("loads native effort choices and saves composer configuration immediately", async () => {
+    const { api, publish } = mockApi(fixture());
+    vi.mocked(api.backendOptions).mockResolvedValue({
+      models: [
+        { id: "model-a", label: "Model A", reasoningEfforts: ["low", "high"] },
+        { id: "model-b", label: "Model B", reasoningEfforts: [] },
+      ],
+      defaultModel: "model-a",
+      defaultPermission: "default",
+      permissionModes: [{ id: "plan", label: "plan" }],
+    });
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("option", { name: "High" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Reasoning effort" }), {
+      target: { value: "high" },
+    });
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
+        model: "",
+        permissionMode: "default",
+        reasoningEffort: "high",
+      }),
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), {
+      target: { value: "model-b" },
+    });
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
+        model: "model-b",
+        permissionMode: "default",
+        reasoningEffort: "",
+      }),
+    );
+    expect(
+      screen.getByRole("combobox", { name: "Reasoning effort" }).hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.change(screen.getByRole("combobox", { name: "Permission mode" }), {
+      target: { value: "plan" },
+    });
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
+        model: "model-b",
+        permissionMode: "plan",
+        reasoningEffort: "",
+      }),
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "" } });
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
+        model: "",
+        permissionMode: "plan",
+        reasoningEffort: "",
+      }),
+    );
+    act(() =>
+      publish(
+        fixture({
+          revision: 20,
+          sessions: [session({ status: "running", activeTurnId: "active" })],
+        }),
+      ),
+    );
+    for (const select of screen.getAllByRole("combobox"))
+      expect(select.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("blocks sending during configuration save and restores the previous selection on failure", async () => {
+    const { api } = mockApi(fixture());
+    let reject!: (error: Error) => void;
+    vi.mocked(api.configureSession).mockImplementation(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+    );
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("option", { name: "Test model" });
+    fireEvent.change(screen.getByRole("textbox", { name: /Describe a task/ }), {
+      target: { value: "Wait for save" },
+    });
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), {
+      target: { value: "claude-test-model" },
+    });
+    expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+    await act(async () => reject(new Error("Could not configure")));
+    await screen.findByText("Could not configure");
+    expect((screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("");
+    expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it.each(["", "A newer draft"])(
+    "recovers a failed submission after reopening with draft %j",
+    async (newText) => {
+      const { api } = mockApi(
+        fixture({
+          sessions: [session(), session({ id: "second", title: "Other CLI", backend: "pi" })],
+        }),
+      );
+      let reject!: (error: Error) => void;
+      vi.mocked(api.send).mockImplementation(
+        () =>
+          new Promise((_resolve, fail) => {
+            reject = fail;
+          }),
+      );
+      render(<WorkbenchApp api={api} />);
+      const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+      fireEvent.change(input, { target: { value: "Retain my pending message" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(api.send).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+      if (newText)
+        fireEvent.change(screen.getByRole("textbox", { name: /Describe a task/ }), {
+          target: { value: newText },
+        });
+      await act(async () => reject(new Error("Send failed after switch")));
+      const recovered = ["Retain my pending message", newText].filter(Boolean).join("\n\n");
+      await waitFor(() =>
+        expect(
+          (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+        ).toBe(recovered),
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+      expect(
+        (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+      ).toBe(recovered);
+    },
+  );
+
+  it.each(["", "New text while importing"])(
+    "keeps a late image import with newer draft %j",
+    async (newText) => {
+      const { api } = mockApi(
+        fixture({
+          sessions: [session(), session({ id: "second", title: "Other CLI", backend: "pi" })],
+        }),
+      );
+      let resolve!: (attachment: Attachment) => void;
+      vi.mocked(api.importAttachmentData).mockImplementation(
+        () =>
+          new Promise((done) => {
+            resolve = done;
+          }),
+      );
+      render(<WorkbenchApp api={api} />);
+      const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+      const file = new File(["image"], "slow.png", { type: "image/png" });
+      Object.defineProperty(file, "arrayBuffer", {
+        value: async () => new Uint8Array([1, 2]).buffer,
+      });
+      fireEvent.paste(input, { clipboardData: { files: [file] } });
+      await waitFor(() => expect(api.importAttachmentData).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+      if (newText)
+        fireEvent.change(screen.getByRole("textbox", { name: /Describe a task/ }), {
+          target: { value: newText },
+        });
+      await act(async () =>
+        resolve({
+          id: "slow",
+          name: "slow.png",
+          path: "D:\\attachments\\slow.png",
+          mimeType: "image/png",
+          size: 2,
+        }),
+      );
+      await screen.findByText("slow.png");
+      expect(
+        (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+      ).toBe(newText);
+      fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+      expect(
+        (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+      ).toBe(newText);
+      await screen.findByText("slow.png");
+    },
+  );
+
+  it("accepts dropped files and does not submit while the IME is composing", async () => {
+    const { api } = mockApi(fixture());
+    const imported: Attachment = {
+      id: "dropped",
+      name: "notes.md",
+      path: "D:\\attachments\\notes.md",
+      mimeType: "text/markdown",
+      size: 2,
+    };
+    vi.mocked(api.filePath).mockReturnValue("D:\\notes.md");
+    vi.mocked(api.importAttachments).mockResolvedValue([imported]);
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+    fireEvent.drop(screen.getByRole("region", { name: "Review changes" }), {
+      dataTransfer: {
+        files: [new File(["ok"], "notes.md", { type: "text/markdown" })],
+        types: ["Files"],
+      },
+    });
+    await screen.findByText("notes.md");
+    await waitFor(() => expect(api.importAttachments).toHaveBeenCalledWith(["D:\\notes.md"]));
+    fireEvent.change(input, { target: { value: "输入中文" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 });
+    expect(api.send).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledWith({
+        sessionId: "parent",
+        text: "输入中文",
+        attachments: [imported],
+      }),
+    );
+  });
+
+  it("imports pasted image bytes, previews them and preserves attachments when switching sessions", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [session(), session({ id: "second", title: "Other CLI", backend: "pi" })],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+    const image = new File([new Uint8Array([1, 2, 3])], "paste.png", { type: "image/png" });
+    Object.defineProperty(image, "arrayBuffer", {
+      value: async () => new Uint8Array([1, 2, 3]).buffer,
+    });
+    fireEvent.paste(input, { clipboardData: { files: [image] } });
+    await waitFor(() =>
+      expect(api.importAttachmentData).toHaveBeenCalledWith("paste.png", new Uint8Array([1, 2, 3])),
+    );
+    await waitFor(() => expect(api.attachmentPreview).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Open attachment: paste.png" }));
+    expect(screen.getByRole("dialog", { name: "paste.png" })).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+    await screen.findByText("image.png");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledWith(
+        expect.objectContaining({ attachments: [expect.objectContaining({ id: "paste" })] }),
+      ),
+    );
+  });
+
+  it("shows ordered reasoning and preliminary tool output, context usage and stops the active turn", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [
+          session({
+            status: "running",
+            activeTurnId: "active",
+            contextUsage: { contextTokens: 1000, contextWindow: 10000, inputTokens: 900 },
+            messages: [
+              {
+                id: "answer",
+                role: "assistant",
+                createdAt,
+                turnId: "active",
+                text: "BeforeAfter",
+                reasoning: "Thinking",
+                parts: [
+                  { type: "text", text: "Before" },
+                  { type: "reasoning", text: "Thinking" },
+                  { type: "tool", toolId: "shell" },
+                  { type: "text", text: "After" },
+                ],
+                tools: [
+                  {
+                    id: "shell",
+                    name: "shell",
+                    input: "npm test",
+                    output: "partial result",
+                    status: "running",
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    await screen.findByText("partial result");
+    await screen.findByText("After");
+    const message = document.querySelector(".wb-message")!;
+    expect(message.textContent!.indexOf("Before")).toBeLessThan(
+      message.textContent!.indexOf("Thinking"),
+    );
+    expect(message.textContent!.indexOf("Thinking")).toBeLessThan(
+      message.textContent!.indexOf("partial result"),
+    );
+    expect(message.textContent!.indexOf("partial result")).toBeLessThan(
+      message.textContent!.indexOf("After"),
+    );
+    expect(screen.getByText("10%")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(api.stop).toHaveBeenCalledWith("parent"));
   });
 
   it.each([
@@ -557,7 +879,9 @@ describe("CLI workbench", () => {
 
   it("offers defaults and a retry when a native catalog cannot be read", async () => {
     const { api } = mockApi(fixture());
-    vi.mocked(api.backendOptions).mockRejectedValueOnce(new Error("Catalog unavailable"));
+    vi.mocked(api.backendOptions)
+      .mockRejectedValueOnce(new Error("Catalog unavailable"))
+      .mockRejectedValueOnce(new Error("Catalog unavailable"));
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });

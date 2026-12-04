@@ -50,6 +50,7 @@ export function NativeSelect({
   className,
   defaultLabel,
   unavailableLabel,
+  loading,
 }: {
   id?: string;
   label?: string;
@@ -61,6 +62,7 @@ export function NativeSelect({
   className?: string;
   defaultLabel?: string;
   unavailableLabel?: string;
+  loading?: boolean;
 }) {
   return (
     <select
@@ -74,7 +76,8 @@ export function NativeSelect({
       <option value="">{defaultLabel || text.nativeDefault}</option>
       {value && !choices.some((choice) => choice.id === value) && (
         <option value={value} disabled>
-          {unavailableLabel || value} ({text.unavailable})
+          {unavailableLabel || value}
+          {loading ? "" : ` (${text.unavailable})`}
         </option>
       )}
       {choices.map((choice) => (

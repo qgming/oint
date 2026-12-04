@@ -182,6 +182,16 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       ].includes(String(session.status)) ||
       typeof session.model !== "string" ||
       typeof session.permissionMode !== "string" ||
+      !optionalString(session.reasoningEffort) ||
+      !(
+        session.contextUsage === undefined ||
+        (record(session.contextUsage) &&
+          Object.entries(session.contextUsage).every(([key, value]) =>
+            key === "estimated"
+              ? typeof value === "boolean"
+              : typeof value === "number" && Number.isFinite(value) && value >= 0,
+          ))
+      ) ||
       !optionalString(session.parentSessionId) ||
       !optionalString(session.nativeSessionId) ||
       !optionalString(session.nativeSessionFile) ||
@@ -202,8 +212,24 @@ function validateData(value: unknown): asserts value is WorkbenchData {
         typeof message.text !== "string" ||
         !optionalString(message.reasoning) ||
         !optionalString(message.turnId) ||
+        !(
+          message.outcome === undefined ||
+          ["completed", "cancelled", "error"].includes(String(message.outcome))
+        ) ||
         !attachments(message.attachments) ||
         !tools(message.tools) ||
+        !(
+          message.parts === undefined ||
+          (Array.isArray(message.parts) &&
+            message.parts.every(
+              (part) =>
+                record(part) &&
+                (part.type === "tool"
+                  ? typeof part.toolId === "string"
+                  : ["text", "reasoning"].includes(String(part.type)) &&
+                    typeof part.text === "string"),
+            ))
+        ) ||
         !Number.isFinite(message.createdAt)
       ) {
         throw new Error("消息记录损坏。");

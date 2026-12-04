@@ -96,6 +96,63 @@ afterEach(async () => {
 });
 
 describe("WorkbenchHost", () => {
+  it("persists next-turn configuration and keeps streaming parts in native order", async () => {
+    const { host, session, calls, directory } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "reasoning", text: "Think first" });
+      hooks.event({ type: "text", text: "Before" });
+      hooks.event({ type: "tool", id: "tool", name: "read", input: "a.ts", status: "running" });
+      hooks.event({
+        type: "tool",
+        id: "tool",
+        name: "read",
+        output: "contents",
+        status: "completed",
+      });
+      hooks.event({ type: "text", text: "After" });
+      hooks.event({
+        type: "usage",
+        usage: { contextTokens: 600, contextWindow: 10000, inputTokens: Number.NaN },
+      });
+      return { text: "BeforeAfter" };
+    });
+    const current = await session();
+    const config = { model: "native-model", reasoningEffort: "high", permissionMode: "plan" };
+    await host.configureSession(current.id, config);
+    await host.send({ sessionId: current.id, text: "Go" });
+    await host.waitForIdle();
+    expect(calls[0]).toMatchObject(config);
+    const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    expect(saved.contextUsage).toEqual({ contextTokens: 600, contextWindow: 10000 });
+    expect(saved.messages[1]).toMatchObject({
+      outcome: "completed",
+      text: "BeforeAfter",
+      parts: [
+        { type: "reasoning", text: "Think first" },
+        { type: "text", text: "Before" },
+        { type: "tool", toolId: "tool" },
+        { type: "text", text: "After" },
+      ],
+    });
+    await host.configureSession(current.id, { model: "", reasoningEffort: "", permissionMode: "" });
+    expect(host.snapshot().sessions[0]?.contextUsage).toBeUndefined();
+  });
+
+  it("rejects configuration changes while a turn is running", async () => {
+    const done = deferred<BackendRunResult>();
+    const { host, session } = await fixture(() => done.promise);
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Go" });
+    await expect(
+      host.configureSession(current.id, {
+        model: "different",
+        reasoningEffort: "",
+        permissionMode: "",
+      }),
+    ).rejects.toThrow("任务结束");
+    done.resolve({ text: "Done" });
+    await host.waitForIdle();
+    expect(host.snapshot().sessions[0]?.model).toBe(current.model);
+  });
   it.each(["claude", "codex", "pi"] as const)(
     "passes only images natively to %s while preserving file references in prompt and history",
     async (backend) => {

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { claudePermissionModes, readBackendOptions } from "./options";
+import { claudePermissionModes, piReasoningEfforts, readBackendOptions } from "./options";
 
 const directories: string[] = [];
 async function fixture(script: string) {
@@ -35,6 +35,22 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 `;
 
 describe("native model and permission discovery", () => {
+  it("derives Pi thinking levels only from native model capabilities", () => {
+    expect(piReasoningEfforts({ reasoning: false })).toEqual([]);
+    expect(piReasoningEfforts({ reasoning: true })).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+    ]);
+    expect(
+      piReasoningEfforts({
+        reasoning: true,
+        thinkingLevelMap: { minimal: null, xhigh: "xhigh", max: "max" },
+      }),
+    ).toEqual(["off", "low", "medium", "high", "xhigh", "max"]);
+  });
   it("uses only the permission modes advertised by the installed Claude executable", () => {
     const help =
       '  --permission-mode <mode> Permission mode\n      (choices: "auto", "manual",\n       "plan", "new-native-mode")\n  --model <model> Next option';
@@ -53,7 +69,7 @@ describe("native model and permission discovery", () => {
         "HANDLE",
         `
       if(m.method==='initialize') reply({});
-      if(m.method==='model/list') reply(m.params.cursor ? {data:[{id:'second',model:'provider/second',displayName:'Second'}]} : {data:[{id:'first',model:'provider/first',displayName:'First',isDefault:true}],nextCursor:'models-2'});
+      if(m.method==='model/list') reply(m.params.cursor ? {data:[{id:'second',model:'provider/second',displayName:'Second'}]} : {data:[{id:'first',model:'provider/first',displayName:'First',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'}],nextCursor:'models-2'});
       if(m.method==='permissionProfile/list') reply({data:[{id:':read-only',allowed:true},{id:'custom-policy',allowed:true,description:'Project policy'},{id:':danger-full-access',allowed:false}]});
       if(m.method==='config/read') reply({config:{model:'configured-model',sandbox_mode:'read-only',approval_policy:'untrusted'}});
     `,
@@ -67,6 +83,10 @@ describe("native model and permission discovery", () => {
     ]);
     expect(result.permissionModes.map((mode) => mode.id)).toEqual([":read-only", "custom-policy"]);
     expect(result.defaultModel).toBe("configured-model");
+    expect(result.models[0]).toMatchObject({
+      reasoningEfforts: ["low", "high"],
+      defaultReasoningEffort: "high",
+    });
     expect(result.defaultPermission).toBe("read-only · untrusted");
     const requests = (await readFile(path.join(directory, "requests.jsonl"), "utf8"))
       .trim()

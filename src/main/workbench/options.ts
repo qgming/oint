@@ -3,7 +3,7 @@ import {
   query,
   resolveSettings,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { BackendId, BackendOptions, Choice } from "@/shared/workbench";
+import type { BackendId, BackendOptions, Choice, ModelChoice } from "@/shared/workbench";
 import {
   array,
   deferred,
@@ -17,7 +17,7 @@ import {
 } from "./adapters/process";
 import { executableCommand, runLocalCommand } from "./discovery";
 
-function choices(items: Choice[]): Choice[] {
+function choices<T extends Choice>(items: T[]): T[] {
   return [...new Map(items.filter((item) => item.id).map((item) => [item.id, item])).values()];
 }
 
@@ -83,6 +83,8 @@ async function claudeOptions(executable: string, cwd: string): Promise<BackendOp
           id: model.value,
           label: model.displayName,
           description: model.description,
+          aliases: model.resolvedModel ? [model.resolvedModel] : [],
+          reasoningEfforts: model.supportedEffortLevels ?? [],
         })),
       ),
       permissionModes: modes,
@@ -91,6 +93,7 @@ async function claudeOptions(executable: string, cwd: string): Promise<BackendOp
         initialized.models.find((model) => model.value === "default")?.resolvedModel ||
         "",
       defaultPermission: settings.permissions?.defaultMode || "default",
+      defaultReasoningEffort: String(settings.effortLevel ?? ""),
     };
   } finally {
     try {
@@ -146,10 +149,14 @@ async function codexOptions(executable: string, cwd: string): Promise<BackendOpt
     const config = object(response.config);
     const defaultModel =
       string(config.model) || string(models.find((model) => model.isDefault)?.model);
-    const listed = models.map((model) => ({
+    const listed: ModelChoice[] = models.map((model) => ({
       id: string(model.model) || string(model.id),
       label: string(model.displayName) || string(model.model),
       description: string(model.description),
+      reasoningEfforts: array(model.supportedReasoningEfforts)
+        .map((effort) => string(object(effort).reasoningEffort))
+        .filter(Boolean),
+      defaultReasoningEffort: string(model.defaultReasoningEffort),
     }));
     // A configured custom provider may select a model absent from its catalog.
     if (defaultModel && !listed.some((model) => model.id === defaultModel))
@@ -166,6 +173,7 @@ async function codexOptions(executable: string, cwd: string): Promise<BackendOpt
           })),
       ),
       defaultModel,
+      defaultReasoningEffort: string(config.model_reasoning_effort),
       defaultPermission: [
         string(config.default_permissions) || string(config.sandbox_mode),
         string(config.approval_policy),
@@ -178,8 +186,8 @@ async function codexOptions(executable: string, cwd: string): Promise<BackendOpt
   }
 }
 
-async function piOptions(executable: string, cwd: string): Promise<BackendOptions> {
-  const process = await OwnedProcess.start(
+async function startPiCatalog(executable: string, cwd: string, model = ""): Promise<OwnedProcess> {
+  return OwnedProcess.start(
     executable,
     [
       "--mode",
@@ -190,9 +198,32 @@ async function piOptions(executable: string, cwd: string): Promise<BackendOption
       "--no-prompt-templates",
       "--no-themes",
       "--no-context-files",
+      ...(model ? ["--model", model] : []),
     ],
     cwd,
   );
+}
+
+/** A fresh, non-persisted Pi session resolves per-model defaults without old session overrides. */
+export async function readPiDefaults(executable: string, cwd: string, model: string) {
+  const process = await startPiCatalog(executable, cwd, model);
+  try {
+    const state = await new JsonTransport(process, "pi").request("get_state");
+    const selected = object(state.model);
+    return {
+      model:
+        string(selected.provider) && string(selected.id)
+          ? `${string(selected.provider)}/${string(selected.id)}`
+          : "",
+      reasoningEffort: string(state.thinkingLevel),
+    };
+  } finally {
+    await process.stop();
+  }
+}
+
+async function piOptions(executable: string, cwd: string): Promise<BackendOptions> {
+  const process = await startPiCatalog(executable, cwd);
   const rpc = new JsonTransport(process, "pi");
   const modelId = (model: JsonObject) =>
     string(model.provider) && string(model.id)
@@ -212,16 +243,29 @@ async function piOptions(executable: string, cwd: string): Promise<BackendOption
         models.map((model) => ({
           id: modelId(model),
           label: `${string(model.name) || string(model.id)} · ${string(model.provider)}`,
+          reasoningEfforts: piReasoningEfforts(model),
         })),
       ),
       // Pi has no native permission-mode enumeration; extensions retain their own rules.
       permissionModes: [],
       defaultModel: modelId(selected),
       defaultPermission: "",
+      defaultReasoningEffort: string(state.thinkingLevel),
     };
   } finally {
     await process.stop();
   }
+}
+
+/** Mirrors Pi's getSupportedThinkingLevels over the CLI's own model metadata. */
+export function piReasoningEfforts(model: JsonObject): string[] {
+  if (!model.reasoning) return [];
+  const mapping = object(model.thinkingLevelMap);
+  return ["off", "minimal", "low", "medium", "high", "xhigh", "max"].filter(
+    (level) =>
+      mapping[level] !== null &&
+      (!["xhigh", "max"].includes(level) || mapping[level] !== undefined),
+  );
 }
 
 const pending = new Map<string, Promise<BackendOptions>>();

@@ -76,8 +76,28 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     snapshot.projects.find((item) => item.id === (session?.projectId ?? projectId)) ??
     snapshot.projects[0];
   const reportError = useCallback((reason: unknown) => setError(errorMessage(reason)), []);
-  const saveDraft = useCallback((id: string, draft: ConversationDraft) => {
+  const saveDraft = useCallback((id: string, draft: ConversationDraft, recover = false) => {
     setDrafts((previous) => {
+      if (recover) {
+        const current = previous[id];
+        return {
+          ...previous,
+          [id]: {
+            text:
+              current?.text && draft.text && current.text !== draft.text
+                ? `${draft.text}\n\n${current.text}`
+                : current?.text || draft.text,
+            attachments: [
+              ...new Map(
+                [...(current?.attachments ?? []), ...draft.attachments].map((item) => [
+                  item.id,
+                  item,
+                ]),
+              ).values(),
+            ],
+          },
+        };
+      }
       if (previous[id]?.text === draft.text && previous[id]?.attachments === draft.attachments)
         return previous;
       return { ...previous, [id]: draft };

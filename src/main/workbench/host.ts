@@ -11,6 +11,7 @@ import {
   type DelegationInput,
   type DelegationResult,
   type DelegationTask,
+  type SessionConfiguration,
   type WorkbenchMessage,
   type WorkbenchProject,
   type WorkbenchSession,
@@ -180,8 +181,13 @@ export class WorkbenchHost {
       if (ACTIVE_SESSION_STATUSES.has(session.status) || session.activeTurnId) {
         session.status = "interrupted";
         session.error = "上次执行已中断。请确认项目状态后发送消息继续；不会自动重跑。";
-        delete session.activeTurnId;
         for (const message of session.messages) {
+          if (
+            message.role === "assistant" &&
+            message.turnId === session.activeTurnId &&
+            !message.outcome
+          )
+            message.outcome = "error";
           for (const tool of message.tools ?? []) {
             if (tool.status === "running") {
               tool.status = "error";
@@ -189,6 +195,7 @@ export class WorkbenchHost {
             }
           }
         }
+        delete session.activeTurnId;
         changed = true;
       }
     }
@@ -278,6 +285,25 @@ export class WorkbenchHost {
     session.title = title.trim().slice(0, 160);
     session.updatedAt = Date.now();
     await this.commit();
+  }
+
+  async configureSession(
+    id: string,
+    configuration: SessionConfiguration,
+  ): Promise<WorkbenchSession> {
+    this.assertWritable();
+    const session = this.session(id);
+    if (session.parentSessionId) throw new Error("请通过父会话配置子代理。");
+    if (this.runs.has(id)) throw new Error("请等待当前任务结束后再修改配置。");
+    if (!configuration || typeof configuration !== "object") throw new Error("会话配置无效。");
+    for (const key of ["model", "permissionMode", "reasoningEffort"] as const) {
+      if (typeof configuration[key] !== "string" || configuration[key].length > 500)
+        throw new Error("会话配置无效。");
+    }
+    if (session.model !== configuration.model) delete session.contextUsage;
+    Object.assign(session, configuration, { updatedAt: Date.now() });
+    await this.commit();
+    return structuredClone(session);
   }
 
   async deleteSession(id: string): Promise<void> {
@@ -552,6 +578,7 @@ export class WorkbenchHost {
           prompt: promptWithFiles(run.prompt, run.attachments),
           model: session.model,
           permissionMode: session.permissionMode,
+          reasoningEffort: session.reasoningEffort,
           nativeSessionId: session.nativeSessionId,
           nativeSessionFile: session.nativeSessionFile,
           attachments: run.attachments.filter((attachment) =>
@@ -561,6 +588,7 @@ export class WorkbenchHost {
             !session.parentSessionId &&
             info.capabilities.delegation &&
             !restrictedDelegation(session),
+          registerDelegation: !session.parentSessionId && info.capabilities.delegation,
           dataDir: this.dataDir,
         },
         {
@@ -626,6 +654,13 @@ export class WorkbenchHost {
         : outcome.status === "interrupted"
           ? "interrupted"
           : "idle";
+    if (run.assistant)
+      run.assistant.outcome =
+        outcome.status === "completed"
+          ? "completed"
+          : outcome.status === "cancelled"
+            ? "cancelled"
+            : "error";
     if (outcome.status !== "completed") {
       const text =
         outcome.status === "cancelled" ? "执行已取消。已经写入的文件不会自动回滚。" : outcome.text;
@@ -833,7 +868,16 @@ export class WorkbenchHost {
     if (!this.isCurrent(run) || (run.controller.signal.aborted && event.type !== "native-session"))
       return;
     const session = this.session(run.sessionId);
-    if (event.type === "native-session") {
+    if (event.type === "usage") {
+      const reading = Object.fromEntries(
+        Object.entries(event.usage).filter(([key, value]) =>
+          key === "estimated"
+            ? typeof value === "boolean"
+            : typeof value === "number" && Number.isFinite(value) && value >= 0,
+        ),
+      );
+      session.contextUsage = { ...session.contextUsage, ...reading };
+    } else if (event.type === "native-session") {
       session.nativeSessionId = event.id;
       if (event.file) session.nativeSessionFile = event.file;
     } else if (event.type === "notice") {
@@ -846,10 +890,22 @@ export class WorkbenchHost {
       });
     } else {
       const assistant = this.assistant(run);
-      if (event.type === "text")
-        assistant.text = event.replace ? event.text : assistant.text + event.text;
-      if (event.type === "reasoning")
+      assistant.parts ??= [];
+      if (event.type === "text") {
+        if (event.replace) this.replaceAssistantText(assistant, event.text);
+        else {
+          assistant.text += event.text;
+          const last = assistant.parts.at(-1);
+          if (last?.type === "text") last.text += event.text;
+          else if (event.text) assistant.parts.push({ type: "text", text: event.text });
+        }
+      }
+      if (event.type === "reasoning") {
         assistant.reasoning = (assistant.reasoning ?? "") + event.text;
+        const last = assistant.parts.at(-1);
+        if (last?.type === "reasoning") last.text += event.text;
+        else if (event.text) assistant.parts.push({ type: "reasoning", text: event.text });
+      }
       if (event.type === "tool") {
         assistant.tools ??= [];
         const tools = assistant.tools;
@@ -859,7 +915,8 @@ export class WorkbenchHost {
           existing.status = event.status;
           if (event.input !== undefined) existing.input = event.input;
           if (event.output !== undefined) existing.output = event.output;
-        } else
+        } else {
+          assistant.parts.push({ type: "tool", toolId: event.id });
           tools.push({
             id: event.id,
             name: event.name,
@@ -867,6 +924,7 @@ export class WorkbenchHost {
             output: event.output ?? "",
             status: event.status,
           });
+        }
       }
     }
     session.updatedAt = Date.now();
@@ -878,7 +936,24 @@ export class WorkbenchHost {
     if (result.nativeSessionId) session.nativeSessionId = result.nativeSessionId;
     if (result.nativeSessionFile) session.nativeSessionFile = result.nativeSessionFile;
     // The adapter's final text is authoritative, not another delta to append.
-    if (!run.controller.signal.aborted && result.text) this.assistant(run).text = result.text;
+    if (!run.controller.signal.aborted && result.text)
+      this.replaceAssistantText(this.assistant(run), result.text);
+  }
+
+  private replaceAssistantText(message: WorkbenchMessage, text: string): void {
+    if (message.text === text) return;
+    message.parts ??= [];
+    // Native final text usually repeats the streamed aggregate. Preserve interleaving.
+    if (text.startsWith(message.text)) {
+      const delta = text.slice(message.text.length);
+      const last = message.parts.at(-1);
+      if (last?.type === "text") last.text += delta;
+      else if (delta) message.parts.push({ type: "text", text: delta });
+    } else {
+      message.parts = message.parts.filter((part) => part.type !== "text");
+      message.parts.push({ type: "text", text });
+    }
+    message.text = text;
   }
 
   private assistant(run: ActiveRun): WorkbenchMessage {

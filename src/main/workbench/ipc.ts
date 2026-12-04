@@ -11,7 +11,7 @@ import {
 } from "@/shared/workbench";
 import { detectBackends } from "./discovery";
 import type { WorkbenchHost } from "./host";
-import { importAttachments } from "./io";
+import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
 import { readBackendOptions } from "./options";
 
 function text(value: unknown): string {
@@ -91,6 +91,14 @@ export function registerWorkbenchIpc(
       }
       case "renameSession":
         return host.renameSession(text(args[0]), text(args[1]));
+      case "configureSession": {
+        const input = object(args[1]);
+        return host.configureSession(text(args[0]), {
+          model: text(input.model),
+          permissionMode: text(input.permissionMode),
+          reasoningEffort: text(input.reasoningEffort),
+        });
+      }
       case "deleteSession":
         return host.deleteSession(text(args[0]));
       case "send": {
@@ -135,6 +143,10 @@ export function registerWorkbenchIpc(
         if (!Array.isArray(args[0])) throw new Error("无效的附件列表。");
         return importAttachments(host.dataDir, args[0].map(text));
       }
+      case "importAttachmentData":
+        return importAttachmentData(host.dataDir, text(args[0]), args[1] as Uint8Array);
+      case "attachmentPreview":
+        return attachmentPreview(host.dataDir, text(args[0]));
       case "openPath": {
         const target = text(args[0]);
         if (!path.isAbsolute(target)) throw new Error("只能打开本地绝对路径。");

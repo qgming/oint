@@ -5,11 +5,13 @@ import type {
   BackendId,
   BackendInfo,
   Choice,
+  ContextUsage,
   DelegationInput,
   DelegationResult,
 } from "@/shared/workbench";
 
 export type BackendEvent =
+  | { type: "usage"; usage: ContextUsage }
   | { type: "text"; text: string; replace?: boolean }
   | { type: "reasoning"; text: string }
   | {
@@ -38,10 +40,13 @@ export interface BackendRunInput {
   prompt: string;
   model: string;
   permissionMode: string;
+  reasoningEffort?: string;
   nativeSessionId?: string;
   nativeSessionFile?: string;
   attachments: Attachment[];
   allowDelegation: boolean;
+  /** Codex registers dynamic tools at thread creation; later permission changes still gate execution. */
+  registerDelegation?: boolean;
   dataDir: string;
 }
 

@@ -24,11 +24,39 @@ export interface BackendInfo {
 }
 
 export interface BackendOptions {
-  models: Choice[];
+  models: ModelChoice[];
   permissionModes: Choice[];
   defaultModel: string;
   defaultPermission: string;
+  defaultReasoningEffort?: string;
 }
+
+export interface ModelChoice extends Choice {
+  aliases?: string[];
+  reasoningEfforts?: string[];
+  defaultReasoningEffort?: string;
+}
+
+export interface SessionConfiguration {
+  model: string;
+  permissionMode: string;
+  reasoningEffort: string;
+}
+
+/** Latest native request/context reading, never a sum of historical context windows. */
+export interface ContextUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  reasoningTokens?: number;
+  contextTokens?: number;
+  contextWindow?: number;
+  estimated?: boolean;
+}
+
+export type MessagePart =
+  | { type: "text" | "reasoning"; text: string }
+  | { type: "tool"; toolId: string };
 
 export interface BackendPreference {
   executable: string;
@@ -84,6 +112,8 @@ export interface WorkbenchMessage {
   turnId?: string;
   attachments?: Attachment[];
   tools?: ToolActivity[];
+  parts?: MessagePart[];
+  outcome?: "completed" | "cancelled" | "error";
 }
 
 export interface WorkbenchSession {
@@ -99,6 +129,8 @@ export interface WorkbenchSession {
   nativeSessionFile?: string;
   model: string;
   permissionMode: string;
+  reasoningEffort?: string;
+  contextUsage?: ContextUsage;
   activeTurnId?: string;
   error?: string;
   messages: WorkbenchMessage[];
@@ -199,12 +231,15 @@ export interface WorkbenchApi {
     permissionMode?: string;
   }): Promise<WorkbenchSession>;
   renameSession(id: string, title: string): Promise<void>;
+  configureSession(id: string, configuration: SessionConfiguration): Promise<WorkbenchSession>;
   deleteSession(id: string): Promise<void>;
   send(input: { sessionId: string; text: string; attachments?: Attachment[] }): Promise<void>;
   stop(sessionId: string): Promise<void>;
   respondApproval(id: string, answer: ApprovalAnswer): Promise<void>;
   pickAttachments(): Promise<Attachment[]>;
   importAttachments(paths: string[]): Promise<Attachment[]>;
+  importAttachmentData(name: string, data: Uint8Array): Promise<Attachment>;
+  attachmentPreview(path: string): Promise<string>;
   filePath(file: File): string;
   openPath(path: string): Promise<void>;
   window(action: "minimize" | "maximize" | "close" | "quit"): Promise<void>;

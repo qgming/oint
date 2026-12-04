@@ -50,6 +50,13 @@ it.skipIf(!enabled)(
       ],
     });
     expect(string(object(response.thread).id)).toBeTruthy();
+    expect(string(response.model)).toBeTruthy();
+    expect(response.approvalPolicy).toBeDefined();
+    expect(
+      string(object(response.activePermissionProfile).id) || string(object(response.sandbox).type),
+    ).toBeTruthy();
+    const models = await transport.request("model/list");
+    expect(JSON.stringify(models)).toContain("supportedReasoningEfforts");
   },
   40_000,
 );
@@ -98,6 +105,8 @@ it.skipIf(!enabled)(
         cwd: os.tmpdir(),
         pathToClaudeCodeExecutable: command.args[0] || command.executable,
         settingSources: ["user", "project", "local"],
+        persistSession: false,
+        extraArgs: { "strict-mcp-config": null },
         spawnClaudeCodeProcess: (options) => {
           const owned = new OwnedProcess(
             spawnOwned(options.command, options.args, options.cwd || os.tmpdir(), options.env),
@@ -111,6 +120,10 @@ it.skipIf(!enabled)(
       expect(
         await timeout(active.initializationResult(), 30_000, "Claude 初始化超时"),
       ).toBeTruthy();
+      await active.setModel();
+      await active.setPermissionMode("plan");
+      await active.applyFlagSettings({ effortLevel: "low" });
+      await active.applyFlagSettings({ effortLevel: null });
     } finally {
       for (const process of processes) await process.stop();
       release();

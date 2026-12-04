@@ -238,7 +238,7 @@
   height: 24px;
   object-fit: contain;
 }
-.dark .wb-brand img {
+:where(.dark) .wb-brand img {
   filter: invert(1);
 }
 .wb-window-controls {
@@ -308,6 +308,12 @@
   font-size: 10px;
   font-weight: 400;
   color: var(--wb-muted);
+  white-space: nowrap;
+}
+@media (max-width: 1000px) {
+  .wb-new-session kbd {
+    display: none;
+  }
 }
 .wb-search {
   display: flex;
@@ -714,7 +720,7 @@
   margin-bottom: 21px;
 }
 .wb-conversation-empty h2 {
-  font-family: var(--wb-display);
+  font-family: inherit;
   font-size: 21px;
   font-weight: 500;
   margin-bottom: 11px;
@@ -747,36 +753,6 @@
   color: var(--wb-muted);
   font-size: 10px;
   margin-left: 2px;
-}
-.wb-speaker-mark {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: var(--wb-soft);
-  color: var(--wb-muted);
-}
-.wb-speaker-assistant {
-  background: var(--wb-accent-soft);
-  color: var(--wb-accent-text);
-}
-.wb-speaker-user > span {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--wb-muted);
-}
-.wb-copy {
-  margin-left: auto;
-  width: 23px;
-  height: 23px;
-  opacity: 0;
-}
-.wb-message:hover .wb-copy,
-.wb-copy:focus-visible {
-  opacity: 1;
 }
 .wb-user-text {
   white-space: pre-wrap;
@@ -895,38 +871,6 @@
 .wb-remote-image {
   color: var(--wb-muted);
   font-style: italic;
-}
-.wb-reasoning {
-  margin: 8px 0 13px;
-  font-size: 12px;
-  color: var(--wb-muted);
-}
-.wb-reasoning summary {
-  list-style: none;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.wb-reasoning:where([open]) summary :where(svg) {
-  transform: rotate(90deg);
-}
-.wb-reasoning > div {
-  margin-top: 9px;
-  padding-left: 12px;
-  border-left: 1px solid var(--wb-line);
-  white-space: pre-wrap;
-  line-height: 1.8;
-  overflow-wrap: anywhere;
-}
-.wb-tools {
-  margin-top: 12px;
-  border: 1px solid var(--wb-line);
-  border-radius: 6px;
-  overflow: hidden;
-}
-.wb-tool + .wb-tool {
-  border-top: 1px solid var(--wb-line);
 }
 .wb-tool summary {
   display: flex;
@@ -1140,16 +1084,6 @@
   font-size: 11px;
   color: var(--wb-muted);
 }
-.wb-model-tag {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding-left: 9px;
-  border-left: 1px solid var(--wb-line);
-  font-family: var(--wb-mono);
-  font-size: 10px;
-}
 .wb-send-button {
   display: flex;
   align-items: center;
@@ -1204,31 +1138,286 @@
 .wb-message-attachments {
   margin-top: 10px;
 }
-.wb-attachment {
+.wb-message-attachments:empty,
+.wb-composer-attachments:empty {
+  display: none;
+}
+.wb-message-user {
+  margin-left: auto;
+  max-width: 88%;
+}
+.wb-message-user .wb-message-meta {
+  justify-content: flex-end;
+}
+.wb-message-user .wb-user-text {
+  border-radius: 16px 16px 4px 16px;
+  padding: 13px 17px;
+}
+.wb-message-actions {
+  display: flex;
+  margin-left: auto;
+  opacity: 0;
+}
+.wb-message-user .wb-message-actions {
+  margin-left: 0;
+}
+.wb-message:hover .wb-message-actions,
+.wb-message:focus-within .wb-message-actions {
+  opacity: 1;
+}
+.wb-aui-reasoning {
+  color: var(--wb-muted);
+  font-size: 12px;
+  margin: 10px 0 15px;
+}
+.wb-aui-reasoning summary {
   display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 5px 8px;
-  border-radius: 5px;
-  border: 1px solid var(--wb-line);
-  background: var(--wb-soft);
-  color: var(--wb-muted);
-  font-size: 11px;
+  gap: 7px;
+  cursor: pointer;
+  list-style: none;
 }
-.wb-attachment > span {
-  max-width: 180px;
+.wb-aui-reasoning > div {
+  border-left: 1px solid var(--wb-line);
+  padding-left: 14px;
+  margin-top: 12px;
+  max-height: 320px;
+  overflow: auto;
+}
+.wb-reasoning-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.85;
+}
+.wb-aui-tool {
+  border: 1px solid var(--wb-line);
+  border-radius: 8px;
   overflow: hidden;
+  margin: 8px 0;
+}
+.wb-aui-tool.is-error {
+  border-color: var(--wb-danger);
+}
+.wb-aui-tool summary > svg:first-child {
+  margin-left: 0;
+}
+.wb-composer-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.wb-composer-configuration {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 9px 0 0;
+  margin: 9px 0 0;
+  border: 0;
+  border-top: 1px solid var(--wb-line);
+  min-width: 0;
+}
+.wb-config-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--wb-muted);
+  min-width: 0;
+  max-width: 100%;
+  position: relative;
+}
+.wb-config-select select {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 4px 17px 4px 2px;
+  font-size: 11px;
+  max-width: 200px;
+  min-width: 45px;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  cursor: pointer;
+}
+.wb-config-select option {
+  background: var(--wb-panel);
   color: var(--wb-text);
 }
-.wb-attachment small {
-  font-size: 9px;
+.wb-config-select select:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
-.wb-attachment .wb-icon-button {
-  width: 19px;
-  height: 19px;
+.wb-config-select > svg:last-child {
+  position: absolute;
+  right: 2px;
+  pointer-events: none;
+}
+.wb-permission-select select {
+  max-width: 225px;
+}
+.wb-config-state {
+  display: flex;
+  color: var(--wb-muted);
+}
+.wb-aui-attachment {
+  position: relative;
+  border: 1px solid var(--wb-line);
+  border-radius: 9px;
+  background: var(--wb-panel);
+  max-width: 240px;
+  min-width: 0;
+}
+.wb-attachment-open {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 24px 8px 9px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  max-width: 100%;
+}
+.wb-attachment-info {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
+}
+.wb-attachment-info > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.wb-attachment-info small {
+  color: var(--wb-muted);
+  font-size: 10px;
+}
+.wb-image-thumbnail {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 52px;
+  width: 52px;
+  height: 52px;
+  background: var(--wb-soft);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.wb-image-thumbnail img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.wb-attachment-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 20px;
+  height: 20px;
+}
+.wb-image-modal > img {
+  display: block;
+  max-width: 100%;
+  max-height: 75vh;
+  object-fit: contain;
+  margin: auto;
+}
+.wb-scroll-bottom-position {
+  position: sticky;
+  bottom: 12px;
+  height: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 2;
+}
+.wb-scroll-bottom {
+  pointer-events: auto;
+  transform: translateY(-100%);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--wb-line);
+  border-radius: 50%;
+  background: var(--wb-panel);
+  box-shadow: 0 2px 9px #00000012;
+}
+.wb-scroll-bottom:disabled {
+  display: none;
+}
+.wb-context-display {
+  position: relative;
+  font-size: 10px;
+  color: var(--wb-muted);
+}
+.wb-context-display summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  list-style: none;
+  padding: 4px;
+}
+.wb-context-popover {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  right: 0;
+  width: 235px;
+  padding: 14px;
+  background: var(--wb-panel);
+  color: var(--wb-text);
+  border: 1px solid var(--wb-line);
+  border-radius: 9px;
+  box-shadow: 0 6px 24px #00000016;
+  z-index: 5;
+  font-size: 12px;
+}
+.wb-context-popover p {
+  margin-top: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.wb-context-track {
+  height: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--wb-soft);
+  margin: 10px 0;
+}
+.wb-context-track span {
+  display: block;
+  height: 100%;
+  background: var(--wb-muted);
+}
+.wb-context-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+  color: var(--wb-muted);
+}
+.wb-context-popover small {
+  display: block;
+  margin-top: 12px;
+  color: var(--wb-muted);
+  font-size: 10px;
+}
+.wb-spin {
+  animation: wb-spin 1.2s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wb-spin {
+    animation: none;
+  }
+}
+@media (max-width: 760px) {
+  .wb-config-select select {
+    max-width: 170px;
+  }
+  .wb-composer-caption > span:last-child:not(:first-child) {
+    display: none;
+  }
+  .wb-message-user {
+    max-width: 95%;
+  }
 }
 .wb-drop-overlay {
   position: absolute;

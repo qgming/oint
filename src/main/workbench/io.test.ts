@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { importAttachments } from "./io";
+import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
 
 const directories: string[] = [];
 
@@ -26,6 +26,25 @@ afterEach(async () => {
 });
 
 describe("attachment imports", () => {
+  it("imports pasted bytes with a safe filename and previews only imported raster images", async () => {
+    const directory = await fixture();
+    const dataDirectory = path.join(directory, "state");
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const image = await importAttachmentData(dataDirectory, "../../paste.PNG", bytes);
+    expect(image.name).toBe("paste.PNG");
+    expect(path.dirname(image.path)).toBe(path.join(dataDirectory, "attachments"));
+    expect(await attachmentPreview(dataDirectory, image.path)).toBe(
+      `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`,
+    );
+    const external = path.join(directory, "outside.png");
+    await writeFile(external, bytes);
+    await expect(attachmentPreview(dataDirectory, external)).rejects.toThrow("先导入");
+    const file = await importAttachmentData(dataDirectory, "file.svg", bytes);
+    await expect(attachmentPreview(dataDirectory, file.path)).rejects.toThrow("不能预览");
+    await expect(
+      importAttachmentData(dataDirectory, "large.png", new Uint8Array(20 * 1024 * 1024 + 1)),
+    ).rejects.toThrow("20 MB");
+  });
   it("copies attachments to app storage and retains independent names, MIME types and bytes", async () => {
     const directory = await fixture();
     const sourceDirectory = path.join(directory, "source files");

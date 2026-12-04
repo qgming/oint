@@ -11,6 +11,7 @@ files:
   - dist-electron/main.js
   - dist-electron/preload.cjs
   - package.json
+  - THIRD_PARTY_NOTICES.md
   # Use the user's installed Claude Code executable, never the SDK's bundled CLI.
   - "!node_modules/@anthropic-ai/claude-agent-sdk/cli.js"
   - "!node_modules/@anthropic-ai/claude-agent-sdk/vendor/**"

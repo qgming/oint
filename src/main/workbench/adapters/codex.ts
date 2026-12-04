@@ -64,6 +64,8 @@ export class CodexAdapter implements BackendAdapter {
     let text = "";
     let completed = false;
     let nativeSessionFile = input.nativeSessionFile;
+    let resolvingDefaults = false;
+    const ignoredThreads = new Set<string>();
     const abort = () => {
       void this.abort().catch((error: unknown) => done.reject(error));
     };
@@ -105,6 +107,8 @@ export class CodexAdapter implements BackendAdapter {
       if (hooks.signal.aborted) return;
       const method = string(message.method);
       const params = object(message.params);
+      if (resolvingDefaults && message.id === undefined) return;
+      if (ignoredThreads.has(string(params.threadId) || string(object(params.thread).id))) return;
       if (message.id !== undefined) {
         const response =
           method === "item/tool/call" ? delegate(params) : this.request(method, params, hooks);
@@ -122,6 +126,25 @@ export class CodexAdapter implements BackendAdapter {
       }
       if (params.threadId && this.threadId && params.threadId !== this.threadId) return;
       switch (method) {
+        case "thread/tokenUsage/updated": {
+          const usage = object(params.tokenUsage);
+          const last = object(usage.last);
+          hooks.event({
+            type: "usage",
+            usage: {
+              inputTokens: Number(last.inputTokens ?? 0),
+              outputTokens: Number(last.outputTokens ?? 0),
+              cachedInputTokens: Number(last.cachedInputTokens ?? 0),
+              reasoningTokens: Number(last.reasoningOutputTokens ?? 0),
+              contextTokens: Number(last.totalTokens ?? 0),
+              estimated: false,
+              ...(typeof usage.modelContextWindow === "number"
+                ? { contextWindow: usage.modelContextWindow }
+                : {}),
+            },
+          });
+          break;
+        }
         case "thread/started": {
           const thread = object(params.thread);
           this.threadId = string(thread.id);
@@ -242,6 +265,47 @@ export class CodexAdapter implements BackendAdapter {
           : {}),
         ...(input.model ? { model: input.model } : {}),
       };
+      if (input.nativeSessionId) {
+        // Resume restores prior per-thread overrides. Resolve a fresh ephemeral
+        // thread first so "Default" really follows this project's current CLI config.
+        resolvingDefaults = true;
+        const defaults = await transport.request(
+          "thread/start",
+          { ...options, ephemeral: true },
+          60_000,
+        );
+        const probeId = string(object(defaults.thread).id);
+        if (probeId) ignoredThreads.add(probeId);
+        resolvingDefaults = false;
+        const profile = string(object(defaults.activePermissionProfile).id);
+        const sandbox = (
+          {
+            readOnly: "read-only",
+            workspaceWrite: "workspace-write",
+            dangerFullAccess: "danger-full-access",
+          } as Record<string, string>
+        )[string(object(defaults.sandbox).type)];
+        if (!string(defaults.model) || (!profile && !sandbox) || !defaults.approvalPolicy)
+          throw new Error(
+            "Codex 未返回可恢复的默认配置。 / Codex did not resolve session defaults.",
+          );
+        options.model = defaults.model;
+        options.modelProvider = defaults.modelProvider;
+        options.approvalPolicy = defaults.approvalPolicy;
+        options.approvalsReviewer = defaults.approvalsReviewer;
+        delete options.sandbox;
+        delete options.permissions;
+        if (profile) options.permissions = profile;
+        else options.sandbox = sandbox;
+        if (input.reasoningEffort || defaults.reasoningEffort)
+          options.config = {
+            model_reasoning_effort: input.reasoningEffort || defaults.reasoningEffort,
+          };
+        if (probeId)
+          await transport
+            .request("thread/unsubscribe", { threadId: probeId }, 3000)
+            .catch(() => undefined);
+      }
       const threadResponse = input.nativeSessionId
         ? await transport.request(
             "thread/resume",
@@ -253,7 +317,7 @@ export class CodexAdapter implements BackendAdapter {
             {
               ...options,
               ephemeral: false,
-              ...(input.allowDelegation && !readOnly
+              ...((input.registerDelegation ?? input.allowDelegation)
                 ? {
                     dynamicTools: [
                       {
@@ -290,6 +354,7 @@ export class CodexAdapter implements BackendAdapter {
             })),
           ],
           ...(input.model ? { model: input.model } : {}),
+          ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}),
         },
         60_000,
       );

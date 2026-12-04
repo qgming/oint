@@ -44,6 +44,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@assistant-ui/react": "0.15.38",
+    "@assistant-ui/react-markdown": "0.14.26",
     "@biomejs/biome": "^2.5.13",
     "@lobehub/icons": "6.21.0",
     "@tailwindcss/vite": "^4.3.3",

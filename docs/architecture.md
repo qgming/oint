@@ -34,9 +34,19 @@ CLI 登录、模型和工具配置由用户已安装的 CLI 管理。Oint 不安
 
 设置与新建会话按需读取选项：Claude 使用 SDK 初始化模型列表、配置解析和已安装 CLI 的权限参数；Codex 使用 `model/list`、`permissionProfile/list` 与 `config/read`；Pi 使用 RPC 的 `get_available_models` 和 `get_state`，保留提供方标识以区分同名模型。读取过程不发送任务，也不将凭据返回界面。Pi 未提供原生权限模式枚举，不人为添加权限档位。
 
-模型和权限的空值表示跟随 CLI，适配器不传入覆盖参数。Codex 显式权限档位使用 `permissions` 字段，原生沙箱及审批默认值由 CLI 解析；读取到只读模式后仍禁止跨 CLI 派遣。Claude 也检查原生工具事件中的计划模式。界面只翻译权限名称，原生标识不变；用户自定义权限档位保留其名称。
+模型、思考强度和权限的空值表示跟随 CLI。新会话省略覆盖参数；恢复会话时需要清除原生保存的旧覆盖：Claude 在释放用户消息前应用会话级配置控制；Codex 用无任务的 ephemeral thread 解析当前配置，再用于 `thread/resume`；Pi 用 `--no-session` 查询所选模型的默认思考强度，再传入恢复进程。不会写入 CLI 的用户设置。读取到只读模式后仍禁止跨 CLI 派遣，Claude 也检查原生工具事件中的计划模式。Codex 在根线程建立时注册派遣工具，由每轮实际权限控制是否允许执行，以支持后续权限切换。界面翻译权限和已知思考档位名称，原生标识不变；用户自定义权限档位保留其名称。
 
 界面采用黑白灰主题。品牌图标使用 `@lobehub/icons` 的 `ClaudeCode.Color`、`Codex.Color` 与 `Pi`；Pi 通过 `currentColor` 随浅色和深色主题切换。主题、语言、模型与权限立即保存，CLI 路径单独保存并检测。
+
+## 对话组件
+
+`Conversation.tsx` 使用 `@assistant-ui/react` 的 `useExternalStoreRuntime`，把宿主快照投影到 Thread、Message、Composer、Attachment、ActionBar primitives。`@assistant-ui/react-markdown` 负责流式 Markdown；审批和跨 CLI 派遣卡片继续使用 Oint 的原生契约。assistant-ui 只管理界面交互，执行和消息持久化仍由宿主管理。
+
+`conversation-runtime.ts` 将有序 `parts` 和工具 ID 引用转换为消息内容；旧消息保留聚合字段的读取路径。工具的临时输出使用 preliminary result，在结束前持续刷新。消息记录保存完成、取消或错误结局。
+
+输入框配置按模型原生元数据提供思考强度，通过 `configureSession` 保存。切换模型清空显式思考强度，正在运行、排队和子会话不允许修改。附件适配器通过 IPC 复制本地文件或导入剪贴板字节；图片预览仅允许导入目录内的栅格图。草稿在本次应用运行中按会话保存；迟到的附件导入和发送失败合并回原会话，并保留新输入的文字。不承诺重启后的草稿恢复。
+
+上下文展示参考 assistant-ui Context display element，使用 Claude 原生 context summary、Codex 最新请求 tokenUsage、Pi contextUsage；没有原生读数时隐藏，没有容量时只显示 token 数。原生估算注明来源，不累加历史请求作为上下文占用。
 
 ## 会话与存储
 
@@ -78,5 +88,6 @@ Oint 会话 ID 与 CLI session/thread ID 分开保存。原生连接记录后端
 - [Orca](https://github.com/stablyai/orca)：结构化会话、进程与恢复边界。
 - [Herdr Core](https://github.com/herdrdev/herdr-core) 与 [Herdr App](https://github.com/herdrdev/herdr-app)：本机派遣、父子关系及窗口与执行生命周期分离。
 - [Codex App Server](https://developers.openai.com/codex/app-server)、[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview)、[Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)：原生接入协议。
+- [assistant-ui 文档](https://www.assistant-ui.com/docs)：External Store Runtime、Thread、Composer、消息、附件与 Markdown 组件；上下文展示参考其 Context display element。
 
 实施前问答、替代方案及原始探针报告可在 Git 历史中回溯。
