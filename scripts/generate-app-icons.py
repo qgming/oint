@@ -35,6 +35,5 @@ for step in range(4096):
 ImageDraw.Draw(mask).polygon(points, fill=255)
 tile.putalpha(mask.resize((SIZE, SIZE), Image.Resampling.LANCZOS))
 tile.save(ROOT / "public/oint.png", optimize=True)
-tile.save(ROOT / "build/icon.png", optimize=True)
 tile.save(ROOT / "build/icon.ico", sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
-print("Generated public/oint.png, build/icon.png and build/icon.ico")
+print("Generated public/oint.png and build/icon.ico")

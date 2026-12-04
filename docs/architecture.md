@@ -1,0 +1,75 @@
+# Oint 工作台架构
+
+Oint 为 Windows 本机 Claude Code、Codex、Pi 提供统一对话页面。Agent 的模型循环、上下文、工具、Skills、MCP 和原生子代理由 CLI 管理；Oint 管理项目、会话、审批展示、受管进程和跨 CLI 派遣。产品术语见 [术语表](../GLOSSARY.md)，选型取舍见 [架构决策](adr/0001-local-cli-workbench.md)。
+
+## 代码入口
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/shared/workbench.ts` | 项目、会话、消息、审批、子任务与 IPC 契约 |
+| `src/main/index.ts` | Electron 窗口、托盘、应用退出与宿主组装 |
+| `src/preload/index.ts` | 向隔离的渲染进程暴露白名单 API |
+| `src/main/workbench/host.ts` | 会话状态、事件投影、审批、派遣、取消和恢复 |
+| `src/main/workbench/store.ts` | 版本化数据、校验与原子保存 |
+| `src/main/workbench/scheduler.ts` | 项目目录解析与执行排队 |
+| `src/main/workbench/adapters/` | 原生协议、派遣工具与受管进程 |
+| `src/main/workbench/discovery.ts` | CLI 路径、npm shim、版本基线与可用性 |
+| `src/main/workbench/io.ts`、`ipc.ts` | 附件导入、Git 改动与 IPC 请求校验 |
+| `src/renderer/workbench/` | 项目导航、聊天、审批、子代理、设置与改动界面 |
+
+渲染进程通过 `window.oint` 获取快照并订阅更新，不直接启动 CLI。快照带 revision，界面忽略过时更新。新增产品字段先修改共享契约，再连接宿主、preload 和界面。
+
+## 原生接入
+
+| 后端 | 接口 | Oint 派遣入口 | 最低稳定版本 |
+| --- | --- | --- | --- |
+| Claude Code | Claude Agent SDK，指定用户安装的可执行文件 | 会话内 MCP 工具 | 2.1.336 |
+| Codex | `codex app-server --listen stdio://` | 动态工具 | 0.174.0 |
+| Pi | `pi --mode rpc` | 按会话生成的轻量扩展 | 1.8.0 |
+
+三家共用 `BackendAdapter` 与 `BackendHooks` 契约，将原生事件映射为文本、工具、审批和原生会话引用。工具名为 `oint_delegate`，结果通过原生工具响应进入父 Agent 上下文。当前没有 ACP 桥接或 Oint 自建模型循环。
+
+CLI 登录、模型和工具配置由用户已安装的 CLI 管理。Oint 不安装或升级 CLI，不复制凭据，不使用 SDK 附带的备用 Claude CLI。版本低于基线、预发布版或无法解析的版本会标记为不可用；新版本的协议兼容性仍需验证。
+
+## 会话与存储
+
+数据位于 `~/.oint/cli-workbench/workbench-v1.json`，也可由绝对路径环境变量 `OINT_HOME` 指定父目录。附件与 Pi 原生会话/派遣扩展位于同一数据目录。
+
+Oint 会话 ID 与 CLI session/thread ID 分开保存。原生连接记录后端、可执行文件路径、传输类型及版本；切换 CLI 路径后不能用新安装直接恢复旧原生会话。同路径升级允许尝试恢复并记录版本。
+
+宿主保存消息、工具活动、父子关系和派遣结局。应用异常退出后的未完成执行标记为已中断；用户手动发送新消息继续，不自动重放未知结局的输入或工具操作。损坏数据保留并报错，保存失败停止活动执行并禁止新提交。
+
+只管理从 Oint 创建的会话。旧版数据库、配置及凭据不读取、不迁移、不删除。
+
+## 派遣与执行顺序
+
+父 Agent 显式提供目标后端、任务、背景、文件和预期结果，可指定同一父会话已有的子会话继续工作。宿主校验项目、父子身份与后端，按原生工具调用 ID 去重。
+
+- 只允许一层跨 CLI 派遣，每个父会话同一时间最多一个活跃子任务。子会话不能再次派遣，也不能在界面独立发送任务。
+- 同一 realpath 规范目录的执行链排队，Windows 路径忽略大小写。子任务继承父执行链的目录占用，不重新排队获取同一个锁；不同目录独立执行。
+- Windows Job Object 归属本次启动的 CLI 及其后代，包括脱离父 shell 的后台进程。派遣前暂停父 Job 的所有执行成员，子任务确认结束后再恢复。
+- 原生轮次结束不代表后台进程已经结束。退出清理确认 Job 的活跃进程数为零；停止未确认则封锁目录并中断父链，不交回执行权。
+- 停止父会话级联停止子任务；单独停止子任务将取消结果交回父方。迟到结果不会自动唤醒已取消的父轮次。
+
+这是 Oint 受管进程的执行顺序约束，不是系统沙箱。外部终端、其他编辑器和远端服务不在控制范围内；不自动创建 worktree、回滚文件或合并修改。
+
+## 权限与生命周期
+
+各 CLI 使用自己的权限与原生审批。子会话使用目标后端的权限配置；Claude plan、Codex read-only 禁用派遣，避免借子代理绕过限制。Pi 按当前用户权限执行，没有默认逐工具审批或系统沙箱。
+
+关窗隐藏到托盘，任务继续运行。明确退出时若有任务，提示用户后停止受管执行。退出阶段不再接收新任务；清理失败时可查看记录并重试退出。主进程崩溃由进程所属关系触发后代清理。
+
+图片作为原生图片输入；普通文件以导入后的本地路径提供给 CLI，由原生工具与权限读取。Git 面板显示工作目录当前改动，可能包含其他工具的修改；大 diff 截断但保留文件列表。
+
+## 开发验证
+
+运行命令见 [README](../README.md#开发与验证)，本阶段实际结果与已知限制见 [验证记录](verification.md)。修改适配器时应验证原生会话 ID、工具结果回传、审批、取消和后台进程清理；协议夹具通过不能替代真实模型验证。
+
+## 设计参考
+
+- [T3 Code](https://github.com/pingdotgg/t3code)：原生后端适配、产品会话与原生会话分离。
+- [Orca](https://github.com/stablyai/orca)：结构化会话、进程与恢复边界。
+- [Herdr Core](https://github.com/herdrdev/herdr-core) 与 [Herdr App](https://github.com/herdrdev/herdr-app)：本机派遣、父子关系及窗口与执行生命周期分离。
+- [Codex App Server](https://developers.openai.com/codex/app-server)、[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview)、[Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)：原生接入协议。
+
+实施前问答、替代方案及原始探针报告可在 Git 历史中回溯。

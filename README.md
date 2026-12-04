@@ -39,6 +39,8 @@ Oint 连接本机已安装的 Agent CLI，提供统一的项目、对话、工�
 
 需要 Node.js 22.19.0+、npm 10+。
 
+日常开发使用 `npm run dev`。`src/`、`scripts/`、`docs/`、`public/` 和 `build/` 是维护中的源码与资源；`dist/`、`dist-electron/`、`release/`、`.vitest/`、`logs/` 是可重新生成的产物或临时数据。`build/` 保存打包图标，属于源码资源。
+
 ```powershell
 npm ci
 npm run dev
@@ -92,4 +94,4 @@ flowchart LR
 
 本次未引入 ACP 桥接；原生接口适配器封装在同一宿主契约后，可以继续增加后端。旧内置 Pi durable、Chord、codemode、插件系统和浏览器自动化已移除。
 
-产品决策和 T3 Code、Orca、Herdr 调研依据见 [重构规格](docs/cli-workbench-rebuild.md)，术语见 [GLOSSARY](GLOSSARY.md)。历史功能见 Git 历史与 [更新日志](CHANGELOG.md)。
+代码职责和 T3 Code、Orca、Herdr 设计参考见 [架构说明](docs/architecture.md)，术语见 [GLOSSARY](GLOSSARY.md)。历史功能与重构过程见 Git 历史和 [更新日志](CHANGELOG.md)。

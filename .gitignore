@@ -22,13 +22,13 @@ release
 # 应用以本仓库为工作目录运行时产生的项目级配置/资源目录
 .oint/
 
-# Local dependency research and implementation notes
-.slim/deepwork/
-.slim/pi-research/
+# 本地调研、临时原型与测试报告
+.slim/
+coverage/
+*.tsbuildinfo
 
 # 日志 / 系统文件
 *.log
-# 运行时日志目录（当前代码未使用，保留目录但别让它被提交）
 logs/
 .DS_Store
 Thumbs.db

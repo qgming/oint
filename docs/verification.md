@@ -34,13 +34,13 @@
 
 未通过项不能表述为端到端验收通过。保留真实 Oint `clientInfo`，没有为绕过上游限制伪装客户端或修改用户凭据。原生会话日志显示 Claude → Pi 的子结果确实进入父 `tool_result`；此前较短的 180 秒探针因后续模型响应慢而超时，延长后通过。
 
-已运行的脱敏报告见 [CLI 探针结果](validation/2026-12-04-cli-probes.json)。这些结果描述本次机器和提供方条件，不承诺后续 CLI 版本或任意第三方模型服务兼容。
+原始探针报告与截图已从开发目录清理，可在 Git 历史中回溯脱敏报告，或运行探针重新验证。上表描述本次机器和提供方条件，不承诺后续 CLI 版本或任意第三方模型服务兼容。
 
 ## 桌面与打包
 
 最终 Windows 目录包的桌面验收通过：三家 CLI 发现、项目/会话创建与重命名、主题语言、设置、草稿、Git 文件列表（本次 701 项）和 1000×760 窗口布局均正常。关窗后隐藏至托盘且宿主仍响应，重新打开可恢复窗口，空闲时明确退出正常。验收创建的空会话和项目已清理。
 
-打包内容检查通过：主进程目录仅 `main.js` 与 `preload.cjs`，保留 Claude SDK，但不含旧插件入口、旧 Pi 运行时或 SDK 的备用 Claude CLI。运行文件位于 `release/win-unpacked/Oint.exe`，构建产物与本地截图不提交 Git。
+打包内容检查通过：主进程目录仅 `main.js` 与 `preload.cjs`，保留 Claude SDK，但不含旧插件入口、旧 Pi 运行时或 SDK 的备用 Claude CLI。运行 `npm run pack` 可重新生成 `release/win-unpacked/Oint.exe`；构建产物与本地截图不提交 Git。
 
 使用 `npm run probe:desktop -- --port 9333 --exercise --project <本地项目>` 可连接已有调试窗口重复无模型的 UI 验证。`--close-to-tray` 和 `--quit` 用于隔离实例的关闭/退出检查。
 
