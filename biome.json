@@ -53,59 +53,22 @@
       "includes": ["**/*.test.ts", "**/*.test.tsx"],
       "linter": {
         "rules": {
-          "style": { "noNonNullAssertion": "off" }
+          "style": {
+            "noNonNullAssertion": "off"
+          }
         }
       }
     },
     {
       "includes": ["src/index.css"],
-      "formatter": { "enabled": false },
-      "linter": {
-        "rules": {
-          "complexity": { "noImportantStyles": "off" }
-        }
-      }
-    },
-    {
-      "includes": ["src/renderer/components/ui/**"],
-      "formatter": { "enabled": false },
-      "linter": {
-        "rules": {
-          "style": { "useImportType": "off" }
-        }
-      },
-      "assist": {
+      "formatter": {
         "enabled": false
-      }
-    },
-    {
-      "includes": [
-        "src/renderer/components/assistant-ui/elements/**",
-        "src/renderer/components/assistant-ui/utils/**",
-        "src/renderer/components/ui/diff-viewer.tsx"
-      ],
+      },
       "linter": {
         "rules": {
-          "a11y": {
-            "useSemanticElements": "off",
-            "useKeyWithClickEvents": "off",
-            "useAriaPropsSupportedByRole": "off"
-          },
-          "suspicious": {
-            "noArrayIndexKey": "off",
-            "noAssignInExpressions": "off"
-          },
-          "correctness": { "useExhaustiveDependencies": "off" },
-          "style": { "noNonNullAssertion": "off" },
-          "complexity": { "noUselessFragments": "off" }
-        }
-      }
-    },
-    {
-      "includes": ["src/renderer/components/assistant-ui/elements/mermaid-diagram.tsx"],
-      "linter": {
-        "rules": {
-          "security": { "noDangerouslySetInnerHtml": "off" }
+          "complexity": {
+            "noImportantStyles": "off"
+          }
         }
       }
     }

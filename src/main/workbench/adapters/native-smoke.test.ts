@@ -1,0 +1,121 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import { afterEach, expect, it } from "vitest";
+import { executableCommand, findExecutable } from "../discovery";
+import { piBridgeSource } from "./pi";
+import { JsonTransport, OwnedProcess, object, spawnOwned, string, timeout } from "./process";
+
+const enabled = process.env.OINT_NATIVE_SMOKE === "1";
+const processes: OwnedProcess[] = [];
+const directories: string[] = [];
+
+afterEach(async () => {
+  for (const process of processes.splice(0)) await process.stop();
+  for (const directory of directories.splice(0))
+    await rm(directory, { recursive: true, force: true });
+});
+
+it.skipIf(!enabled)(
+  "installed Codex initializes app-server and starts a dynamic-tool thread",
+  async () => {
+    const target = await findExecutable("codex");
+    expect(target).toBeTruthy();
+    const process = await OwnedProcess.start(
+      target!,
+      ["app-server", "--listen", "stdio://"],
+      os.tmpdir(),
+    );
+    processes.push(process);
+    const transport = new JsonTransport(process, "jsonrpc");
+    await transport.request("initialize", {
+      clientInfo: { name: "oint-test", title: "Oint test", version: "0.2.0" },
+      capabilities: { experimentalApi: true },
+    });
+    transport.send({ method: "initialized", params: {} });
+    const response = await transport.request("thread/start", {
+      cwd: os.tmpdir(),
+      sandbox: "workspace-write",
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
+      ephemeral: true,
+      dynamicTools: [
+        {
+          type: "function",
+          name: "oint_test",
+          description: "test",
+          inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        },
+      ],
+    });
+    expect(string(object(response.thread).id)).toBeTruthy();
+  },
+  40_000,
+);
+
+it.skipIf(!enabled)(
+  "installed Pi loads the bridge and serves native state over RPC",
+  async () => {
+    const target = await findExecutable("pi");
+    expect(target).toBeTruthy();
+    const directory = await mkdtemp(path.join(os.tmpdir(), "oint-pi-smoke-"));
+    directories.push(directory);
+    const bridge = path.join(directory, "bridge.mjs");
+    await writeFile(bridge, piBridgeSource("test-token"));
+    const process = await OwnedProcess.start(
+      target!,
+      ["--mode", "rpc", "--session-dir", directory, "--extension", bridge],
+      directory,
+    );
+    processes.push(process);
+    const transport = new JsonTransport(process, "pi");
+    const state = await transport.request("get_state");
+    expect(string(state.sessionId)).toBeTruthy();
+    expect(string(state.sessionFile)).toBeTruthy();
+    expect(process.stderr).not.toContain("Failed to load extension");
+  },
+  40_000,
+);
+
+it.skipIf(!enabled)(
+  "installed Claude initializes the SDK using the user's executable and owned process",
+  async () => {
+    const target = await findExecutable("claude");
+    expect(target).toBeTruthy();
+    const command = await executableCommand(target!, []);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    async function* prompt(): AsyncGenerator<never> {
+      await hold;
+      yield* [];
+    }
+    const active = query({
+      prompt: prompt(),
+      options: {
+        cwd: os.tmpdir(),
+        pathToClaudeCodeExecutable: command.args[0] || command.executable,
+        settingSources: ["user", "project", "local"],
+        spawnClaudeCodeProcess: (options) => {
+          const owned = new OwnedProcess(
+            spawnOwned(options.command, options.args, options.cwd || os.tmpdir(), options.env),
+          );
+          processes.push(owned);
+          return owned.child;
+        },
+      },
+    });
+    try {
+      expect(
+        await timeout(active.initializationResult(), 30_000, "Claude 初始化超时"),
+      ).toBeTruthy();
+    } finally {
+      for (const process of processes) await process.stop();
+      release();
+      active.close();
+    }
+  },
+  40_000,
+);

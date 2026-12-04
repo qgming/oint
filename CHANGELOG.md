@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+### Changed
+
+- 重建为 Windows 本机 CLI 工作台，通过 Claude Agent SDK、Codex App Server 和 Pi RPC 使用已安装的 CLI；模型、登录与原生工具配置由 CLI 管理。
+- 新增项目、会话、流式消息、工具和审批、文件及图片附件、Git 改动、浅色/深色主题与中英文界面。
+- 支持三种后端互相派遣一层子代理、续用子会话、结果回传与级联停止。同一目录按序执行；Windows Job Object 管理当前应用启动的 CLI 及后代。
+- 关窗进入托盘；明确退出时停止任务；异常恢复标记为已中断，等待手动继续。
+- 使用新的 `~/.oint/cli-workbench` 数据目录，不导入旧会话，保留用户原有文件。
+
+### Removed
+
+- 内置 Pi durable / Chord / codemode 运行时、旧插件宿主、浏览器自动化、内置工具/技能资源和用量统计。
+- macOS/Linux 打包目标，本次交付范围为 Windows。
+
 ## [0.1.0] - 2026-11-02
 
 首个公开版本。项目从 PolarAgent 重构并重命名为 **Oint**，基于 Pi 1.2.0 原生生态重新实现。

@@ -17,7 +17,7 @@ concurrency:
 jobs:
   quality:
     name: Lint · Typecheck · Test
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

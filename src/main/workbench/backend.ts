@@ -1,0 +1,92 @@
+import type {
+  ApprovalAnswer,
+  ApprovalQuestion,
+  Attachment,
+  BackendId,
+  BackendInfo,
+  Choice,
+  DelegationInput,
+  DelegationResult,
+} from "@/shared/workbench";
+
+export type BackendEvent =
+  | { type: "text"; text: string; replace?: boolean }
+  | { type: "reasoning"; text: string }
+  | {
+      type: "tool";
+      id: string;
+      name: string;
+      input?: string;
+      output?: string;
+      status: "running" | "completed" | "error";
+    }
+  | { type: "native-session"; id: string; file?: string }
+  | { type: "notice"; text: string };
+
+export interface BackendApproval {
+  title: string;
+  description: string;
+  kind: "permission" | "question";
+  choices: Choice[];
+  questions?: ApprovalQuestion[];
+}
+
+export interface BackendRunInput {
+  sessionId: string;
+  turnId: string;
+  cwd: string;
+  prompt: string;
+  model: string;
+  permissionMode: string;
+  nativeSessionId?: string;
+  nativeSessionFile?: string;
+  attachments: Attachment[];
+  allowDelegation: boolean;
+  dataDir: string;
+}
+
+export interface BackendHooks {
+  signal: AbortSignal;
+  event(event: BackendEvent): void;
+  approve(request: BackendApproval): Promise<ApprovalAnswer>;
+  /** Adapter must quiesce other native execution before entering this callback. */
+  delegate(input: DelegationInput): Promise<DelegationResult>;
+}
+
+export interface BackendRunResult {
+  text: string;
+  nativeSessionId?: string;
+  nativeSessionFile?: string;
+}
+
+export interface BackendAdapter {
+  run(input: BackendRunInput, hooks: BackendHooks): Promise<BackendRunResult>;
+  /** Resolves only when this adapter's active execution has actually stopped. */
+  abort(): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+export type BackendFactory = (id: BackendId, info: BackendInfo) => BackendAdapter;
+
+export const DELEGATION_TOOL_NAME = "oint_delegate";
+export const DELEGATION_DESCRIPTION =
+  "Delegate a bounded task to another local coding agent (claude, codex, or pi). " +
+  "The child works in this same project and can edit files. This call waits for the child's result. " +
+  "Provide the task, necessary context, file paths and expected result. " +
+  "Only one child may run at once; children cannot delegate further. " +
+  "Use childSessionId from a previous result to continue that child conversation. " +
+  "Do not run background jobs or other tools concurrently with delegation.";
+
+export const DELEGATION_SCHEMA = {
+  type: "object",
+  properties: {
+    backend: { type: "string", enum: ["claude", "codex", "pi"] },
+    task: { type: "string", description: "The exact work to perform." },
+    context: { type: "string", description: "Necessary background, not the entire conversation." },
+    files: { type: "array", items: { type: "string" } },
+    expectedResult: { type: "string" },
+    childSessionId: { type: "string", description: "Optional child from an earlier delegation." },
+  },
+  required: ["backend", "task"],
+  additionalProperties: false,
+} as const;

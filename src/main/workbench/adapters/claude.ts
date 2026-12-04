@@ -1,0 +1,479 @@
+import { readFile } from "node:fs/promises";
+import {
+  createSdkMcpServer,
+  type HookCallback,
+  type PermissionMode,
+  type Query,
+  query,
+  type SDKUserMessage,
+  tool,
+} from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
+import type { BackendInfo } from "@/shared/workbench";
+import {
+  type BackendAdapter,
+  type BackendHooks,
+  type BackendRunInput,
+  type BackendRunResult,
+  DELEGATION_DESCRIPTION,
+  DELEGATION_TOOL_NAME,
+} from "../backend";
+import { executableCommand } from "../discovery";
+import { delegatePaused, delegationInput } from "./delegation";
+import {
+  array,
+  deferred,
+  messageOf,
+  OwnedProcess,
+  object,
+  spawnOwned,
+  string,
+  timeout,
+} from "./process";
+
+const mcpToolName = `mcp__oint__${DELEGATION_TOOL_NAME}`;
+const permissionModes = new Set(["default", "acceptEdits", "plan", "dontAsk", "auto"]);
+
+export class ClaudeAdapter implements BackendAdapter {
+  private process?: OwnedProcess;
+  private query?: Query;
+  private controller?: AbortController;
+
+  constructor(private readonly info: BackendInfo) {}
+
+  async run(input: BackendRunInput, hooks: BackendHooks): Promise<BackendRunResult> {
+    if (!this.info.path) throw new Error("未找到 Claude Code CLI。");
+    if (this.query) throw new Error("Claude Code 会话已在执行。");
+    hooks.signal.throwIfAborted();
+    const command = await executableCommand(this.info.path, []);
+    const executable = command.args[0] || command.executable;
+    const controller = new AbortController();
+    this.controller = controller;
+    const inputClosed = deferred<void>();
+    let nativeSessionId = input.nativeSessionId;
+    let text = "";
+    let resultSeen = false;
+    let delegationId = "";
+    let delegationActive = false;
+    const delegated = new Map<string, Promise<string>>();
+    const toolNames = new Map<string, string>();
+    const blocks = new Map<string, string>();
+    let streamingMessageId = "";
+    const abort = () => {
+      void this.abort().catch(() => undefined);
+    };
+    hooks.signal.addEventListener("abort", abort, { once: true });
+
+    const preTool: HookCallback = async (event) => {
+      if (event.hook_event_name !== "PreToolUse") return {};
+      if (event.tool_name === mcpToolName && input.permissionMode === "plan")
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: "计划模式不能派遣有写入能力的子代理。",
+          },
+        };
+      // Host callbacks can still arrive while the native process is being
+      // frozen. Reject another delegation rather than overwrite its call ID.
+      if (
+        delegationActive ||
+        (event.tool_name === mcpToolName && delegationId && delegationId !== event.tool_use_id)
+      ) {
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: "等待当前子代理完成后再调用工具。",
+          },
+        };
+      }
+      if (event.tool_name === mcpToolName) delegationId = event.tool_use_id;
+      return {};
+    };
+    const afterTool: HookCallback = async (event) => {
+      if (
+        (event.hook_event_name === "PostToolUse" ||
+          event.hook_event_name === "PostToolUseFailure") &&
+        event.tool_use_id === delegationId
+      )
+        delegationId = "";
+      return {};
+    };
+    const server =
+      input.allowDelegation && input.permissionMode !== "plan"
+        ? createSdkMcpServer({
+            name: "oint",
+            version: "1.0.0",
+            alwaysLoad: true,
+            // Delegation may legitimately take hours. Native stop remains available.
+            timeout: 24 * 60 * 60 * 1000,
+            tools: [
+              tool(
+                DELEGATION_TOOL_NAME,
+                DELEGATION_DESCRIPTION,
+                {
+                  backend: z.enum(["claude", "codex", "pi"]),
+                  task: z.string().min(1),
+                  context: z.string().optional(),
+                  files: z.array(z.string()).optional(),
+                  expectedResult: z.string().optional(),
+                  childSessionId: z.string().optional(),
+                },
+                async (args) => {
+                  const requestId = delegationId;
+                  if (!requestId || !this.process)
+                    return {
+                      content: [
+                        { type: "text" as const, text: "无法确认原生工具调用 ID，未启动子代理。" },
+                      ],
+                      isError: true,
+                    };
+                  let result = delegated.get(requestId);
+                  if (!result) {
+                    if (delegationActive)
+                      return {
+                        content: [{ type: "text" as const, text: "已有子代理正在执行。" }],
+                        isError: true,
+                      };
+                    delegationActive = true;
+                    result = delegatePaused(
+                      this.process,
+                      hooks,
+                      delegationInput(args, requestId),
+                    ).finally(() => {
+                      delegationActive = false;
+                    });
+                    delegated.set(requestId, result);
+                  }
+                  try {
+                    return { content: [{ type: "text" as const, text: await result }] };
+                  } catch (error) {
+                    return {
+                      content: [
+                        {
+                          type: "text" as const,
+                          text: JSON.stringify({ status: "failed", text: messageOf(error) }),
+                        },
+                      ],
+                      isError: true,
+                    };
+                  }
+                },
+              ),
+            ],
+          })
+        : undefined;
+
+    try {
+      const content: Exclude<SDKUserMessage["message"]["content"], string> = [
+        { type: "text", text: input.prompt },
+      ];
+      for (const attachment of input.attachments) {
+        if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(attachment.mimeType))
+          throw new Error(`Claude Code 不支持图片格式 ${attachment.mimeType}。`);
+        content.push({
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: attachment.mimeType as
+              | "image/png"
+              | "image/jpeg"
+              | "image/gif"
+              | "image/webp",
+            data: (await readFile(attachment.path)).toString("base64"),
+          },
+        });
+      }
+      hooks.signal.throwIfAborted();
+      async function* prompt(): AsyncGenerator<SDKUserMessage> {
+        yield {
+          type: "user",
+          message: { role: "user", content },
+          parent_tool_use_id: null,
+          session_id: input.nativeSessionId,
+        };
+        // Keep stdin open until we own process shutdown. A finite input stream
+        // lets the native process exit before descendant cleanup can run.
+        await inputClosed.promise;
+      }
+      const active = query({
+        prompt: prompt(),
+        options: {
+          cwd: input.cwd,
+          pathToClaudeCodeExecutable: executable,
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.nativeSessionId ? { resume: input.nativeSessionId } : {}),
+          permissionMode: (permissionModes.has(input.permissionMode)
+            ? input.permissionMode
+            : "default") as PermissionMode,
+          settingSources: ["user", "project", "local"],
+          includePartialMessages: true,
+          abortController: controller,
+          ...(server ? { mcpServers: { oint: server }, allowedTools: [mcpToolName] } : {}),
+          hooks: {
+            PreToolUse: [{ hooks: [preTool], onFailure: "block" }],
+            PostToolUse: [{ hooks: [afterTool] }],
+            PostToolUseFailure: [{ hooks: [afterTool] }],
+          },
+          spawnClaudeCodeProcess: (options) => {
+            const child = spawnOwned(options.command, options.args, options.cwd || input.cwd, {
+              ...options.env,
+              ELECTRON_RUN_AS_NODE: undefined,
+            });
+            this.process = new OwnedProcess(child);
+            // The SDK owns graceful cancellation, but our finalizer always kills
+            // the whole owned tree and awaits close before releasing cwd.
+            return child;
+          },
+          canUseTool: async (name, toolInput, options) => {
+            hooks.signal.throwIfAborted();
+            if (name === "AskUserQuestion") {
+              const questions = array(toolInput.questions).map((value, index) => {
+                const question = object(value);
+                return {
+                  id: String(index),
+                  label: string(question.question) || string(question.header),
+                  multiple: question.multiSelect === true,
+                  options: array(question.options).map((option) => ({
+                    id: string(object(option).label),
+                    label: string(object(option).label),
+                    description: string(object(option).description),
+                  })),
+                };
+              });
+              const answer = await hooks.approve({
+                kind: "question",
+                title: "Claude Code 需要补充信息",
+                description: "",
+                choices: [
+                  { id: "submit", label: "提交" },
+                  { id: "cancel", label: "取消" },
+                ],
+                questions,
+              });
+              if (answer.choice === "cancel")
+                return { behavior: "deny", message: "用户取消了问题。" };
+              const answers = Object.fromEntries(
+                questions.map((question) => [
+                  question.label,
+                  answer.answers?.[question.id]?.join(", ") || answer.text || "",
+                ]),
+              );
+              return { behavior: "allow", updatedInput: { ...toolInput, answers } };
+            }
+            const allowSession =
+              Boolean(options.suggestions?.length) && !options.suppressAlwaysAllowRule;
+            const answer = await hooks.approve({
+              kind: "permission",
+              title: options.title || `Claude Code 请求使用 ${name}`,
+              description: [
+                options.description,
+                options.decisionReason,
+                JSON.stringify(toolInput, null, 2),
+              ]
+                .filter(Boolean)
+                .join("\n"),
+              choices: [
+                { id: "allow", label: "允许这次" },
+                ...(allowSession ? [{ id: "session", label: "允许本会话" }] : []),
+                { id: "deny", label: "拒绝" },
+              ],
+            });
+            if (answer.choice !== "allow" && answer.choice !== "session")
+              return {
+                behavior: "deny",
+                message: "用户拒绝了此操作。",
+                decisionClassification: "user_reject",
+              };
+            return {
+              behavior: "allow",
+              updatedInput: toolInput,
+              ...(answer.choice === "session"
+                ? {
+                    updatedPermissions: options.suggestions?.map((suggestion) => ({
+                      ...suggestion,
+                      destination: "session" as const,
+                    })),
+                  }
+                : {}),
+              decisionClassification:
+                answer.choice === "session" ? "user_permanent" : "user_temporary",
+            };
+          },
+          onElicitation: async (request) => {
+            const schema = object(object(request).requestedSchema);
+            const properties = object(schema.properties);
+            const questions = Object.entries(properties).map(([id, value]) => ({
+              id,
+              label: string(object(value).title) || id,
+              options: array(object(value).enum).map((option) => ({
+                id: String(option),
+                label: String(option),
+              })),
+            }));
+            const answer = await hooks.approve({
+              kind: "question",
+              title: "Claude Code MCP 请求输入",
+              description: string(object(request).message) || string(object(request).url),
+              choices: [
+                { id: "accept", label: "提交" },
+                { id: "decline", label: "拒绝" },
+              ],
+              questions,
+            });
+            if (answer.choice !== "accept") return { action: "decline" };
+            return {
+              action: "accept",
+              content: Object.fromEntries(
+                questions.map((question) => [
+                  question.id,
+                  answer.answers?.[question.id]?.[0] ?? answer.text ?? "",
+                ]),
+              ),
+            };
+          },
+        },
+      });
+      this.query = active;
+      if (hooks.signal.aborted) abort();
+      // Read explicitly: breaking for-await would call Query.return() and close
+      // the root before the owned process-tree finalizer can stop descendants.
+      while (true) {
+        const next = await Promise.race([
+          active.next(),
+          ...(this.process ? [this.process.pauseLost.promise] : []),
+        ]);
+        if (next.done) break;
+        const sdkMessage = next.value;
+        hooks.signal.throwIfAborted();
+        const message = object(sdkMessage);
+        if (
+          !message.parent_tool_use_id &&
+          !message.agent_id &&
+          string(message.session_id) &&
+          message.session_id !== nativeSessionId
+        ) {
+          nativeSessionId = string(message.session_id);
+          hooks.event({ type: "native-session", id: nativeSessionId });
+        }
+        if (message.type === "stream_event") {
+          if (message.parent_tool_use_id) continue;
+          const event = object(message.event);
+          if (event.type === "message_start") streamingMessageId = string(object(event.message).id);
+          if (event.type === "content_block_delta") {
+            const delta = object(event.delta);
+            if (delta.type === "text_delta") {
+              const part = string(delta.text);
+              text += part;
+              const key = `${streamingMessageId}:${String(event.index)}`;
+              blocks.set(key, (blocks.get(key) ?? "") + part);
+              hooks.event({ type: "text", text: part });
+            } else if (delta.type === "thinking_delta")
+              hooks.event({ type: "reasoning", text: string(delta.thinking) });
+          }
+        } else if (message.type === "assistant") {
+          const body = object(message.message);
+          for (const [index, value] of array(body.content).entries()) {
+            const block = object(value);
+            if (block.type === "tool_use") {
+              const id = string(block.id);
+              const name = string(block.name);
+              toolNames.set(id, name);
+              hooks.event({
+                type: "tool",
+                id,
+                name,
+                input: JSON.stringify(block.input ?? {}),
+                status: "running",
+              });
+            } else if (
+              block.type === "text" &&
+              !message.parent_tool_use_id &&
+              !blocks.has(`${string(body.id)}:${index}`)
+            ) {
+              // With partial messages some CLIs emit one block per assistant
+              // envelope; any streamed text for that message is authoritative.
+              const hasStreaming = [...blocks.keys()].some((key) =>
+                key.startsWith(`${string(body.id)}:`),
+              );
+              if (!hasStreaming) {
+                const part = string(block.text);
+                text += part;
+                hooks.event({ type: "text", text: part });
+              }
+            }
+          }
+        } else if (message.type === "user") {
+          for (const value of array(object(message.message).content)) {
+            const block = object(value);
+            if (block.type !== "tool_result") continue;
+            const id = string(block.tool_use_id);
+            hooks.event({
+              type: "tool",
+              id,
+              name: toolNames.get(id) || "tool",
+              output:
+                typeof block.content === "string"
+                  ? block.content
+                  : array(block.content)
+                      .map((part) => string(object(part).text))
+                      .join("\n"),
+              status: block.is_error ? "error" : "completed",
+            });
+          }
+        } else if (message.type === "result") {
+          resultSeen = true;
+          if (message.is_error || message.subtype !== "success")
+            throw new Error(
+              string(message.result) ||
+                array(message.errors).map(String).join("\n") ||
+                "Claude Code 执行失败。",
+            );
+          if (!text && string(message.result)) {
+            text = string(message.result);
+            hooks.event({ type: "text", text, replace: true });
+          }
+          break;
+        } else if (message.type === "system") {
+          if (message.subtype === "notification")
+            hooks.event({ type: "notice", text: string(message.message) });
+          else if (message.subtype === "api_retry")
+            hooks.event({
+              type: "notice",
+              text: `Claude Code 正在重试模型连接（${String(message.attempt)}/${String(message.max_retries)}${message.error_status ? `，HTTP ${String(message.error_status)}` : "，连接未响应"}）。`,
+            });
+          else if (message.subtype === "session_writes_lost")
+            throw new Error("Claude Code 无法持久化当前原生会话。请检查磁盘与目录权限后重试。");
+        }
+      }
+      if (!resultSeen) throw new Error("Claude Code 未返回完整的执行结果。");
+      return { text, nativeSessionId };
+    } finally {
+      hooks.signal.removeEventListener("abort", abort);
+      // Stop descendants while the root still exists; close() alone can orphan
+      // native shells on Windows. Do not release cwd until this completes.
+      if (resultSeen && !hooks.signal.aborted) await this.process?.finish();
+      else await this.process?.stop();
+      inputClosed.resolve();
+      this.query?.close();
+      controller.abort();
+      this.query = undefined;
+      this.process = undefined;
+      this.controller = undefined;
+    }
+  }
+
+  async abort(): Promise<void> {
+    if (this.query && !this.process?.paused)
+      await timeout(this.query.interrupt(), 2000, "Claude Code 中断超时。").catch(() => undefined);
+    await this.process?.stop();
+    this.controller?.abort();
+  }
+
+  async dispose(): Promise<void> {
+    await this.process?.stop();
+    this.query?.close();
+    this.controller?.abort();
+  }
+}

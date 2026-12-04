@@ -8,48 +8,21 @@ directories:
 
 files:
   - dist/**/*
-  - dist-electron/**/*
+  - dist-electron/main.js
+  - dist-electron/preload.cjs
   - package.json
-  # 随包分发的内置技能（<appPath>/resources/skills/**）。
-  #
-  # ⚠️ 漏掉这一行的症状是「开发模式一切正常、打包后内置技能为 0」——
-  # 开发期 app.getAppPath() 指向仓库根（resources/ 就在那儿），而打包后指向 asar 根，
-  # asar 里没有这个目录时扫描结果为空，且不会有任何报错（技能扫描按「没有技能」处理）。
-  - resources/**/*
+  # Use the user's installed Claude Code executable, never the SDK's bundled CLI.
+  - "!node_modules/@anthropic-ai/claude-agent-sdk/cli.js"
+  - "!node_modules/@anthropic-ai/claude-agent-sdk/vendor/**"
+  - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
 
-# asarUnpack：把 node-pty 的 native 文件拆到 .asar 之外。
-#
-# 原生模块（*.node）无法从 asar 归档里 dlopen；Windows 上 node-pty 还需要
-# conpty.dll 与 OpenConsole.exe 这两个随包的辅助可执行文件 —— 它们不是 .node，
-# electron-builder 的「自动识别原生模块」规则不会覆盖到，必须显式列出。
-#
-# 漏掉这条的症状：开发模式一切正常（直接读 node_modules），打包后终端报
-# 「PTY 运行库加载失败（终端不可用）」。
-asarUnpack:
-  - "**/node_modules/@lydell/node-pty*/**"
-  - "**/*.node"
-  # codemode 的 worker 在 worker_threads 里加载，而 Electron 的 asar 支持不覆盖
-  # worker 的模块加载。整个包解到 app.asar.unpacked，runtime.ts 会显式把 workerUrl
-  # 指到解包后的 dist/runtime/worker.js。
-  - "**/node_modules/@earendil-works/pi-codemode/**"
-  # 内置技能整个拆出 asar。
-  #
-  # 为什么必须拆：**外部进程读不了 asar 里的文件**。
-  # Electron 的 fs 补丁只对 Electron 自己的 require/fs 生效；模型用 bash 起的
-  # `node` / `python` 是独立进程，对它们来说 `<...>/app.asar` 是一个**文件**而不是目录，
-  # 打开里面的路径一律 ENOENT（实测：os.path.exists 返回 False）。
-  # 而技能自带的 scripts/ 正是要被外部解释器执行的 —— 留在 asar 里等于永远跑不了。
-  #
-  # 拆出来之后真实路径是 `app.asar.unpacked/resources/skills/...`；
-  # resolveBuiltinSkillDir() 会优先返回那个路径，于是技能索引里的 <location>
-  # 本身就是外部进程可用的真实路径（read 与 bash 两条路都对得上）。
-  - "resources/**"
+asar: true
+npmRebuild: false
 
 win:
   target:
     - target: nsis
-      arch:
-        - x64
+      arch: [x64]
   icon: build/icon.ico
 
 nsis:
@@ -57,31 +30,3 @@ nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
-
-mac:
-  target:
-    - target: zip
-      arch:
-        - arm64
-  icon: build/icon.png
-
-linux:
-  maintainer: qgming <qgming@qq.com>
-  target:
-    - target: AppImage
-      arch:
-        - x64
-        - arm64
-    - target: deb
-      arch:
-        - x64
-        - arm64
-    - target: rpm
-      arch:
-        - x64
-        - arm64
-    - target: tar.gz
-      arch:
-        - x64
-        - arm64
-  icon: build/icon.png

@@ -5,6 +5,7 @@ node_modules
 dist
 dist-electron
 .vite
+.vitest
 
 # 打包产物 (Electron Builder)
 release

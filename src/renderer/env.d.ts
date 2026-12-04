@@ -1,7 +1,7 @@
-import type { OintApi } from "@/shared/contracts/api";
+import type { WorkbenchApi } from "@/shared/workbench";
 
 declare global {
   interface Window {
-    oint: OintApi;
+    oint: WorkbenchApi;
   }
 }

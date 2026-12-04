@@ -6,6 +6,7 @@
     "lib": ["ES2022", "DOM"],
     "types": ["node"],
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "paths": {
       "@/*": ["./src/*"]
@@ -24,5 +25,5 @@
     "resolveJsonModule": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["vite.renderer.config.ts", "vitest.config.ts"]
+  "include": ["vite.renderer.config.ts", "vitest.config.ts", "scripts/probe-workbench.ts"]
 }

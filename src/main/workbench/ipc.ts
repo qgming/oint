@@ -1,0 +1,150 @@
+import path from "node:path";
+import { type BrowserWindow, dialog, ipcMain, shell } from "electron";
+import {
+  type ApprovalAnswer,
+  type Attachment,
+  type BackendId,
+  WORKBENCH_IPC,
+  type WorkbenchSettings,
+} from "@/shared/workbench";
+import { detectBackends } from "./discovery";
+import type { WorkbenchHost } from "./host";
+import { importAttachments, projectChanges } from "./io";
+
+function text(value: unknown): string {
+  if (typeof value !== "string" || value.length > 1_000_000) throw new Error("无效的文本参数。");
+  return value;
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("无效的请求参数。");
+  return value as Record<string, unknown>;
+}
+
+export function registerWorkbenchIpc(
+  host: WorkbenchHost,
+  window: () => BrowserWindow | null,
+  quit: () => Promise<void>,
+): void {
+  ipcMain.handle(WORKBENCH_IPC.invoke, async (event, method: unknown, ...args: unknown[]) => {
+    const win = window();
+    if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
+      throw new Error("无效的应用窗口。");
+    switch (method) {
+      case "snapshot":
+        return host.snapshot();
+      case "detectBackends": {
+        const detected = await detectBackends(host.snapshot().settings);
+        host.setBackends(detected);
+        return detected;
+      }
+      case "saveSettings": {
+        await host.saveSettings(object(args[0]) as unknown as WorkbenchSettings);
+        host.setBackends(await detectBackends(host.snapshot().settings));
+        return;
+      }
+      case "pickProject": {
+        const selected = await dialog.showOpenDialog(win, {
+          title: "选择项目文件夹",
+          properties: ["openDirectory"],
+        });
+        const target = selected.filePaths[0];
+        return selected.canceled || !target ? null : host.addProject(target);
+      }
+      case "addProject":
+        return host.addProject(text(args[0]));
+      case "removeProject":
+        return host.removeProject(text(args[0]));
+      case "createSession": {
+        const input = object(args[0]);
+        return host.createSession({
+          projectId: text(input.projectId),
+          backend: text(input.backend) as BackendId,
+          ...(typeof input.model === "string" ? { model: input.model } : {}),
+          ...(typeof input.permissionMode === "string"
+            ? { permissionMode: input.permissionMode }
+            : {}),
+        });
+      }
+      case "renameSession":
+        return host.renameSession(text(args[0]), text(args[1]));
+      case "deleteSession":
+        return host.deleteSession(text(args[0]));
+      case "send": {
+        const input = object(args[0]);
+        const attachments: Attachment[] = [];
+        if (input.attachments !== undefined) {
+          if (!Array.isArray(input.attachments) || input.attachments.length > 12)
+            throw new Error("无效的附件列表。");
+          const root = path.resolve(host.dataDir, "attachments");
+          for (const value of input.attachments) {
+            const attachment = object(value);
+            const target = path.resolve(text(attachment.path));
+            const relative = path.relative(root, target);
+            if (relative.startsWith("..") || path.isAbsolute(relative))
+              throw new Error("请先导入附件。");
+            attachments.push({
+              id: text(attachment.id),
+              name: text(attachment.name),
+              path: target,
+              mimeType: text(attachment.mimeType),
+              size: typeof attachment.size === "number" ? attachment.size : 0,
+            });
+          }
+        }
+        return host.send({ sessionId: text(input.sessionId), text: text(input.text), attachments });
+      }
+      case "stop":
+        return host.stop(text(args[0]));
+      case "respondApproval": {
+        const answer = object(args[1]);
+        text(answer.choice);
+        return host.respondApproval(text(args[0]), answer as unknown as ApprovalAnswer);
+      }
+      case "pickAttachments": {
+        const selected = await dialog.showOpenDialog(win, {
+          title: "添加文件或图片",
+          properties: ["openFile", "multiSelections"],
+        });
+        return selected.canceled ? [] : importAttachments(host.dataDir, selected.filePaths);
+      }
+      case "importAttachments": {
+        if (!Array.isArray(args[0])) throw new Error("无效的附件列表。");
+        return importAttachments(host.dataDir, args[0].map(text));
+      }
+      case "changes": {
+        const project = host.snapshot().projects.find((item) => item.id === text(args[0]));
+        if (!project) throw new Error("项目不存在。");
+        return projectChanges(project.path);
+      }
+      case "openPath": {
+        const target = text(args[0]);
+        if (!path.isAbsolute(target)) throw new Error("只能打开本地绝对路径。");
+        const result = await shell.openPath(target);
+        if (result) throw new Error(result);
+        return;
+      }
+      case "window": {
+        switch (args[0]) {
+          case "minimize":
+            win.minimize();
+            return;
+          case "maximize":
+            if (win.isMaximized()) win.unmaximize();
+            else win.maximize();
+            return;
+          case "close":
+            win.close();
+            return;
+          case "quit":
+            return quit();
+          default:
+            throw new Error("不支持的窗口操作。");
+        }
+      }
+      default:
+        throw new Error("不支持的应用操作。");
+    }
+  });
+}
