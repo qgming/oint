@@ -7,19 +7,16 @@ import {
   GitBranch,
   LoaderCircle,
   MessageSquare,
-  Minus,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  Power,
   Search,
   Settings2,
-  Square,
   TerminalSquare,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BACKEND_LABELS,
   type WorkbenchApi,
@@ -27,12 +24,13 @@ import {
   type WorkbenchSession,
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
-import { ChangesPanel } from "./ChangesPanel";
+import { AgentIcon } from "./AgentIcon";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { Modal } from "./Modal";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { isActive, statusLabel, strings } from "./strings";
+import { WindowControls } from "./WindowControls";
 import "./workbench.css";
 
 function errorMessage(error: unknown): string {
@@ -61,8 +59,9 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     readSelection("oint.workbench.project"),
   );
   const [sidebar, setSidebar] = useState(true);
-  const [changes, setChanges] = useState(false);
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [settings, setSettings] = useState(false);
   const [newSessionProject, setNewSessionProject] = useState<string | null>(null);
@@ -84,6 +83,10 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       return { ...previous, [id]: draft };
     });
   }, []);
+
+  useEffect(() => {
+    if (searchOpen && sidebar) searchInput.current?.focus();
+  }, [searchOpen, sidebar]);
 
   useEffect(() => {
     try {
@@ -205,7 +208,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       >
         {item.parentSessionId ? <GitBranch size={14} /> : <MessageSquare size={14} />}
         <span>{item.title}</span>
-        <small>{item.backend === "claude" ? "CC" : item.backend === "codex" ? "CX" : "Pi"}</small>
+        <AgentIcon backend={item.backend} size={14} />
         {(isActive(item.status) || hasApproval) && (
           <span
             className={`wb-status-dot status-${hasApproval ? "waiting-approval" : item.status}`}
@@ -217,43 +220,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   }
 
   return (
-    <div
-      className={`wb-app ${sidebar ? "has-sidebar" : ""} ${changes && project ? "has-changes" : ""}`}
-    >
-      <header className="wb-titlebar">
-        <div className="wb-brand">
-          <span className="wb-logo" aria-hidden="true">
-            o<span />
-          </span>
-          <strong>Oint</strong>
-          <span className="wb-titlebar-label">{text.local}</span>
-        </div>
-        <div className="wb-window-controls">
-          <button
-            type="button"
-            aria-label={text.minimize}
-            onClick={() => void api.window("minimize").catch(reportError)}
-          >
-            <Minus size={15} />
-          </button>
-          <button
-            type="button"
-            aria-label={text.maximize}
-            onClick={() => void api.window("maximize").catch(reportError)}
-          >
-            <Square size={12} />
-          </button>
-          <button
-            type="button"
-            className="wb-window-close"
-            aria-label={text.closeWindow}
-            title={text.closeToTray}
-            onClick={() => void api.window("close").catch(reportError)}
-          >
-            <X size={16} />
-          </button>
-        </div>
-      </header>
+    <div className={`wb-app ${sidebar ? "has-sidebar" : ""}`}>
       <div className="wb-layout">
         {sidebar && (
           <>
@@ -264,10 +231,35 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
               onClick={() => setSidebar(false)}
             />
             <aside className="wb-sidebar" aria-label={text.projects}>
+              <header className="wb-sidebar-header">
+                <div className="wb-brand">
+                  <img src="./oint-logo.png" alt="" draggable={false} />
+                  <strong>Oint</strong>
+                </div>
+                <button
+                  type="button"
+                  className="wb-icon-button"
+                  aria-label={text.searchSessions}
+                  title={text.searchSessions}
+                  aria-expanded={searchOpen}
+                  onClick={() => setSearchOpen((previous) => !previous)}
+                >
+                  <Search size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="wb-icon-button wb-sidebar-toggle"
+                  aria-label={text.hideSidebar}
+                  title={text.hideSidebar}
+                  onClick={() => setSidebar(false)}
+                >
+                  <PanelLeftClose size={16} />
+                </button>
+              </header>
               <div className="wb-sidebar-actions">
                 <button
                   type="button"
-                  className="wb-button wb-new-session"
+                  className="wb-new-session"
                   aria-label={text.newSession}
                   onClick={() => (project ? setNewSessionProject(project.id) : void openProject())}
                 >
@@ -275,25 +267,28 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                   {text.newSession}
                   <kbd>Ctrl N</kbd>
                 </button>
-                <label className="wb-search">
-                  <Search size={14} />
-                  <input
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder={text.searchSessions}
-                    aria-label={text.searchSessions}
-                  />
-                  {query && (
-                    <button
-                      type="button"
-                      className="wb-icon-button"
-                      aria-label={text.close}
-                      onClick={() => setQuery("")}
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
-                </label>
+                {(searchOpen || query) && (
+                  <label className="wb-search">
+                    <Search size={14} />
+                    <input
+                      ref={searchInput}
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      placeholder={text.searchSessions}
+                      aria-label={text.searchSessions}
+                    />
+                    {query && (
+                      <button
+                        type="button"
+                        className="wb-icon-button"
+                        aria-label={text.close}
+                        onClick={() => setQuery("")}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </label>
+                )}
               </div>
               <div className="wb-sidebar-section-title">
                 <span>{text.projects}</span>
@@ -430,55 +425,32 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                 )}
               </nav>
               <footer className="wb-sidebar-footer">
-                <div className="wb-connections">
-                  {snapshot.backends.map((backend) => (
-                    <button
-                      type="button"
-                      key={backend.id}
-                      title={`${backend.label}: ${backend.available ? text.installed : text.unavailable}${backend.version ? ` · ${backend.version}` : ""}`}
-                      onClick={() => setSettings(true)}
-                    >
-                      <span
-                        className={`wb-connection-dot ${backend.available ? "is-available" : ""}`}
-                      />
-                      {backend.id === "claude" ? "Claude" : backend.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="wb-sidebar-bottom">
-                  <button
-                    type="button"
-                    className="wb-text-button"
-                    onClick={() => setSettings(true)}
-                  >
-                    <Settings2 size={16} />
-                    {text.settings}
-                  </button>
-                  <button
-                    type="button"
-                    className="wb-icon-button"
-                    aria-label={text.quit}
-                    title={text.quit}
-                    onClick={() => void api.window("quit").catch(reportError)}
-                  >
-                    <Power size={15} />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="wb-icon-button wb-settings-trigger"
+                  aria-label={text.settings}
+                  title={text.settings}
+                  onClick={() => setSettings(true)}
+                >
+                  <Settings2 size={16} />
+                </button>
               </footer>
             </aside>
           </>
         )}
         <main className="wb-main">
           <header className="wb-content-header">
-            <button
-              type="button"
-              className="wb-icon-button wb-sidebar-toggle"
-              aria-label={sidebar ? text.hideSidebar : text.showSidebar}
-              title={sidebar ? text.hideSidebar : text.showSidebar}
-              onClick={() => setSidebar((previous) => !previous)}
-            >
-              {sidebar ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
-            </button>
+            {!sidebar && (
+              <button
+                type="button"
+                className="wb-icon-button wb-sidebar-toggle"
+                aria-label={text.showSidebar}
+                title={text.showSidebar}
+                onClick={() => setSidebar(true)}
+              >
+                <PanelLeftOpen size={16} />
+              </button>
+            )}
             <div className="wb-breadcrumb">
               <span>{project?.name ?? "Oint"}</span>
               {session && (
@@ -494,17 +466,6 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                   <span className="wb-status-dot" />
                   {statusLabel(session.status, snapshot.settings.language)}
                 </span>
-              )}
-              {project && (
-                <button
-                  type="button"
-                  className={`wb-button wb-button-small ${changes ? "is-active" : ""}`}
-                  onClick={() => setChanges((previous) => !previous)}
-                  aria-pressed={changes}
-                >
-                  <GitBranch size={15} />
-                  {text.changes}
-                </button>
               )}
               {session && (
                 <details className="wb-menu">
@@ -538,6 +499,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                 </details>
               )}
             </div>
+            <WindowControls api={api} text={text} onError={reportError} />
           </header>
           {error && (
             <div className="wb-error-banner" role="alert">
@@ -569,7 +531,6 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
               <div className="wb-empty-symbol">
                 {project ? <FolderOpen size={30} /> : <TerminalSquare size={30} />}
               </div>
-              <p className="wb-eyebrow">OINT / WORKSPACE</p>
               <h1>{project?.name ?? text.emptyTitle}</h1>
               <p>{project ? text.selectSession : text.emptyDescription}</p>
               {project && (
@@ -602,9 +563,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
               <div className="wb-empty-backends">
                 {snapshot.backends.map((backend) => (
                   <span key={backend.id}>
-                    <span
-                      className={`wb-connection-dot ${backend.available ? "is-available" : ""}`}
-                    />
+                    <AgentIcon backend={backend.id} size={18} />
                     {backend.label}
                   </span>
                 ))}
@@ -625,21 +584,13 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
             </div>
           )}
         </main>
-        {changes && project && (
-          <ChangesPanel
-            key={project.id}
-            project={project}
-            api={api}
-            text={text}
-            onClose={() => setChanges(false)}
-          />
-        )}
       </div>
       {settings && (
         <SettingsDialog
           settings={snapshot.settings}
           backends={snapshot.backends}
           api={api}
+          projectId={project?.id}
           onClose={() => setSettings(false)}
         />
       )}

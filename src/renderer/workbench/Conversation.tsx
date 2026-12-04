@@ -10,7 +10,6 @@ import {
   ImageIcon,
   Paperclip,
   Square,
-  TerminalSquare,
   X,
 } from "lucide-react";
 import { type DragEvent, type FormEvent, useEffect, useRef, useState } from "react";
@@ -23,8 +22,10 @@ import {
   type WorkbenchSession,
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
+import { AgentIcon } from "./AgentIcon";
 import { ApprovalCard } from "./ApprovalCard";
 import { Markdown } from "./Markdown";
+import { permissionLabel } from "./permissions";
 import { fileSize, isActive, statusLabel, type UIStrings } from "./strings";
 
 export interface ConversationDraft {
@@ -70,7 +71,7 @@ function Message({
       <div className="wb-message-meta">
         <span className={`wb-speaker-mark wb-speaker-${message.role}`}>
           {message.role === "assistant" ? (
-            <TerminalSquare size={13} />
+            <AgentIcon backend={session.backend} size={15} />
           ) : message.role === "user" ? (
             <span />
           ) : (
@@ -178,7 +179,7 @@ function DelegationCard({
   return (
     <section className={`wb-delegation task-${task.status}`}>
       <div className="wb-delegation-top">
-        <GitBranch size={18} />
+        <AgentIcon backend={task.backend} size={18} />
         <strong>{BACKEND_LABELS[task.backend]}</strong>
         <span>{text.childAgent}</span>
         <span className={`wb-status status-${task.status}`}>
@@ -259,7 +260,7 @@ export function Conversation({
   const backend = snapshot.backends.find((item) => item.id === session.backend);
   const restrictedDelegation =
     (session.backend === "claude" && session.permissionMode === "plan") ||
-    (session.backend === "codex" && session.permissionMode === "read-only");
+    (session.backend === "codex" && ["read-only", ":read-only"].includes(session.permissionMode));
   const canDelegate = backend?.capabilities.delegation && !restrictedDelegation;
   const placeholder = canDelegate ? text.placeholder : text.simplePlaceholder;
   const messageTail = session.messages.at(-1);
@@ -402,7 +403,7 @@ export function Conversation({
           {session.messages.length === 0 && (
             <div className="wb-conversation-empty">
               <div className="wb-agent-symbol">
-                <TerminalSquare size={26} />
+                <AgentIcon backend={session.backend} size={32} />
               </div>
               <h2>{text.sessionEmpty}</h2>
               <p>{text.sessionEmptyDescription}</p>
@@ -556,7 +557,10 @@ export function Conversation({
                 >
                   <Paperclip size={18} />
                 </button>
-                <span>{BACKEND_LABELS[session.backend]}</span>
+                <span className="wb-agent-label">
+                  <AgentIcon backend={session.backend} size={16} />
+                  {BACKEND_LABELS[session.backend]}
+                </span>
                 {session.model && (
                   <span className="wb-model-tag" title={session.model}>
                     {session.model}
@@ -600,7 +604,9 @@ export function Conversation({
                   : text.composerHelp}
             </span>
             {session.permissionMode && (
-              <span title={text.permission}>{session.permissionMode}</span>
+              <span title={text.permission}>
+                {permissionLabel(session.backend, session.permissionMode, text)}
+              </span>
             )}
           </div>
         )}

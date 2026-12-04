@@ -101,7 +101,6 @@ export async function runLocalCommand(
     timeout?: number;
     maxBuffer?: number;
     trim?: boolean;
-    truncate?: boolean;
   } = {},
 ): Promise<string> {
   const command = await executableCommand(executable, args);
@@ -118,9 +117,7 @@ export async function runLocalCommand(
         encoding: "utf8",
       },
       (error, stdout, stderr) => {
-        if (error && options.truncate && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-          resolve(`${stdout}\n\n[内容过长，已截断。完整差异请在项目中使用 Git 查看。]`);
-        } else if (error) reject(new Error(`${error.message}\n${stderr}`.trim().slice(0, 2000)));
+        if (error) reject(new Error(`${error.message}\n${stderr}`.trim().slice(0, 2000)));
         else resolve(options.trim === false ? stdout : stdout.trim());
       },
     );
@@ -134,30 +131,6 @@ function backendInfo(id: BackendId): BackendInfo {
     available: false,
     path: null,
     version: null,
-    models: [],
-    permissionModes:
-      id === "claude"
-        ? [
-            { id: "default", label: "默认审批", description: "使用 Claude Code 的原生审批。" },
-            { id: "acceptEdits", label: "允许文件编辑" },
-            { id: "plan", label: "计划模式" },
-          ]
-        : id === "codex"
-          ? [
-              {
-                id: "workspace-write",
-                label: "项目写入",
-                description: "Codex workspace-write 与 on-request 审批。",
-              },
-              { id: "read-only", label: "只读沙箱" },
-            ]
-          : [
-              {
-                id: "native",
-                label: "Pi 原生权限",
-                description: "Pi 按当前用户权限运行，没有内建系统沙箱或默认逐工具审批。",
-              },
-            ],
     capabilities: { images: true, resume: true, delegation: true },
   };
 }

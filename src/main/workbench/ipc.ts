@@ -1,15 +1,18 @@
+import { homedir } from "node:os";
 import path from "node:path";
 import { type BrowserWindow, dialog, ipcMain, shell } from "electron";
 import {
   type ApprovalAnswer,
   type Attachment,
+  BACKEND_IDS,
   type BackendId,
   WORKBENCH_IPC,
   type WorkbenchSettings,
 } from "@/shared/workbench";
 import { detectBackends } from "./discovery";
 import type { WorkbenchHost } from "./host";
-import { importAttachments, projectChanges } from "./io";
+import { importAttachments } from "./io";
+import { readBackendOptions } from "./options";
 
 function text(value: unknown): string {
   if (typeof value !== "string" || value.length > 1_000_000) throw new Error("无效的文本参数。");
@@ -39,9 +42,28 @@ export function registerWorkbenchIpc(
         host.setBackends(detected);
         return detected;
       }
+      case "backendOptions": {
+        const snapshot = host.snapshot();
+        const backend = snapshot.backends.find((item) => item.id === text(args[0]));
+        if (!backend?.available || !backend.path)
+          throw new Error("CLI 不可用，请先检查路径。 / CLI unavailable. Check its path first.");
+        const project =
+          args[1] === undefined
+            ? undefined
+            : snapshot.projects.find((item) => item.id === text(args[1]));
+        if (args[1] !== undefined && !project) throw new Error("项目不存在。");
+        return readBackendOptions(backend.id, backend.path, project?.path ?? homedir());
+      }
       case "saveSettings": {
+        const previous = host.snapshot().settings;
         await host.saveSettings(object(args[0]) as unknown as WorkbenchSettings);
-        host.setBackends(await detectBackends(host.snapshot().settings));
+        const current = host.snapshot().settings;
+        if (
+          BACKEND_IDS.some(
+            (id) => previous.backends[id].executable !== current.backends[id].executable,
+          )
+        )
+          host.setBackends(await detectBackends(current));
         return;
       }
       case "pickProject": {
@@ -112,11 +134,6 @@ export function registerWorkbenchIpc(
       case "importAttachments": {
         if (!Array.isArray(args[0])) throw new Error("无效的附件列表。");
         return importAttachments(host.dataDir, args[0].map(text));
-      }
-      case "changes": {
-        const project = host.snapshot().projects.find((item) => item.id === text(args[0]));
-        if (!project) throw new Error("项目不存在。");
-        return projectChanges(project.path);
       }
       case "openPath": {
         const target = text(args[0]);

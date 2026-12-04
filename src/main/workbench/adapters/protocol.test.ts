@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,8 +25,6 @@ async function fixture(id: BackendId, script: string) {
     path: executable,
     version: "mock",
     available: true,
-    models: [],
-    permissionModes: [],
     capabilities: { images: true, resume: true, delegation: true },
   };
   const input: BackendRunInput = {
@@ -57,10 +55,12 @@ async function fixture(id: BackendId, script: string) {
 }
 
 const codexMock = `
+const fs=require('node:fs');const path=require('node:path');
 const send=(m)=>process.stdout.write(JSON.stringify(m)+'\\n');
 let buffer='';
 process.stdin.on('data',chunk=>{buffer+=chunk;let end;while((end=buffer.indexOf('\\n'))>=0){let m=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);handle(m)}});
 function handle(m){
+ fs.appendFileSync(path.join(__dirname,'requests.jsonl'),JSON.stringify(m)+'\\n');
  if(m.method==='initialize')send({id:m.id,result:{userAgent:'mock'}});
  if(m.method==='thread/start'||m.method==='thread/resume')send({id:m.id,result:{thread:{id:'native-thread',path:'native-session.jsonl'}}});
  if(m.method==='turn/start'){
@@ -134,6 +134,32 @@ describe("native adapter protocol contracts", () => {
     expect(test.hooks.delegate).not.toHaveBeenCalled();
     expect(result.text).toContain("只读模式");
   }, 20_000);
+
+  it.each(["", "project-policy"])(
+    "Codex sends native permission selection %j and respects resolved read-only defaults",
+    async (selection) => {
+      const script = codexMock.replace(
+        "thread:{id:'native-thread',path:'native-session.jsonl'}",
+        "thread:{id:'native-thread',path:'native-session.jsonl'},sandbox:{type:'readOnly'},activePermissionProfile:{id:'project-policy',extends:':read-only'}",
+      );
+      const test = await fixture("codex", script);
+      test.input.permissionMode = selection;
+      const result = await new CodexAdapter(test.info).run(test.input, test.hooks);
+      const requests = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const params = requests.find((request) => request.method === "thread/start").params;
+      expect(params.model).toBeUndefined();
+      expect(params.sandbox).toBeUndefined();
+      expect(params.approvalPolicy).toBeUndefined();
+      expect(params.approvalsReviewer).toBeUndefined();
+      expect(params.permissions).toBe(selection || undefined);
+      expect(test.hooks.delegate).not.toHaveBeenCalled();
+      expect(result.text).toContain("只读模式");
+    },
+    20_000,
+  );
 
   it("Pi waits past agent_end and feeds a stable child result through extension UI", async () => {
     const test = await fixture("pi", piMock);

@@ -39,9 +39,9 @@ function fixture(overrides: Partial<WorkbenchSnapshot> = {}): WorkbenchSnapshot 
       language: "en-US",
       theme: "light",
       backends: {
-        claude: { executable: "", model: "", permissionMode: "default" },
-        codex: { executable: "", model: "", permissionMode: "workspace-write" },
-        pi: { executable: "", model: "", permissionMode: "native" },
+        claude: { executable: "", model: "", permissionMode: "" },
+        codex: { executable: "", model: "", permissionMode: "" },
+        pi: { executable: "", model: "", permissionMode: "" },
       },
     },
     backends: BACKEND_IDS.map((id) => ({
@@ -50,13 +50,6 @@ function fixture(overrides: Partial<WorkbenchSnapshot> = {}): WorkbenchSnapshot 
       available: true,
       path: `C:\\cli\\${id}.cmd`,
       version: "1.0",
-      models: [{ id: `${id}-test-model`, label: "Test model" }],
-      permissionModes: [
-        {
-          id: id === "codex" ? "workspace-write" : id === "pi" ? "native" : "default",
-          label: "Native permissions",
-        },
-      ],
       capabilities: { images: true, resume: true, delegation: true },
     })),
     ...overrides,
@@ -77,6 +70,15 @@ function mockApi(initial: WorkbenchSnapshot) {
       return () => listeners.delete(callback);
     }),
     detectBackends: vi.fn(async () => current.backends),
+    backendOptions: vi.fn(async (backend) => ({
+      models: [{ id: `${backend}-test-model`, label: "Test model" }],
+      permissionModes:
+        backend === "pi"
+          ? []
+          : [{ id: backend === "claude" ? "plan" : ":read-only", label: "Read only" }],
+      defaultModel: `${backend}-configured-model`,
+      defaultPermission: backend === "pi" ? "" : "configured-permissions",
+    })),
     saveSettings: vi.fn(async (settings) =>
       publish({ ...current, settings, revision: current.revision + 1 }),
     ),
@@ -100,7 +102,6 @@ function mockApi(initial: WorkbenchSnapshot) {
     pickAttachments: vi.fn(async () => []),
     importAttachments: vi.fn(async () => []),
     filePath: vi.fn(() => ""),
-    changes: vi.fn(async () => ({ source: "git" as const, description: "", diff: "", files: [] })),
     openPath: vi.fn(async () => {}),
     window: vi.fn(async () => {}),
   };
@@ -136,6 +137,7 @@ describe("CLI workbench", () => {
     fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
     fireEvent.click(within(dialog).getByRole("radio", { name: /Codex/ }));
+    await within(dialog).findByRole("option", { name: "Test model" });
     fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), {
       target: { value: "codex-test-model" },
     });
@@ -145,7 +147,7 @@ describe("CLI workbench", () => {
         projectId: "project",
         backend: "codex",
         model: "codex-test-model",
-        permissionMode: "workspace-write",
+        permissionMode: "",
       }),
     );
     await screen.findByRole("region", { name: "New task" });
@@ -332,29 +334,312 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("region", { name: "Review changes" })).toBeTruthy();
   });
 
-  it("saves executable preferences and the selected language and theme", async () => {
-    const { api } = mockApi(fixture());
+  it("applies appearance choices immediately without saving unfinished CLI inputs", async () => {
+    const initial = fixture();
+    const { api } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
     fireEvent.change(within(dialog).getAllByRole("textbox", { name: "Executable path" })[0]!, {
       target: { value: "D:\\tools\\claude.cmd" },
     });
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "Theme" }), {
-      target: { value: "dark" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "General" }));
+    expect(within(dialog).queryByRole("button", { name: "Save" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dark" }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenCalledWith(
         expect.objectContaining({
           theme: "dark",
-          backends: expect.objectContaining({
-            claude: expect.objectContaining({ executable: "D:\\tools\\claude.cmd" }),
-          }),
+          backends: initial.settings.backends,
         }),
       ),
     );
     await waitFor(() => expect(document.documentElement.classList.contains("dark")).toBe(true));
+    fireEvent.click(within(dialog).getByRole("button", { name: "简体中文" }));
+    await waitFor(() => expect(document.documentElement.lang).toBe("zh-CN"));
+    expect(api.saveSettings).toHaveBeenLastCalledWith({
+      ...initial.settings,
+      theme: "dark",
+      language: "zh-CN",
+    });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    expect(
+      (within(dialog).getAllByRole("textbox", { name: "可执行文件路径" })[0] as HTMLInputElement)
+        .value,
+    ).toBe("D:\\tools\\claude.cmd");
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存并检测" }));
+    await within(dialog).findByText("设置已保存");
+    expect(api.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        theme: "dark",
+        language: "zh-CN",
+        backends: expect.objectContaining({
+          claude: expect.objectContaining({ executable: "D:\\tools\\claude.cmd" }),
+        }),
+      }),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    const reopened = screen.getByRole("dialog", { name: "设置" });
+    expect(
+      within(reopened).getByRole("button", { name: "深色" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      within(reopened).getByRole("button", { name: "简体中文" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("keeps the saved appearance after a failed instant save and lets the user retry", async () => {
+    const { api } = mockApi(fixture());
+    let fail: ((reason: Error) => void) | undefined;
+    vi.mocked(api.saveSettings).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dark" }));
+    expect(within(dialog).getByText("Saving…")).toBeTruthy();
+    expect(within(dialog).getByRole("group", { name: "Theme" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    await act(async () => fail?.(new Error("Could not save appearance")));
+    expect(within(dialog).getByRole("alert").textContent).toBe("Could not save appearance");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(within(dialog).getByRole("button", { name: "Light" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(within(dialog).queryByRole("button", { name: "Save" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dark" }));
+    await waitFor(() => expect(document.documentElement.classList.contains("dark")).toBe(true));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("loads native model and permission choices, saves selections immediately and restores CLI defaults", async () => {
+    const { api } = mockApi(fixture());
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    expect(within(dialog).getAllByRole("tab")).toHaveLength(2);
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    const claude = within(dialog).getByRole("region", { name: "Claude Code" });
+    await within(claude).findByRole("option", { name: "Test model" });
+    expect(api.backendOptions).toHaveBeenCalledWith("claude", "project");
+    expect(within(claude).getByRole("combobox", { name: "Model" }).tagName).toBe("SELECT");
+    expect(within(claude).getAllByRole("textbox")).toHaveLength(1);
+    expect(within(claude).getByRole("option", { name: "Plan mode" }).getAttribute("value")).toBe(
+      "plan",
+    );
+    expect(within(claude).queryByRole("option", { name: "plan" })).toBeNull();
+    fireEvent.change(within(claude).getByRole("textbox", { name: "Executable path" }), {
+      target: { value: "unfinished-path" },
+    });
+    fireEvent.change(within(claude).getByRole("combobox", { name: "Model" }), {
+      target: { value: "claude-test-model" },
+    });
+    await within(dialog).findByText("Settings saved");
+    fireEvent.change(within(claude).getByRole("combobox", { name: "Permission mode" }), {
+      target: { value: "plan" },
+    });
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          backends: expect.objectContaining({
+            claude: { executable: "", model: "claude-test-model", permissionMode: "plan" },
+          }),
+        }),
+      ),
+    );
+    fireEvent.change(within(claude).getByRole("combobox", { name: "Model" }), {
+      target: { value: "" },
+    });
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          backends: expect.objectContaining({
+            claude: { executable: "", model: "", permissionMode: "plan" },
+          }),
+        }),
+      ),
+    );
+    fireEvent.change(within(claude).getByRole("combobox", { name: "Permission mode" }), {
+      target: { value: "" },
+    });
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          backends: expect.objectContaining({
+            claude: { executable: "", model: "", permissionMode: "" },
+          }),
+        }),
+      ),
+    );
+    const pi = within(dialog).getByRole("region", { name: "Pi" });
+    expect(
+      within(within(pi).getByRole("combobox", { name: "Permission mode" })).getAllByRole("option"),
+    ).toHaveLength(1);
+  });
+
+  it("translates native permission labels with the UI language without changing their values", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.backendOptions).mockImplementation(async (backend) => ({
+      models: [],
+      permissionModes: (backend === "claude"
+        ? ["manual", "auto", "acceptEdits", "bypassPermissions", "dontAsk", "plan"]
+        : backend === "codex"
+          ? [":read-only", ":workspace", ":danger-full-access"]
+          : []
+      ).map((id) => ({ id, label: id, description: "Raw CLI description" })),
+      defaultModel: "",
+      defaultPermission:
+        backend === "claude" ? "default" : backend === "codex" ? "danger-full-access · never" : "",
+    }));
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    await within(dialog).findByRole("option", { name: "Bypass permissions" });
+    expect(
+      within(dialog).getByRole("option", { name: "Default (Full access · Never ask)" }),
+    ).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: "Read only" }).getAttribute("value")).toBe(
+      ":read-only",
+    );
+    expect(within(dialog).queryByText("Raw CLI description")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("tab", { name: "General" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "简体中文" }));
+    await waitFor(() => expect(document.documentElement.lang).toBe("zh-CN"));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    expect(within(dialog).getByRole("option", { name: "标准审批" }).getAttribute("value")).toBe(
+      "manual",
+    );
+    expect(within(dialog).getByRole("option", { name: "只读" }).getAttribute("value")).toBe(
+      ":read-only",
+    );
+    expect(
+      within(dialog).getByRole("option", { name: "默认 (完全访问 · 不请求审批)" }),
+    ).toBeTruthy();
+  });
+
+  it("preserves path drafts across tabs and reports a failed save", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.saveSettings).mockRejectedValueOnce(new Error("Could not save preferences"));
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.keyDown(within(dialog).getByRole("tab", { name: "General" }), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    const codex = within(dialog).getByRole("region", { name: "Codex" });
+    fireEvent.change(within(codex).getByRole("textbox", { name: "Executable path" }), {
+      target: { value: "D:\\tools\\codex.cmd" },
+    });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "General" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    expect(
+      (within(codex).getByRole("textbox", { name: "Executable path" }) as HTMLInputElement).value,
+    ).toBe("D:\\tools\\codex.cmd");
+    fireEvent.click(within(codex).getByRole("button", { name: "Save and detect" }));
+    await within(dialog).findByText("Could not save preferences");
+    fireEvent.click(within(codex).getByRole("button", { name: "Save and detect" }));
+    await within(dialog).findByText("Settings saved");
+    expect(api.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        backends: expect.objectContaining({
+          codex: expect.objectContaining({ executable: "D:\\tools\\codex.cmd" }),
+        }),
+      }),
+    );
+  });
+
+  it("offers defaults and a retry when a native catalog cannot be read", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.backendOptions).mockRejectedValueOnce(new Error("Catalog unavailable"));
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
+    const dialog = screen.getByRole("dialog", { name: "New conversation" });
+    await within(dialog).findByText(/Catalog unavailable/);
+    const model = within(dialog).getByRole("combobox", { name: "Model" });
+    expect(within(model).getAllByRole("option")).toHaveLength(1);
+    expect((model as HTMLSelectElement).value).toBe("");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await within(dialog).findByRole("option", { name: "Test model" });
+  });
+
+  it("blocks an unavailable saved model and refreshes choices when the project changes", async () => {
+    const initial = fixture();
+    initial.settings.backends.claude.model = "removed-model";
+    initial.projects.push({ id: "other", name: "Other", path: "D:\\other", createdAt });
+    const { api } = mockApi(initial);
+    vi.mocked(api.backendOptions).mockImplementation(async (_backend, projectId) => ({
+      models: [{ id: projectId!, label: `Model for ${projectId}` }],
+      permissionModes: [],
+      defaultModel: "",
+      defaultPermission: "",
+    }));
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
+    const dialog = screen.getByRole("dialog", { name: "New conversation" });
+    await within(dialog).findByRole("option", { name: "Model for project" });
+    expect(
+      within(dialog).getByRole("button", { name: "Create conversation" }).hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Project" }), {
+      target: { value: "other" },
+    });
+    await within(dialog).findByRole("option", { name: "Model for other" });
+    expect(within(dialog).queryByRole("option", { name: "Model for project" })).toBeNull();
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), {
+      target: { value: "" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create conversation" }));
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith({
+        projectId: "other",
+        backend: "claude",
+        model: "",
+        permissionMode: "",
+      }),
+    );
+  });
+
+  it("retains selections across CLI cards when earlier settings snapshots arrive late", async () => {
+    const initial = fixture();
+    const { api, publish } = mockApi(initial);
+    vi.mocked(api.saveSettings).mockResolvedValue(undefined);
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    const claude = within(dialog).getByRole("region", { name: "Claude Code" });
+    const codex = within(dialog).getByRole("region", { name: "Codex" });
+    await within(claude).findByRole("option", { name: "Test model" });
+    fireEvent.change(within(claude).getByRole("combobox", { name: "Model" }), {
+      target: { value: "claude-test-model" },
+    });
+    await within(dialog).findByText("Settings saved");
+    const first = vi.mocked(api.saveSettings).mock.calls[0]![0];
+    fireEvent.change(within(codex).getByRole("combobox", { name: "Model" }), {
+      target: { value: "codex-test-model" },
+    });
+    await within(dialog).findByText("Settings saved");
+    act(() => publish({ ...initial, settings: first, revision: 2 }));
+    fireEvent.change(within(claude).getByRole("combobox", { name: "Permission mode" }), {
+      target: { value: "plan" },
+    });
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          backends: expect.objectContaining({
+            claude: { executable: "", model: "claude-test-model", permissionMode: "plan" },
+            codex: { executable: "", model: "codex-test-model", permissionMode: "" },
+          }),
+        }),
+      ),
+    );
   });
 
   it("keeps a newer live snapshot when the initial snapshot arrives late", async () => {

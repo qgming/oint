@@ -11,6 +11,7 @@ const sdk = vi.hoisted(() => ({
   prompt: undefined as AsyncIterable<SDKUserMessage> | undefined,
   tool: undefined as ((args: unknown) => Promise<{ content: { text: string }[] }>) | undefined,
   close: vi.fn(),
+  nativePermission: undefined as string | undefined,
 }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   tool: (
@@ -48,6 +49,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
           session_id: "claude-native",
           transcript_path: "test",
           cwd: options.cwd!,
+          permission_mode: sdk.nativePermission,
         },
         "claude-call",
         { signal: new AbortController().signal },
@@ -100,6 +102,7 @@ afterEach(async () => {
   for (const directory of directories.splice(0))
     await rm(directory, { recursive: true, force: true });
   vi.clearAllMocks();
+  sdk.nativePermission = undefined;
 });
 
 async function fixture() {
@@ -111,8 +114,6 @@ async function fixture() {
     path: process.execPath,
     version: "test",
     available: true,
-    models: [],
-    permissionModes: [],
     capabilities: { images: true, resume: true, delegation: true },
   };
   const input: BackendRunInput = {
@@ -186,5 +187,18 @@ describe("Claude SDK bridge", () => {
         answers: { "Choice?": "first" },
       },
     });
+  }, 25_000);
+
+  it("inherits native model and permission defaults and enforces the CLI's plan mode", async () => {
+    const test = await fixture();
+    test.input.model = "";
+    test.input.permissionMode = "";
+    sdk.nativePermission = "plan";
+    const result = await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(sdk.options?.model).toBeUndefined();
+    expect(sdk.options?.permissionMode).toBeUndefined();
+    expect(sdk.options?.allowDangerouslySkipPermissions).toBeUndefined();
+    expect(test.hooks.delegate).not.toHaveBeenCalled();
+    expect(result.text).toBe("delegation-disabled");
   }, 25_000);
 });

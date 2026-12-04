@@ -13,6 +13,7 @@ const api: WorkbenchApi = {
     return () => ipcRenderer.removeListener(WORKBENCH_IPC.snapshot, listener);
   },
   detectBackends: () => invoke("detectBackends"),
+  backendOptions: (backend, projectId) => invoke("backendOptions", backend, projectId),
   saveSettings: (settings) => invoke("saveSettings", settings),
   pickProject: () => invoke("pickProject"),
   addProject: (target) => invoke("addProject", target),
@@ -26,7 +27,6 @@ const api: WorkbenchApi = {
   pickAttachments: () => invoke("pickAttachments"),
   importAttachments: (paths) => invoke("importAttachments", paths),
   filePath: (file) => webUtils.getPathForFile(file),
-  changes: (projectId) => invoke("changes", projectId),
   openPath: (target) => invoke("openPath", target),
   window: (action) => invoke("window", action),
 };

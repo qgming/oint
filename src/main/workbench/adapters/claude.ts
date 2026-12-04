@@ -32,8 +32,6 @@ import {
 } from "./process";
 
 const mcpToolName = `mcp__oint__${DELEGATION_TOOL_NAME}`;
-const permissionModes = new Set(["default", "acceptEdits", "plan", "dontAsk", "auto"]);
-
 export class ClaudeAdapter implements BackendAdapter {
   private process?: OwnedProcess;
   private query?: Query;
@@ -66,7 +64,10 @@ export class ClaudeAdapter implements BackendAdapter {
 
     const preTool: HookCallback = async (event) => {
       if (event.hook_event_name !== "PreToolUse") return {};
-      if (event.tool_name === mcpToolName && input.permissionMode === "plan")
+      if (
+        event.tool_name === mcpToolName &&
+        (input.permissionMode === "plan" || event.permission_mode === "plan")
+      )
         return {
           hookSpecificOutput: {
             hookEventName: "PreToolUse",
@@ -204,9 +205,12 @@ export class ClaudeAdapter implements BackendAdapter {
           pathToClaudeCodeExecutable: executable,
           ...(input.model ? { model: input.model } : {}),
           ...(input.nativeSessionId ? { resume: input.nativeSessionId } : {}),
-          permissionMode: (permissionModes.has(input.permissionMode)
-            ? input.permissionMode
-            : "default") as PermissionMode,
+          ...(input.permissionMode
+            ? { permissionMode: input.permissionMode as PermissionMode }
+            : {}),
+          ...(input.permissionMode === "bypassPermissions"
+            ? { allowDangerouslySkipPermissions: true }
+            : {}),
           settingSources: ["user", "project", "local"],
           includePartialMessages: true,
           abortController: controller,

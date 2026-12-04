@@ -1,13 +1,9 @@
-import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { findExecutable } from "./discovery";
-import { importAttachments, projectChanges } from "./io";
+import { importAttachments } from "./io";
 
-const execute = promisify(execFile);
 const directories: string[] = [];
 
 async function fixture(): Promise<string> {
@@ -28,33 +24,6 @@ afterEach(async () => {
     await rm(resolved, { recursive: true, force: true });
   }
 });
-
-async function repository(): Promise<{
-  directory: string;
-  git: (...args: string[]) => Promise<void>;
-}> {
-  const directory = await fixture();
-  const executable = await findExecutable("git");
-  if (!executable) throw new Error("Git is required for the workbench I/O regression tests");
-  const git = async (...args: string[]) => {
-    await execute(executable, ["-c", "core.autocrlf=false", "-c", "core.hooksPath=", ...args], {
-      cwd: directory,
-      windowsHide: true,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_TERMINAL_PROMPT: "0",
-      },
-    });
-  };
-  await git("init", "--quiet");
-  await git("config", "user.name", "Oint test");
-  await git("config", "user.email", "oint-test@example.invalid");
-  await git("config", "commit.gpgSign", "false");
-  return { directory, git };
-}
 
 describe("attachment imports", () => {
   it("copies attachments to app storage and retains independent names, MIME types and bytes", async () => {
@@ -106,63 +75,5 @@ describe("attachment imports", () => {
     const dataDirectory = path.join(directory, "state");
     await expect(importAttachments(dataDirectory, [oversized])).rejects.toThrow("超过 20 MB");
     expect(await readdir(path.join(dataDirectory, "attachments"))).toEqual([]);
-  });
-});
-
-describe("Git change summaries", () => {
-  it("retains unstaged leading status spaces and names containing spaces, unicode and renamed paths", async () => {
-    const { directory, git } = await repository();
-    await writeFile(path.join(directory, " leading.txt"), "before\n", "utf8");
-    await writeFile(path.join(directory, "old name.txt"), "unchanged rename content\n", "utf8");
-    await git("add", "--", ".");
-    await git("commit", "--quiet", "-m", "fixture");
-    await writeFile(path.join(directory, " leading.txt"), "after\n", "utf8");
-    await git("mv", "--", "old name.txt", "新 name.txt");
-    await writeFile(path.join(directory, "untracked file.txt"), "new\n", "utf8");
-    const summary = await projectChanges(directory);
-    expect(summary.source).toBe("git");
-    expect(summary.files).toEqual(
-      expect.arrayContaining([
-        { path: " leading.txt", status: "M" },
-        { path: "新 name.txt", status: "R" },
-        { path: "untracked file.txt", status: "??" },
-      ]),
-    );
-    expect(summary.files).toHaveLength(3);
-    expect(summary.files.some((file) => file.path === "old name.txt")).toBe(false);
-    expect(summary.diff).toContain("-before");
-    expect(summary.diff).toContain("+after");
-    expect(summary.diff).toContain("rename from old name.txt");
-  });
-
-  it("keeps the file list and a truncation notice when a real diff exceeds the output limit", async () => {
-    const { directory, git } = await repository();
-    const target = path.join(directory, "large-diff.txt");
-    const before = Array.from(
-      { length: 9000 },
-      (_, index) => `before-${index.toString().padStart(5, "0")}-${"a".repeat(70)}\n`,
-    ).join("");
-    const after = before
-      .replaceAll("before-", "after--")
-      .replaceAll("a".repeat(70), "b".repeat(70));
-    await writeFile(target, before, "utf8");
-    await git("add", "--", ".");
-    await git("commit", "--quiet", "-m", "fixture");
-    await writeFile(target, after, "utf8");
-    const summary = await projectChanges(directory);
-    expect(summary.source).toBe("git");
-    expect(summary.files).toEqual([{ path: "large-diff.txt", status: "M" }]);
-    expect(summary.diff).toContain("已截断");
-    expect(summary.diff).toContain("diff --git");
-    expect(Buffer.byteLength(summary.diff, "utf8")).toBeLessThan(600 * 1024);
-  }, 20_000);
-
-  it("reports an unavailable summary for a directory outside a Git repository", async () => {
-    const directory = await fixture();
-    const summary = await projectChanges(directory);
-    expect(summary.source).toBe("unavailable");
-    expect(summary.files).toEqual([]);
-    expect(summary.diff).toBe("");
-    expect(summary.description).toBeTruthy();
   });
 });

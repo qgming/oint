@@ -93,7 +93,7 @@ function backendId(value: unknown): asserts value is BackendId {
 function restrictedDelegation(session: WorkbenchSession): boolean {
   return (
     (session.backend === "claude" && session.permissionMode === "plan") ||
-    (session.backend === "codex" && session.permissionMode === "read-only")
+    (session.backend === "codex" && ["read-only", ":read-only"].includes(session.permissionMode))
   );
 }
 

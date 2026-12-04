@@ -20,9 +20,14 @@ export interface BackendInfo {
   version: string | null;
   available: boolean;
   error?: string;
+  capabilities: { images: boolean; resume: boolean; delegation: boolean };
+}
+
+export interface BackendOptions {
   models: Choice[];
   permissionModes: Choice[];
-  capabilities: { images: boolean; resume: boolean; delegation: boolean };
+  defaultModel: string;
+  defaultPermission: string;
 }
 
 export interface BackendPreference {
@@ -178,17 +183,11 @@ export interface WorkbenchSnapshot {
   settings: WorkbenchSettings;
 }
 
-export interface ChangeSummary {
-  source: "git" | "unavailable";
-  description: string;
-  diff: string;
-  files: { path: string; status: string }[];
-}
-
 export interface WorkbenchApi {
   snapshot(): Promise<WorkbenchSnapshot>;
   subscribe(callback: (snapshot: WorkbenchSnapshot) => void): () => void;
   detectBackends(): Promise<BackendInfo[]>;
+  backendOptions(backend: BackendId, projectId?: string): Promise<BackendOptions>;
   saveSettings(settings: WorkbenchSettings): Promise<void>;
   pickProject(): Promise<WorkbenchProject | null>;
   addProject(path: string): Promise<WorkbenchProject>;
@@ -207,7 +206,6 @@ export interface WorkbenchApi {
   pickAttachments(): Promise<Attachment[]>;
   importAttachments(paths: string[]): Promise<Attachment[]>;
   filePath(file: File): string;
-  changes(projectId: string): Promise<ChangeSummary>;
   openPath(path: string): Promise<void>;
   window(action: "minimize" | "maximize" | "close" | "quit"): Promise<void>;
 }

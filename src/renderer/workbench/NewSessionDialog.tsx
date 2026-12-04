@@ -1,5 +1,5 @@
-import { Check, TerminalSquare } from "lucide-react";
-import { useState } from "react";
+import { Check } from "lucide-react";
+import { useId, useState } from "react";
 import {
   BACKEND_IDS,
   BACKEND_LABELS,
@@ -7,6 +7,8 @@ import {
   type WorkbenchApi,
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
+import { AgentIcon } from "./AgentIcon";
+import { NativeSelect, PermissionSelect, useBackendOptions } from "./BackendOptions";
 import { Modal } from "./Modal";
 import type { UIStrings } from "./strings";
 
@@ -28,6 +30,7 @@ export function NewSessionDialog({
   onSettings: () => void;
 }) {
   const initialBackend = snapshot.backends.find((item) => item.available)?.id ?? "claude";
+  const id = useId();
   const [backend, setBackend] = useState<BackendId>(initialBackend);
   const [projectId, setProjectId] = useState(initialProjectId ?? snapshot.projects[0]?.id ?? "");
   const [model, setModel] = useState(snapshot.settings.backends[initialBackend].model);
@@ -37,8 +40,21 @@ export function NewSessionDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const info = snapshot.backends.find((item) => item.id === backend);
+  const catalog = useBackendOptions(
+    api,
+    backend,
+    projectId || undefined,
+    info?.path ?? "",
+    info?.available === true,
+  );
+  const unavailableSelection =
+    !catalog.loading &&
+    ((model !== "" && !catalog.options?.models.some((choice) => choice.id === model)) ||
+      (permission !== "" &&
+        !catalog.options?.permissionModes.some((choice) => choice.id === permission)));
 
   async function create() {
+    if (busy || catalog.loading || unavailableSelection || !projectId || !info?.available) return;
     setBusy(true);
     setError("");
     try {
@@ -68,6 +84,7 @@ export function NewSessionDialog({
             <span>{text.project}</span>
             <select
               value={projectId}
+              disabled={busy}
               onChange={(event) => setProjectId(event.target.value)}
               required
             >
@@ -102,8 +119,8 @@ export function NewSessionDialog({
                       setPermission(snapshot.settings.backends[id].permissionMode);
                     }}
                   />
-                  <TerminalSquare size={20} />
-                  <span>
+                  <AgentIcon backend={id} size={24} />
+                  <span className="wb-agent-choice-label">
                     <strong>{BACKEND_LABELS[id]}</strong>
                     <small>
                       {candidate?.available
@@ -126,39 +143,52 @@ export function NewSessionDialog({
             </div>
           )}
           <div className="wb-fields-row">
-            <label className="wb-field">
+            <label className="wb-field" htmlFor={`${id}-model`}>
               <span>{text.model}</span>
-              <input
+              <NativeSelect
+                id={`${id}-model`}
                 value={model}
-                onChange={(event) => setModel(event.target.value)}
-                placeholder={text.defaultModel}
-                list="wb-new-models"
+                onChange={setModel}
+                choices={catalog.options?.models ?? []}
+                disabled={busy || catalog.loading}
+                text={text}
               />
-              <datalist id="wb-new-models">
-                {info?.models.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}
-                  </option>
-                ))}
-              </datalist>
             </label>
-            <label className="wb-field">
+            <label className="wb-field" htmlFor={`${id}-permission`}>
               <span>{text.permission}</span>
-              <select value={permission} onChange={(event) => setPermission(event.target.value)}>
-                <option value="">{text.defaultPermission}</option>
-                {info?.permissionModes.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}
-                  </option>
-                ))}
-                {permission && !info?.permissionModes.some((item) => item.id === permission) && (
-                  <option value={permission}>{permission}</option>
-                )}
-              </select>
+              <PermissionSelect
+                id={`${id}-permission`}
+                value={permission}
+                onChange={setPermission}
+                backend={backend}
+                options={catalog.options}
+                disabled={busy || catalog.loading}
+                text={text}
+              />
             </label>
           </div>
+          {catalog.loading && (
+            <p className="wb-muted" role="status">
+              {text.readingCliOptions}
+            </p>
+          )}
+          {catalog.error && (
+            <div className="wb-settings-catalog-error" role="alert">
+              <span>
+                {text.cliOptionsFailed} {catalog.error}
+              </span>
+              <button type="button" className="wb-text-button" onClick={catalog.refresh}>
+                {text.retry}
+              </button>
+            </div>
+          )}
+          {unavailableSelection && (
+            <p className="wb-error-text" role="alert">
+              {text.selectAvailableOptions}
+            </p>
+          )}
           {((backend === "claude" && permission === "plan") ||
-            (backend === "codex" && permission === "read-only")) && (
+            (backend === "codex" && ["read-only", ":read-only"].includes(permission))) && (
             <p className="wb-permission-note">{text.delegationRestricted}</p>
           )}
           {error && (
@@ -174,7 +204,9 @@ export function NewSessionDialog({
           <button
             type="submit"
             className="wb-button wb-button-primary"
-            disabled={busy || !projectId || !info?.available}
+            disabled={
+              busy || catalog.loading || unavailableSelection || !projectId || !info?.available
+            }
           >
             {busy ? text.loading : text.create}
           </button>

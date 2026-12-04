@@ -42,9 +42,9 @@ export function defaultWorkbenchSettings(): WorkbenchSettings {
     theme: "system",
     language: "zh-CN",
     backends: {
-      claude: { executable: "", model: "", permissionMode: "default" },
-      codex: { executable: "", model: "", permissionMode: "workspace-write" },
-      pi: { executable: "", model: "", permissionMode: "native" },
+      claude: { executable: "", model: "", permissionMode: "" },
+      codex: { executable: "", model: "", permissionMode: "" },
+      pi: { executable: "", model: "", permissionMode: "" },
     },
   };
 }

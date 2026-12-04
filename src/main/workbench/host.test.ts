@@ -37,8 +37,6 @@ const infos: BackendInfo[] = (["claude", "codex", "pi"] as const).map((id) => ({
   path: `${id}.exe`,
   version: "test",
   available: true,
-  models: [],
-  permissionModes: [],
   capabilities: { images: true, resume: true, delegation: true },
 }));
 

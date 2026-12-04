@@ -14,8 +14,9 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi 提供统一对话页面。Agen
 | `src/main/workbench/scheduler.ts` | 项目目录解析与执行排队 |
 | `src/main/workbench/adapters/` | 原生协议、派遣工具与受管进程 |
 | `src/main/workbench/discovery.ts` | CLI 路径、npm shim、版本基线与可用性 |
-| `src/main/workbench/io.ts`、`ipc.ts` | 附件导入、Git 改动与 IPC 请求校验 |
-| `src/renderer/workbench/` | 项目导航、聊天、审批、子代理、设置与改动界面 |
+| `src/main/workbench/options.ts` | 按项目读取 CLI 原生模型、权限选项和配置默认值 |
+| `src/main/workbench/io.ts`、`ipc.ts` | 附件导入与 IPC 请求校验 |
+| `src/renderer/workbench/` | 项目导航、聊天、审批、子代理与设置界面 |
 
 渲染进程通过 `window.oint` 获取快照并订阅更新，不直接启动 CLI。快照带 revision，界面忽略过时更新。新增产品字段先修改共享契约，再连接宿主、preload 和界面。
 
@@ -30,6 +31,12 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi 提供统一对话页面。Agen
 三家共用 `BackendAdapter` 与 `BackendHooks` 契约，将原生事件映射为文本、工具、审批和原生会话引用。工具名为 `oint_delegate`，结果通过原生工具响应进入父 Agent 上下文。当前没有 ACP 桥接或 Oint 自建模型循环。
 
 CLI 登录、模型和工具配置由用户已安装的 CLI 管理。Oint 不安装或升级 CLI，不复制凭据，不使用 SDK 附带的备用 Claude CLI。版本低于基线、预发布版或无法解析的版本会标记为不可用；新版本的协议兼容性仍需验证。
+
+设置与新建会话按需读取选项：Claude 使用 SDK 初始化模型列表、配置解析和已安装 CLI 的权限参数；Codex 使用 `model/list`、`permissionProfile/list` 与 `config/read`；Pi 使用 RPC 的 `get_available_models` 和 `get_state`，保留提供方标识以区分同名模型。读取过程不发送任务，也不将凭据返回界面。Pi 未提供原生权限模式枚举，不人为添加权限档位。
+
+模型和权限的空值表示跟随 CLI，适配器不传入覆盖参数。Codex 显式权限档位使用 `permissions` 字段，原生沙箱及审批默认值由 CLI 解析；读取到只读模式后仍禁止跨 CLI 派遣。Claude 也检查原生工具事件中的计划模式。界面只翻译权限名称，原生标识不变；用户自定义权限档位保留其名称。
+
+界面采用黑白灰主题。品牌图标使用 `@lobehub/icons` 的 `ClaudeCode.Color`、`Codex.Color` 与 `Pi`；Pi 通过 `currentColor` 随浅色和深色主题切换。主题、语言、模型与权限立即保存，CLI 路径单独保存并检测。
 
 ## 会话与存储
 
@@ -59,7 +66,7 @@ Oint 会话 ID 与 CLI session/thread ID 分开保存。原生连接记录后端
 
 关窗隐藏到托盘，任务继续运行。明确退出时若有任务，提示用户后停止受管执行。退出阶段不再接收新任务；清理失败时可查看记录并重试退出。主进程崩溃由进程所属关系触发后代清理。
 
-图片作为原生图片输入；普通文件以导入后的本地路径提供给 CLI，由原生工具与权限读取。Git 面板显示工作目录当前改动，可能包含其他工具的修改；大 diff 截断但保留文件列表。
+图片作为原生图片输入；普通文件以导入后的本地路径提供给 CLI，由原生工具与权限读取。
 
 ## 开发验证
 

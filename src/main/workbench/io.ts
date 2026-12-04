@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import type { Attachment, ChangeSummary } from "@/shared/workbench";
-import { findExecutable, runLocalCommand } from "./discovery";
+import type { Attachment } from "@/shared/workbench";
 
 const MIME: Record<string, string> = {
   ".png": "image/png",
@@ -41,64 +40,4 @@ export async function importAttachments(dataDir: string, paths: string[]): Promi
       };
     }),
   );
-}
-
-export async function projectChanges(cwd: string): Promise<ChangeSummary> {
-  const git = await findExecutable("git");
-  if (!git)
-    return {
-      source: "unavailable",
-      description: "未找到 Git，无法读取工作目录改动。",
-      diff: "",
-      files: [],
-    };
-  try {
-    const [status, unstaged, staged] = await Promise.allSettled([
-      runLocalCommand(
-        git,
-        ["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--", "."],
-        { cwd, trim: false },
-      ),
-      runLocalCommand(git, ["--no-pager", "diff", "--no-ext-diff", "--no-color", "--", "."], {
-        cwd,
-        maxBuffer: 512 * 1024,
-        truncate: true,
-      }),
-      runLocalCommand(
-        git,
-        ["--no-pager", "diff", "--cached", "--no-ext-diff", "--no-color", "--", "."],
-        { cwd, maxBuffer: 512 * 1024, truncate: true },
-      ),
-    ]);
-    if (status.status === "rejected") throw status.reason;
-    const records = status.value.split("\0");
-    const files: ChangeSummary["files"] = [];
-    for (let index = 0; index < records.length; index++) {
-      const record = records[index];
-      if (!record || record.length < 3) continue;
-      const code = record.slice(0, 2);
-      files.push({ path: record.slice(3), status: code.trim() });
-      if (/[RC]/.test(code)) index++;
-    }
-    return {
-      source: "git",
-      description: "当前工作目录的 Git 改动，可能包含其他工具或会话的修改。未跟踪文件仅列出名称。",
-      diff: [unstaged, staged]
-        .map((result) =>
-          result.status === "fulfilled"
-            ? result.value
-            : `无法读取部分差异：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
-        )
-        .filter(Boolean)
-        .join("\n\n"),
-      files,
-    };
-  } catch (error) {
-    return {
-      source: "unavailable",
-      description: error instanceof Error ? error.message : String(error),
-      diff: "",
-      files: [],
-    };
-  }
 }

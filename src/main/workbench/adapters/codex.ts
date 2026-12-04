@@ -60,6 +60,7 @@ export class CodexAdapter implements BackendAdapter {
     const toolOutput = new Map<string, string>();
     const delegated = new Map<string, Promise<string>>();
     let delegationActive = false;
+    let readOnly = ["read-only", ":read-only"].includes(input.permissionMode);
     let text = "";
     let completed = false;
     let nativeSessionFile = input.nativeSessionFile;
@@ -72,8 +73,7 @@ export class CodexAdapter implements BackendAdapter {
     const delegate = async (params: JsonObject): Promise<JsonObject> => {
       if (params.tool !== DELEGATION_TOOL_NAME || !input.allowDelegation)
         throw new Error("此会话没有派遣权限。");
-      if (input.permissionMode === "read-only")
-        throw new Error("只读模式不能派遣有写入能力的子代理。");
+      if (readOnly) throw new Error("只读模式不能派遣有写入能力的子代理。");
       const callId = string(params.callId);
       if (!callId) throw new Error("Codex 未提供工具调用 ID。");
       let result = delegated.get(callId);
@@ -230,12 +230,16 @@ export class CodexAdapter implements BackendAdapter {
         capabilities: { experimentalApi: true },
       });
       transport.send({ method: "initialized", params: {} });
-      const sandbox = input.permissionMode === "read-only" ? "read-only" : "workspace-write";
+      const legacySandbox = ["read-only", "workspace-write", "danger-full-access"].includes(
+        input.permissionMode,
+      );
       const options: JsonObject = {
         cwd: input.cwd,
-        sandbox,
-        approvalPolicy: "on-request",
-        approvalsReviewer: "user",
+        ...(input.permissionMode
+          ? legacySandbox
+            ? { sandbox: input.permissionMode }
+            : { permissions: input.permissionMode }
+          : {}),
         ...(input.model ? { model: input.model } : {}),
       };
       const threadResponse = input.nativeSessionId
@@ -249,7 +253,7 @@ export class CodexAdapter implements BackendAdapter {
             {
               ...options,
               ephemeral: false,
-              ...(input.allowDelegation && input.permissionMode !== "read-only"
+              ...(input.allowDelegation && !readOnly
                 ? {
                     dynamicTools: [
                       {
@@ -265,6 +269,10 @@ export class CodexAdapter implements BackendAdapter {
             60_000,
           );
       const thread = object(threadResponse.thread);
+      // The CLI resolves inherited defaults and named profiles for this project.
+      readOnly ||=
+        object(threadResponse.sandbox).type === "readOnly" ||
+        object(threadResponse.activePermissionProfile).id === ":read-only";
       this.threadId = string(thread.id);
       if (!this.threadId) throw new Error("Codex 未返回 thread ID，请升级 Codex CLI 后重试。");
       nativeSessionFile = string(thread.path) || nativeSessionFile;

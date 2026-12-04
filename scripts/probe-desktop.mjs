@@ -127,7 +127,7 @@ async function screenshot(name) {
 async function layout() {
   return evaluate(`(() => {
     const rect = (selector) => { const node = document.querySelector(selector); if (!node) return null; const box = node.getBoundingClientRect(); return { x: box.x, y: box.y, width: box.width, height: box.height, scrollWidth: node.scrollWidth }; };
-    return { viewport: { width: innerWidth, height: innerHeight }, pageWidth: document.documentElement.scrollWidth, sidebar: rect(".wb-sidebar"), composer: rect(".wb-composer"), changes: rect(".wb-changes-panel"), dialogs: document.querySelectorAll("dialog[open]").length };
+    return { viewport: { width: innerWidth, height: innerHeight }, pageWidth: document.documentElement.scrollWidth, sidebar: rect(".wb-sidebar"), composer: rect(".wb-composer"), dialogs: document.querySelectorAll("dialog[open]").length };
   })()`);
 }
 
@@ -180,6 +180,11 @@ try {
     await waitFor("Boolean(document.querySelector('.wb-agent-picker'))", "new conversation dialog");
     await setInput("dialog select", project.id, "HTMLSelectElement");
     await click(`dialog input[name=backend][value=${backend.id}]`);
+    await waitFor(
+      "document.querySelector('dialog button[type=submit]')?.disabled === false",
+      "native CLI model and permission catalog",
+      45_000,
+    );
     await screenshot("02-new-conversation");
     await click("dialog button[type=submit]");
     await waitFor(
@@ -234,7 +239,7 @@ try {
       "document.documentElement.lang === 'en-US' && !document.documentElement.classList.contains('dark')",
       "light English settings",
     );
-    await click(".wb-sidebar-bottom .wb-text-button");
+    await click(".wb-settings-trigger");
     await waitFor("Boolean(document.querySelector('.wb-settings-body'))", "settings dialog");
     await screenshot("03-settings-light");
     await click(".wb-modal-header button");
@@ -245,19 +250,6 @@ try {
     await screenshot("04-conversation-dark");
     report.checks.appearance = true;
 
-    await evaluate(
-      "(() => { const toggle = document.querySelector('.wb-header-actions button[aria-pressed]'); if (toggle?.getAttribute('aria-pressed') !== 'true') toggle?.click(); })()",
-    );
-    await waitFor(
-      "Boolean(document.querySelector('.wb-changes-scroll') || document.querySelector('.wb-panel-error'))",
-      "Git changes",
-      20000,
-    );
-    report.checks.changes = await evaluate(
-      "({ files: document.querySelectorAll('.wb-change-files li').length, description: document.querySelector('.wb-change-description')?.textContent, error: document.querySelector('.wb-panel-error')?.textContent })",
-    );
-    await screenshot("05-git-changes");
-    await click(".wb-changes-header button:last-child");
     await call("Emulation.setDeviceMetricsOverride", {
       width: 1000,
       height: 760,
@@ -267,7 +259,7 @@ try {
     report.checks.compactLayout = await layout();
     if (report.checks.compactLayout.pageWidth > 1000)
       throw new Error("Compact window has horizontal overflow");
-    await screenshot("06-compact-window");
+    await screenshot("05-compact-window");
     await call("Emulation.clearDeviceMetricsOverride");
   }
 } catch (error) {
