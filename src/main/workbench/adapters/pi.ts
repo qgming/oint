@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { BackendInfo } from "@/shared/workbench";
+import type { BackendInfo, SessionProcessStatus } from "@/shared/workbench";
 import {
   type BackendAdapter,
   type BackendHooks,
@@ -25,6 +25,7 @@ import {
   string,
   timeout,
 } from "./process";
+import { toolOutput } from "./tool-output";
 
 /** Loaded by the user's Pi, not by Oint. No Pi runtime is embedded in Oint. */
 export function piBridgeSource(token: string): string {
@@ -51,6 +52,54 @@ export function contentText(content: unknown): string {
     .map((block) => string(object(block).text))
     .filter(Boolean)
     .join("\n");
+}
+
+/** Read only a tracked session's bounded metadata; never launch Pi or scan its sessions. */
+export async function readPiSessionTitle(
+  nativeSessionFile: string,
+  nativeSessionId: string,
+): Promise<string | undefined> {
+  if (!path.isAbsolute(nativeSessionFile) || !nativeSessionId) return undefined;
+  try {
+    const file = await open(nativeSessionFile, "r");
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || !stat.size) return undefined;
+      const headerBuffer = Buffer.alloc(Math.min(stat.size, 64 * 1024));
+      const headerRead = await file.read(headerBuffer, 0, headerBuffer.length, 0);
+      const headerLine = headerBuffer
+        .subarray(0, headerRead.bytesRead)
+        .toString("utf8")
+        .split("\n")
+        .find((line) => line.trim());
+      const header = object(JSON.parse(headerLine || "null"));
+      if (header.type !== "session" || header.id !== nativeSessionId) return undefined;
+
+      const tailStart = Math.max(0, stat.size - 4 * 1024 * 1024);
+      // One preceding byte distinguishes a complete first line from a partial one.
+      const readStart = Math.max(0, tailStart - 1);
+      const tailBuffer = Buffer.alloc(stat.size - readStart);
+      const tailRead = await file.read(tailBuffer, 0, tailBuffer.length, readStart);
+      const tail = tailBuffer.subarray(0, tailRead.bytesRead);
+      const firstLine = tailStart ? tail.indexOf(10) + 1 : 0;
+      if (tailStart && !firstLine) return undefined;
+      const lines = tail.subarray(firstLine).toString("utf8").split("\n");
+      for (let index = lines.length - 1; index >= 0; index--) {
+        try {
+          const entry = object(JSON.parse(lines[index] || "null"));
+          // Pi uses the last session_info entry, including an explicitly cleared name.
+          if (entry.type === "session_info") return string(entry.name).trim() || undefined;
+        } catch {
+          // A concurrent append may leave the last JSON line incomplete.
+        }
+      }
+    } finally {
+      await file.close();
+    }
+  } catch {
+    // Old, moved, or unavailable native metadata must not prevent opening Oint.
+  }
+  return undefined;
 }
 
 export class PiAdapter implements BackendAdapter {
@@ -96,9 +145,33 @@ export class PiAdapter implements BackendAdapter {
     let error = "";
     let nativeSessionId = input.nativeSessionId;
     let nativeSessionFile = input.nativeSessionFile;
+    let sessionTitle = "";
+    const receiveSessionTitle = (value: unknown) => {
+      if (hooks.signal.aborted) return;
+      const title = string(value).trim();
+      if (title && title !== sessionTitle) {
+        sessionTitle = title;
+        hooks.event({ type: "session-title", title });
+      }
+    };
     let streamedText = false;
     let streamedThinking = false;
+    let messageSequence = 0;
+    let textSourceId: string | undefined;
+    // Pi messages currently have no native ID. This turn-local key preserves
+    // assistant message boundaries without claiming a native session identity.
+    const messageSource = (message: JsonObject) =>
+      string(message.id) || `pi:${input.turnId}:message:${++messageSequence}`;
     let completed = false;
+    const processStatuses = new Map<string, SessionProcessStatus>();
+    const processStatus = (source: string, status: SessionProcessStatus | null) => {
+      processStatuses.delete(source);
+      if (status) processStatuses.set(source, status);
+      hooks.event({
+        type: "process-status",
+        status: [...processStatuses.values()].at(-1) ?? null,
+      });
+    };
     const abort = () => {
       void this.abort().catch((reason: unknown) => done.reject(reason));
     };
@@ -108,17 +181,26 @@ export class PiAdapter implements BackendAdapter {
     transport.onMessage = (message) => {
       if (hooks.signal.aborted) return;
       switch (message.type) {
-        case "message_start":
+        case "session_info_changed":
+          receiveSessionTitle(message.name);
+          break;
+        case "message_start": {
+          if (processStatuses.has("compaction-resubmit"))
+            processStatus("compaction-resubmit", null);
           streamedText = false;
           streamedThinking = false;
+          const body = object(message.message);
+          textSourceId = !body.role || body.role === "assistant" ? messageSource(body) : undefined;
           break;
+        }
         case "message_update": {
           const event = object(message.assistantMessageEvent);
           if (event.type === "text_delta") {
             const delta = string(event.delta);
             text += delta;
             streamedText = true;
-            hooks.event({ type: "text", text: delta });
+            textSourceId ??= messageSource(object(message.message));
+            hooks.event({ type: "text", text: delta, sourceId: textSourceId });
           } else if (event.type === "thinking_delta") {
             streamedThinking = true;
             hooks.event({ type: "reasoning", text: string(event.delta) });
@@ -128,6 +210,7 @@ export class PiAdapter implements BackendAdapter {
         case "message_end": {
           const messageBody = object(message.message);
           if (messageBody.role === "assistant") {
+            textSourceId ??= messageSource(messageBody);
             if (!streamedThinking)
               for (const part of array(messageBody.content).map(object)) {
                 if (part.type === "thinking")
@@ -152,12 +235,15 @@ export class PiAdapter implements BackendAdapter {
               const answer = contentText(messageBody.content);
               if (answer) {
                 text += answer;
-                hooks.event({ type: "text", text: answer });
+                hooks.event({ type: "text", text: answer, sourceId: textSourceId });
               }
             }
             if (messageBody.stopReason === "error")
               error = string(messageBody.errorMessage) || "Pi 模型请求失败。";
             else if (messageBody.stopReason !== "aborted") error = "";
+            textSourceId = undefined;
+            streamedText = false;
+            streamedThinking = false;
           }
           break;
         }
@@ -170,31 +256,71 @@ export class PiAdapter implements BackendAdapter {
             status: "running",
           });
           break;
-        case "tool_execution_update":
+        case "tool_execution_update": {
+          const result = object(message.partialResult);
           hooks.event({
             type: "tool",
             id: string(message.toolCallId),
             name: string(message.toolName),
-            output: contentText(object(message.partialResult).content),
+            output: toolOutput(result.content, contentText(result.content), result.details),
             status: "running",
           });
           break;
-        case "tool_execution_end":
+        }
+        case "tool_execution_end": {
+          const result = object(message.result);
           hooks.event({
             type: "tool",
             id: string(message.toolCallId),
             name: string(message.toolName),
-            output: contentText(object(message.result).content),
+            output: toolOutput(result.content, contentText(result.content), result.details),
             status: message.isError ? "error" : "completed",
           });
           break;
+        }
+        case "compaction_start":
+          processStatus("compaction", { phase: "compacting" });
+          break;
+        case "compaction_end":
+          processStatus("compaction", null);
+          if (message.willRetry === true)
+            processStatus("compaction-resubmit", { phase: "retrying" });
+          if (string(message.errorMessage))
+            hooks.event({ type: "notice", text: string(message.errorMessage) });
+          break;
         case "auto_retry_start":
           error = "";
+          processStatus("retry", {
+            phase: "retrying",
+            ...(string(message.errorMessage) ? { label: string(message.errorMessage) } : {}),
+          });
           break;
         case "auto_retry_end":
+          processStatus("retry", null);
           if (message.success === false) error = string(message.finalError) || "Pi 重试失败。";
           break;
+        case "summarization_retry_scheduled":
+          processStatus("summary-retry", {
+            phase: "retrying",
+            ...(string(message.errorMessage) ? { label: string(message.errorMessage) } : {}),
+          });
+          break;
+        case "summarization_retry_attempt_start":
+          processStatus("summary-retry", {
+            phase: message.source === "compaction" ? "compacting" : "retrying",
+          });
+          break;
+        case "summarization_retry_finished":
+          processStatus("summary-retry", null);
+          break;
+        case "extension_error":
+          if (string(message.error)) hooks.event({ type: "notice", text: string(message.error) });
+          break;
         case "agent_settled":
+          if (processStatuses.size) {
+            processStatuses.clear();
+            hooks.event({ type: "process-status", status: null });
+          }
           if (message.aborted) done.reject(cancelled());
           else done.resolve();
           break;
@@ -222,6 +348,7 @@ export class PiAdapter implements BackendAdapter {
       nativeSessionFile = string(state.sessionFile) || nativeSessionFile;
       if (nativeSessionId)
         hooks.event({ type: "native-session", id: nativeSessionId, file: nativeSessionFile });
+      receiveSessionTitle(state.sessionName);
       const images = await Promise.all(
         input.attachments.map(async (attachment) => ({
           type: "image",
@@ -255,6 +382,7 @@ export class PiAdapter implements BackendAdapter {
       nativeSessionFile = string(finalState.sessionFile) || nativeSessionFile;
       if (nativeSessionId)
         hooks.event({ type: "native-session", id: nativeSessionId, file: nativeSessionFile });
+      receiveSessionTitle(finalState.sessionName);
       completed = true;
       return { text, nativeSessionId, nativeSessionFile };
     } finally {

@@ -29,6 +29,7 @@ const api: WorkbenchApi = {
   importAttachments: (paths) => invoke("importAttachments", paths),
   importAttachmentData: (name, data) => invoke("importAttachmentData", name, data),
   attachmentPreview: (path) => invoke("attachmentPreview", path),
+  toolImagePreview: (sessionId, toolId) => invoke("toolImagePreview", sessionId, toolId),
   filePath: (file) => webUtils.getPathForFile(file),
   openPath: (target) => invoke("openPath", target),
   window: (action) => invoke("window", action),

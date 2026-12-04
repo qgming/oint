@@ -1,5 +1,9 @@
 import { Check, RefreshCw, Settings2, TerminalSquare } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { Button } from "@/renderer/components/ui/button";
+import { Input } from "@/renderer/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/renderer/components/ui/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@/renderer/components/ui/toggle-group";
 import {
   BACKEND_IDS,
   BACKEND_LABELS,
@@ -9,8 +13,9 @@ import {
   type WorkbenchSettings,
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
-import { NativeSelect, PermissionSelect, useBackendOptions } from "./BackendOptions";
+import { ChoiceSelect, PermissionSelect, useBackendOptions } from "./BackendOptions";
 import { Modal } from "./Modal";
+import { permissionAfterModelChange, permissionChoices } from "./permissions";
 import { strings, type UIStrings } from "./strings";
 
 const SETTINGS_PAGES = ["general", "cli"] as const;
@@ -55,18 +60,21 @@ function Segmented<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <fieldset className="wb-settings-segmented" aria-label={label} disabled={disabled}>
+    <ToggleGroup
+      className="wb-settings-segmented"
+      aria-label={label}
+      disabled={disabled}
+      value={[value]}
+      onValueChange={(next) => {
+        if (next[0]) onChange(next[0] as T);
+      }}
+    >
       {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={value === option.value}
-          onClick={() => onChange(option.value)}
-        >
+        <ToggleGroupItem key={option.value} type="button" value={option.value}>
           {option.label}
-        </button>
+        </ToggleGroupItem>
       ))}
-    </fieldset>
+    </ToggleGroup>
   );
 }
 
@@ -128,12 +136,32 @@ function CliSettings({
     }
   }
   function choose(key: "model" | "permissionMode", value: string) {
-    void save((current) => ({
-      ...current,
-      backends: { ...current.backends, [backend]: { ...current.backends[backend], [key]: value } },
-    }));
+    void save((current) => {
+      const previous = current.backends[backend];
+      return {
+        ...current,
+        backends: {
+          ...current.backends,
+          [backend]: {
+            ...previous,
+            [key]: value,
+            ...(key === "model"
+              ? {
+                  permissionMode: permissionAfterModelChange(
+                    backend,
+                    catalog.options,
+                    value,
+                    previous.permissionMode,
+                  ),
+                }
+              : {}),
+          },
+        },
+      };
+    });
   }
   const disabled = busy || detecting;
+  const permissions = permissionChoices(backend, catalog.options, preference.model);
   return (
     <section className="wb-settings-cli" aria-label={BACKEND_LABELS[backend]}>
       <div className="wb-settings-cli-heading">
@@ -147,7 +175,9 @@ function CliSettings({
           {info?.available ? text.installed : text.unavailable}
         </span>
         {info?.version && <span className="wb-settings-version">{info.version}</span>}
-        <button
+        <Button
+          variant="unstyled"
+          size="unstyled"
           type="button"
           className="wb-button wb-button-small"
           disabled={disabled}
@@ -159,11 +189,12 @@ function CliSettings({
             className={detecting ? "wb-spinning" : undefined}
           />
           {detecting ? text.detecting : dirty ? text.saveAndDetect : text.detect}
-        </button>
+        </Button>
       </div>
-      <label className="wb-settings-path-field">
+      <label className="wb-settings-path-field" htmlFor={`${id}-executable`}>
         <span>{text.executable}</span>
-        <input
+        <Input
+          id={`${id}-executable`}
           className="wb-settings-input"
           value={pathDraft}
           placeholder={text.automaticPath}
@@ -193,7 +224,7 @@ function CliSettings({
         }
         htmlFor={`${id}-model`}
       >
-        <NativeSelect
+        <ChoiceSelect
           id={`${id}-model`}
           className="wb-settings-input wb-settings-row-control"
           value={preference.model}
@@ -201,20 +232,27 @@ function CliSettings({
           disabled={disabled || catalog.loading}
           onChange={(value) => choose("model", value)}
           text={text}
+          searchable
+          loading={catalog.loading}
         />
       </SettingsRow>
-      <SettingsRow label={text.permission} htmlFor={`${id}-permission`}>
-        <PermissionSelect
-          id={`${id}-permission`}
-          className="wb-settings-input wb-settings-row-control"
-          value={preference.permissionMode}
-          backend={backend}
-          options={catalog.options}
-          disabled={disabled || catalog.loading}
-          onChange={(value) => choose("permissionMode", value)}
-          text={text}
-        />
-      </SettingsRow>
+      {permissions.length > 0 && (
+        <SettingsRow label={text.permission} htmlFor={`${id}-permission`}>
+          <PermissionSelect
+            id={`${id}-permission`}
+            className="wb-settings-input wb-settings-row-control"
+            value={preference.permissionMode}
+            backend={backend}
+            options={catalog.options}
+            model={preference.model}
+            disabled={disabled || catalog.loading}
+            onChange={(value) => choose("permissionMode", value)}
+            text={text}
+            loading={catalog.loading}
+            defaultLabel={text.nativeDefault}
+          />
+        </SettingsRow>
+      )}
       {catalog.loading && (
         <p className="wb-settings-description" role="status">
           {text.readingCliOptions}
@@ -225,9 +263,15 @@ function CliSettings({
           <span>
             {text.cliOptionsFailed} {catalog.error}
           </span>
-          <button type="button" className="wb-text-button" onClick={catalog.refresh}>
+          <Button
+            variant="unstyled"
+            size="unstyled"
+            type="button"
+            className="wb-text-button"
+            onClick={catalog.refresh}
+          >
             {text.retry}
-          </button>
+          </Button>
         </div>
       )}
     </section>
@@ -255,9 +299,7 @@ export function SettingsDialog({
   const committed = useRef(settings);
   const awaitingSnapshot = useRef<WorkbenchSettings | undefined>(undefined);
   const saving = useRef(false);
-  const tablist = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  const id = useId();
   const text = strings(settings.language);
   useEffect(() => {
     // Host snapshots are batched. An earlier save's notification must not undo
@@ -275,19 +317,6 @@ export function SettingsDialog({
     setPage(next);
     if (next === "cli") setVisitedCli(true);
     if (scroll.current) scroll.current.scrollTop = 0;
-  }
-  function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
-    const current = SETTINGS_PAGES.indexOf(page);
-    let next = current;
-    if (event.key === "ArrowDown") next = (current + 1) % SETTINGS_PAGES.length;
-    else if (event.key === "ArrowUp")
-      next = (current + SETTINGS_PAGES.length - 1) % SETTINGS_PAGES.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = SETTINGS_PAGES.length - 1;
-    else return;
-    event.preventDefault();
-    selectPage(SETTINGS_PAGES[next] ?? "general");
-    tablist.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
   async function save(patch: SettingsPatch): Promise<boolean> {
     if (saving.current) return false;
@@ -319,126 +348,104 @@ export function SettingsDialog({
       onClose={onClose}
       className="wb-settings-modal"
     >
-      <aside className="wb-settings-sidebar">
-        <div
-          ref={tablist}
-          role="tablist"
-          aria-label={text.settings}
-          aria-orientation="vertical"
-          className="wb-settings-nav"
-          onKeyDown={navigateTabs}
-        >
-          {SETTINGS_PAGES.map((item) => {
-            const Icon = item === "general" ? Settings2 : TerminalSquare;
-            return (
-              <button
-                key={item}
-                type="button"
-                role="tab"
-                id={`${id}-tab-${item}`}
-                aria-selected={page === item}
-                aria-controls={`${id}-panel-${item}`}
-                tabIndex={page === item ? 0 : -1}
-                className="wb-settings-nav-item"
-                onClick={() => selectPage(item)}
-              >
-                <Icon size={16} aria-hidden="true" />
-                <span>{item === "general" ? text.general : text.agentCli}</span>
-              </button>
-            );
-          })}
-        </div>
-      </aside>
-      <div className="wb-settings-main">
-        <div className="wb-settings-body" ref={scroll}>
-          <section
-            role="tabpanel"
-            id={`${id}-panel-general`}
-            aria-labelledby={`${id}-tab-general`}
-            className="wb-settings-page"
-            hidden={page !== "general"}
-          >
-            <h3 className="wb-settings-page-title">{text.general}</h3>
-            <section className="wb-settings-group">
-              <SettingsRow label={text.theme} description={text.themeDescription}>
-                <Segmented
-                  label={text.theme}
-                  value={settings.theme}
-                  disabled={busy}
-                  onChange={(theme) => {
-                    if (theme !== settings.theme) void save({ theme });
-                  }}
-                  options={[
-                    { value: "light", label: text.themeLight },
-                    { value: "dark", label: text.themeDark },
-                    { value: "system", label: text.themeSystem },
-                  ]}
-                />
-              </SettingsRow>
-              <SettingsRow label={text.language} description={text.languageDescription}>
-                <Segmented
-                  label={text.language}
-                  value={settings.language}
-                  disabled={busy}
-                  onChange={(language) => {
-                    if (language !== settings.language) void save({ language });
-                  }}
-                  options={[
-                    { value: "zh-CN", label: "简体中文" },
-                    { value: "en-US", label: "English" },
-                  ]}
-                />
-              </SettingsRow>
-            </section>
-          </section>
-          <section
-            role="tabpanel"
-            id={`${id}-panel-cli`}
-            aria-labelledby={`${id}-tab-cli`}
-            className="wb-settings-page"
-            hidden={page !== "cli"}
-          >
-            <h3 className="wb-settings-page-title">{text.agentCli}</h3>
-            <p className="wb-settings-description">
-              {text.cliDescription} {text.newSessionDefaultsDescription}
-            </p>
-            {visitedCli &&
-              BACKEND_IDS.map((backend) => (
-                <CliSettings
-                  key={backend}
-                  backend={backend}
-                  info={backends.find((item) => item.id === backend)}
-                  settings={settings}
-                  api={api}
-                  projectId={projectId}
-                  text={text}
-                  save={save}
-                  busy={busy}
-                />
-              ))}
-          </section>
-        </div>
-        {(error || busy || saved) && (
-          <div
-            className="wb-settings-feedback wb-settings-feedback-bar"
-            role="status"
-            aria-live="polite"
-          >
-            {error ? (
-              <span role="alert" className="wb-error-text">
-                {error}
-              </span>
-            ) : busy ? (
-              text.saving
-            ) : (
-              <span className="wb-success-text">
-                <Check size={14} aria-hidden="true" />
-                {text.preferencesSaved}
-              </span>
-            )}
+      <Tabs
+        value={page}
+        onValueChange={(next) => selectPage(next as SettingsPage)}
+        orientation="vertical"
+        className="wb-settings-tabs"
+      >
+        <aside className="wb-settings-sidebar">
+          <TabsList aria-label={text.settings} className="wb-settings-nav" activateOnFocus>
+            {SETTINGS_PAGES.map((item) => {
+              const Icon = item === "general" ? Settings2 : TerminalSquare;
+              return (
+                <TabsTrigger key={item} type="button" value={item} className="wb-settings-nav-item">
+                  <Icon size={16} aria-hidden="true" />
+                  <span>{item === "general" ? text.general : text.agentCli}</span>
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        </aside>
+        <div className="wb-settings-main">
+          <div className="wb-settings-body" ref={scroll}>
+            <TabsContent value="general" keepMounted className="wb-settings-page">
+              <h3 className="wb-settings-page-title">{text.general}</h3>
+              <section className="wb-settings-group">
+                <SettingsRow label={text.theme} description={text.themeDescription}>
+                  <Segmented
+                    label={text.theme}
+                    value={settings.theme}
+                    disabled={busy}
+                    onChange={(theme) => {
+                      if (theme !== settings.theme) void save({ theme });
+                    }}
+                    options={[
+                      { value: "light", label: text.themeLight },
+                      { value: "dark", label: text.themeDark },
+                      { value: "system", label: text.themeSystem },
+                    ]}
+                  />
+                </SettingsRow>
+                <SettingsRow label={text.language} description={text.languageDescription}>
+                  <Segmented
+                    label={text.language}
+                    value={settings.language}
+                    disabled={busy}
+                    onChange={(language) => {
+                      if (language !== settings.language) void save({ language });
+                    }}
+                    options={[
+                      { value: "zh-CN", label: "简体中文" },
+                      { value: "en-US", label: "English" },
+                    ]}
+                  />
+                </SettingsRow>
+              </section>
+            </TabsContent>
+            <TabsContent value="cli" keepMounted className="wb-settings-page">
+              <h3 className="wb-settings-page-title">{text.agentCli}</h3>
+              <p className="wb-settings-description">
+                {text.cliDescription} {text.newSessionDefaultsDescription}
+              </p>
+              {visitedCli &&
+                BACKEND_IDS.map((backend) => (
+                  <CliSettings
+                    key={backend}
+                    backend={backend}
+                    info={backends.find((item) => item.id === backend)}
+                    settings={settings}
+                    api={api}
+                    projectId={projectId}
+                    text={text}
+                    save={save}
+                    busy={busy}
+                  />
+                ))}
+            </TabsContent>
           </div>
-        )}
-      </div>
+          {(error || busy || saved) && (
+            <div
+              className="wb-settings-feedback wb-settings-feedback-bar"
+              role="status"
+              aria-live="polite"
+            >
+              {error ? (
+                <span role="alert" className="wb-error-text">
+                  {error}
+                </span>
+              ) : busy ? (
+                text.saving
+              ) : (
+                <span className="wb-success-text">
+                  <Check size={14} aria-hidden="true" />
+                  {text.preferencesSaved}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </Tabs>
     </Modal>
   );
 }

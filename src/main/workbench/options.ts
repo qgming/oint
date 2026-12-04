@@ -15,6 +15,7 @@ import {
   string,
   timeout,
 } from "./adapters/process";
+import { codexDefaultPermission, codexPermissionModes } from "./codex-permissions";
 import { executableCommand, runLocalCommand } from "./discovery";
 
 function choices<T extends Choice>(items: T[]): T[] {
@@ -25,10 +26,10 @@ export function claudePermissionModes(help: string): Choice[] {
   const section = help.match(/--permission-mode\s+<[^>]+>([\s\S]*?)(?=\r?\n\s+--|$)/)?.[1];
   const supported = section?.match(/choices:\s*([\s\S]*?)\)/)?.[1] ?? "";
   return choices(
-    [...supported.matchAll(/"([^"]+)"/g)].map((match) => ({
-      id: match[1] ?? "",
-      label: match[1] ?? "",
-    })),
+    [...supported.matchAll(/"([^"]+)"/g)].map((match) => {
+      const id = match[1] === "manual" ? "default" : (match[1] ?? "");
+      return { id, label: id };
+    }),
   );
 }
 
@@ -73,7 +74,13 @@ async function claudeOptions(executable: string, cwd: string): Promise<BackendOp
         !(
           mode.id === "bypassPermissions" &&
           settings.permissions?.disableBypassPermissionsMode === "disable"
-        ) && !(mode.id === "auto" && settings.permissions?.disableAutoMode === "disable"),
+        ) &&
+        !(
+          mode.id === "auto" &&
+          (settings.disableAutoMode === "disable" ||
+            settings.permissions?.disableAutoMode === "disable" ||
+            !models.some((model) => model.supportsAutoMode === true))
+        ),
     );
     const configured =
       string(settings.env?.ANTHROPIC_MODEL) || processEnvModel() || settings.model || "";
@@ -85,6 +92,9 @@ async function claudeOptions(executable: string, cwd: string): Promise<BackendOp
           description: model.description,
           aliases: model.resolvedModel ? [model.resolvedModel] : [],
           reasoningEfforts: model.supportedEffortLevels ?? [],
+          ...(typeof model.supportsAutoMode === "boolean"
+            ? { supportsAutoMode: model.supportsAutoMode }
+            : {}),
         })),
       ),
       permissionModes: modes,
@@ -92,7 +102,10 @@ async function claudeOptions(executable: string, cwd: string): Promise<BackendOp
         configured ||
         initialized.models.find((model) => model.value === "default")?.resolvedModel ||
         "",
-      defaultPermission: settings.permissions?.defaultMode || "default",
+      defaultPermission:
+        string(settings.permissions?.defaultMode) === "manual"
+          ? "default"
+          : settings.permissions?.defaultMode || "default",
       defaultReasoningEffort: String(settings.effortLevel ?? ""),
     };
   } finally {
@@ -141,10 +154,12 @@ async function codexOptions(executable: string, cwd: string): Promise<BackendOpt
       capabilities: { experimentalApi: true },
     });
     rpc.send({ method: "initialized", params: {} });
-    const [models, permissions, response] = await Promise.all([
+    const [models, permissions, response, requirements, features] = await Promise.all([
       pages(rpc, "model/list", {}),
-      pages(rpc, "permissionProfile/list", { cwd }),
-      rpc.request("config/read", { cwd, includeLayers: false }),
+      pages(rpc, "permissionProfile/list", { cwd }).catch(() => undefined),
+      rpc.request("config/read", { cwd, includeLayers: true }),
+      rpc.request("configRequirements/read").catch(() => undefined),
+      pages(rpc, "experimentalFeature/list", {}).catch(() => undefined),
     ]);
     const config = object(response.config);
     const defaultModel =
@@ -163,23 +178,10 @@ async function codexOptions(executable: string, cwd: string): Promise<BackendOpt
       listed.push({ id: defaultModel, label: defaultModel, description: "" });
     return {
       models: choices(listed),
-      permissionModes: choices(
-        permissions
-          .filter((profile) => profile.allowed === true)
-          .map((profile) => ({
-            id: string(profile.id),
-            label: string(profile.id),
-            description: string(profile.description),
-          })),
-      ),
+      permissionModes: choices(codexPermissionModes(permissions, requirements, features, config)),
       defaultModel,
       defaultReasoningEffort: string(config.model_reasoning_effort),
-      defaultPermission: [
-        string(config.default_permissions) || string(config.sandbox_mode),
-        string(config.approval_policy),
-      ]
-        .filter(Boolean)
-        .join(" · "),
+      defaultPermission: codexDefaultPermission(config, response.layers, requirements),
     };
   } finally {
     await process.stop();

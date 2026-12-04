@@ -1,4 +1,5 @@
-import type { BackendInfo, Choice } from "@/shared/workbench";
+import { elicitationContent, elicitationForm } from "@/shared/elicitation";
+import type { AssistantTextPhase, BackendInfo, Choice } from "@/shared/workbench";
 import {
   type BackendAdapter,
   type BackendHooks,
@@ -8,6 +9,7 @@ import {
   DELEGATION_SCHEMA,
   DELEGATION_TOOL_NAME,
 } from "../backend";
+import { codexPermissionOverrides } from "../codex-permissions";
 import { delegatePaused, delegationInput } from "./delegation";
 import {
   array,
@@ -28,11 +30,94 @@ const permissionChoices: Choice[] = [
   { id: "cancel", label: "停止此次请求" },
 ];
 
+function textPhase(value: unknown): AssistantTextPhase | undefined {
+  return value === "commentary" || value === "partial_answer" || value === "final_answer"
+    ? value
+    : undefined;
+}
+
 function toolName(item: JsonObject): string {
   if (item.type === "commandExecution") return "shell";
   if (item.type === "fileChange") return "file_change";
   if (item.type === "mcpToolCall") return `${string(item.server)} / ${string(item.tool)}`;
   return string(item.tool) || string(item.type);
+}
+
+function toolInput(item: JsonObject): string {
+  // These are native app-server ThreadItem shapes, not dynamic tool arguments.
+  if (item.type === "commandExecution")
+    return JSON.stringify({ command: item.command, cwd: item.cwd });
+  if (item.type === "collabAgentToolCall" || item.type === "webSearch") return JSON.stringify(item);
+  if (item.type === "imageView") return JSON.stringify({ path: item.path });
+  if (item.type === "imageGeneration")
+    return JSON.stringify({
+      ...(typeof item.savedPath === "string" ? { path: item.savedPath } : {}),
+      ...(typeof item.revisedPrompt === "string" ? { revisedPrompt: item.revisedPrompt } : {}),
+      ...(Array.isArray(item.inputImages) ? { inputImages: item.inputImages } : {}),
+    });
+  return string(item.command) || JSON.stringify(item.arguments ?? item.changes ?? {});
+}
+
+function itemOutput(item: JsonObject, streamedOutput?: string): string | undefined {
+  if (["collabAgentToolCall", "imageGeneration", "webSearch"].includes(string(item.type)))
+    return JSON.stringify(item);
+  if (item.type === "mcpToolCall" && item.error)
+    return JSON.stringify({ result: item.result, error: item.error });
+  if (item.type === "commandExecution") {
+    const output =
+      typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : streamedOutput;
+    if (output !== undefined || typeof item.exitCode === "number")
+      return JSON.stringify({
+        ...(output !== undefined ? { aggregatedOutput: output } : {}),
+        ...(typeof item.exitCode === "number" ? { exitCode: item.exitCode } : {}),
+        ...(typeof item.durationMs === "number" ? { durationMs: item.durationMs } : {}),
+      });
+  }
+  return (
+    string(item.aggregatedOutput) ||
+    (item.result
+      ? JSON.stringify(item.result)
+      : item.contentItems
+        ? JSON.stringify(item.contentItems)
+        : streamedOutput)
+  );
+}
+
+/** Read persisted native names without loading a thread or requesting model output. */
+export async function readCodexSessionTitles(
+  executable: string,
+  cwd: string,
+  ids: string[],
+): Promise<Map<string, string>> {
+  const requested = [...new Set(ids.filter(Boolean))];
+  const titles = new Map<string, string>();
+  if (!requested.length) return titles;
+  const process = await OwnedProcess.start(executable, ["app-server", "--listen", "stdio://"], cwd);
+  const transport = new JsonTransport(process, "jsonrpc");
+  try {
+    await transport.request(
+      "initialize",
+      {
+        clientInfo: { name: "oint", title: "Oint CLI Workbench", version: "0.2.0" },
+        capabilities: { experimentalApi: true },
+      },
+      5000,
+    );
+    transport.send({ method: "initialized", params: {} });
+    await Promise.all(
+      requested.map(async (id) => {
+        const response = await transport
+          .request("thread/read", { threadId: id, includeTurns: false }, 3000)
+          .catch(() => undefined);
+        const thread = object(response?.thread);
+        const title = string(thread.name).trim();
+        if (string(thread.id) === id && title) titles.set(id, title);
+      }),
+    );
+    return titles;
+  } finally {
+    await process.stop();
+  }
 }
 
 export class CodexAdapter implements BackendAdapter {
@@ -57,7 +142,29 @@ export class CodexAdapter implements BackendAdapter {
     this.transport = transport;
     const done = deferred<void>();
     const messages = new Map<string, string>();
+    let messageSegments: { id: string; text: string }[] = [];
+    const messagePhases = new Map<string, AssistantTextPhase>();
+    const finishedMessages = new Set<string>();
+    const reasoning = new Map<string, string>();
+    const reasoningChannels = new Map<string, "summary" | "content">();
+    const finishedReasoning = new Set<string>();
     const toolOutput = new Map<string, string>();
+    const compactingItems = new Set<string>();
+    let retrying = false;
+    const processStatus = () =>
+      hooks.event({
+        type: "process-status",
+        status: compactingItems.size
+          ? { phase: "compacting" }
+          : retrying
+            ? { phase: "retrying" }
+            : null,
+      });
+    const nativeProgress = () => {
+      if (!retrying) return;
+      retrying = false;
+      processStatus();
+    };
     const delegated = new Map<string, Promise<string>>();
     let delegationActive = false;
     let readOnly = ["read-only", ":read-only"].includes(input.permissionMode);
@@ -66,11 +173,47 @@ export class CodexAdapter implements BackendAdapter {
     let nativeSessionFile = input.nativeSessionFile;
     let resolvingDefaults = false;
     const ignoredThreads = new Set<string>();
+    const pendingThreadNames = new Map<string, string>();
+    let emittedThreadName = "";
+    const threadName = (id: string, value: unknown) => {
+      const title = string(value).trim();
+      if (!id || !title) return;
+      if (!this.threadId) {
+        // Notifications can share the response's stdout chunk and arrive before
+        // the awaited start/resume response establishes the authoritative ID.
+        pendingThreadNames.set(id, title);
+        return;
+      }
+      if (id !== this.threadId || title === emittedThreadName) return;
+      emittedThreadName = title;
+      hooks.event({ type: "session-title", title });
+    };
     const abort = () => {
       void this.abort().catch((error: unknown) => done.reject(error));
     };
     hooks.signal.addEventListener("abort", abort, { once: true });
     if (hooks.signal.aborted) abort();
+
+    const reasoningPart = (
+      id: string,
+      channel: "summary" | "content",
+      index: number,
+      value: string,
+      delta: boolean,
+    ) => {
+      if (!id || !value) return;
+      const selected = reasoningChannels.get(id);
+      if (selected && selected !== channel) return;
+      reasoningChannels.set(id, channel);
+      const key = `${id}:${channel}:${index}`;
+      const previous = reasoning.get(key) ?? "";
+      // A completed native item may repeat streamed text or fill its suffix.
+      // Re-emitting a differing whole snapshot would duplicate existing content.
+      const added = delta ? value : value.startsWith(previous) ? value.slice(previous.length) : "";
+      if (!added) return;
+      reasoning.set(key, previous + added);
+      hooks.event({ type: "reasoning", text: added });
+    };
 
     const delegate = async (params: JsonObject): Promise<JsonObject> => {
       if (params.tool !== DELEGATION_TOOL_NAME || !input.allowDelegation)
@@ -147,29 +290,82 @@ export class CodexAdapter implements BackendAdapter {
         }
         case "thread/started": {
           const thread = object(params.thread);
-          this.threadId = string(thread.id);
+          const id = string(thread.id);
+          threadName(id, thread.name);
+          // Only the start/resume response may establish this run's thread.
+          // Other threads can be broadcast by the app server as well.
+          if (!this.threadId || id !== this.threadId) break;
           nativeSessionFile = string(thread.path) || nativeSessionFile;
-          if (this.threadId)
-            hooks.event({ type: "native-session", id: this.threadId, file: nativeSessionFile });
+          hooks.event({ type: "native-session", id: this.threadId, file: nativeSessionFile });
+          break;
+        }
+        case "thread/name/updated": {
+          // This field is threadName in the native protocol, not name. A
+          // thread's preview is its first user message and is never a title.
+          threadName(string(params.threadId), params.threadName);
           break;
         }
         case "turn/started":
           this.turnId = string(object(params.turn).id);
           break;
+        case "turn/plan/updated": {
+          nativeProgress();
+          // One real plan snapshot per Oint turn. Receiving an update completes
+          // this presentation event, not any of the native plan's own steps.
+          const plan = JSON.stringify({ explanation: params.explanation, plan: params.plan });
+          hooks.event({
+            type: "tool",
+            id: `plan:${input.turnId}`,
+            name: "update_plan",
+            input: plan,
+            output: plan,
+            status: "completed",
+          });
+          break;
+        }
         case "item/agentMessage/delta": {
           const delta = string(params.delta);
           const id = string(params.itemId);
+          if (finishedMessages.has(id)) break;
+          nativeProgress();
           messages.set(id, (messages.get(id) ?? "") + delta);
+          const last = messageSegments.at(-1);
+          if (last?.id === id) last.text += delta;
+          else if (delta) messageSegments.push({ id, text: delta });
           text += delta;
-          hooks.event({ type: "text", text: delta });
+          const phase = messagePhases.get(id);
+          hooks.event({ type: "text", text: delta, sourceId: id, ...(phase ? { phase } : {}) });
           break;
         }
         case "item/reasoning/summaryTextDelta":
-        case "item/reasoning/textDelta":
-          hooks.event({ type: "reasoning", text: string(params.delta) });
+        case "item/reasoning/textDelta": {
+          const id = string(params.itemId);
+          if (finishedReasoning.has(id)) break;
+          nativeProgress();
+          const summary = method === "item/reasoning/summaryTextDelta";
+          const index = summary ? params.summaryIndex : params.contentIndex;
+          reasoningPart(
+            id,
+            summary ? "summary" : "content",
+            typeof index === "number" ? index : 0,
+            string(params.delta),
+            true,
+          );
+          break;
+        }
+        case "item/fileChange/patchUpdated":
+          nativeProgress();
+          hooks.event({
+            type: "tool",
+            id: string(params.itemId),
+            name: "file_change",
+            input: JSON.stringify(params.changes ?? []),
+            status: "running",
+          });
           break;
         case "item/commandExecution/outputDelta":
         case "item/fileChange/outputDelta": {
+          nativeProgress();
           const id = string(params.itemId);
           const output = (toolOutput.get(id) ?? "") + string(params.delta);
           toolOutput.set(id, output);
@@ -187,12 +383,60 @@ export class CodexAdapter implements BackendAdapter {
           const item = object(params.item);
           const id = string(item.id);
           const complete = method === "item/completed";
-          if (item.type === "agentMessage" && complete) {
-            messages.set(id, string(item.text));
-            const aggregate = [...messages.values()].join("");
-            if (text !== aggregate) {
-              text = aggregate;
-              hooks.event({ type: "text", text, replace: true });
+          if (item.type === "agentMessage" && !complete && finishedMessages.has(id)) break;
+          nativeProgress();
+          if (item.type === "contextCompaction") {
+            if (complete) compactingItems.delete(id);
+            else compactingItems.add(id);
+            processStatus();
+          } else if (item.type === "reasoning" && complete) {
+            // Summary and raw reasoning can describe the same work. Keep the
+            // channel already streaming; otherwise prefer the native summary.
+            const channel =
+              reasoningChannels.get(id) ??
+              (array(item.summary).some((value) => typeof value === "string" && value)
+                ? "summary"
+                : "content");
+            array(item[channel]).forEach((value, index) => {
+              reasoningPart(id, channel, index, string(value), false);
+            });
+            finishedReasoning.add(id);
+          } else if (item.type === "agentMessage") {
+            const phase = textPhase(item.phase);
+            if (phase) messagePhases.set(id, phase);
+            const previous = messages.get(id) ?? "";
+            if (complete) {
+              const body = string(item.text);
+              messages.set(id, body);
+              if (body !== previous) {
+                const index = messageSegments.findIndex((segment) => segment.id === id);
+                const last = [...messageSegments].reverse().find((segment) => segment.id === id);
+                if (last && body.startsWith(previous)) {
+                  last.text += body.slice(previous.length);
+                } else {
+                  messageSegments = messageSegments.filter((segment) => segment.id !== id);
+                  if (body)
+                    messageSegments.splice(index < 0 ? messageSegments.length : index, 0, {
+                      id,
+                      text: body,
+                    });
+                }
+              }
+              text = messageSegments.map((segment) => segment.text).join("");
+              const knownPhase = messagePhases.get(id);
+              if (body || previous)
+                hooks.event({
+                  type: "text",
+                  sourceId: id,
+                  text: body,
+                  replace: true,
+                  ...(knownPhase ? { phase: knownPhase } : {}),
+                });
+              finishedMessages.add(id);
+            } else if (phase && previous) {
+              // A late started snapshot can still classify earlier deltas from
+              // this exact item without touching another item's current text.
+              hooks.event({ type: "text", sourceId: id, text: previous, replace: true, phase });
             }
           } else if (
             [
@@ -202,23 +446,20 @@ export class CodexAdapter implements BackendAdapter {
               "dynamicToolCall",
               "collabAgentToolCall",
               "webSearch",
+              "imageView",
+              "imageGeneration",
             ].includes(string(item.type))
           ) {
             hooks.event({
               type: "tool",
               id,
               name: toolName(item),
-              input: string(item.command) || JSON.stringify(item.arguments ?? item.changes ?? {}),
-              output:
-                string(item.aggregatedOutput) ||
-                (item.result
-                  ? JSON.stringify(item.result)
-                  : item.contentItems
-                    ? JSON.stringify(item.contentItems)
-                    : toolOutput.get(id)),
+              input: toolInput(item),
+              output: itemOutput(item, toolOutput.get(id)),
               status: !complete
                 ? "running"
-                : ["failed", "declined"].includes(string(item.status)) || item.success === false
+                : ["failed", "declined", "interrupted"].includes(string(item.status)) ||
+                    item.success === false
                   ? "error"
                   : "completed",
             });
@@ -235,8 +476,11 @@ export class CodexAdapter implements BackendAdapter {
         }
         case "error": {
           const description = string(object(params.error).message) || "Codex 请求失败。";
-          if (params.willRetry) hooks.event({ type: "notice", text: description });
-          else done.reject(new Error(description));
+          if (params.willRetry === true) {
+            retrying = true;
+            processStatus();
+            hooks.event({ type: "notice", text: description });
+          } else done.reject(new Error(description));
           break;
         }
         case "warning":
@@ -253,16 +497,9 @@ export class CodexAdapter implements BackendAdapter {
         capabilities: { experimentalApi: true },
       });
       transport.send({ method: "initialized", params: {} });
-      const legacySandbox = ["read-only", "workspace-write", "danger-full-access"].includes(
-        input.permissionMode,
-      );
       const options: JsonObject = {
         cwd: input.cwd,
-        ...(input.permissionMode
-          ? legacySandbox
-            ? { sandbox: input.permissionMode }
-            : { permissions: input.permissionMode }
-          : {}),
+        ...codexPermissionOverrides(input.permissionMode),
         ...(input.model ? { model: input.model } : {}),
       };
       if (input.nativeSessionId) {
@@ -341,6 +578,8 @@ export class CodexAdapter implements BackendAdapter {
       if (!this.threadId) throw new Error("Codex 未返回 thread ID，请升级 Codex CLI 后重试。");
       nativeSessionFile = string(thread.path) || nativeSessionFile;
       hooks.event({ type: "native-session", id: this.threadId, file: nativeSessionFile });
+      threadName(this.threadId, pendingThreadNames.get(this.threadId) ?? thread.name);
+      pendingThreadNames.clear();
       hooks.signal.throwIfAborted();
       const turnResponse = await transport.request(
         "turn/start",
@@ -488,42 +727,31 @@ export class CodexAdapter implements BackendAdapter {
       };
     }
     if (method === "mcpServer/elicitation/request") {
-      const properties = object(object(params.requestedSchema).properties);
-      const questions = Object.entries(properties).map(([id, value]) => ({
-        id,
-        label: string(object(value).title) || id,
-        options: array(object(value).enum).map((option) => ({
-          id: String(option),
-          label: String(option),
-        })),
-      }));
+      const mode = string(params.mode);
+      if (mode && !["form", "openai/form", "openaiForm", "url"].includes(mode))
+        throw new Error(
+          `暂不支持 Codex MCP 输入模式 ${mode}。 / Unsupported Codex MCP elicitation mode: ${mode}.`,
+        );
+      const urlMode = mode === "url";
+      const schema = params.requestedSchema;
+      const fields = urlMode ? {} : elicitationForm(schema);
       const answer = await hooks.approve({
         kind: "question",
         title: `${string(params.serverName)} 请求输入`,
         description: [string(params.message), string(params.url)].filter(Boolean).join("\n"),
+        ...(urlMode && string(params.url) ? { url: string(params.url) } : {}),
         choices: [
           { id: "accept", label: "提交" },
           { id: "decline", label: "拒绝" },
         ],
-        questions,
+        ...fields,
       });
-      const content = Object.fromEntries(
-        questions.map((question) => {
-          const value = answer.answers?.[question.id]?.[0] ?? answer.text ?? "";
-          const type = object(properties[question.id]).type;
-          return [
-            question.id,
-            type === "boolean"
-              ? value === "true"
-              : type === "number" || type === "integer"
-                ? Number(value)
-                : value,
-          ];
-        }),
-      );
       return {
         action: answer.choice === "accept" ? "accept" : "decline",
-        content: answer.choice === "accept" ? content : null,
+        content:
+          answer.choice === "accept" && !urlMode
+            ? elicitationContent(schema, answer.answers)
+            : null,
         _meta: null,
       };
     }

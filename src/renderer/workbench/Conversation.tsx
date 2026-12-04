@@ -1,47 +1,65 @@
 import {
-  ActionBarPrimitive,
-  AssistantRuntimeProvider,
-  ComposerPrimitive,
-  groupPartByType,
-  MessageNotSentError,
-  MessagePrimitive,
-  ThreadPrimitive,
-  useAuiState,
-  useExternalStoreRuntime,
-} from "@assistant-ui/react";
-import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
-import {
-  ArrowDown,
   ArrowLeft,
   ArrowUp,
   Check,
-  ChevronDown,
   Copy,
+  FileText,
+  ImageIcon,
   LoaderCircle,
-  Paperclip,
+  Plus,
   Square,
+  X,
 } from "lucide-react";
-import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
-import remarkGfm from "remark-gfm";
+import { type DragEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
-  type Attachment,
-  BACKEND_LABELS,
-  type WorkbenchApi,
-  type WorkbenchMessage,
-  type WorkbenchSession,
-  type WorkbenchSnapshot,
+  AttachmentAction,
+  AttachmentActions,
+  Attachment as AttachmentCard,
+  AttachmentContent,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTitle,
+  AttachmentTrigger,
+} from "@/renderer/components/ui/attachment";
+import { Bubble, BubbleContent } from "@/renderer/components/ui/bubble";
+import { Button } from "@/renderer/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/renderer/components/ui/dialog";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@/renderer/components/ui/input-group";
+import {
+  Message,
+  MessageContent as MessageBody,
+  MessageFooter,
+} from "@/renderer/components/ui/message";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/renderer/components/ui/message-scroller";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/renderer/components/ui/tooltip";
+import { UILocaleProvider } from "@/renderer/lib/ui-locale";
+import type {
+  Attachment,
+  WorkbenchApi,
+  WorkbenchMessage,
+  WorkbenchSession,
+  WorkbenchSnapshot,
 } from "@/shared/workbench";
-import { AgentIcon } from "./AgentIcon";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComposerConfiguration } from "./ComposerConfiguration";
-import { ContextDisplay } from "./ContextDisplay";
-import { ConversationAttachment } from "./ConversationAttachments";
 import {
-  createAttachmentAdapter,
-  nativeAttachment,
-  toRuntimeAttachment,
-  toRuntimeMessage,
-} from "./conversation-runtime";
+  ConversationRunStatus,
+  MessageContent,
+  ToolImagePreviewContext,
+} from "./ConversationParts";
+import { currentAssistant, finalAnswerStart, processOwnsRunStatus } from "./conversation-runtime";
 import { DelegationCard } from "./DelegationCard";
 import { isActive, statusLabel, type UIStrings } from "./strings";
 
@@ -50,106 +68,117 @@ export interface ConversationDraft {
   attachments: Attachment[];
 }
 
-const groupParts = groupPartByType({ reasoning: ["group-reasoning"] });
+function mergeDraft(current: ConversationDraft, recovered: ConversationDraft): ConversationDraft {
+  return {
+    text:
+      current.text && recovered.text && current.text !== recovered.text
+        ? `${recovered.text}\n\n${current.text}`
+        : current.text || recovered.text,
+    attachments: [
+      ...new Map(
+        [...current.attachments, ...recovered.attachments].map((item) => [item.id, item]),
+      ).values(),
+    ],
+  };
+}
 
-function MessageCopy({ text }: { text: UIStrings }) {
-  const copied = useAuiState((s) => s.message.isCopied);
+function MessageCopy({
+  message,
+  text,
+  reportError,
+}: {
+  message: WorkbenchMessage;
+  text: UIStrings;
+  reportError(error: unknown): void;
+}) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const content =
+    message.parts
+      ?.filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n\n") || message.text;
+  if (!content.trim()) return null;
   return (
-    <ActionBarPrimitive.Root className="wb-message-actions">
-      <ActionBarPrimitive.Copy
-        className="wb-icon-button"
-        aria-label={copied ? text.copied : text.copy}
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button variant="ghost" size="icon-sm" aria-label={copied ? text.copied : text.copy} />
+        }
+        onClick={() => {
+          void navigator.clipboard.writeText(content).then(() => setCopied(true), reportError);
+        }}
       >
-        {copied ? <Check size={14} /> : <Copy size={14} />}
-      </ActionBarPrimitive.Copy>
-    </ActionBarPrimitive.Root>
+        {copied ? <Check /> : <Copy />}
+      </TooltipTrigger>
+      <TooltipContent>{copied ? text.copied : text.copy}</TooltipContent>
+    </Tooltip>
   );
 }
 
-function ToolCall({ text }: { text: UIStrings }) {
-  const part = useAuiState((s) => s.part);
-  if (part.type !== "tool-call") return null;
-  const running = part.status.type === "running";
-  const error = part.isError || part.status.type === "incomplete";
+function NativeAttachments({
+  attachments,
+  previews,
+  previewErrors,
+  text,
+  onView,
+  onImageError,
+  onRemove,
+}: {
+  attachments: Attachment[];
+  previews: ReadonlyMap<string, string>;
+  previewErrors: ReadonlySet<string>;
+  text: UIStrings;
+  onView(attachment: Attachment): void;
+  onImageError(path: string): void;
+  onRemove?(id: string): void;
+}) {
   return (
-    <details className={`wb-tool wb-aui-tool ${error ? "is-error" : ""}`}>
-      <summary>
-        {running ? (
-          <LoaderCircle size={13} className="wb-spin" />
-        ) : (
-          <span className={`wb-status-dot status-${error ? "error" : "completed"}`} />
-        )}
-        <span className="wb-tool-name">{part.toolName}</span>
-        <span className="wb-tool-input-preview">{part.argsText.slice(0, 120)}</span>
-        <ChevronDown size={13} />
-      </summary>
-      <div className="wb-tool-detail">
-        {part.argsText && (
-          <>
-            <small>{text.input}</small>
-            <pre>{part.argsText}</pre>
-          </>
-        )}
-        {part.result !== undefined && (
-          <>
-            <small>{text.output}</small>
-            <pre>
-              {typeof part.result === "string" ? part.result : JSON.stringify(part.result, null, 2)}
-            </pre>
-          </>
-        )}
-        {running && <span role="status">{text.toolRunning}</span>}
-      </div>
-    </details>
-  );
-}
-
-function MessageContent({ text }: { text: UIStrings }) {
-  const role = useAuiState((s) => s.message.role);
-  return (
-    <MessagePrimitive.GroupedParts groupBy={groupParts} indicator="empty">
-      {({ part, children }) => {
-        if (part.type === "group-reasoning")
-          return (
-            <details className="wb-aui-reasoning">
-              <summary>
-                {part.status.type === "running" ? (
-                  <LoaderCircle size={13} className="wb-spin" />
-                ) : (
-                  <ChevronDown size={13} />
-                )}
-                {text.reasoning}
-              </summary>
-              <div>{children}</div>
-            </details>
-          );
-        if (part.type === "text")
-          return role === "user" ? (
-            <p className="wb-user-text">{part.text}</p>
-          ) : (
-            <MarkdownTextPrimitive
-              className="wb-markdown"
-              remarkPlugins={[remarkGfm]}
-              skipHtml
-              components={{
-                a: ({ href, children }) => (
-                  <a href={href} target="_blank" rel="noopener noreferrer">
-                    {children}
-                  </a>
-                ),
-                img: ({ alt }) => (
-                  <span className="wb-remote-image">{alt || text.viewAttachment}</span>
-                ),
-              }}
+    <AttachmentGroup>
+      {attachments.map((attachment) => {
+        const source = !previewErrors.has(attachment.path) && previews.get(attachment.path);
+        const image = attachment.mimeType.startsWith("image/");
+        return (
+          <AttachmentCard key={attachment.id} data-attachment-id={attachment.id} size="sm">
+            <AttachmentMedia variant={image ? "image" : "icon"}>
+              {source ? (
+                <img
+                  src={source}
+                  alt={attachment.name}
+                  onError={() => onImageError(attachment.path)}
+                />
+              ) : image ? (
+                <ImageIcon />
+              ) : (
+                <FileText />
+              )}
+            </AttachmentMedia>
+            <AttachmentContent>
+              <AttachmentTitle>{attachment.name}</AttachmentTitle>
+            </AttachmentContent>
+            <AttachmentTrigger
+              aria-label={`${text.viewAttachment}: ${attachment.name}`}
+              onClick={() => onView(attachment)}
             />
-          );
-        if (part.type === "reasoning") return <p className="wb-reasoning-text">{part.text}</p>;
-        if (part.type === "tool-call") return <ToolCall text={text} />;
-        if (part.type === "indicator")
-          return <LoaderCircle size={15} className="wb-spin" aria-label={text.toolRunning} />;
-        return null;
-      }}
-    </MessagePrimitive.GroupedParts>
+            {onRemove && (
+              <AttachmentActions>
+                <AttachmentAction
+                  type="button"
+                  aria-label={`${text.removeAttachment}: ${attachment.name}`}
+                  onClick={() => onRemove(attachment.id)}
+                >
+                  <X />
+                </AttachmentAction>
+              </AttachmentActions>
+            )}
+          </AttachmentCard>
+        );
+      })}
+    </AttachmentGroup>
   );
 }
 
@@ -172,433 +201,584 @@ export function Conversation({
   initialDraft?: ConversationDraft;
   onDraftChange(sessionId: string, draft: ConversationDraft, recover?: boolean): void;
 }) {
-  const [sending, setSending] = useState(false);
-  const [configuring, setConfiguring] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const initialized = useRef(false);
+  const [draft, setDraft] = useState<ConversationDraft>(
+    () => initialDraft ?? { text: "", attachments: [] },
+  );
+  const latestDraft = useRef(draft);
   const mounted = useRef(true);
-  const latestDraft = useRef<ConversationDraft>(initialDraft ?? { text: "", attachments: [] });
-  const pendingFiles = useRef(new Set<File>());
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const [configuring, setConfiguring] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<ReadonlyMap<string, File>>(new Map());
+  const imports = useRef(new Map<string, File>());
+  const [previews, setPreviews] = useState<ReadonlyMap<string, string>>(new Map());
+  const [previewErrors, setPreviewErrors] = useState<ReadonlySet<string>>(new Set());
+  const previewRequests = useRef(new Map<string, Promise<string | undefined>>());
+  const [viewing, setViewing] = useState<Attachment>();
+  const formRef = useRef<HTMLFormElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const active = isActive(session.status);
+  const child = Boolean(session.parentSessionId);
+  const backend = snapshot.backends.find((item) => item.id === session.backend);
+  const importing = pendingFiles.size > 0;
+  const canSend =
+    !active &&
+    !sending &&
+    !configuring &&
+    !importing &&
+    !child &&
+    Boolean(backend?.available) &&
+    Boolean(draft.text.trim() || draft.attachments.length);
+
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
     };
   }, []);
-  const initial = useRef(initialDraft);
-  const active = isActive(session.status);
-  const child = Boolean(session.parentSessionId);
-  const backend = snapshot.backends.find((item) => item.id === session.backend);
-  const tasks = snapshot.tasks
-    .filter((task) => task.parentSessionId === session.id)
-    .sort((a, b) => a.createdAt - b.createdAt);
+  const saveDraft = useCallback(
+    (next: ConversationDraft) => {
+      latestDraft.current = next;
+      setDraft(next);
+      onDraftChange(session.id, next);
+    },
+    [onDraftChange, session.id],
+  );
+
+  // Late imports and failed submissions may be recovered by the parent after
+  // this session has been reopened. Native attachment identity survives that.
+  useEffect(() => {
+    if (initialDraft && initialDraft !== latestDraft.current) {
+      latestDraft.current = initialDraft;
+      setDraft(initialDraft);
+    }
+  }, [initialDraft]);
+
+  const preview = useCallback(
+    (attachment: Attachment) => {
+      if (!attachment.mimeType.startsWith("image/")) return Promise.resolve(undefined);
+      let request = previewRequests.current.get(attachment.path);
+      if (!request) {
+        request = api.attachmentPreview(attachment.path).then(
+          (source) => {
+            if (mounted.current)
+              setPreviews((previous) => new Map(previous).set(attachment.path, source));
+            return source;
+          },
+          () => {
+            if (mounted.current)
+              setPreviewErrors((previous) => new Set(previous).add(attachment.path));
+            return undefined;
+          },
+        );
+        previewRequests.current.set(attachment.path, request);
+      }
+      return request;
+    },
+    [api],
+  );
+  useEffect(() => {
+    for (const attachment of draft.attachments) void preview(attachment);
+    for (const message of session.messages)
+      for (const attachment of message.attachments ?? []) void preview(attachment);
+  }, [draft.attachments, session.messages, preview]);
+
+  async function importFiles(files: File[]) {
+    if (child || active || sendingRef.current || configuring || !files.length) return;
+    if (latestDraft.current.attachments.length + imports.current.size + files.length > 12) {
+      reportError(new Error(text.tooManyAttachments));
+      return;
+    }
+    if (files.some((file) => file.size > 20 * 1024 * 1024)) {
+      reportError(new Error(text.attachmentTooLarge));
+      return;
+    }
+    const pending = files.map((file) => ({ id: crypto.randomUUID(), file }));
+    for (const item of pending) imports.current.set(item.id, item.file);
+    setPendingFiles(new Map(imports.current));
+    await Promise.all(
+      pending.map(async ({ id, file }) => {
+        try {
+          const path = api.filePath(file);
+          const attachments = path
+            ? await api.importAttachments([path])
+            : [await api.importAttachmentData(file.name, new Uint8Array(await file.arrayBuffer()))];
+          if (!imports.current.has(id)) return;
+          if (mounted.current) {
+            saveDraft(mergeDraft(latestDraft.current, { text: "", attachments }));
+            for (const attachment of attachments) void preview(attachment);
+          } else {
+            onDraftChange(session.id, { text: "", attachments }, true);
+          }
+        } catch (error) {
+          reportError(error);
+        } finally {
+          imports.current.delete(id);
+          if (mounted.current) setPendingFiles(new Map(imports.current));
+        }
+      }),
+    );
+  }
+
+  async function send() {
+    if (!canSend || sendingRef.current || imports.current.size) return;
+    sendingRef.current = true;
+    setSending(true);
+    const submitted = {
+      text: latestDraft.current.text.trim(),
+      attachments: latestDraft.current.attachments,
+    };
+    saveDraft({ text: "", attachments: [] });
+    try {
+      await api.send({ sessionId: session.id, ...submitted });
+    } catch (error) {
+      reportError(error);
+      if (mounted.current) saveDraft(mergeDraft(latestDraft.current, submitted));
+      else onDraftChange(session.id, submitted, true);
+    } finally {
+      sendingRef.current = false;
+      if (mounted.current) setSending(false);
+    }
+  }
+
+  async function stop() {
+    if (stopping || session.status === "stopping") return;
+    setStopping(true);
+    try {
+      await api.stop(session.id);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      if (mounted.current) setStopping(false);
+    }
+  }
+
+  function drop(event: DragEvent<HTMLElement>) {
+    if (event.defaultPrevented || child || active || !event.dataTransfer.files.length) return;
+    event.preventDefault();
+    void importFiles(Array.from(event.dataTransfer.files));
+  }
+  function view(attachment: Attachment) {
+    if (attachment.mimeType.startsWith("image/")) {
+      setViewing(attachment);
+      void preview(attachment);
+    } else void api.openPath(attachment.path).catch(reportError);
+  }
+  function imageError(path: string) {
+    setPreviewErrors((previous) => new Set(previous).add(path));
+  }
+  const tasks = snapshot.tasks.filter((task) => task.parentSessionId === session.id);
+  const linkedTurns = new Set(session.messages.map((message) => message.turnId).filter(Boolean));
+  const foldedTaskTurns = new Set(
+    session.messages.flatMap((message) =>
+      message.turnId && finalAnswerStart(message) !== undefined ? [message.turnId] : [],
+    ),
+  );
   const childIds = new Set(
     tasks.filter((task) => isActive(task.status)).map((task) => task.childSessionId),
   );
   const approvals = snapshot.approvals.filter(
     (request) => request.sessionId === session.id || childIds.has(request.sessionId),
   );
-  const restricted =
-    (session.backend === "claude" && session.permissionMode === "plan") ||
-    (session.backend === "codex" && ["read-only", ":read-only"].includes(session.permissionMode));
-  const canDelegate = backend?.capabilities.delegation && !restricted;
-  const placeholder = canDelegate ? text.placeholder : text.simplePlaceholder;
-  const adapter = useMemo(
-    () =>
-      createAttachmentAdapter(api, reportError, (attachment, file) => {
-        if (mounted.current || !pendingFiles.current.delete(file)) return;
-        onDraftChange(session.id, { text: "", attachments: [attachment] }, true);
-      }),
-    [api, reportError, onDraftChange, session.id],
+  const loadToolImage = useCallback(
+    (toolId: string) => api.toolImagePreview(session.id, toolId),
+    [api, session.id],
   );
-  const runtime = useExternalStoreRuntime<WorkbenchMessage>({
-    messages: session.messages,
-    convertMessage: (message) => toRuntimeMessage(message, session),
-    isRunning: active || sending,
-    isDisabled: child,
-    isSendDisabled: configuring || picking || !backend?.available,
-    activeRunId: session.activeTurnId,
-    adapters: { attachments: adapter },
-    onNew: async (message) => {
-      if (active || sending || child || configuring) throw new MessageNotSentError();
-      setSending(true);
-      try {
-        await api.send({
-          sessionId: session.id,
-          text: message.content
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("")
-            .trim(),
-          attachments: (message.attachments ?? [])
-            .map(nativeAttachment)
-            .filter((item): item is Attachment => Boolean(item)),
-        });
-      } catch (error) {
-        reportError(error);
-        if (!mounted.current)
-          onDraftChange(
-            session.id,
-            {
-              text: message.content
-                .filter((part) => part.type === "text")
-                .map((part) => part.text)
-                .join(""),
-              attachments: (message.attachments ?? [])
-                .map(nativeAttachment)
-                .filter((item): item is Attachment => Boolean(item)),
-            },
-            true,
-          );
-        throw new MessageNotSentError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setSending(false);
-      }
-    },
-    onCancel: async () => {
-      try {
-        await api.stop(session.id);
-      } catch (error) {
-        reportError(error);
-      }
-    },
-  });
-  useEffect(() => {
-    const composer = runtime.thread.composer;
-    if (!initialized.current) {
-      initialized.current = true;
-      composer.setText(initial.current?.text ?? "");
-      for (const attachment of initial.current?.attachments ?? [])
-        void composer.addAttachment(toRuntimeAttachment(attachment));
-    }
-    let previous = "";
-    const save = () => {
-      const state = composer.getState();
-      const draft = {
-        text: state.text,
-        attachments: state.attachments
-          .map(nativeAttachment)
-          .filter((item): item is Attachment => Boolean(item)),
-      };
-      const fingerprint = JSON.stringify(draft);
-      latestDraft.current = draft;
-      if (previous !== fingerprint) {
-        previous = fingerprint;
-        onDraftChange(session.id, draft);
-      }
-    };
-    const unsubscribe = composer.subscribe(save);
-    save();
-    return () => {
-      pendingFiles.current = new Set(
-        composer
-          .getState()
-          .attachments.flatMap((attachment) =>
-            "file" in attachment && attachment.file && !nativeAttachment(attachment)
-              ? [attachment.file]
-              : [],
-          ),
-      );
-      unsubscribe();
-    };
-  }, [runtime, onDraftChange, session.id]);
-
-  // Late imports and failed sends are merged into the parent's current draft.
-  // Only apply external recoveries; ordinary composer changes already match the saved object.
-  useEffect(() => {
-    const composer = runtime.thread.composer;
-    const state = composer.getState();
-    if (sending || !initialDraft || initialDraft === latestDraft.current) return;
-    if (initialDraft.text !== state.text) composer.setText(initialDraft.text);
-    const existing = new Set(
-      state.attachments.map((attachment) => nativeAttachment(attachment)?.id),
-    );
-    for (const attachment of initialDraft.attachments)
-      if (!existing.has(attachment.id))
-        void composer.addAttachment(toRuntimeAttachment(attachment));
-  }, [initialDraft, runtime, sending]);
-
-  async function pickAttachments() {
-    setPicking(true);
-    try {
-      const files = await api.pickAttachments();
-      if (runtime.thread.composer.getState().attachments.length + files.length > 12)
-        throw new Error(text.tooManyAttachments);
-      if (!mounted.current) {
-        onDraftChange(session.id, { text: "", attachments: files }, true);
-        return;
-      }
-      for (const file of files)
-        await runtime.thread.composer.addAttachment(toRuntimeAttachment(file));
-    } catch (error) {
-      reportError(error);
-    } finally {
-      setPicking(false);
-    }
-  }
-  async function addFiles(files: File[]) {
-    if (child || active || sending) return;
-    if (runtime.thread.composer.getState().attachments.length + files.length > 12) {
-      reportError(new Error(text.tooManyAttachments));
-      return;
-    }
-    await Promise.all(
-      files.map((file) => runtime.thread.composer.addAttachment(file).catch(reportError)),
-    );
-  }
-  async function drop(event: DragEvent<HTMLElement>) {
-    event.preventDefault();
-    setDragging(false);
-    await addFiles(Array.from(event.dataTransfer.files));
-  }
-  const stop = (id: string) => void api.stop(id).catch(reportError);
-  const linkedTurns = new Set(session.messages.map((message) => message.turnId).filter(Boolean));
-  const renderTask = (task: (typeof tasks)[number]) => (
+  const current = currentAssistant(session);
+  const renderTask = (task: (typeof tasks)[number], finalHistory = false) => (
     <DelegationCard
       key={task.id}
       task={task}
-      language={snapshot.settings.language}
+      finalHistory={finalHistory}
       text={text}
+      language={snapshot.settings.language}
       onSelect={onSelect}
-      onStop={stop}
+      onStop={(id) => void api.stop(id).catch(reportError)}
     />
   );
-  const attachmentProps = { api, text, reportError };
 
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root
-        className={`wb-conversation ${dragging ? "is-dragging" : ""}`}
-        role="region"
-        aria-label={session.title}
-        onDragOver={(event) => {
-          if (event.dataTransfer.types.includes("Files") && !child && !active) {
-            event.preventDefault();
-            setDragging(true);
-          }
-        }}
-        onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
-        }}
-        onDrop={(event) => void drop(event)}
-      >
-        {dragging && (
-          <div className="wb-drop-overlay">
-            <Paperclip size={28} />
-            <strong>{text.dropFiles}</strong>
-          </div>
-        )}
-        {child && (
-          <div className="wb-child-banner">
-            <button
-              type="button"
-              className="wb-text-button"
-              onClick={() => session.parentSessionId && onSelect(session.parentSessionId)}
-            >
-              <ArrowLeft size={15} />
-              {text.backToParent}
-            </button>
-            <span>{text.childAgent}</span>
-          </div>
-        )}
-        <ThreadPrimitive.Viewport className="wb-chat-scroll" autoScroll>
-          <div className="wb-thread">
-            <ThreadPrimitive.Empty>
-              <div className="wb-conversation-empty">
-                <div className="wb-agent-symbol">
-                  <AgentIcon backend={session.backend} size={34} />
-                </div>
-                <h2>{text.sessionEmpty}</h2>
-                <p>{text.sessionEmptyDescription}</p>
-                {!child && canDelegate && <p className="wb-muted">{text.delegationHint}</p>}
-                {!child && restricted && <p className="wb-muted">{text.delegationRestricted}</p>}
-              </div>
-            </ThreadPrimitive.Empty>
-            <ThreadPrimitive.Messages>
-              {({ message }) => {
-                const native = message.metadata.custom.native as WorkbenchMessage | undefined;
-                const index = session.messages.findIndex((item) => item.id === message.id);
-                const lastInTurn =
-                  native?.turnId && session.messages[index + 1]?.turnId !== native.turnId;
-                return (
-                  <>
-                    <MessagePrimitive.Root className={`wb-message wb-message-${message.role}`}>
-                      <div className="wb-message-meta">
-                        {message.role === "assistant" && (
-                          <AgentIcon backend={session.backend} size={18} />
-                        )}
-                        <strong>
-                          {message.role === "user"
-                            ? text.you
-                            : message.role === "system"
-                              ? text.system
-                              : BACKEND_LABELS[session.backend]}
-                        </strong>
-                        <time dateTime={message.createdAt.toISOString()}>
-                          {new Intl.DateTimeFormat(undefined, {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          }).format(message.createdAt)}
-                        </time>
-                        <MessageCopy text={text} />
-                      </div>
-                      <MessageContent text={text} />
-                      <div className="wb-message-attachments">
-                        <MessagePrimitive.Attachments>
-                          {() => <ConversationAttachment {...attachmentProps} />}
-                        </MessagePrimitive.Attachments>
-                      </div>
-                    </MessagePrimitive.Root>
-                    {lastInTurn &&
-                      tasks.filter((task) => task.parentTurnId === native.turnId).map(renderTask)}
-                  </>
-                );
-              }}
-            </ThreadPrimitive.Messages>
-            {tasks.filter((task) => !linkedTurns.has(task.parentTurnId)).map(renderTask)}
-            {active && (
-              <div className="wb-working-line" role="status">
-                <LoaderCircle size={14} className="wb-spin" />
-                {statusLabel(session.status, snapshot.settings.language)}
-              </div>
-            )}
-            {approvals.map((request) => (
-              <ApprovalCard
-                key={request.id}
-                request={request}
-                text={text}
-                respond={(id, answer) => api.respondApproval(id, answer)}
-              />
-            ))}
-            {session.status === "interrupted" && (
-              <div className="wb-inline-notice">{text.taskInterrupted}</div>
-            )}
-            {session.error && (
-              <p className="wb-session-error" role="alert">
-                {session.error}
-              </p>
-            )}
-          </div>
-          <div className="wb-scroll-bottom-position">
-            <ThreadPrimitive.ScrollToBottom
-              className="wb-scroll-bottom"
-              aria-label={text.scrollToBottom}
-            >
-              <ArrowDown size={16} />
-            </ThreadPrimitive.ScrollToBottom>
-          </div>
-        </ThreadPrimitive.Viewport>
-        <div className="wb-composer-area">
-          {!child && !backend?.available && (
-            <p className="wb-composer-notice">{text.backendUnavailable}</p>
-          )}
-          {child ? (
-            <div className="wb-child-footer">
-              <p>{text.childReadOnly}</p>
-              {active && (
-                <button
-                  type="button"
-                  className="wb-button"
-                  onClick={() => stop(session.id)}
-                  disabled={session.status === "stopping"}
+    <UILocaleProvider language={snapshot.settings.language}>
+      <ToolImagePreviewContext.Provider value={loadToolImage}>
+        <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+          <section
+            className="wb-conversation"
+            aria-label={session.title}
+            onDragOver={(event) => {
+              if (event.dataTransfer.types.includes("Files") && !child && !active)
+                event.preventDefault();
+            }}
+            onDrop={drop}
+          >
+            {child && (
+              <div className="wb-child-banner">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => session.parentSessionId && onSelect(session.parentSessionId)}
                 >
-                  <Square size={13} />
-                  {text.stopChild}
-                </button>
-              )}
-            </div>
-          ) : (
-            <ComposerPrimitive.Root className="wb-composer">
-              <fieldset className="wb-composer-attachments" aria-label={text.selectedFiles}>
-                <ComposerPrimitive.Attachments>
-                  {() => (
-                    <ConversationAttachment
-                      {...attachmentProps}
-                      editable
-                      disabled={active || sending}
-                    />
-                  )}
-                </ComposerPrimitive.Attachments>
-              </fieldset>
-              <ComposerPrimitive.Input
-                aria-label={placeholder}
-                placeholder={placeholder}
-                minRows={2}
-                maxRows={7}
-                disabled={active || sending}
-                addAttachmentOnPaste={false}
-                onPaste={(event) => {
-                  const files = Array.from(event.clipboardData.files);
-                  if (files.length) {
-                    event.preventDefault();
-                    void addFiles(files);
-                  }
-                }}
-              />
-              <div className="wb-composer-toolbar">
-                <div className="wb-composer-context">
-                  <button
-                    type="button"
-                    className="wb-icon-button"
-                    aria-label={text.attach}
-                    title={text.attach}
-                    onClick={() => void pickAttachments()}
-                    disabled={active || sending || picking}
-                  >
-                    {picking ? (
-                      <LoaderCircle size={18} className="wb-spin" />
-                    ) : (
-                      <Paperclip size={18} />
-                    )}
-                  </button>
-                  <span className="wb-agent-label">
-                    <AgentIcon backend={session.backend} size={16} />
-                    {BACKEND_LABELS[session.backend]}
-                  </span>
-                </div>
-                <div className="wb-composer-right">
-                  <ContextDisplay usage={session.contextUsage} text={text} />
-                  {active || sending ? (
-                    <ComposerPrimitive.Cancel
-                      className="wb-send-button wb-stop-button"
-                      aria-label={text.stop}
-                      disabled={session.status === "stopping" || sending}
-                    >
-                      <Square size={14} fill="currentColor" />
-                    </ComposerPrimitive.Cancel>
-                  ) : (
-                    <ComposerPrimitive.Send className="wb-send-button" aria-label={text.send}>
-                      <ArrowUp size={19} />
-                    </ComposerPrimitive.Send>
-                  )}
-                </div>
+                  <ArrowLeft />
+                  {text.backToParent}
+                </Button>
+                <span>{text.childAgent}</span>
               </div>
-              <ComposerConfiguration
-                session={session}
-                snapshot={snapshot}
-                api={api}
-                text={text}
-                disabled={active || sending}
-                onBusy={setConfiguring}
-                reportError={reportError}
-              />
-            </ComposerPrimitive.Root>
-          )}
-          {!child && (
-            <div className="wb-composer-caption">
-              <span>
-                {active
-                  ? text.workingHelp
-                  : session.status === "interrupted"
-                    ? text.stoppedHelp
-                    : text.composerHelp}
-              </span>
-              <span>{text.nextTurnConfiguration}</span>
-            </div>
-          )}
-        </div>
-      </ThreadPrimitive.Root>
-    </AssistantRuntimeProvider>
+            )}
+            <MessageScroller>
+              <MessageScrollerViewport aria-label={text.messageHistory}>
+                <MessageScrollerContent
+                  className="mx-auto max-w-3xl px-5 py-6 sm:px-8"
+                  aria-busy={active}
+                >
+                  {session.messages.length === 0 && !active && (
+                    <MessageScrollerItem
+                      messageId={`empty:${session.id}`}
+                      className="flex flex-1 flex-col items-center justify-center gap-2 py-16 text-center"
+                    >
+                      <h2 className="text-lg font-medium">{text.sessionEmpty}</h2>
+                      <p className="max-w-sm text-sm text-muted-foreground">
+                        {text.sessionEmptyDescription}
+                      </p>
+                    </MessageScrollerItem>
+                  )}
+                  {session.messages.map((message, index) => {
+                    if (message.role === "system")
+                      return (
+                        <MessageScrollerItem key={message.id} messageId={message.id}>
+                          <p className="text-center text-xs text-muted-foreground">
+                            {message.text}
+                          </p>
+                        </MessageScrollerItem>
+                      );
+                    const user = message.role === "user";
+                    const finalStart = finalAnswerStart(message);
+                    const lastInTurn = Boolean(
+                      message.turnId && session.messages[index + 1]?.turnId !== message.turnId,
+                    );
+                    const turnTasks =
+                      !user &&
+                      message.turnId &&
+                      (finalStart !== undefined ||
+                        (lastInTurn && !foldedTaskTurns.has(message.turnId)))
+                        ? tasks
+                            .filter((task) => task.parentTurnId === message.turnId)
+                            .sort((a, b) => a.createdAt - b.createdAt)
+                        : [];
+                    const historyTasks = turnTasks.map((task) =>
+                      renderTask(task, finalStart !== undefined),
+                    );
+                    const running = !user && active && current?.id === message.id;
+                    return (
+                      <MessageScrollerItem
+                        key={message.id}
+                        messageId={message.id}
+                        scrollAnchor={user}
+                      >
+                        <Message
+                          align={user ? "end" : "start"}
+                          data-role={message.role}
+                          data-native-message-id={message.id}
+                        >
+                          <MessageBody className="gap-3">
+                            {!!message.attachments?.length && (
+                              <NativeAttachments
+                                attachments={message.attachments}
+                                previews={previews}
+                                previewErrors={previewErrors}
+                                text={text}
+                                onView={view}
+                                onImageError={imageError}
+                              />
+                            )}
+                            {user ? (
+                              message.text && (
+                                <Bubble align="end" variant="muted">
+                                  <BubbleContent className="whitespace-pre-wrap">
+                                    {message.text}
+                                  </BubbleContent>
+                                </Bubble>
+                              )
+                            ) : (
+                              <>
+                                <MessageContent
+                                  message={message}
+                                  text={text}
+                                  session={session}
+                                  historyExtra={
+                                    finalStart !== undefined && historyTasks.length > 0
+                                      ? historyTasks
+                                      : undefined
+                                  }
+                                />
+                                {finalStart === undefined && historyTasks}
+                                {running &&
+                                  (session.status === "running" &&
+                                  !session.processStatus &&
+                                  processOwnsRunStatus(message) ? (
+                                    <span role="status" className="sr-only">
+                                      {text.thinking}
+                                    </span>
+                                  ) : (
+                                    <ConversationRunStatus session={session} text={text} />
+                                  ))}
+                                {!running && (
+                                  <MessageFooter>
+                                    <MessageCopy
+                                      message={message}
+                                      text={text}
+                                      reportError={reportError}
+                                    />
+                                  </MessageFooter>
+                                )}
+                              </>
+                            )}
+                          </MessageBody>
+                        </Message>
+                      </MessageScrollerItem>
+                    );
+                  })}
+                  {active && !current && (
+                    <MessageScrollerItem messageId={`status:${session.activeTurnId ?? session.id}`}>
+                      <ConversationRunStatus session={session} text={text} />
+                    </MessageScrollerItem>
+                  )}
+                  {tasks
+                    .filter((task) => !linkedTurns.has(task.parentTurnId))
+                    .map((task) => (
+                      <MessageScrollerItem key={task.id} messageId={`task:${task.id}`}>
+                        {renderTask(task)}
+                      </MessageScrollerItem>
+                    ))}
+                  {approvals.map((request) => (
+                    <MessageScrollerItem key={request.id} messageId={`approval:${request.id}`}>
+                      <ApprovalCard
+                        request={request}
+                        text={text}
+                        respond={(id, answer) => api.respondApproval(id, answer)}
+                      />
+                    </MessageScrollerItem>
+                  ))}
+                  {session.status === "interrupted" && (
+                    <MessageScrollerItem messageId={`interrupted:${session.id}`}>
+                      <p className="wb-inline-notice">{text.taskInterrupted}</p>
+                    </MessageScrollerItem>
+                  )}
+                  {session.error && (
+                    <MessageScrollerItem messageId={`error:${session.id}`}>
+                      <p className="wb-session-error" role="alert">
+                        {session.error}
+                      </p>
+                    </MessageScrollerItem>
+                  )}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+              <MessageScrollerButton aria-label={text.scrollToBottom} />
+            </MessageScroller>
+            {!child && (
+              <div className="mx-auto w-full max-w-3xl shrink-0 px-5 pb-5 sm:px-8">
+                {!backend?.available && (
+                  <p className="wb-composer-notice">{text.backendUnavailable}</p>
+                )}
+                <form
+                  ref={formRef}
+                  data-slot="prompt-input"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void send();
+                  }}
+                >
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    multiple
+                    className="sr-only"
+                    tabIndex={-1}
+                    aria-label={text.attach}
+                    disabled={active || sending || configuring}
+                    onChange={(event) => {
+                      void importFiles(Array.from(event.target.files ?? []));
+                      event.target.value = "";
+                    }}
+                  />
+                  <InputGroup>
+                    {(draft.attachments.length > 0 || importing) && (
+                      <InputGroupAddon align="block-start" className="flex-wrap">
+                        {!!draft.attachments.length && (
+                          <NativeAttachments
+                            attachments={draft.attachments}
+                            previews={previews}
+                            previewErrors={previewErrors}
+                            text={text}
+                            onView={view}
+                            onImageError={imageError}
+                            onRemove={(id) =>
+                              saveDraft({
+                                ...latestDraft.current,
+                                attachments: latestDraft.current.attachments.filter(
+                                  (item) => item.id !== id,
+                                ),
+                              })
+                            }
+                          />
+                        )}
+                        {[...pendingFiles].map(([id, file]) => (
+                          <AttachmentCard key={id} size="sm" state="uploading">
+                            <AttachmentMedia>
+                              <LoaderCircle className="animate-spin" />
+                            </AttachmentMedia>
+                            <AttachmentContent>
+                              <AttachmentTitle>{file.name}</AttachmentTitle>
+                            </AttachmentContent>
+                            <span role="status" className="sr-only">
+                              {text.importingAttachment}
+                            </span>
+                            <AttachmentActions>
+                              <AttachmentAction
+                                type="button"
+                                aria-label={`${text.removeAttachment}: ${file.name}`}
+                                onClick={() => {
+                                  imports.current.delete(id);
+                                  setPendingFiles(new Map(imports.current));
+                                }}
+                              >
+                                <X />
+                              </AttachmentAction>
+                            </AttachmentActions>
+                          </AttachmentCard>
+                        ))}
+                      </InputGroupAddon>
+                    )}
+                    <InputGroupTextarea
+                      value={draft.text}
+                      placeholder={text.placeholder}
+                      aria-label={text.placeholder}
+                      className="max-h-64 p-3"
+                      disabled={!backend?.available}
+                      onChange={(event) =>
+                        saveDraft({ ...latestDraft.current, text: event.target.value })
+                      }
+                      onKeyDown={(event) => {
+                        if (
+                          event.key === "Enter" &&
+                          !event.shiftKey &&
+                          !event.nativeEvent.isComposing &&
+                          event.keyCode !== 229
+                        ) {
+                          event.preventDefault();
+                          formRef.current?.requestSubmit();
+                        }
+                      }}
+                      onPaste={(event) => {
+                        const files = Array.from(event.clipboardData.files);
+                        if (files.length && !active && !sending) {
+                          event.preventDefault();
+                          void importFiles(files);
+                        }
+                      }}
+                    />
+                    <InputGroupAddon align="block-end">
+                      <InputGroupButton
+                        size="icon-sm"
+                        variant="outline"
+                        className="rounded-full"
+                        aria-label={text.attach}
+                        disabled={
+                          active ||
+                          sending ||
+                          configuring ||
+                          draft.attachments.length + pendingFiles.size >= 12
+                        }
+                        onClick={() => fileRef.current?.click()}
+                      >
+                        <Plus />
+                      </InputGroupButton>
+                      <ComposerConfiguration
+                        session={session}
+                        snapshot={snapshot}
+                        api={api}
+                        text={text}
+                        disabled={active || sending || importing}
+                        onBusy={setConfiguring}
+                        reportError={reportError}
+                      />
+                      {active ? (
+                        <InputGroupButton
+                          size="icon-sm"
+                          variant="default"
+                          className="rounded-full"
+                          aria-label={text.stop}
+                          disabled={stopping || session.status === "stopping"}
+                          onClick={() => void stop()}
+                        >
+                          <Square />
+                        </InputGroupButton>
+                      ) : (
+                        <InputGroupButton
+                          type="submit"
+                          size="icon-sm"
+                          variant="default"
+                          className="rounded-full"
+                          aria-label={text.send}
+                          disabled={!canSend}
+                        >
+                          {sending ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
+                        </InputGroupButton>
+                      )}
+                    </InputGroupAddon>
+                  </InputGroup>
+                </form>
+              </div>
+            )}
+            {child && (
+              <div className="wb-child-footer">
+                <p>{text.childReadOnly}</p>
+                {active && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void stop()}
+                    disabled={stopping || session.status === "stopping"}
+                  >
+                    <Square />
+                    {text.stopChild}
+                  </Button>
+                )}
+              </div>
+            )}
+            <span className="sr-only" aria-live="polite">
+              {stopping ? statusLabel("stopping", snapshot.settings.language) : ""}
+            </span>
+          </section>
+        </MessageScrollerProvider>
+        <Dialog
+          open={Boolean(viewing)}
+          onOpenChange={(open) => {
+            if (!open) setViewing(undefined);
+          }}
+        >
+          <DialogContent className="sm:max-w-3xl" aria-describedby={undefined}>
+            <DialogTitle>{viewing?.name}</DialogTitle>
+            {viewing &&
+              (previewErrors.has(viewing.path) ? (
+                <p role="alert" className="text-muted-foreground">
+                  {text.attachmentFailed}
+                </p>
+              ) : previews.get(viewing.path) ? (
+                <img
+                  src={previews.get(viewing.path)}
+                  alt={viewing.name}
+                  onError={() => imageError(viewing.path)}
+                  className="max-h-[75vh] w-full object-contain"
+                />
+              ) : (
+                <p role="status" className="flex items-center gap-2 text-muted-foreground">
+                  <LoaderCircle className="size-4 animate-spin" />
+                  {text.loadingPreview}
+                </p>
+              ))}
+          </DialogContent>
+        </Dialog>
+      </ToolImagePreviewContext.Provider>
+    </UILocaleProvider>
   );
 }

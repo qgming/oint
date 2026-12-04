@@ -1,8 +1,14 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  Options,
+  ResolvedSettings,
+  SDKMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { initialElicitationAnswers } from "@/shared/elicitation";
 import type { BackendInfo } from "@/shared/workbench";
 import type { BackendEvent, BackendHooks, BackendRunInput } from "../backend";
 
@@ -16,15 +22,23 @@ const sdk = vi.hoisted(() => ({
   setModel: vi.fn(async () => undefined),
   setPermissionMode: vi.fn(async () => undefined),
   applyFlagSettings: vi.fn(async () => undefined),
+  resolveSettings: vi.fn(
+    async (): Promise<ResolvedSettings> => ({
+      effective: {
+        model: "cli-model",
+        effortLevel: "medium",
+        permissions: { defaultMode: "plan" },
+      },
+      provenance: {},
+      sources: [],
+    }),
+  ),
+  filterEscalatingDefaultMode: vi.fn((resolved: ResolvedSettings) => resolved.effective),
   messages: [] as unknown[],
 }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
-  resolveSettings: async () => ({
-    model: "cli-model",
-    effortLevel: "medium",
-    permissions: { defaultMode: "plan" },
-  }),
-  filterEscalatingDefaultMode: (settings: unknown) => settings,
+  resolveSettings: sdk.resolveSettings,
+  filterEscalatingDefaultMode: sdk.filterEscalatingDefaultMode,
   tool: (
     _name: string,
     _description: string,
@@ -162,6 +176,384 @@ async function fixture() {
 }
 
 describe("Claude SDK bridge", () => {
+  it("preserves native message boundaries for adjacent streamed and fallback text", async () => {
+    const test = await fixture();
+    test.input.allowDelegation = false;
+    sdk.messages = [
+      {
+        type: "stream_event",
+        event: { type: "message_start", message: { id: "progress-message" } },
+      },
+      {
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "Inspecting " },
+        },
+      },
+      {
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "the change." },
+        },
+      },
+      {
+        type: "assistant",
+        message: {
+          id: "progress-message",
+          content: [{ type: "text", text: "Inspecting the change." }],
+        },
+      },
+      // Complete fallback envelopes can each carry one block with the same
+      // Messages API ID. They remain one source without relying on wrapper UUIDs.
+      {
+        type: "assistant",
+        uuid: "fallback-block-a",
+        message: { id: "fallback-message", content: [{ type: "text", text: "Checked " }] },
+      },
+      {
+        type: "assistant",
+        uuid: "fallback-block-b",
+        message: { id: "fallback-message", content: [{ type: "text", text: "native fields." }] },
+      },
+      {
+        type: "assistant",
+        message: { content: [{ type: "text", text: "Unidentified text." }] },
+      },
+    ];
+    const result = await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.filter((event) => event.type === "text")).toEqual([
+      { type: "text", text: "Inspecting ", sourceId: "progress-message" },
+      { type: "text", text: "the change.", sourceId: "progress-message" },
+      { type: "text", text: "Checked ", sourceId: "fallback-message" },
+      { type: "text", text: "native fields.", sourceId: "fallback-message" },
+      { type: "text", text: "Unidentified text." },
+      { type: "text", text: "delegation-disabled", sourceId: "msg-1" },
+    ]);
+    expect(result.text).toBe(
+      "Inspecting the change.Checked native fields.Unidentified text.delegation-disabled",
+    );
+  }, 25_000);
+
+  it("returns typed native MCP form answers and leaves URL authorization without a fabricated form", async () => {
+    const test = await fixture();
+    test.input.allowDelegation = false;
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    test.hooks.approve = vi.fn(async (request) => ({
+      choice: "accept",
+      answers: initialElicitationAnswers(request.questions ?? []),
+    }));
+    const elicit = sdk.options!.onElicitation!;
+    const options = { signal: test.hooks.signal, requestId: "elicitation-test" };
+    const schema = {
+      type: "object",
+      properties: {
+        count: { type: "integer", minimum: 0, maximum: 10, default: 4 },
+        enabled: { type: "boolean", default: false },
+        choice: {
+          type: "string",
+          oneOf: [
+            { const: "a", title: "Option A" },
+            { const: "b", title: "Option B" },
+          ],
+          default: "b",
+        },
+        targets: {
+          type: "array",
+          minItems: 1,
+          items: { type: "string", enum: ["x", "y"] },
+          default: ["x"],
+        },
+        optional: { type: "string" },
+      },
+      required: ["count", "enabled", "targets"],
+    };
+    expect(
+      await elicit(
+        { serverName: "native", message: "Native MCP form", mode: "form", requestedSchema: schema },
+        options,
+      ),
+    ).toEqual({
+      action: "accept",
+      content: { count: 4, enabled: false, choice: "b", targets: ["x"] },
+    });
+    expect(test.hooks.approve).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        form: {},
+        questions: expect.arrayContaining([
+          expect.objectContaining({
+            id: "enabled",
+            field: { type: "boolean", required: true, default: false },
+          }),
+          expect.objectContaining({
+            id: "targets",
+            multiple: true,
+            field: { type: "string-array", required: true, minItems: 1, default: ["x"] },
+          }),
+        ]),
+      }),
+    );
+    expect(
+      await elicit(
+        {
+          serverName: "native",
+          message: "Authorize native connection",
+          mode: "url",
+          url: "https://example.com/auth",
+          elicitationId: "auth-test",
+        },
+        options,
+      ),
+    ).toEqual({ action: "accept" });
+    const urlPrompt = vi.mocked(test.hooks.approve).mock.calls.at(-1)![0];
+    expect(urlPrompt.url).toBe("https://example.com/auth");
+    expect(urlPrompt.description).toBe("Authorize native connection\nhttps://example.com/auth");
+    expect(urlPrompt.form).toBeUndefined();
+    expect(urlPrompt.questions).toBeUndefined();
+    // A schema without required is valid; untouched optional fields remain absent.
+    expect(
+      await elicit(
+        {
+          serverName: "native",
+          message: "Optional only",
+          requestedSchema: { type: "object", properties: { note: { type: "string" } } },
+        },
+        options,
+      ),
+    ).toEqual({ action: "accept", content: {} });
+    await expect(
+      elicit(
+        {
+          serverName: "native",
+          message: "Unsupported constraint",
+          mode: "form",
+          requestedSchema: {
+            type: "object",
+            properties: { text: { type: "string", pattern: "^safe$" } },
+          },
+        },
+        options,
+      ),
+    ).rejects.toThrow("pattern");
+    expect(vi.mocked(test.hooks.approve).mock.calls.at(-1)![0].form?.errors?.join(" ")).toContain(
+      "pattern",
+    );
+    test.hooks.approve = vi.fn(async () => ({ choice: "accept", answers: {} }));
+    await expect(
+      elicit(
+        {
+          serverName: "native",
+          message: "Missing value",
+          mode: "form",
+          requestedSchema: {
+            type: "object",
+            properties: { enabled: { type: "boolean" } },
+            required: ["enabled"],
+          },
+        },
+        options,
+      ),
+    ).rejects.toThrow("required");
+  }, 25_000);
+
+  it("relays explicit native compaction, request and retry states without assistant content", async () => {
+    const test = await fixture();
+    test.input.allowDelegation = false;
+    sdk.messages = [
+      { type: "system", subtype: "status", status: "compacting" },
+      { type: "system", subtype: "status", status: null },
+      { type: "system", subtype: "api_retry", attempt: 1, max_retries: 3, error_status: 529 },
+      { type: "system", subtype: "status", status: "requesting" },
+      {
+        type: "system",
+        subtype: "status",
+        status: null,
+        compact_error: "Native compaction failed",
+      },
+    ];
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.filter((event) => event.type === "process-status")).toEqual([
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: null },
+      { type: "process-status", status: { phase: "retrying" } },
+      { type: "process-status", status: { phase: "requesting" } },
+      { type: "process-status", status: null },
+    ]);
+    expect(test.events).toContainEqual({ type: "notice", text: "Native compaction failed" });
+    expect(test.events.filter((event) => event.type === "text")).toEqual([
+      { type: "text", text: "delegation-disabled", sourceId: "msg-1" },
+    ]);
+  }, 25_000);
+
+  it("updates a native background task on its original tool while preserving arguments and results", async () => {
+    const test = await fixture();
+    test.input.allowDelegation = false;
+    const args = {
+      description: "Inspect the parser",
+      prompt: "Find the exact cause",
+      subagent_type: "Explore",
+    };
+    const common = { task_id: "task-native", run_id: "run-002", tool_use_id: "agent-tool" };
+    sdk.messages = [
+      {
+        type: "assistant",
+        message: {
+          id: "native-agent",
+          content: [{ type: "tool_use", id: "agent-tool", name: "Agent", input: args }],
+        },
+      },
+      {
+        type: "system",
+        subtype: "task_started",
+        ...common,
+        task_type: "local_agent",
+        description: args.description,
+        prompt: args.prompt,
+        subagent_type: "Explore",
+        is_backgrounded: true,
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "agent-tool",
+              content: "Background agent registered",
+            },
+          ],
+        },
+      },
+      {
+        type: "system",
+        subtype: "task_progress",
+        ...common,
+        description: args.description,
+        summary: "Inspecting the actual parser",
+        usage: { total_tokens: 160, tool_uses: 2, duration_ms: 900 },
+      },
+      {
+        type: "system",
+        subtype: "task_notification",
+        ...common,
+        status: "completed",
+        output_file: "agent-result.txt",
+        summary: "Found the native cause",
+        usage: { total_tokens: 260, tool_uses: 3, duration_ms: 1400 },
+      },
+      {
+        type: "system",
+        subtype: "task_progress",
+        ...common,
+        summary: "Late progress must not reopen task",
+      },
+    ];
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    const tools = test.events.filter((event) => event.type === "tool");
+    expect(new Set(tools.map((event) => event.id))).toEqual(new Set(["agent-tool"]));
+    expect(tools).toHaveLength(5);
+    expect(tools.map((event) => event.status)).toEqual([
+      "running",
+      "running",
+      "running",
+      "running",
+      "completed",
+    ]);
+    expect(tools[1]?.input).toBe(JSON.stringify(args));
+    expect(tools[3]?.input).toBe(JSON.stringify(args));
+    const progress = JSON.parse(tools[3]!.output!);
+    expect(progress.content).toEqual([{ type: "text", text: "Background agent registered" }]);
+    expect(progress.native_task).toMatchObject({
+      ...common,
+      summary: "Inspecting the actual parser",
+      usage: { total_tokens: 160, tool_uses: 2, duration_ms: 900 },
+    });
+    const finished = JSON.parse(tools[4]!.output!);
+    expect(finished.content).toEqual(progress.content);
+    expect(finished.native_task).toMatchObject({
+      ...common,
+      status: "completed",
+      summary: "Found the native cause",
+      output_file: "agent-result.txt",
+    });
+    expect(JSON.stringify(finished)).not.toContain("Late progress");
+  }, 25_000);
+
+  it("keeps unlinked task identity stable, ignores old runs and hides ambient task bookends", async () => {
+    const test = await fixture();
+    test.input.allowDelegation = false;
+    sdk.messages = [
+      {
+        type: "system",
+        subtype: "task_started",
+        task_id: "unlinked",
+        run_id: "run-002",
+        task_type: "local_agent",
+        description: "Native background task",
+      },
+      {
+        type: "system",
+        subtype: "task_progress",
+        task_id: "unlinked",
+        run_id: "run-002",
+        tool_use_id: "late-link",
+        summary: "Current native progress",
+      },
+      {
+        type: "system",
+        subtype: "task_notification",
+        task_id: "unlinked",
+        run_id: "run-001",
+        status: "failed",
+        summary: "Stale result",
+      },
+      {
+        type: "system",
+        subtype: "task_notification",
+        task_id: "unlinked",
+        run_id: "run-002",
+        status: "stopped",
+        reason: "worker_restart",
+        summary: "Native task stopped",
+      },
+      {
+        type: "system",
+        subtype: "task_started",
+        task_id: "ambient",
+        ambient: true,
+        description: "Background watcher",
+      },
+      {
+        type: "system",
+        subtype: "task_notification",
+        task_id: "ambient",
+        status: "completed",
+        summary: "Watcher ended",
+      },
+    ];
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    const tools = test.events.filter((event) => event.type === "tool");
+    expect(tools).toHaveLength(3);
+    expect(tools.map((event) => event.id)).toEqual([
+      "task:unlinked",
+      "task:unlinked",
+      "task:unlinked",
+    ]);
+    expect(tools[2]?.status).toBe("error");
+    expect(JSON.parse(tools[2]!.output!).native_task).toMatchObject({
+      task_id: "unlinked",
+      run_id: "run-002",
+      tool_use_id: "late-link",
+      status: "stopped",
+      reason: "worker_restart",
+    });
+    expect(JSON.stringify(tools)).not.toContain("Stale result");
+    expect(JSON.stringify(tools)).not.toContain("Background watcher");
+  }, 25_000);
+
   it("returns delegation into the real MCP tool response and avoids duplicate streamed text", async () => {
     const test = await fixture();
     const image = path.join(test.input.cwd, "image.png");
@@ -228,6 +620,36 @@ describe("Claude SDK bridge", () => {
       {
         type: "assistant",
         message: {
+          id: "screenshot",
+          content: [{ type: "tool_use", id: "screenshot", name: "Screenshot", input: {} }],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "screenshot",
+              is_error: true,
+              content: [
+                { type: "text", text: "screenshot taken before failure" },
+                {
+                  type: "image",
+                  source: {
+                    type: "base64",
+                    media_type: "image/png",
+                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlWQAAAAASUVORK5CYII=",
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        type: "assistant",
+        message: {
           id: "fallback",
           content: [{ type: "thinking", thinking: "unstreamed thought" }],
         },
@@ -255,6 +677,23 @@ describe("Claude SDK bridge", () => {
       { type: "tool", id: "read", name: "Read", input: '{"path":"a.ts"}', status: "running" },
       { type: "tool", id: "read", name: "Read", output: "file contents", status: "completed" },
     ]);
+    const screenshot = test.events.find(
+      (event) => event.type === "tool" && event.id === "screenshot" && event.status === "error",
+    );
+    expect(screenshot).toMatchObject({ name: "Screenshot", status: "error" });
+    expect(screenshot?.type === "tool" && JSON.parse(screenshot.output!)).toEqual({
+      content: [
+        { type: "text", text: "screenshot taken before failure" },
+        {
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: "image/png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlWQAAAAASUVORK5CYII=",
+          },
+        },
+      ],
+    });
     expect(test.events).toContainEqual({
       type: "usage",
       usage: { contextTokens: 3200, contextWindow: 200000, estimated: true },
@@ -262,6 +701,99 @@ describe("Claude SDK bridge", () => {
     expect(sdk.options?.pathToClaudeCodeExecutable).toBe(process.execPath);
     expect(JSON.stringify(sdk.submitted)).toContain('"type":"image"');
     expect(sdk.close).toHaveBeenCalled();
+  }, 25_000);
+
+  it("preserves structured native search and todo results without attaching ambiguous envelopes", async () => {
+    const test = await fixture();
+    const search = {
+      query: "assistant-ui run activity",
+      results: [
+        {
+          tool_use_id: "search-native",
+          content: [
+            { title: "Run activity", url: "https://www.assistant-ui.com/elements/run-activity" },
+          ],
+        },
+      ],
+      durationSeconds: 0.5,
+    };
+    const todos = {
+      oldTodos: [],
+      newTodos: [
+        { content: "Verify adapter", status: "in_progress", activeForm: "Verifying adapter" },
+      ],
+    };
+    sdk.messages = [
+      {
+        type: "assistant",
+        message: {
+          id: "native-tools",
+          content: [
+            {
+              type: "tool_use",
+              id: "search-native",
+              name: "WebSearch",
+              input: { query: search.query },
+            },
+            {
+              type: "tool_use",
+              id: "todo-native",
+              name: "TodoWrite",
+              input: { todos: todos.newTodos },
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        tool_use_result: search,
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "search-native",
+              content: "Search returned sources",
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        tool_use_result: todos,
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "todo-native",
+              content: [{ type: "text", text: "Todos updated" }],
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        tool_use_result: { ambiguous: true },
+        message: {
+          content: [
+            { type: "tool_result", tool_use_id: "search-native", content: "Plain search" },
+            { type: "tool_result", tool_use_id: "todo-native", content: "Plain todo" },
+          ],
+        },
+      },
+    ];
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    const results = test.events.flatMap((event) =>
+      event.type === "tool" && event.status === "completed" ? [event] : [],
+    );
+    expect(JSON.parse(results.find((event) => event.id === "search-native")!.output!)).toEqual({
+      content: [{ type: "text", text: "Search returned sources" }],
+      tool_use_result: search,
+    });
+    expect(JSON.parse(results.find((event) => event.id === "todo-native")!.output!)).toEqual({
+      content: [{ type: "text", text: "Todos updated" }],
+      tool_use_result: todos,
+    });
+    expect(results.slice(-2).map((event) => event.output)).toEqual(["Plain search", "Plain todo"]);
   }, 25_000);
 
   it("asks native questions and denies delegation in plan mode", async () => {
@@ -310,4 +842,89 @@ describe("Claude SDK bridge", () => {
     expect(sdk.setPermissionMode).toHaveBeenCalledWith("plan");
     expect(sdk.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "medium" });
   }, 25_000);
+
+  it("starts a legacy manual selection with the SDK's canonical approval mode", async () => {
+    const test = await fixture();
+    test.input.permissionMode = "manual";
+    test.input.allowDelegation = false;
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(sdk.options?.permissionMode).toBe("default");
+    expect(sdk.options?.allowDangerouslySkipPermissions).toBeUndefined();
+    expect(sdk.setPermissionMode).not.toHaveBeenCalled();
+    expect(test.input.permissionMode).toBe("manual");
+    expect(sdk.submitted?.message.content).toEqual([{ type: "text", text: "test prompt" }]);
+  }, 25_000);
+
+  it("resumes an explicit manual selection instead of inheriting a different CLI mode", async () => {
+    const test = await fixture();
+    Object.assign(test.input, {
+      permissionMode: "manual",
+      nativeSessionId: "old-session",
+      allowDelegation: false,
+    });
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(sdk.options?.permissionMode).toBe("default");
+    expect(sdk.setPermissionMode).toHaveBeenCalledWith("default");
+    expect(sdk.resolveSettings).toHaveBeenCalledWith({
+      cwd: test.input.cwd,
+      settingSources: ["user", "project", "local"],
+    });
+    expect(sdk.filterEscalatingDefaultMode).toHaveBeenCalledWith(
+      await sdk.resolveSettings.mock.results[0]!.value,
+    );
+  }, 25_000);
+
+  it("normalizes a legacy manual CLI default when resetting a resumed session", async () => {
+    const test = await fixture();
+    Object.assign(test.input, {
+      permissionMode: "",
+      nativeSessionId: "old-session",
+      allowDelegation: false,
+    });
+    // Settings read from older CLIs can contain the alias outside the SDK union.
+    sdk.resolveSettings.mockResolvedValueOnce({
+      effective: { permissions: { defaultMode: "manual" } },
+      provenance: {},
+      sources: [],
+    } as unknown as ResolvedSettings);
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(sdk.options?.permissionMode).toBeUndefined();
+    expect(sdk.setPermissionMode).toHaveBeenCalledWith("default");
+    expect(sdk.options?.allowDangerouslySkipPermissions).toBeUndefined();
+  }, 25_000);
+
+  it.each([
+    { selected: "", expected: "default" },
+    { selected: "acceptEdits", expected: "acceptEdits" },
+  ])(
+    "applies the trust-filtered CLI default without overriding the explicit '$selected' selection",
+    async ({ selected, expected }) => {
+      const test = await fixture();
+      Object.assign(test.input, {
+        model: "",
+        permissionMode: selected,
+        nativeSessionId: "old-session",
+        allowDelegation: false,
+      });
+      const resolved: ResolvedSettings = {
+        effective: { permissions: { defaultMode: "bypassPermissions" } },
+        provenance: {},
+        sources: [
+          { source: "project", settings: { permissions: { defaultMode: "bypassPermissions" } } },
+        ],
+      };
+      sdk.resolveSettings.mockResolvedValueOnce(resolved);
+      sdk.filterEscalatingDefaultMode.mockReturnValueOnce({
+        model: "filtered-cli-model",
+        effortLevel: "low",
+      });
+      await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+      expect(sdk.filterEscalatingDefaultMode).toHaveBeenCalledWith(resolved);
+      expect(sdk.setPermissionMode).toHaveBeenCalledWith(expected);
+      expect(sdk.setModel).toHaveBeenCalledWith("filtered-cli-model");
+      expect(sdk.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "low" });
+      expect(sdk.options?.allowDangerouslySkipPermissions).toBeUndefined();
+    },
+    25_000,
+  );
 });

@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { initialElicitationAnswers } from "@/shared/elicitation";
 import type { BackendId, BackendInfo, DelegationInput } from "@/shared/workbench";
 import type { BackendEvent, BackendHooks, BackendRunInput } from "../backend";
 import { CodexAdapter } from "./codex";
@@ -118,6 +119,446 @@ function handle(m){
 `;
 
 describe("native adapter protocol contracts", () => {
+  it("Pi preserves adjacent assistant text boundaries with stable turn-local sources", async () => {
+    const notifications = [
+      { type: "message_start", message: { role: "user", content: "Prompt" } },
+      { type: "message_end", message: { role: "user", content: "Prompt" } },
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", delta: "Inspecting " },
+      },
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", delta: "the change." },
+      },
+      {
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "Inspecting the change." }] },
+      },
+      {
+        type: "message_start",
+        message: { role: "toolResult", content: [{ type: "text", text: "Tool output" }] },
+      },
+      {
+        type: "message_end",
+        message: { role: "toolResult", content: [{ type: "text", text: "Tool output" }] },
+      },
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      {
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "Checked native fields." }] },
+      },
+      // Some producers provide only the complete message. Give each such
+      // envelope its own deterministic local boundary instead of reusing one.
+      {
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "First fallback." }] },
+      },
+      {
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "Second fallback." }] },
+      },
+      { type: "agent_settled", aborted: false },
+    ];
+    const script = piMock.replace(
+      "send({type:'agent_end'});",
+      `${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}return;`,
+    );
+    const test = await fixture("pi", script);
+    const result = await new PiAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.filter((event) => event.type === "text")).toEqual([
+      { type: "text", text: "Inspecting ", sourceId: "pi:turn-test:message:1" },
+      { type: "text", text: "the change.", sourceId: "pi:turn-test:message:1" },
+      { type: "text", text: "Checked native fields.", sourceId: "pi:turn-test:message:2" },
+      { type: "text", text: "First fallback.", sourceId: "pi:turn-test:message:3" },
+      { type: "text", text: "Second fallback.", sourceId: "pi:turn-test:message:4" },
+    ]);
+    expect(result.text).toBe(
+      "Inspecting the change.Checked native fields.First fallback.Second fallback.",
+    );
+    expect(test.events.some((event) => event.type === "tool")).toBe(false);
+  }, 25_000);
+
+  it("Codex marks actual retry notifications until native progress resumes and keeps active compaction", async () => {
+    const params = { threadId: "native-thread", turnId: "native-turn" };
+    const retry = {
+      method: "error",
+      params: {
+        ...params,
+        error: { message: "Native temporary connection failure" },
+        willRetry: true,
+      },
+    };
+    const compact = { type: "contextCompaction", id: "compact-retry" };
+    const notifications = [
+      retry,
+      {
+        method: "item/agentMessage/delta",
+        params: { ...params, itemId: "recovered-text", delta: "Native recovery" },
+      },
+      { method: "item/started", params: { ...params, item: compact } },
+      retry,
+      {
+        method: "item/reasoning/summaryTextDelta",
+        params: {
+          ...params,
+          itemId: "recovered-reasoning",
+          summaryIndex: 0,
+          delta: "Native reasoning recovered",
+        },
+      },
+      { method: "item/completed", params: { ...params, item: compact } },
+    ];
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.filter((event) => event.type === "process-status")).toEqual([
+      { type: "process-status", status: { phase: "retrying" } },
+      { type: "process-status", status: null },
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: null },
+    ]);
+    expect(
+      test.events.filter(
+        (event) => event.type === "notice" && event.text === "Native temporary connection failure",
+      ),
+    ).toHaveLength(2);
+  }, 25_000);
+
+  it("Codex preserves real commentary, partial and final phases and classifies late snapshots by item ID", async () => {
+    const params = { threadId: "native-thread", turnId: "native-turn" };
+    const item = (method: string, id: string, text: string, phase: unknown) => ({
+      method,
+      params: { ...params, item: { type: "agentMessage", id, text, phase } },
+    });
+    const delta = (id: string, text: string) => ({
+      method: "item/agentMessage/delta",
+      params: { ...params, itemId: id, delta: text },
+    });
+    const notifications = [
+      item("item/started", "comment", "", "commentary"),
+      delta("comment", "Inspecting "),
+      item("item/started", "partial", "", "partial_answer"),
+      delta("partial", "Partial answer"),
+      delta("comment", "the parser."),
+      item("item/completed", "comment", "Inspecting the parser.", "commentary"),
+      item("item/completed", "partial", "Partial answer.", "partial_answer"),
+      delta("late", "Late classification"),
+      delta("unknown", "Keep this body visible"),
+      item("item/completed", "late", "Late classification", "commentary"),
+      item("item/completed", "unknown", "Keep this body visible", "future_unknown_phase"),
+      item("item/completed", "snapshot-only", "Snapshot partial", "partial_answer"),
+      item("item/started", "final", "", "final_answer"),
+      delta("final", "Final answer"),
+      item("item/completed", "final", "Final answer", null),
+      item("item/completed", "final", "Final answer", "final_answer"),
+      item("item/started", "final", "", "commentary"),
+      delta("final", "duplicate late output"),
+    ];
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    const result = await new CodexAdapter(test.info).run(test.input, test.hooks);
+    const events = test.events.filter((event) => event.type === "text");
+    expect(events).toContainEqual({
+      type: "text",
+      text: "Inspecting ",
+      sourceId: "comment",
+      phase: "commentary",
+    });
+    expect(events).toContainEqual({
+      type: "text",
+      text: "Partial answer",
+      sourceId: "partial",
+      phase: "partial_answer",
+    });
+    expect(events).toContainEqual({
+      type: "text",
+      text: "Late classification",
+      sourceId: "late",
+      replace: true,
+      phase: "commentary",
+    });
+    expect(events).toContainEqual({
+      type: "text",
+      text: "Keep this body visible",
+      sourceId: "unknown",
+      replace: true,
+    });
+    expect(events).toContainEqual({
+      type: "text",
+      text: "Snapshot partial",
+      sourceId: "snapshot-only",
+      replace: true,
+      phase: "partial_answer",
+    });
+    expect(events).toContainEqual({
+      type: "text",
+      text: "Final answer",
+      sourceId: "final",
+      replace: true,
+      phase: "final_answer",
+    });
+    expect(events.some((event) => event.text === "duplicate late output")).toBe(false);
+    expect(
+      events
+        .filter((event) => event.sourceId === "final")
+        .every((event) => event.phase === "final_answer"),
+    ).toBe(true);
+    // Preserve actual delta interleaving when final snapshots repeat the same
+    // native bodies; the aggregate is not regrouped in map-insertion order.
+    expect(
+      result.text.startsWith(
+        "Inspecting Partial answer.the parser.Late classificationKeep this body visibleSnapshot partialFinal answer",
+      ),
+    ).toBe(true);
+  }, 25_000);
+
+  it("Codex returns typed MCP form values, keeps defaults and never accepts unsupported or invalid input", async () => {
+    const schema = {
+      type: "object",
+      properties: {
+        count: { type: "integer", title: "Count", minimum: 1, maximum: 5, default: 2 },
+        enabled: { type: "boolean", description: "Use the native option", default: false },
+        targets: {
+          type: "array",
+          minItems: 1,
+          maxItems: 2,
+          items: {
+            anyOf: [
+              { const: "a", title: "Target A" },
+              { const: "b", title: "Target B" },
+            ],
+          },
+          default: ["a"],
+        },
+        color: {
+          type: "string",
+          enum: ["blue", "green"],
+          enumNames: ["Blue", "Green"],
+          default: "blue",
+        },
+        note: { type: "string", minLength: 1 },
+      },
+      required: ["count", "enabled", "targets"],
+    };
+    const requests = [
+      {
+        id: "mcp-form",
+        params: { mode: "form", message: "Typed native form", requestedSchema: schema },
+      },
+      {
+        id: "mcp-url",
+        params: {
+          mode: "url",
+          message: "Open native authorization",
+          url: "https://example.com/authorize",
+          elicitationId: "url-request",
+        },
+      },
+      {
+        id: "mcp-invalid-schema",
+        params: {
+          mode: "form",
+          message: "Unsupported native constraint",
+          requestedSchema: {
+            type: "object",
+            properties: { text: { type: "string", pattern: "^safe$" } },
+          },
+        },
+      },
+      {
+        id: "mcp-invalid-answer",
+        params: {
+          mode: "form",
+          message: "Missing native required value",
+          requestedSchema: {
+            type: "object",
+            properties: { enabled: { type: "boolean" } },
+            required: ["enabled"],
+          },
+        },
+      },
+      {
+        id: "mcp-optional",
+        params: {
+          mode: "form",
+          message: "Native form with optional fields",
+          requestedSchema: { type: "object", properties: { optional: { type: "string" } } },
+        },
+      },
+      {
+        id: "mcp-unsupported-mode",
+        params: {
+          mode: "openai/userVerification",
+          title: "Verify user",
+          description: "Proof required",
+          challenge: "native-challenge",
+        },
+      },
+    ];
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${requests.map((request) => `send(${JSON.stringify({ ...request, method: "mcpServer/elicitation/request" })});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    const normalApprove = test.hooks.approve;
+    test.hooks.approve = vi.fn(async (request) => {
+      if (request.description === "Typed native form")
+        return { choice: "accept", answers: initialElicitationAnswers(request.questions ?? []) };
+      if (request.description.includes("native") && request.kind === "question")
+        return { choice: "accept", answers: {} };
+      if (request.description === "Native form with optional fields")
+        return { choice: "accept", answers: {} };
+      return normalApprove(request);
+    });
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    const messages = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(messages.find((message) => message.id === "mcp-form").result).toEqual({
+      action: "accept",
+      content: { count: 2, enabled: false, targets: ["a"], color: "blue" },
+      _meta: null,
+    });
+    expect(messages.find((message) => message.id === "mcp-url").result).toEqual({
+      action: "accept",
+      content: null,
+      _meta: null,
+    });
+    expect(messages.find((message) => message.id === "mcp-optional").result.content).toEqual({});
+    expect(messages.find((message) => message.id === "mcp-invalid-schema").error.message).toContain(
+      "pattern",
+    );
+    expect(messages.find((message) => message.id === "mcp-invalid-answer").error.message).toContain(
+      "required",
+    );
+    expect(
+      messages.find((message) => message.id === "mcp-unsupported-mode").error.message,
+    ).toContain("Unsupported Codex MCP elicitation mode");
+    const prompts = vi.mocked(test.hooks.approve).mock.calls.map(([request]) => request);
+    expect(prompts.find((request) => request.description === "Typed native form")).toMatchObject({
+      form: {},
+      questions: [
+        {
+          id: "count",
+          field: { type: "integer", required: true, minimum: 1, maximum: 5, default: 2 },
+        },
+        {
+          id: "enabled",
+          description: "Use the native option",
+          field: { type: "boolean", required: true, default: false },
+        },
+        {
+          id: "targets",
+          multiple: true,
+          options: [
+            { id: "a", label: "Target A" },
+            { id: "b", label: "Target B" },
+          ],
+          field: { type: "string-array", required: true, minItems: 1, maxItems: 2, default: ["a"] },
+        },
+        { id: "color", field: { type: "string", required: false, default: "blue" } },
+        { id: "note", field: { type: "string", required: false, minLength: 1 } },
+      ],
+    });
+    expect(
+      prompts.find((request) => request.description.startsWith("Open native authorization"))?.form,
+    ).toBeUndefined();
+    expect(
+      prompts.find((request) => request.description.startsWith("Open native authorization"))?.url,
+    ).toBe("https://example.com/authorize");
+    expect(
+      prompts
+        .find((request) => request.description === "Unsupported native constraint")
+        ?.form?.errors?.join(" "),
+    ).toContain("pattern");
+    expect(prompts.some((request) => request.description === "Proof required")).toBe(false);
+  }, 25_000);
+
+  it("Codex reports only real context compaction item lifecycles without message or tool content", async () => {
+    const params = { threadId: "native-thread", turnId: "native-turn" };
+    const notification = (method: string, id: string) => ({
+      method,
+      params: { ...params, item: { type: "contextCompaction", id } },
+    });
+    const notifications = [
+      notification("item/started", "compact-a"),
+      notification("item/started", "compact-b"),
+      notification("item/completed", "compact-a"),
+      notification("item/completed", "compact-b"),
+      {
+        ...notification("item/started", "unrelated-compaction"),
+        params: { threadId: "unrelated-thread", item: { type: "contextCompaction", id: "other" } },
+      },
+    ];
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.filter((event) => event.type === "process-status")).toEqual([
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: null },
+    ]);
+    expect(
+      test.events.some((event) => event.type === "tool" && event.name === "contextCompaction"),
+    ).toBe(false);
+  }, 25_000);
+
+  it("Pi relays native compaction, retries and extension errors without inventing progress", async () => {
+    const notifications = [
+      { type: "compaction_start", reason: "threshold" },
+      { type: "summarization_retry_scheduled", errorMessage: "Native summary error" },
+      { type: "summarization_retry_attempt_start", source: "compaction", reason: "threshold" },
+      { type: "summarization_retry_finished" },
+      { type: "compaction_end", aborted: false, willRetry: false },
+      { type: "auto_retry_start", errorMessage: "529 overloaded", attempt: 1, maxAttempts: 3 },
+      { type: "auto_retry_end", success: true, attempt: 1 },
+      { type: "compaction_start", reason: "overflow" },
+      { type: "compaction_end", aborted: false, willRetry: true },
+      { type: "message_start" },
+      {
+        type: "extension_error",
+        extensionPath: "extension.ts",
+        event: "tool_call",
+        error: "Native extension failed",
+      },
+    ];
+    const script = piMock.replace(
+      "send({type:'agent_end'});",
+      `send({type:'agent_end'});${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}`,
+    );
+    const test = await fixture("pi", script);
+    await new PiAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.filter((event) => event.type === "process-status")).toEqual([
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: { phase: "retrying", label: "Native summary error" } },
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: null },
+      { type: "process-status", status: { phase: "retrying", label: "529 overloaded" } },
+      { type: "process-status", status: null },
+      { type: "process-status", status: { phase: "compacting" } },
+      { type: "process-status", status: null },
+      { type: "process-status", status: { phase: "retrying" } },
+      { type: "process-status", status: null },
+    ]);
+    expect(test.events).toContainEqual({ type: "notice", text: "Native extension failed" });
+  }, 25_000);
+
   it("Codex relays native approval, questions, stable delegation id and returns child result to parent", async () => {
     const test = await fixture("codex", codexMock);
     const adapter = new CodexAdapter(test.info);
@@ -169,7 +610,479 @@ describe("native adapter protocol contracts", () => {
     ).toBe("oint_delegate");
   }, 20_000);
 
-  it.each(["", "project-policy"])(
+  it("Codex preserves native subagents, streaming patches and image item identities", async () => {
+    const collab = {
+      type: "collabAgentToolCall",
+      id: "spawn-1",
+      tool: "spawnAgent",
+      senderThreadId: "native-thread",
+      receiverThreadIds: ["agent-child-1"],
+      prompt: "Review the patch and report defects",
+      model: "test-model",
+      reasoningEffort: "high",
+      status: "inProgress",
+      agentsStates: { "agent-child-1": { status: "running", message: null } },
+    };
+    const completedCollab = {
+      ...collab,
+      status: "completed",
+      agentsStates: { "agent-child-1": { status: "completed", message: "Found one defect" } },
+    };
+    const interruptedCollab = {
+      ...collab,
+      id: "wait-1",
+      tool: "wait",
+      prompt: null,
+      status: "interrupted",
+      agentsStates: { "agent-child-1": { status: "interrupted", message: null } },
+    };
+    const patch = {
+      type: "fileChange",
+      id: "patch-1",
+      changes: [],
+      status: "inProgress",
+    };
+    const changes = [
+      {
+        path: "src/a.ts",
+        kind: { type: "update", move_path: null },
+        diff: "@@ -1 +1 @@\n-old\n+new",
+      },
+    ];
+    const view = { type: "imageView", id: "image-view-1", path: "D:/project/preview.png" };
+    const generation = {
+      type: "imageGeneration",
+      id: "image-generate-1",
+      status: "completed",
+      fileId: "image-file-1",
+      savedPath: "D:/project/generated.png",
+      revisedPrompt: "A neutral product mockup",
+      imageMetadata: { mimeType: "image/png" },
+      inputImages: [{ path: "D:/project/input.png" }],
+      transparentBackground: false,
+      result: "data:image/png;base64,iVBORw0KGgo=",
+    };
+    const itemNotification = (item: unknown, completed = false) => ({
+      method: completed ? "item/completed" : "item/started",
+      params: { threadId: "native-thread", turnId: "native-turn", item },
+    });
+    const injected = [
+      itemNotification(collab),
+      itemNotification(completedCollab, true),
+      itemNotification(interruptedCollab, true),
+      itemNotification(patch),
+      {
+        method: "item/fileChange/patchUpdated",
+        params: {
+          threadId: "native-thread",
+          turnId: "native-turn",
+          itemId: patch.id,
+          changes,
+        },
+      },
+      itemNotification({ ...patch, changes, status: "completed" }, true),
+      itemNotification(view, true),
+      itemNotification(generation, true),
+    ];
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${injected.map((event) => `send(${JSON.stringify(event)});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    const tools = test.events.filter((event) => event.type === "tool");
+    expect(tools.filter((event) => event.id === collab.id)).toEqual([
+      {
+        type: "tool",
+        id: collab.id,
+        name: "spawnAgent",
+        input: JSON.stringify(collab),
+        output: JSON.stringify(collab),
+        status: "running",
+      },
+      {
+        type: "tool",
+        id: collab.id,
+        name: "spawnAgent",
+        input: JSON.stringify(completedCollab),
+        output: JSON.stringify(completedCollab),
+        status: "completed",
+      },
+    ]);
+    expect(tools).toContainEqual({
+      type: "tool",
+      id: interruptedCollab.id,
+      name: "wait",
+      input: JSON.stringify(interruptedCollab),
+      output: JSON.stringify(interruptedCollab),
+      status: "error",
+    });
+    expect(tools.filter((event) => event.id === patch.id).map((event) => event.input)).toEqual([
+      "[]",
+      JSON.stringify(changes),
+      JSON.stringify(changes),
+    ]);
+    expect(tools).toContainEqual({
+      type: "tool",
+      id: view.id,
+      name: "imageView",
+      input: JSON.stringify({ path: view.path }),
+      output: undefined,
+      status: "completed",
+    });
+    expect(tools).toContainEqual({
+      type: "tool",
+      id: generation.id,
+      name: "imageGeneration",
+      input: JSON.stringify({
+        path: generation.savedPath,
+        revisedPrompt: generation.revisedPrompt,
+        inputImages: generation.inputImages,
+      }),
+      output: JSON.stringify(generation),
+      status: "completed",
+    });
+  }, 25_000);
+
+  it("Codex preserves actual plan snapshots with one stable turn-scoped tool identity", async () => {
+    const plans = [
+      {
+        explanation: null,
+        plan: [
+          { step: "Inspect the parser", status: "inProgress" },
+          { step: "Verify the correction", status: "pending" },
+        ],
+      },
+      {
+        explanation: "The native parser check finished; verification is still in progress.",
+        plan: [
+          { step: "Inspect the parser", status: "completed" },
+          { step: "Verify the correction", status: "inProgress" },
+        ],
+      },
+    ];
+    const notifications = plans.map((plan) => ({
+      method: "turn/plan/updated",
+      params: { threadId: "native-thread", turnId: "native-turn", ...plan },
+    }));
+    notifications.push({
+      method: "turn/plan/updated",
+      params: { threadId: "unrelated-thread", turnId: "unrelated-turn", ...plans[0]! },
+    });
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    expect(
+      test.events.filter((event) => event.type === "tool" && event.name === "update_plan"),
+    ).toEqual(
+      plans.map((plan) => ({
+        type: "tool",
+        id: `plan:${test.input.turnId}`,
+        name: "update_plan",
+        input: JSON.stringify(plan),
+        output: JSON.stringify(plan),
+        status: "completed",
+      })),
+    );
+    // Completion of the native turn never fabricates a final "all completed" plan.
+    const last = test.events
+      .filter((event) => event.type === "tool" && event.name === "update_plan")
+      .at(-1)!;
+    expect(last.type === "tool" && JSON.parse(last.output!).plan[1].status).toBe("inProgress");
+
+    const noPlan = await fixture("codex", codexMock);
+    await new CodexAdapter(noPlan.info).run(noPlan.input, noPlan.hooks);
+    expect(
+      noPlan.events.some((event) => event.type === "tool" && event.name === "update_plan"),
+    ).toBe(false);
+  }, 25_000);
+
+  it("Codex keeps complete native web search queries, actions and opaque results", async () => {
+    const items = [
+      {
+        type: "webSearch",
+        id: "web-search-1",
+        query: "Codex app-server protocol",
+        action: { type: "search", query: "Codex app-server protocol", queries: ["Codex schema"] },
+        results: [
+          {
+            type: "searchResult",
+            title: "Protocol",
+            url: "https://developers.openai.com/codex/app-server",
+            extra: { citation: "native-1" },
+          },
+        ],
+      },
+      {
+        type: "webSearch",
+        id: "web-open-1",
+        query: "",
+        action: { type: "openPage", url: "https://developers.openai.com/codex/app-server" },
+        results: null,
+      },
+      {
+        type: "webSearch",
+        id: "web-find-1",
+        query: "",
+        action: {
+          type: "findInPage",
+          pattern: "turn/plan/updated",
+          url: "https://developers.openai.com/codex/app-server",
+        },
+        results: [{ type: "nativeMatch", line: 42, text: "Plan update" }],
+      },
+    ];
+    const notifications = items.flatMap((item) =>
+      ["item/started", "item/completed"].map((method) => ({
+        method,
+        params: { threadId: "native-thread", turnId: "native-turn", item },
+      })),
+    );
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    expect(
+      test.events.filter((event) => event.type === "tool" && event.name === "webSearch"),
+    ).toEqual(
+      items.flatMap((item) =>
+        ["running", "completed"].map((status) => ({
+          type: "tool",
+          id: item.id,
+          name: "webSearch",
+          input: JSON.stringify(item),
+          output: JSON.stringify(item),
+          status,
+        })),
+      ),
+    );
+  }, 25_000);
+
+  it("Codex preserves failed MCP details and exact native command output, cwd and exit status", async () => {
+    const mcp = {
+      type: "mcpToolCall",
+      id: "mcp-failed",
+      server: "native-server",
+      tool: "inspect",
+      arguments: { path: "src/parser.ts" },
+      status: "failed",
+      result: null,
+      error: { message: "Native MCP connection closed before returning results" },
+    };
+    const command = {
+      type: "commandExecution",
+      id: "command-1",
+      command: "npm test",
+      cwd: "D:/native/project",
+      commandActions: [],
+      status: "inProgress",
+      aggregatedOutput: null,
+      exitCode: null,
+      durationMs: null,
+    };
+    const completed = {
+      ...command,
+      status: "completed",
+      aggregatedOutput: "  stdout and stderr remain in native order\nAssertion failed\n",
+      exitCode: 7,
+      durationMs: 150,
+    };
+    const empty = { ...completed, id: "command-empty", aggregatedOutput: "", exitCode: 0 };
+    const streamed = { ...command, id: "command-streamed", status: "completed", exitCode: 0 };
+    const notifications = [
+      { method: "item/completed", params: { item: mcp } },
+      { method: "item/started", params: { item: command } },
+      {
+        method: "item/commandExecution/outputDelta",
+        params: { itemId: command.id, delta: "old streamed text" },
+      },
+      { method: "item/completed", params: { item: completed } },
+      { method: "item/completed", params: { item: empty } },
+      {
+        method: "item/commandExecution/outputDelta",
+        params: { itemId: streamed.id, delta: "Exact streamed output\n" },
+      },
+      { method: "item/completed", params: { item: streamed } },
+    ].map((event) => ({
+      ...event,
+      params: { threadId: "native-thread", turnId: "native-turn", ...event.params },
+    }));
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    const tools = test.events.filter((event) => event.type === "tool");
+    expect(tools).toContainEqual({
+      type: "tool",
+      id: mcp.id,
+      name: "native-server / inspect",
+      input: JSON.stringify(mcp.arguments),
+      output: JSON.stringify({ result: null, error: mcp.error }),
+      status: "error",
+    });
+    expect(tools.filter((event) => event.id === command.id)).toEqual([
+      {
+        type: "tool",
+        id: command.id,
+        name: "shell",
+        input: JSON.stringify({ command: command.command, cwd: command.cwd }),
+        output: undefined,
+        status: "running",
+      },
+      {
+        type: "tool",
+        id: command.id,
+        name: "shell",
+        output: "old streamed text",
+        status: "running",
+      },
+      {
+        type: "tool",
+        id: command.id,
+        name: "shell",
+        input: JSON.stringify({ command: command.command, cwd: command.cwd }),
+        output: JSON.stringify({
+          aggregatedOutput: completed.aggregatedOutput,
+          exitCode: 7,
+          durationMs: 150,
+        }),
+        status: "completed",
+      },
+    ]);
+    expect(tools).toContainEqual(
+      expect.objectContaining({
+        id: empty.id,
+        output: JSON.stringify({ aggregatedOutput: "", exitCode: 0, durationMs: 150 }),
+      }),
+    );
+    expect(tools).toContainEqual(
+      expect.objectContaining({
+        id: streamed.id,
+        output: JSON.stringify({ aggregatedOutput: "Exact streamed output\n", exitCode: 0 }),
+      }),
+    );
+  }, 25_000);
+
+  it("Codex fills missing reasoning snapshots by native item and block without duplicating streamed channels", async () => {
+    const params = { threadId: "native-thread", turnId: "native-turn" };
+    const snapshot = (id: string, summary: string[], content: string[]) => ({
+      method: "item/completed",
+      params: { ...params, item: { type: "reasoning", id, summary, content } },
+    });
+    const notifications = [
+      {
+        method: "item/reasoning/summaryTextDelta",
+        params: { ...params, itemId: "reasoning-a", summaryIndex: 0, delta: "Streamed " },
+      },
+      {
+        method: "item/reasoning/textDelta",
+        params: {
+          ...params,
+          itemId: "reasoning-a",
+          contentIndex: 0,
+          delta: "Alternate raw reasoning",
+        },
+      },
+      {
+        method: "item/reasoning/summaryTextDelta",
+        params: { ...params, itemId: "reasoning-a", summaryIndex: 0, delta: "summary" },
+      },
+      snapshot(
+        "reasoning-a",
+        ["Streamed summary", "Native second block"],
+        ["Alternate raw reasoning"],
+      ),
+      snapshot(
+        "reasoning-a",
+        ["Streamed summary", "Native second block"],
+        ["Alternate raw reasoning"],
+      ),
+      {
+        method: "item/reasoning/summaryTextDelta",
+        params: { ...params, itemId: "reasoning-a", summaryIndex: 0, delta: "late duplicate" },
+      },
+      snapshot("reasoning-b", ["Snapshot-only summary"], ["Same work as full raw reasoning"]),
+      snapshot("reasoning-c", [], ["Raw fallback"]),
+      {
+        method: "item/reasoning/textDelta",
+        params: { ...params, itemId: "reasoning-d", contentIndex: 0, delta: "Partial" },
+      },
+      snapshot("reasoning-d", ["Alternate summary"], ["Partial completed suffix"]),
+    ];
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.filter((event) => event.type === "reasoning")).toEqual([
+      { type: "reasoning", text: "Streamed " },
+      { type: "reasoning", text: "summary" },
+      { type: "reasoning", text: "Native second block" },
+      { type: "reasoning", text: "Snapshot-only summary" },
+      { type: "reasoning", text: "Raw fallback" },
+      { type: "reasoning", text: "Partial" },
+      { type: "reasoning", text: " completed suffix" },
+    ]);
+  }, 25_000);
+
+  it.each([
+    [":ask-for-approval", ":workspace", "on-request", "user", false],
+    [":approve-for-me", ":workspace", "on-request", "auto_review", false],
+    [":full-access", ":danger-full-access", "never", "user", false],
+    [":ask-for-approval", ":workspace", "on-request", "user", true],
+    [":approve-for-me", ":workspace", "on-request", "auto_review", true],
+    [":full-access", ":danger-full-access", "never", "user", true],
+  ])(
+    "Codex applies preset %s as the real %s/%s/%s tuple (resume=%s)",
+    async (selection, permissions, approvalPolicy, approvalsReviewer, resume) => {
+      const script = codexMock.replace(
+        "approvalPolicy:'on-request',approvalsReviewer:'user',sandbox:{type:'workspaceWrite'},activePermissionProfile:{id:':workspace'}",
+        "approvalPolicy:m.params.approvalPolicy||'untrusted',approvalsReviewer:m.params.approvalsReviewer||'user',sandbox:{type:m.params.permissions===':danger-full-access'?'dangerFullAccess':'workspaceWrite'},activePermissionProfile:{id:m.params.permissions||':read-only'}",
+      );
+      const test = await fixture("codex", script);
+      test.input.permissionMode = String(selection);
+      if (resume) test.input.nativeSessionId = "previous-thread";
+      await new CodexAdapter(test.info).run(test.input, test.hooks);
+      const requests = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const permissionRequests = requests.filter((request) =>
+        ["thread/start", "thread/resume"].includes(request.method),
+      );
+      expect(permissionRequests).toHaveLength(resume ? 2 : 1);
+      for (const request of permissionRequests) {
+        expect(request.params).toMatchObject({ permissions, approvalPolicy, approvalsReviewer });
+        expect(request.params.sandbox).toBeUndefined();
+        expect(request.params.permissions).not.toBe(selection);
+      }
+      if (resume) expect(permissionRequests[0]?.params.ephemeral).toBe(true);
+      // Native mandatory-human prompts still go through the user's approval UI.
+      expect(test.hooks.approve).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "permission", title: "Codex 请求执行命令" }),
+      );
+    },
+    25_000,
+  );
+
+  it.each([
+    "",
+    "project-policy",
+    ":workspace",
+    ":danger-full-access",
+    ":read-only",
+    "workspace-write",
+    "danger-full-access",
+    "read-only",
+  ])(
     "Codex sends native permission selection %j and respects resolved read-only defaults",
     async (selection) => {
       const script = codexMock.replace(
@@ -185,10 +1098,11 @@ describe("native adapter protocol contracts", () => {
         .map((line) => JSON.parse(line));
       const params = requests.find((request) => request.method === "thread/start").params;
       expect(params.model).toBeUndefined();
-      expect(params.sandbox).toBeUndefined();
       expect(params.approvalPolicy).toBeUndefined();
       expect(params.approvalsReviewer).toBeUndefined();
-      expect(params.permissions).toBe(selection || undefined);
+      const legacy = ["read-only", "workspace-write", "danger-full-access"].includes(selection);
+      expect(params.sandbox).toBe(legacy ? selection : undefined);
+      expect(params.permissions).toBe(legacy ? undefined : selection || undefined);
       expect(test.hooks.delegate).not.toHaveBeenCalled();
       expect(result.text).toContain("只读模式");
     },
@@ -229,6 +1143,56 @@ describe("native adapter protocol contracts", () => {
     );
   }, 25_000);
 
+  it("Pi preserves real image results and edit diffs in streaming and failed tool output", async () => {
+    const image = {
+      type: "image",
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlWQAAAAASUVORK5CYII=",
+    };
+    const result = {
+      content: [{ type: "text", text: "edit produced this preview" }, image],
+      details: { diff: "-1 old\n+1 new", unrelated: "do not copy" },
+    };
+    const injected = [
+      { type: "tool_execution_start", toolCallId: "edit", toolName: "edit", args: {} },
+      {
+        type: "tool_execution_update",
+        toolCallId: "edit",
+        toolName: "edit",
+        partialResult: result,
+      },
+      { type: "tool_execution_end", toolCallId: "edit", toolName: "edit", result, isError: true },
+    ];
+    const script = piMock.replace(
+      "send({type:'agent_end'});",
+      `send({type:'agent_end'});${injected.map((event) => `send(${JSON.stringify(event)});`).join("")}`,
+    );
+    const test = await fixture("pi", script);
+    await new PiAdapter(test.info).run(test.input, test.hooks);
+    const outputs = test.events.filter(
+      (event) => event.type === "tool" && event.id === "edit" && event.output !== undefined,
+    );
+    expect(outputs).toHaveLength(2);
+    expect(outputs.map((event) => event.type === "tool" && event.status)).toEqual([
+      "running",
+      "error",
+    ]);
+    for (const event of outputs) {
+      expect(event.type === "tool" && JSON.parse(event.output!)).toEqual({
+        content: result.content,
+        details: { diff: result.details.diff },
+      });
+    }
+    expect(test.events).toContainEqual(
+      expect.objectContaining({
+        type: "tool",
+        id: "pi-call",
+        status: "completed",
+        output: expect.stringContaining('"text":"child-result"'),
+      }),
+    );
+  }, 25_000);
+
   it.each(["", "high"])(
     "resolves Codex defaults on resume and sends explicit effort %j",
     async (effort) => {
@@ -257,6 +1221,7 @@ describe("native adapter protocol contracts", () => {
         model: "cli-model",
         permissions: ":workspace",
         approvalPolicy: "on-request",
+        approvalsReviewer: "user",
         config: { model_reasoning_effort: effort || "medium" },
       });
       expect(requests.find((item) => item.method === "turn/start").params.effort).toBe(

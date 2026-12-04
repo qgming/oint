@@ -1,8 +1,15 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { query, resolveSettings, type Settings } from "@anthropic-ai/claude-agent-sdk";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { claudePermissionModes, piReasoningEfforts, readBackendOptions } from "./options";
+
+vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
+  query: vi.fn(),
+  resolveSettings: vi.fn(),
+}));
 
 const directories: string[] = [];
 async function fixture(script: string) {
@@ -13,6 +20,7 @@ async function fixture(script: string) {
   return { executable, directory };
 }
 afterEach(async () => {
+  vi.clearAllMocks();
   for (const directory of directories.splice(0)) {
     if (
       path.dirname(path.resolve(directory)) !== path.resolve(os.tmpdir()) ||
@@ -53,10 +61,10 @@ describe("native model and permission discovery", () => {
   });
   it("uses only the permission modes advertised by the installed Claude executable", () => {
     const help =
-      '  --permission-mode <mode> Permission mode\n      (choices: "auto", "manual",\n       "plan", "new-native-mode")\n  --model <model> Next option';
+      '  --permission-mode <mode> Permission mode\n      (choices: "auto", "manual", "default",\n       "plan", "new-native-mode")\n  --model <model> Next option';
     expect(claudePermissionModes(help).map((item) => item.id)).toEqual([
       "auto",
-      "manual",
+      "default",
       "plan",
       "new-native-mode",
     ]);
@@ -72,6 +80,8 @@ describe("native model and permission discovery", () => {
       if(m.method==='model/list') reply(m.params.cursor ? {data:[{id:'second',model:'provider/second',displayName:'Second'}]} : {data:[{id:'first',model:'provider/first',displayName:'First',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'}],nextCursor:'models-2'});
       if(m.method==='permissionProfile/list') reply({data:[{id:':read-only',allowed:true},{id:'custom-policy',allowed:true,description:'Project policy'},{id:':danger-full-access',allowed:false}]});
       if(m.method==='config/read') reply({config:{model:'configured-model',sandbox_mode:'read-only',approval_policy:'untrusted'}});
+      if(m.method==='configRequirements/read') reply({requirements:null});
+      if(m.method==='experimentalFeature/list') reply({data:[]});
     `,
       ),
     );
@@ -81,7 +91,7 @@ describe("native model and permission discovery", () => {
       "provider/second",
       "configured-model",
     ]);
-    expect(result.permissionModes.map((mode) => mode.id)).toEqual([":read-only", "custom-policy"]);
+    expect(result.permissionModes.map((mode) => mode.id)).toEqual(["custom-policy"]);
     expect(result.defaultModel).toBe("configured-model");
     expect(result.models[0]).toMatchObject({
       reasoningEfforts: ["low", "high"],
@@ -97,6 +107,123 @@ describe("native model and permission discovery", () => {
       requests.some((request) => ["thread/start", "turn/start"].includes(request.method)),
     ).toBe(false);
   }, 20_000);
+
+  it("reads all feature pages and turns native permission tuples into supported presets", async () => {
+    const { executable, directory } = await fixture(
+      protocol.replace(
+        "HANDLE",
+        `
+      if(m.method==='initialize') reply({});
+      if(m.method==='model/list') reply({data:[{model:'native-model',displayName:'Native model',isDefault:true}]});
+      if(m.method==='permissionProfile/list') reply(m.params.cursor ? {data:[{id:':danger-full-access',allowed:true},{id:'custom-policy',allowed:true}]} : {data:[{id:':read-only',allowed:true},{id:':workspace',allowed:true}],nextCursor:'profiles-2'});
+      if(m.method==='config/read') reply({config:{default_permissions:':workspace',approval_policy:'on-request',approvals_reviewer:'auto_review'}});
+      if(m.method==='configRequirements/read') reply({requirements:{allowedApprovalPolicies:['on-request','never'],allowedApprovalsReviewers:['user','auto_review']}});
+      if(m.method==='experimentalFeature/list') reply(m.params.cursor ? {data:[{name:'guardian_approval',enabled:true}]} : {data:[{name:'unrelated',enabled:true}],nextCursor:'features-2'});
+    `,
+      ),
+    );
+    const result = await readBackendOptions("codex", executable, directory);
+    expect(result.permissionModes.map((mode) => mode.id)).toEqual([
+      ":ask-for-approval",
+      ":approve-for-me",
+      ":full-access",
+      "custom-policy",
+    ]);
+    expect(result.defaultPermission).toBe(":approve-for-me");
+    const requests = (await readFile(path.join(directory, "requests.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(
+      requests
+        .filter((request) => request.method === "experimentalFeature/list")
+        .map((request) => request.params.cursor),
+    ).toEqual([undefined, "features-2"]);
+    expect(
+      requests
+        .filter((request) => request.method === "permissionProfile/list")
+        .every((request) => request.params.cwd === directory),
+    ).toBe(true);
+    expect(
+      requests.some((request) => ["thread/start", "turn/start"].includes(request.method)),
+    ).toBe(false);
+  }, 20_000);
+
+  it.each([
+    ["permissionProfile/list", []],
+    ["configRequirements/read", ["custom-policy"]],
+    ["experimentalFeature/list", [":ask-for-approval", ":full-access", "custom-policy"]],
+  ])(
+    "keeps model discovery working when %s is unsupported",
+    async (unsupported, expected) => {
+      const { executable, directory } = await fixture(
+        protocol.replace(
+          "HANDLE",
+          `
+      if(m.method===${JSON.stringify(unsupported)}) {send({id:m.id,error:{code:-32601,message:'Method not found'}});return;}
+      if(m.method==='initialize') reply({});
+      if(m.method==='model/list') reply({data:[{model:'native-model',displayName:'Native model',isDefault:true}]});
+      if(m.method==='permissionProfile/list') reply({data:[{id:':workspace',allowed:true},{id:':danger-full-access',allowed:true},{id:'custom-policy',allowed:true}]});
+      if(m.method==='config/read') reply({config:{}});
+      if(m.method==='configRequirements/read') reply({requirements:null});
+      if(m.method==='experimentalFeature/list') reply({data:[{name:'guardian_approval',enabled:true}]});
+    `,
+        ),
+      );
+      const result = await readBackendOptions("codex", executable, directory);
+      expect(result.models).toContainEqual(expect.objectContaining({ id: "native-model" }));
+      expect(result.permissionModes.map((mode) => mode.id)).toEqual(expected);
+      expect(result.defaultPermission).toBe("");
+    },
+    20_000,
+  );
+
+  it.each([
+    [{}, true, true],
+    [{ disableAutoMode: "disable" }, true, false],
+    [{ permissions: { disableAutoMode: "disable" } }, true, false],
+    [{}, false, false],
+    [{}, undefined, false],
+    [{ permissions: { disableBypassPermissionsMode: "disable" } }, true, true],
+  ] as [Settings, boolean | undefined, boolean][])(
+    "filters Claude auto mode by native policy %j and model capability %s",
+    async (settings, supportsAutoMode, available) => {
+      const { executable, directory } = await fixture(
+        `process.stdout.write('  --permission-mode <mode> Mode (choices: "manual", "default", "auto", "bypassPermissions", "plan")\\n  --model <model> Model');`,
+      );
+      const closed = vi.fn();
+      vi.mocked(query).mockReturnValue({
+        initializationResult: async () => ({
+          models: [
+            { value: "default", displayName: "Default", resolvedModel: "native-model" },
+            {
+              value: "native-model",
+              displayName: "Native model",
+              description: "Native model description",
+              supportsAutoMode,
+            },
+          ],
+        }),
+        close: closed,
+      } as unknown as ReturnType<typeof query>);
+      vi.mocked(resolveSettings).mockResolvedValue({
+        effective: { permissions: { defaultMode: "manual" }, ...settings } as unknown as Settings,
+        provenance: {},
+        sources: [],
+      });
+      const result = await readBackendOptions("claude", executable, directory);
+      expect(result.permissionModes.map((mode) => mode.id)).toContain("default");
+      expect(result.permissionModes.filter((mode) => mode.id === "default")).toHaveLength(1);
+      expect(result.permissionModes.some((mode) => mode.id === "auto")).toBe(available);
+      expect(result.permissionModes.some((mode) => mode.id === "bypassPermissions")).toBe(
+        settings.permissions?.disableBypassPermissionsMode !== "disable",
+      );
+      expect(result.models[0]?.supportsAutoMode).toBe(supportsAutoMode);
+      expect(result.defaultPermission).toBe("default");
+      expect(closed).toHaveBeenCalledOnce();
+    },
+    20_000,
+  );
 
   it("retains Pi provider identity and native defaults without fabricating permission modes", async () => {
     const { executable, directory } = await fixture(

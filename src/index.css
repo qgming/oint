@@ -1,4 +1,52 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "./renderer/lib/shadcn-styles.css";
+
+@source "../node_modules/streamdown/dist/*.js";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--wb-bg);
+  --color-foreground: var(--wb-text);
+  --color-card: var(--wb-panel);
+  --color-card-foreground: var(--wb-text);
+  --color-popover: var(--wb-panel);
+  --color-popover-foreground: var(--wb-text);
+  --color-primary: var(--wb-accent);
+  --color-primary-foreground: var(--wb-on-accent);
+  --color-secondary: var(--wb-soft);
+  --color-secondary-foreground: var(--wb-text);
+  --color-muted: var(--wb-soft);
+  --color-muted-foreground: var(--wb-muted);
+  --color-accent: var(--wb-accent-soft);
+  --color-accent-foreground: var(--wb-accent-text);
+  --color-destructive: var(--wb-danger);
+  --color-border: var(--wb-line);
+  --color-input: var(--wb-line);
+  --color-ring: var(--wb-muted);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  @keyframes collapsible-down {
+    from { height: 0; }
+    to { height: var(--radix-collapsible-content-height, var(--collapsible-panel-height, auto)); }
+  }
+  @keyframes collapsible-up {
+    from { height: var(--radix-collapsible-content-height, var(--collapsible-panel-height, auto)); }
+    to { height: 0; }
+  }
+}
+
+:root {
+  --radius: 8px;
+  --foreground: var(--wb-text);
+  --primary: var(--wb-accent);
+  --secondary: var(--wb-soft);
+  --muted: var(--wb-soft);
+}
 
 html, body, #root {
   width: 100%;
@@ -9,7 +57,18 @@ html, body, #root {
 body {
   overflow: hidden;
   font-family: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  color: var(--wb-text);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
 }
 
-button, input, textarea, select { font: inherit; }
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  button, input, textarea, select { font: inherit; }
+}
 * { box-sizing: border-box; }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot] { animation: none !important; transition: none !important; }
+}

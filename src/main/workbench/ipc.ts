@@ -12,7 +12,9 @@ import {
 import { detectBackends } from "./discovery";
 import type { WorkbenchHost } from "./host";
 import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
+import { readNativeSessionTitles } from "./native-titles";
 import { readBackendOptions } from "./options";
+import { toolImagePreview } from "./tool-image";
 
 function text(value: unknown): string {
   if (typeof value !== "string" || value.length > 1_000_000) throw new Error("无效的文本参数。");
@@ -40,6 +42,7 @@ export function registerWorkbenchIpc(
       case "detectBackends": {
         const detected = await detectBackends(host.snapshot().settings);
         host.setBackends(detected);
+        await host.refreshSessionTitles(readNativeSessionTitles);
         return detected;
       }
       case "backendOptions": {
@@ -62,8 +65,10 @@ export function registerWorkbenchIpc(
           BACKEND_IDS.some(
             (id) => previous.backends[id].executable !== current.backends[id].executable,
           )
-        )
+        ) {
           host.setBackends(await detectBackends(current));
+          await host.refreshSessionTitles(readNativeSessionTitles);
+        }
         return;
       }
       case "pickProject": {
@@ -147,6 +152,8 @@ export function registerWorkbenchIpc(
         return importAttachmentData(host.dataDir, text(args[0]), args[1] as Uint8Array);
       case "attachmentPreview":
         return attachmentPreview(host.dataDir, text(args[0]));
+      case "toolImagePreview":
+        return toolImagePreview(host.snapshot(), host.dataDir, text(args[0]), text(args[1]));
       case "openPath": {
         const target = text(args[0]);
         if (!path.isAbsolute(target)) throw new Error("只能打开本地绝对路径。");

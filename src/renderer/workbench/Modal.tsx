@@ -1,5 +1,7 @@
 import { X } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import type { ComponentProps, ReactNode } from "react";
+import { Button } from "@/renderer/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/renderer/components/ui/dialog";
 
 export function Modal({
   title,
@@ -8,6 +10,7 @@ export function Modal({
   children,
   wide = false,
   className = "",
+  initialFocus,
 }: {
   title: string;
   closeLabel: string;
@@ -15,35 +18,38 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
   className?: string;
+  initialFocus?: ComponentProps<typeof DialogContent>["initialFocus"];
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    if (typeof element.showModal === "function") element.showModal();
-    else element.setAttribute("open", "");
-    return () => {
-      if (typeof element.close === "function") element.close();
-    };
-  }, []);
   return (
-    <dialog
-      ref={dialog}
-      className={`wb-modal${wide ? " wb-modal-wide" : ""}${className ? ` ${className}` : ""}`}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
       }}
     >
-      <header className="wb-modal-header">
-        <h2 id={titleId}>{title}</h2>
-        <button type="button" className="wb-icon-button" aria-label={closeLabel} onClick={onClose}>
-          <X size={18} />
-        </button>
-      </header>
-      {children}
-    </dialog>
+      <DialogContent
+        className={`wb-modal${wide ? " wb-modal-wide" : ""}${className ? ` ${className}` : ""}`}
+        showCloseButton={false}
+        aria-describedby={undefined}
+        initialFocus={initialFocus}
+      >
+        <header className="wb-modal-header">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogClose
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="wb-icon-button"
+                aria-label={closeLabel}
+              />
+            }
+          >
+            <X size={18} />
+          </DialogClose>
+        </header>
+        {children}
+      </DialogContent>
+    </Dialog>
   );
 }

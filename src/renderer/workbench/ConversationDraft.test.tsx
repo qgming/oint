@@ -1,0 +1,334 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useCallback, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  type Attachment,
+  BACKEND_IDS,
+  BACKEND_LABELS,
+  type WorkbenchApi,
+  type WorkbenchSession,
+  type WorkbenchSnapshot,
+} from "@/shared/workbench";
+import { Conversation, type ConversationDraft } from "./Conversation";
+import { strings } from "./strings";
+
+const createdAt = 1_730_000_000_000;
+const imageSource =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlWQAAAAASUVORK5CYII=";
+const attachment: Attachment = {
+  id: "draft-image",
+  name: "retained.png",
+  path: "D:\\attachments\\retained.png",
+  mimeType: "image/png",
+  size: 68,
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+function session(id: string, backend: WorkbenchSession["backend"]): WorkbenchSession {
+  return {
+    id,
+    projectId: "project",
+    backend,
+    title: `Conversation ${id}`,
+    createdAt,
+    updatedAt: createdAt,
+    status: "idle",
+    model: "",
+    permissionMode: "",
+    messages: [],
+  };
+}
+
+function fixture() {
+  const sessions = [session("A", "claude"), session("B", "pi")];
+  const snapshot: WorkbenchSnapshot = {
+    revision: 1,
+    projects: [{ id: "project", name: "Example", path: "D:\\example", createdAt }],
+    sessions,
+    tasks: [],
+    approvals: [],
+    settings: {
+      language: "en-US",
+      theme: "light",
+      backends: {
+        claude: { executable: "", model: "", permissionMode: "" },
+        codex: { executable: "", model: "", permissionMode: "" },
+        pi: { executable: "", model: "", permissionMode: "" },
+      },
+    },
+    backends: BACKEND_IDS.map((id) => ({
+      id,
+      label: BACKEND_LABELS[id],
+      available: true,
+      path: `C:\\cli\\${id}.cmd`,
+      version: "1.0",
+      capabilities: { images: true, resume: true, delegation: true },
+    })),
+  };
+  const api: WorkbenchApi = {
+    snapshot: vi.fn(async () => snapshot),
+    subscribe: vi.fn(() => () => {}),
+    detectBackends: vi.fn(async () => snapshot.backends),
+    backendOptions: vi.fn(async () => ({
+      models: [],
+      permissionModes: [],
+      defaultModel: "",
+      defaultPermission: "",
+    })),
+    saveSettings: vi.fn(async () => {}),
+    pickProject: vi.fn(async () => null),
+    addProject: vi.fn(async () => snapshot.projects[0]!),
+    removeProject: vi.fn(async () => {}),
+    createSession: vi.fn(async () => sessions[0]!),
+    renameSession: vi.fn(async () => {}),
+    configureSession: vi.fn(async () => sessions[0]!),
+    deleteSession: vi.fn(async () => {}),
+    send: vi.fn(async () => {}),
+    stop: vi.fn(async () => {}),
+    respondApproval: vi.fn(async () => {}),
+    pickAttachments: vi.fn(async () => []),
+    importAttachments: vi.fn(async () => []),
+    importAttachmentData: vi.fn(async () => attachment),
+    attachmentPreview: vi.fn(async () => imageSource),
+    toolImagePreview: vi.fn(async () => imageSource),
+    filePath: vi.fn(() => ""),
+    openPath: vi.fn(async () => {}),
+    window: vi.fn(async () => {}),
+  };
+  return { snapshot, api };
+}
+
+function DraftFixture({
+  snapshot,
+  api,
+  reportError,
+  saved,
+}: {
+  snapshot: WorkbenchSnapshot;
+  api: WorkbenchApi;
+  reportError: (error: unknown) => void;
+  saved: (sessionId: string, draft: ConversationDraft) => void;
+}) {
+  const [selected, setSelected] = useState("A");
+  const [drafts, setDrafts] = useState<Record<string, ConversationDraft>>({
+    A: { text: "Send the restored image", attachments: [attachment] },
+    B: { text: "Other CLI draft", attachments: [] },
+  });
+  const onDraftChange = useCallback(
+    (sessionId: string, draft: ConversationDraft) => {
+      saved(sessionId, draft);
+      setDrafts((previous) => ({ ...previous, [sessionId]: draft }));
+    },
+    [saved],
+  );
+  const current = snapshot.sessions.find((item) => item.id === selected)!;
+  return (
+    <>
+      <button type="button" onClick={() => setSelected("A")}>
+        Switch to A
+      </button>
+      <button type="button" onClick={() => setSelected("B")}>
+        Switch to B
+      </button>
+      <Conversation
+        key={current.id}
+        session={current}
+        snapshot={snapshot}
+        text={strings("en-US")}
+        api={api}
+        onSelect={setSelected}
+        reportError={reportError}
+        initialDraft={drafts[current.id]}
+        onDraftChange={onDraftChange}
+      />
+    </>
+  );
+}
+
+function draftInput() {
+  return screen.getByRole("textbox") as HTMLTextAreaElement;
+}
+
+function draftAttachment() {
+  const title = screen.getByText(attachment.name);
+  const root = title.closest<HTMLElement>('[data-slot="attachment"]');
+  if (!root) throw new Error("The restored native attachment is missing");
+  return root;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("conversation draft attachment restoration", () => {
+  it("keeps native image identity through A → B → A while previews are pending, with no duplicate restore", async () => {
+    const { snapshot, api } = fixture();
+    const firstPreview = deferred<string>();
+    const reopenedPreview = deferred<string>();
+    vi.mocked(api.attachmentPreview)
+      .mockImplementationOnce(() => firstPreview.promise)
+      .mockImplementationOnce(() => reopenedPreview.promise);
+    const saved = vi.fn();
+    const reportError = vi.fn();
+    render(<DraftFixture snapshot={snapshot} api={api} reportError={reportError} saved={saved} />);
+    await waitFor(() => expect(api.attachmentPreview).toHaveBeenCalledTimes(1));
+    expect(draftInput().value).toBe("Send the restored image");
+    expect(draftAttachment().querySelector("img")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch to B" }));
+    expect(draftInput().value).toBe("Other CLI draft");
+    fireEvent.click(screen.getByRole("button", { name: "Switch to A" }));
+    await waitFor(() => expect(api.attachmentPreview).toHaveBeenCalledTimes(2));
+    expect(draftInput().value).toBe("Send the restored image");
+
+    // A thumbnail from the disposed conversation cannot change the reopened native draft.
+    await act(async () => firstPreview.resolve(imageSource));
+    expect(draftAttachment().querySelector("img")).toBeNull();
+    await act(async () => reopenedPreview.resolve(imageSource));
+    await waitFor(() =>
+      expect(draftAttachment().querySelector("img")?.getAttribute("src")).toBe(imageSource),
+    );
+    expect(screen.getAllByText(attachment.name)).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch to B" }));
+    fireEvent.click(screen.getByRole("button", { name: "Switch to A" }));
+    await waitFor(() =>
+      expect(draftAttachment().querySelector("img")?.getAttribute("src")).toBe(imageSource),
+    );
+    expect(screen.getAllByText(attachment.name)).toHaveLength(1);
+    for (const [sessionId, draft] of saved.mock.calls as [string, ConversationDraft][]) {
+      if (sessionId === "A") expect(draft.attachments).toEqual([attachment]);
+    }
+    fireEvent.click(screen.getByRole("button", { name: strings("en-US").send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledExactlyOnceWith({
+        sessionId: "A",
+        text: "Send the restored image",
+        attachments: [attachment],
+      }),
+    );
+    expect(api.importAttachments).not.toHaveBeenCalled();
+    expect(api.importAttachmentData).not.toHaveBeenCalled();
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it.each(["resolved", "rejected"] as const)(
+    "sends the complete native attachment while its preview is pending and ignores a later %s preview",
+    async (outcome) => {
+      const { snapshot, api } = fixture();
+      const preview = deferred<string>();
+      vi.mocked(api.attachmentPreview).mockImplementation(() => preview.promise);
+      const reportError = vi.fn();
+      render(
+        <DraftFixture snapshot={snapshot} api={api} reportError={reportError} saved={vi.fn()} />,
+      );
+      await waitFor(() => expect(api.attachmentPreview).toHaveBeenCalledTimes(1));
+      const send = screen.getByRole("button", { name: strings("en-US").send });
+      await waitFor(() => expect(send.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(send);
+      await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
+      expect(api.send).toHaveBeenCalledWith({
+        sessionId: "A",
+        text: "Send the restored image",
+        attachments: [attachment],
+      });
+      await waitFor(() => expect(screen.queryByText(attachment.name)).toBeNull());
+      expect(draftInput().value).toBe("");
+      await act(async () => {
+        if (outcome === "resolved") preview.resolve(imageSource);
+        else preview.reject(new Error("Preview unavailable"));
+      });
+      expect(screen.queryByText(attachment.name)).toBeNull();
+      expect(draftInput().value).toBe("");
+      expect(api.send).toHaveBeenCalledTimes(1);
+      expect(reportError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("shows a real loading state until a requested preview fails and keeps the native draft sendable", async () => {
+    const { snapshot, api } = fixture();
+    const preview = deferred<string>();
+    vi.mocked(api.attachmentPreview).mockImplementation(() => preview.promise);
+    const reportError = vi.fn();
+    render(
+      <DraftFixture snapshot={snapshot} api={api} reportError={reportError} saved={vi.fn()} />,
+    );
+    const text = strings("en-US");
+    const opener = screen.getByRole("button", {
+      name: `${text.viewAttachment}: ${attachment.name}`,
+    });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole("dialog", { name: attachment.name });
+    expect(within(dialog).getByRole("status").textContent).toBe(text.loadingPreview);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).queryByRole("img")).toBeNull();
+
+    await act(async () => preview.reject(new Error("Native thumbnail unavailable")));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert").textContent).toBe(text.attachmentFailed),
+    );
+    expect(within(dialog).queryByRole("status")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: text.close }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    expect(draftAttachment().getAttribute("data-attachment-id")).toBe(attachment.id);
+    expect(draftInput().value).toBe("Send the restored image");
+    fireEvent.click(screen.getByRole("button", { name: text.send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledExactlyOnceWith({
+        sessionId: "A",
+        text: "Send the restored image",
+        attachments: [attachment],
+      }),
+    );
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it("turns an actual image decode error into a preview failure without discarding the original attachment", async () => {
+    const { snapshot, api } = fixture();
+    const reportError = vi.fn();
+    render(
+      <DraftFixture snapshot={snapshot} api={api} reportError={reportError} saved={vi.fn()} />,
+    );
+    const text = strings("en-US");
+    await waitFor(() => expect(draftAttachment().querySelector("img")).toBeTruthy());
+    const opener = screen.getByRole("button", {
+      name: `${text.viewAttachment}: ${attachment.name}`,
+    });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole("dialog", { name: attachment.name });
+    const image = within(dialog).getByRole("img", { name: attachment.name });
+    expect(image.getAttribute("src")).toBe(imageSource);
+    fireEvent.error(image);
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert").textContent).toBe(text.attachmentFailed),
+    );
+    expect(within(dialog).queryByRole("img")).toBeNull();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    expect(draftAttachment().getAttribute("data-attachment-id")).toBe(attachment.id);
+    expect(draftAttachment().querySelector("img")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: text.send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledExactlyOnceWith({
+        sessionId: "A",
+        text: "Send the restored image",
+        attachments: [attachment],
+      }),
+    );
+    expect(reportError).not.toHaveBeenCalled();
+  });
+});

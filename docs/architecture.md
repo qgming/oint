@@ -7,6 +7,7 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi 提供统一对话页面。Agen
 | 路径 | 职责 |
 | --- | --- |
 | `src/shared/workbench.ts` | 项目、会话、消息、审批、子任务与 IPC 契约 |
+| `src/shared/elicitation.ts` | MCP 表单 schema 解析、默认输入及类型与约束校验 |
 | `src/main/index.ts` | Electron 窗口、托盘、应用退出与宿主组装 |
 | `src/preload/index.ts` | 向隔离的渲染进程暴露白名单 API |
 | `src/main/workbench/host.ts` | 会话状态、事件投影、审批、派遣、取消和恢复 |
@@ -15,8 +16,13 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi 提供统一对话页面。Agen
 | `src/main/workbench/adapters/` | 原生协议、派遣工具与受管进程 |
 | `src/main/workbench/discovery.ts` | CLI 路径、npm shim、版本基线与可用性 |
 | `src/main/workbench/options.ts` | 按项目读取 CLI 原生模型、权限选项和配置默认值 |
+| `src/main/workbench/native-titles.ts` | 只读查询 Oint 已知原生会话的标题，按 CLI 可执行文件和目录合并 Codex 查询 |
 | `src/main/workbench/io.ts`、`ipc.ts` | 附件导入与 IPC 请求校验 |
 | `src/renderer/workbench/` | 项目导航、聊天、审批、子代理与设置界面 |
+| `src/renderer/components/ui/` | shadcn/ui 官方 Base UI 组件，以及 AI Elements 模式所用的消息、滚动、Trace、Code Block 和附件 |
+| `src/renderer/components/markdown.tsx` | 官方 Code Block Markdown 示例的 Streamdown 组合 |
+| `src/renderer/hooks/use-highlighted-code.ts`、`src/renderer/lib/highlighter.tsx` | 官方 Shiki 渐进高亮 hook 与高亮器 |
+| `src/renderer/lib/ui-locale.tsx`、`shadcn-styles.css` | 默认文案中英翻译与 shadcn 官方全局样式工具 |
 
 渲染进程通过 `window.oint` 获取快照并订阅更新，不直接启动 CLI。快照带 revision，界面忽略过时更新。新增产品字段先修改共享契约，再连接宿主、preload 和界面。
 
@@ -32,29 +38,76 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi 提供统一对话页面。Agen
 
 CLI 登录、模型和工具配置由用户已安装的 CLI 管理。Oint 不安装或升级 CLI，不复制凭据，不使用 SDK 附带的备用 Claude CLI。版本低于基线、预发布版或无法解析的版本会标记为不可用；新版本的协议兼容性仍需验证。
 
-设置与新建会话按需读取选项：Claude 使用 SDK 初始化模型列表、配置解析和已安装 CLI 的权限参数；Codex 使用 `model/list`、`permissionProfile/list` 与 `config/read`；Pi 使用 RPC 的 `get_available_models` 和 `get_state`，保留提供方标识以区分同名模型。读取过程不发送任务，也不将凭据返回界面。Pi 未提供原生权限模式枚举，不人为添加权限档位。
+设置与新建会话按需读取选项：Claude 使用 SDK 初始化模型列表、配置解析和已安装 CLI 的权限参数；Codex 使用 `model/list`、`permissionProfile/list`、`configRequirements/read`、`experimentalFeature/list` 与 `config/read`，列表均完整分页；Pi 使用 RPC 的 `get_available_models` 和 `get_state`，保留提供方标识以区分同名模型。读取过程不发送任务，也不将凭据返回界面。Pi 未提供原生权限模式枚举，不人为添加权限档位。
 
-模型、思考强度和权限的空值表示跟随 CLI。新会话省略覆盖参数；恢复会话时需要清除原生保存的旧覆盖：Claude 在释放用户消息前应用会话级配置控制；Codex 用无任务的 ephemeral thread 解析当前配置，再用于 `thread/resume`；Pi 用 `--no-session` 查询所选模型的默认思考强度，再传入恢复进程。不会写入 CLI 的用户设置。读取到只读模式后仍禁止跨 CLI 派遣，Claude 也检查原生工具事件中的计划模式。Codex 在根线程建立时注册派遣工具，由每轮实际权限控制是否允许执行，以支持后续权限切换。界面翻译权限和已知思考档位名称，原生标识不变；用户自定义权限档位保留其名称。
+Codex 的三个常用批准选项是 Oint 的本地组合标识，执行时转换为原生三参数：`:ask-for-approval` 为 `:workspace / on-request / user`，`:approve-for-me` 为 `:workspace / on-request / auto_review`，`:full-access` 为 `:danger-full-access / never / user`。普通菜单不再将裸访问档位当作批准方式；保留原生自定义档位和旧访问档位的读取与执行语义。目录按档位 allowed、组织批准策略/批准方/档位约束过滤，自动批准额外要求原生 guardian 功能可用。配置默认值缺少任一参数时只描述已知值，不猜测批准方；选择空值不添加覆盖。恢复会话仍使用临时 thread 实际解析的完整配置。
+
+Codex 默认访问选择按启用配置层中 `default_permissions` 与 `sandbox_mode` 的原始优先级解析，同层 named 优先，并遵循显式 session profile 与 managed profile 约束。自动批准需要原生目录包含 guardian 功能；优先读取 `config/read(cwd)` 中可信项目的明确 `guardian_approval` 值，缺省时使用完整分页的全局 feature effective enabled。可选权限发现接口不可用时隐藏受影响选项，模型目录仍可读取；配置层仅在宿主内部解析，不传到界面。
+
+Claude 的 default/manual、auto、bypassPermissions 分别使用 Oint 统一文案“请求批准 / 帮我批准 / 完全访问”，不是声称它们是 Claude 官方中文标签。acceptEdits、dontAsk、plan 继续独立。manual 进入 SDK 前归一为 default；auto 需要 CLI 枚举、顶层和 permissions 内的 disableAutoMode 策略及所选模型 supportsAutoMode 共同允许。显式换模型造成 auto 不支持时，以同一次配置保存切回 default，避免保留不可用选择。
+
+模型、思考强度和权限的空值表示跟随 CLI。新会话省略覆盖参数；恢复会话时需要清除原生保存的旧覆盖：Claude 在释放用户消息前应用会话级配置控制；Codex 用无任务的 ephemeral thread 解析当前配置，再用于 `thread/resume`；Pi 用 `--no-session` 查询所选模型的默认思考强度，再传入恢复进程。不会写入 CLI 的用户设置。读取到只读模式后仍禁止跨 CLI 派遣，Claude 也检查原生工具事件中的计划模式。Codex 在根线程建立时注册派遣工具，由每轮实际权限控制是否允许执行，以支持后续权限切换。界面翻译已知权限与思考档位名称，Codex 本地组合标识在适配器中转换为原生参数，Claude manual 归一为 default；已有原生档位保留原有执行语义，自定义名称原样显示。
 
 界面采用黑白灰主题。品牌图标使用 `@lobehub/icons` 的 `ClaudeCode.Color`、`Codex.Color` 与 `Pi`；Pi 通过 `currentColor` 随浅色和深色主题切换。主题、语言、模型与权限立即保存，CLI 路径单独保存并检测。
 
+侧栏项目名称与“新建会话”使用相同字号和字重。项目标题高 30px，收起后的组间距 2px，展开后的组间距 6px；会话行高 30px、间距 2px。会话直接显示对应 CLI 图标，重命名和删除菜单位于行内右侧，在悬停、键盘聚焦及菜单打开时显示；运行中的会话禁止删除。聊天顶部不重复提供会话菜单或运行状态，过程状态保留在对话中。
+
+通用控件采用 shadcn/ui `base-nova` 官方组件，基于 `@base-ui/react`。`BackendOptions.tsx` 将 CLI 原生选项接到可搜索的 Combobox 和短列表 Select；搜索同时匹配名称与原生 ID，只在选择后保存。默认值保留空字符串语义，失效的模型仍可见且不可选，失效的权限项不加入列表；没有权限枚举时隐藏整项控件。候选变化时忽略 Base UI 没有用户事件的合成回退，避免覆盖原子配置修改，保留键盘输入匹配及明确选择默认值。内建权限按真实行为统一中英文名称，用户自定义名称原样保留。Dialog、DropdownMenu、Tabs、ToggleGroup、RadioGroup、Checkbox、Collapsible、Tooltip 统一处理相应交互；body portal 继承根节点主题变量，避免浮层与工作台颜色不同。`components.json` 与 `src/renderer/lib/utils.ts` 支持继续安装和组合 shadcn/ui 组件。
+
 ## 对话组件
 
-`Conversation.tsx` 使用 `@assistant-ui/react` 的 `useExternalStoreRuntime`，把宿主快照投影到 Thread、Message、Composer、Attachment、ActionBar primitives。`@assistant-ui/react-markdown` 负责流式 Markdown；审批和跨 CLI 派遣卡片继续使用 Oint 的原生契约。assistant-ui 只管理界面交互，执行和消息持久化仍由宿主管理。
+界面采用 [shadcn/ui AI Elements](https://ui.shadcn.com/docs/ai-elements) 官方模式。Chat、Prompt Input、Reasoning、Tool、Chain of Thought、Plan、Subagent、Terminal 和 Sources 是官方基础组件的组合示例；它们不是单独的执行运行时，也不要求更换三家 CLI 协议或连接模型服务。`Conversation.tsx` 直接读取宿主快照，以 Message Scroller 管理流式滚动，以 Message、Bubble 和 Attachment 展示会话。执行、审批、派遣和消息持久化仍由宿主和工作台适配层管理。
 
-`conversation-runtime.ts` 将有序 `parts` 和工具 ID 引用转换为消息内容；旧消息保留聚合字段的读取路径。工具的临时输出使用 preliminary result，在结束前持续刷新。消息记录保存完成、取消或错误结局。
+`src/renderer/components/ui/` 保存从 `https://ui.shadcn.com/r/styles/base-nova/{name}.json` 安装的官方组件。源组件保留官方 DOM、className、公开 API 和交互，只调整项目导入路径、Lucide 图标映射及中英文案；业务状态不写入基础组件。`lib/ui-locale.tsx` 仅翻译默认文案，CLI 返回的正文、结果、自定义标签和原生标识保留原文。`lib/shadcn-styles.css` 复制官方 `shadcn@4.24.1/dist/tailwind.css`，提供滚动渐隐、滚动条、shimmer 和状态变体，避免重写这些样式。
 
-输入框配置按模型原生元数据提供思考强度，通过 `configureSession` 保存。切换模型清空显式思考强度，正在运行、排队和子会话不允许修改。附件适配器通过 IPC 复制本地文件或导入剪贴板字节；图片预览仅允许导入目录内的栅格图。草稿在本次应用运行中按会话保存；迟到的附件导入和发送失败合并回原会话，并保留新输入的文字。不承诺重启后的草稿恢复。
+输入区按官方 Prompt Input 模式使用 Input Group、InputGroupTextarea、InputGroupAddon 和 InputGroupButton，附件使用 Attachment；权限、模型和思考强度由工作台 `ComposerConfiguration.tsx` 接入。框外说明和上下文显示已移除。发送、取消、输入法、草稿和本地文件导入逻辑保留在工作台层。
 
-上下文展示参考 assistant-ui Context display element，使用 Claude 原生 context summary、Codex 最新请求 tokenUsage、Pi contextUsage；没有原生读数时隐藏，没有容量时只显示 token 数。原生估算注明来源，不累加历史请求作为上下文占用。
+`ConversationParts.tsx` 按官方 Reasoning、Tool 和 Chain of Thought 模式组合 Trace、TraceLine、TraceTitle 与 TraceCollapsible。执行中正文、思考、单个工具和连续工具组分别按原生顺序显示，中途正文不触发整体折叠。单个工具直接显示其 Trace 行；仅连续两个及以上工具增加外层分组。确定最终回答后，之前内容进入一个默认收起的 TraceCollapsible，最终正文留在外部。展开外层时，中途正文直接显示，内部思考、工具组与工具详情默认收起；后续更新保留外层与内层各自的手动选择。原生状态由工作台映射到官方 Trace 的 `running`、`error`、`pending` 等属性，无完成确认时不补造成功。
+
+`components/markdown.tsx` 使用官方 Code Block 文档的 Streamdown Markdown 组合：通过 `components.code` 将代码围栏连接到 CodeBlock、CodeBlockLine 与复制按钮，未闭合围栏禁用复制，行内代码保留原模式。`use-highlighted-code.ts` 和 `lib/highlighter.tsx` 使用官方 Shiki 实现增量高亮及浅色/深色主题；普通终端文本可以直接传给 CodeBlockContent。Streamdown 仅解析 CLI 已返回的内容，不负责请求模型。
+
+Codex `agentMessage` 的 `sourceId` 与明确的 `phase` 从适配器保留到消息 parts，结束快照只校正对应原生消息，避免重复流式正文。明确的 `final_answer` 到来即可确定最终正文；`commentary`、`partial_answer` 和未知阶段文字在此之前正常显示，之后归入外层过程。Claude/Pi 同样保留助手消息 `sourceId`，没有阶段标记时等回合成功完成，再以最后一条原生助手消息的连续正文作为最终回答；取消或错误不把尾部进度文字当成最终回答。`conversation-runtime.ts` 按有序 parts 与工具 ID 引用投影内容，旧消息保留聚合字段读取路径；工具临时输出随宿主快照持续刷新，消息保存完成、取消或错误结局。
+
+活动过程与底部运行提示共用过滤后的消息内容，只由当前轮次最后一条原生助手消息拥有运行状态，首次原生消息到来前由会话状态提供一次提示。正文输出显示“正在回复”，等待审批、等待子代理、停止中、压缩和重试分别使用真实状态。宿主在回合结束时持久化助手消息 `completedAt`，以同轮用户消息时间计算最终过程的真实耗时，标题支持秒、分、小时和天；运行中的明确最终回答使用当前累计耗时，完成后固定。旧记录没有完成时间时显示普通过程标题，不用会话更新时间或组件挂载时间补造耗时。
+
+`ToolDetails.tsx` 按官方 Terminal、Plan、Subagent 和 Sources 模式组合 Trace、Code Block 与 Badge；代码 diff 使用 CodeBlockLine 的 `added`、`removed` 变体，图片使用 Attachment 和 Dialog。不读取或推测文件旧内容、退出码或任务进度。计划逐项保留真实状态，只统计明确完成的项目；搜索只有明确提供的安全 HTTP(S) 来源才生成链接，没有来源列表不声称结果为零。特殊详情保留原文入口。跨 CLI 子代理由 `DelegationCard.tsx` 按 Subagent 模式展示实际任务、状态和结果；跳转与停止使用宿主子会话 ID，原生 Agent/task ID 不转换为 Oint 子会话链接。
+
+工具输出契约仍为字符串。Claude/Pi 的纯文字输出保持不变；内联图片、Pi `details.diff` 等结构以 JSON envelope 保留。Claude 对能唯一关联的 WebSearch/TodoWrite 结果保留 `tool_use_result`，对原生后台任务保留 `native_task`；Codex 保留原生子代理状态、计划快照、搜索项、增量文件补丁、终端退出码及图片工具路径。内联图片校验类型、base64 大小与实际签名；本地图片通过 `sessionId + toolId` 查找已记录的原生路径，仅预览该会话项目或已导入附件范围内的栅格图片，限制 20 MB，打开后复核路径与文件标识。界面不接收任意预览路径，不请求远程图片。原文入口展示已保留的工具参数和输出，不代表所有原生事件或元数据均已收录。
+
+CLI 配置控件采用 shadcn Combobox 和 Select；模型不提供思考档位或 CLI 不提供权限模式时隐藏相应控件。配置通过 `configureSession` 保存，切换模型清空显式思考强度，正在运行、排队和子会话不允许修改。工作台通过 IPC 复制本地文件或导入剪贴板字节，将实际导入状态传给 Attachment；图片预览仅允许导入目录内的栅格图。草稿在本次应用运行中按会话保存；迟到的附件导入和发送失败合并回原会话，并保留新输入的文字。不承诺重启后的草稿恢复。
+
+宿主仍保留 Claude 原生 context summary、Codex 最新请求 tokenUsage 和 Pi contextUsage，当前输入区不展示上下文控件。数据保留原生来源与估算标识，不累加历史请求作为上下文占用。
+
+## 原生界面接口与接入边界
+
+以下是当前适配器和界面实际连接的接口，不代表对三家 CLI 的全部命令、插件或交互组件提供兼容。
+
+| 内容 | 已连接的原生接口 | 界面行为与边界 |
+| --- | --- | --- |
+| 消息与思考 | Claude SDK 流式内容和完整消息；Codex agentMessage/reasoning；Pi message/thinking 事件 | 保留事件顺序、消息 sourceId 与原生正文。思考与工具使用官方 Trace 模式；单工具直接显示，仅连续两个及以上工具成组。确定最终回答后，此前内容归入外层过程。 |
+| 计划 | Codex `turn/plan/updated`；Claude `TodoWrite` 输入和可关联的 `tool_use_result.newTodos` | Codex 同轮快照更新同一计划，Claude 使用本次工具的真实列表；支持非连续完成状态与清空列表，不用活动索引推导其他步骤已完成。 |
+| 网络搜索 | Claude `WebSearch` 原生结果；Codex `webSearch` 项的 search/openPage/findInPage | 展示真实查询、页面、查找词和可解析来源；不从普通文本抽取链接，不补造搜索结果。 |
+| 工具、终端、编辑与图片 | 三家已映射的工具事件；Claude/Pi 内联图片；Pi edit diff；Codex commandExecution/fileChange/imageView/imageGeneration | 展示实际命令、输出、退出码、补丁、替换和可安全预览的图片；未知结构回到原文，任意插件工具不自动获得专用呈现。 |
+| 原生子代理与任务 | Claude `Agent`/`Task`、`task_started`/`task_progress`/`task_notification`；Codex `collabAgentToolCall` | 展示原生描述、摘要、最近工具和已提供的状态。Claude task/run ID 用于关联和排除旧轮次事件；没有独立任务导航、恢复或停止控件，也不推测进度。 |
+| 生命周期 | Claude status/api_retry；Codex contextCompaction 与 error.willRetry；Pi compaction、auto_retry 与 summarization_retry 事件 | 与正文分开保存为会话运行状态，结束和恢复时清除；相互重叠的压缩/重试信号分别收束，不靠普通输出文本判断。 |
+| 权限与普通问答 | Claude canUseTool/AskUserQuestion；Codex 原生命令、文件和额外权限审批及 requestUserInput；Pi select/confirm/input/editor/notify | 以原生可用决策和输入返回结果；按各接口提供的字段保留选项、多选、保密输入和补充文本。Pi editor 当前只是文本问答入口，不等同完整原生编辑器。 |
+| MCP 输入表单 | Claude onElicitation；Codex mcpServer/elicitation/request | 共享严格 schema 解析与类型校验，详情见下文。Pi 的扩展 UI 请求不经过这一 MCP 表单通道。 |
+
+`elicitation.ts` 按当前 SDK 的 MCP primitive form schema 支持 string、number、integer、boolean、单选 enum、带 const/title 的 oneOf、多选字符串枚举，以及 description、required、default、长度/数值/选项数限制与 email/uri/date/date-time 格式。默认值进入初始表单；可选项清除后保持缺省，空值不自动变成 `0` 或 `false`。接受时由界面和适配器边界分别验证，返回真实数字、布尔和数组，不统一转成字符串；无法准确表示的整数与不支持的 schema 字段/约束会明确报错并阻止接受，拒绝仍可用。任意嵌套对象、通用 JSON Schema 和 Codex OpenAI 扩展表单没有自动兼容：只有符合已支持 schema 的表单可以提交。URL 模式显示原生请求说明与授权链接并返回决定；链接在系统浏览器打开，不实现内嵌登录、设备认证或完整 URL elicitation 流程。
+
+输入区尚未连接原生 slash-command 发现、自动补全或专用执行入口；文本中的 `/...` 仍作为普通消息交给 CLI，不能据此认为所有原生命令可用。会话树分支、fork/rollback/checkpoint、运行中 steer/follow-up/队列编辑也没有统一界面；运行中提交与配置切换保持当前宿主约束。Pi 只接上述基本扩展 UI 方法，未实现任意 widgets、自定义 React/TUI 视图、原生页眉页脚或扩展编辑器。CLI 的完整插件管理、账号登录、所有交互控制、远程资源查看与原生后台任务控制均不在当前统一外壳的功能承诺内。
 
 ## 会话与存储
 
 数据位于 `~/.oint/cli-workbench/workbench-v1.json`，也可由绝对路径环境变量 `OINT_HOME` 指定父目录。附件与 Pi 原生会话/派遣扩展位于同一数据目录。
 
+会话名称以 `titleSource` 区分初始占位、首条消息摘要、CLI 原生标题和手动改名；手动改名优先。Claude 通过 SDK `getSessionInfo.customTitle` 读取原生自定义或 AI 标题；Codex 读取 `thread.name` 并监听 `thread/name/updated`；Pi 读取 RPC `get_state.sessionName`、`session_info_changed` 与已记录会话文件中的 `session_info.name`。Codex app-server 和 Pi 默认不会自动生成标题，缺少原生名称时保留应用现有摘要，不发起隐藏模型任务。Pi 文件读取校验原生会话 ID，最多读取 64KiB 文件头与 4MiB 文件尾，过早且超出范围的名称可能无法读取。
+
+启动及 CLI 重新检测后，只读刷新已知、空闲且连接信息匹配的会话；不导入其他原生会话，不启动或恢复对话，也不修改 CLI 配置。宿主以刷新代次及原名称、更新时间、原生 ID 校验迟到结果，防止覆盖较新刷新、手动改名或运行期间的新状态；元数据刷新只更新名称及来源，不影响会话排序或消息完成时间。
+
 Oint 会话 ID 与 CLI session/thread ID 分开保存。原生连接记录后端、可执行文件路径、传输类型及版本；切换 CLI 路径后不能用新安装直接恢复旧原生会话。同路径升级允许尝试恢复并记录版本。
 
-宿主保存消息、工具活动、父子关系和派遣结局。应用异常退出后的未完成执行标记为已中断；用户手动发送新消息继续，不自动重放未知结局的输入或工具操作。损坏数据保留并报错，保存失败停止活动执行并禁止新提交。
+宿主保存消息、工具活动、父子关系和派遣结局。应用异常退出后的未完成执行标记为已中断；用户手动发送新消息继续，不自动重放未知结局的输入或工具操作。停止或恢复时保留工具最后上报的原生状态与输出，不把未知结局统一改成工具失败；界面停止动画并显示未收到完成结果，明确的原生任务停止/中断状态使用中性标签。损坏数据保留并报错，保存失败停止活动执行并禁止新提交。
 
 只管理从 Oint 创建的会话。旧版数据库、配置及凭据不读取、不迁移、不删除。
 
@@ -85,9 +138,11 @@ Oint 会话 ID 与 CLI session/thread ID 分开保存。原生连接记录后端
 ## 设计参考
 
 - [T3 Code](https://github.com/pingdotgg/t3code)：原生后端适配、产品会话与原生会话分离。
+- 过程分组与运行提示也参考 T3 Code 的 [MessagesTimeline](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/chat/MessagesTimeline.logic.ts) 和 [TimelineWorkGroupRows](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/chat/TimelineWorkGroupRows.tsx)，以及开源 Codex CLI 的 [状态提示](https://github.com/openai/codex/blob/main/codex-rs/tui/src/status_indicator_widget.rs)。
 - [Orca](https://github.com/stablyai/orca)：结构化会话、进程与恢复边界。
 - [Herdr Core](https://github.com/herdrdev/herdr-core) 与 [Herdr App](https://github.com/herdrdev/herdr-app)：本机派遣、父子关系及窗口与执行生命周期分离。
 - [Codex App Server](https://developers.openai.com/codex/app-server)、[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview)、[Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)：原生接入协议。
-- [assistant-ui 文档](https://www.assistant-ui.com/docs)：External Store Runtime、Thread、Composer、消息、附件与 Markdown 组件；上下文展示参考其 Context display element。
+- [shadcn/ui AI Elements](https://ui.shadcn.com/docs/ai-elements)：直接使用官方 [Chat](https://ui.shadcn.com/docs/ai-elements/base/chat)、[Message](https://ui.shadcn.com/docs/ai-elements/base/message)、[Prompt Input](https://ui.shadcn.com/docs/ai-elements/base/prompt-input)、[Reasoning](https://ui.shadcn.com/docs/ai-elements/base/reasoning)、[Tool](https://ui.shadcn.com/docs/ai-elements/base/tool)、[Chain of Thought](https://ui.shadcn.com/docs/ai-elements/base/chain-of-thought)、[Plan](https://ui.shadcn.com/docs/ai-elements/base/plan)、[Subagent](https://ui.shadcn.com/docs/ai-elements/base/subagent)、[Terminal](https://ui.shadcn.com/docs/ai-elements/base/terminal) 与 [Sources](https://ui.shadcn.com/docs/ai-elements/base/sources) 的组合模式。Markdown 使用 [Code Block](https://ui.shadcn.com/docs/components/base/code-block#markdown) 中的 Streamdown 示例。源码来源和许可证见 [第三方声明](../THIRD_PARTY_NOTICES.md)。
+- [shadcn/ui Base UI](https://ui.shadcn.com/docs/components/base/combobox)：通用组件采用 `base-nova` 源码，模型/项目使用 Combobox，短选项使用 Select。
 
 实施前问答、替代方案及原始探针报告可在 Git 历史中回溯。

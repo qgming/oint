@@ -96,6 +96,377 @@ afterEach(async () => {
 });
 
 describe("WorkbenchHost", () => {
+  it("persists actual native titles without creating messages and keeps manual names", async () => {
+    let currentHooks: BackendHooks | undefined;
+    const done = deferred<BackendRunResult>();
+    const { host, session, directory } = await fixture(async (_input, hooks) => {
+      currentHooks = hooks;
+      hooks.event({ type: "native-session", id: "native-title-session" });
+      hooks.event({ type: "session-title", title: "  CLI generated\nconversation title  " });
+      return done.promise;
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "A prompt that is not the native title" });
+    await until(() => currentHooks !== undefined);
+    expect(host.snapshot().sessions[0]).toMatchObject({
+      title: "CLI generated conversation title",
+      titleSource: "native",
+      messages: [expect.objectContaining({ role: "user" })],
+    });
+    currentHooks!.event({ type: "session-title", title: "  " });
+    expect(host.snapshot().sessions[0]?.title).toBe("CLI generated conversation title");
+    await host.renameSession(current.id, "My own name");
+    currentHooks!.event({ type: "session-title", title: "Late CLI title" });
+    expect(host.snapshot().sessions[0]).toMatchObject({
+      title: "My own name",
+      titleSource: "manual",
+    });
+    done.resolve({ text: "Native answer" });
+    await host.waitForIdle();
+    currentHooks!.event({ type: "session-title", title: "Stale completed-run title" });
+    const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    expect(saved.title).toBe("My own name");
+    expect(saved.titleSource).toBe("manual");
+    expect(host.snapshot().sessions[0]?.title).toBe("My own name");
+  });
+
+  it("does not replace an empty conversation's manual name with its first prompt", async () => {
+    const { host, session } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "session-title", title: "CLI automatic title" });
+      return { text: "Answer" };
+    });
+    const current = await session();
+    await host.renameSession(current.id, "Name before first send");
+    await host.send({ sessionId: current.id, text: "First prompt" });
+    await host.waitForIdle();
+    expect(host.snapshot().sessions[0]).toMatchObject({
+      title: "Name before first send",
+      titleSource: "manual",
+    });
+  });
+
+  it("refreshes only matching known native sessions without reordering their history", async () => {
+    const { host, session, directory } = await fixture(async () => ({
+      text: "Answer",
+      nativeSessionId: "known-native-session",
+    }));
+    const current = await session("codex");
+    await host.send({ sessionId: current.id, text: "Initial fallback" });
+    await host.waitForIdle();
+    const before = host.snapshot().sessions[0]!;
+    const read = vi.fn(async () => new Map([[current.id, "Native persisted name"]]));
+    await host.refreshSessionTitles(read);
+    expect(read).toHaveBeenCalledWith([
+      {
+        sessionId: current.id,
+        backend: "codex",
+        nativeSessionId: "known-native-session",
+        nativeSessionFile: undefined,
+        cwd: directory,
+        executable: "codex.exe",
+      },
+    ]);
+    const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    expect(saved).toMatchObject({
+      title: "Native persisted name",
+      titleSource: "native",
+      updatedAt: before.updatedAt,
+      messages: before.messages,
+    });
+
+    await host.renameSession(current.id, "Keep local rename");
+    read.mockClear();
+    await host.refreshSessionTitles(read);
+    expect(read).not.toHaveBeenCalled();
+    expect(host.snapshot().sessions[0]?.title).toBe("Keep local rename");
+
+    const other = await session("pi");
+    await host.send({ sessionId: other.id, text: "Pi prompt" });
+    await host.waitForIdle();
+    host.setBackends(
+      infos.map((info) => (info.id === "pi" ? { ...info, path: "new-pi.exe" } : info)),
+    );
+    await host.refreshSessionTitles(read);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("keeps a manual rename or deletion that happens while native metadata is loading", async () => {
+    const { host, session } = await fixture(async () => ({
+      text: "Answer",
+      nativeSessionId: "known-native-session",
+    }));
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Initial fallback" });
+    await host.waitForIdle();
+    const titles = deferred<Map<string, string>>();
+    const refresh = host.refreshSessionTitles(() => titles.promise);
+    await host.renameSession(current.id, "User renamed while reading");
+    titles.resolve(new Map([[current.id, "Stale CLI name"]]));
+    await refresh;
+    expect(host.snapshot().sessions[0]?.title).toBe("User renamed while reading");
+
+    const removed = await session();
+    await host.send({ sessionId: removed.id, text: "Another fallback" });
+    await host.waitForIdle();
+    const late = deferred<Map<string, string>>();
+    const pending = host.refreshSessionTitles(() => late.promise);
+    await host.deleteSession(removed.id);
+    late.resolve(new Map([[removed.id, "Deleted CLI name"]]));
+    await pending;
+    expect(host.snapshot().sessions).toHaveLength(1);
+  });
+
+  it("keeps the latest native title refresh even when its result is unchanged", async () => {
+    const { host, session, directory } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "session-title", title: "Current native name" });
+      return { text: "Answer", nativeSessionId: "known-native-session" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Initial fallback" });
+    await host.waitForIdle();
+    const before = host.snapshot().sessions[0]!;
+    const older = deferred<Map<string, string>>();
+    const newer = deferred<Map<string, string>>();
+    const read = vi.fn().mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    const oldRefresh = host.refreshSessionTitles(read);
+    const latestRefresh = host.refreshSessionTitles(read);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    newer.resolve(new Map([[current.id, "Current native name"]]));
+    await latestRefresh;
+    older.resolve(new Map([[current.id, "Outdated native name"]]));
+    await oldRefresh;
+
+    expect(host.snapshot().sessions[0]).toEqual(before);
+    const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    expect(saved).toMatchObject({
+      title: "Current native name",
+      titleSource: "native",
+      updatedAt: before.updatedAt,
+      messages: before.messages,
+    });
+  });
+
+  it("preserves unavailable native names and rejects stale run metadata", async () => {
+    let count = 0;
+    let latest: BackendHooks | undefined;
+    const next = deferred<BackendRunResult>();
+    const { host, session } = await fixture(async (_input, hooks) => {
+      latest = hooks;
+      if (++count === 1) return { text: "Answer", nativeSessionId: "known-session" };
+      return next.promise;
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Fallback title" });
+    await host.waitForIdle();
+    await host.refreshSessionTitles(async () => {
+      throw new Error("Unsupported native metadata");
+    });
+    expect(host.snapshot().sessions[0]?.title).toBe("Fallback title");
+    const old = latest!;
+    await host.send({ sessionId: current.id, text: "Second prompt" });
+    await until(() => count === 2);
+    old.event({ type: "session-title", title: "Wrong previous run" });
+    expect(host.snapshot().sessions[0]?.title).toBe("Fallback title");
+    latest!.event({ type: "session-title", title: "Current CLI title" });
+    next.resolve({ text: "Second answer" });
+    await host.waitForIdle();
+    expect(host.snapshot().sessions[0]?.title).toBe("Current CLI title");
+  });
+
+  it("persists actual assistant completion time independently of later session changes", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const firstResult = deferred<BackendRunResult>();
+    const started = deferred<void>();
+    let turn = 0;
+    const { host, session, directory } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "text", text: "Native answer" });
+      started.resolve();
+      return ++turn === 1 ? firstResult.promise : { text: "Next answer" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "First task" });
+    await started.promise;
+    const pending = host
+      .snapshot()
+      .sessions[0]!.messages.find((item) => item.role === "assistant")!;
+    expect(pending.createdAt).toBe(now);
+    expect(pending.completedAt).toBeUndefined();
+
+    now += 131_000;
+    firstResult.resolve({ text: "Native answer" });
+    await host.waitForIdle();
+    const completedAt = now;
+    const first = host.snapshot().sessions[0]!.messages.find((item) => item.id === pending.id)!;
+    expect(first).toMatchObject({ outcome: "completed", completedAt });
+    expect(completedAt - first.createdAt).toBe(131_000);
+
+    now += 5_000;
+    await host.renameSession(current.id, "Renamed after completion");
+    now += 10_000;
+    await host.send({ sessionId: current.id, text: "Second task" });
+    await host.waitForIdle();
+    const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    expect(saved.messages.find((item) => item.id === first.id)?.completedAt).toBe(completedAt);
+    expect(saved.messages.filter((item) => item.role === "assistant").at(-1)?.completedAt).toBe(
+      now,
+    );
+    expect(saved.updatedAt).toBeGreaterThan(completedAt);
+  });
+
+  it.each(["cancelled", "error"] as const)(
+    "records the actual end of an existing assistant for a %s outcome",
+    async (outcome) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const result = deferred<BackendRunResult>();
+      const started = deferred<void>();
+      const { host, session, directory } = await fixture((_input, hooks) => {
+        hooks.event({ type: "text", text: "Native partial answer" });
+        started.resolve();
+        return result.promise;
+      });
+      const current = await session();
+      await host.send({ sessionId: current.id, text: "Go" });
+      await started.promise;
+      now += 75_000;
+      if (outcome === "cancelled") {
+        const stopping = host.stop(current.id);
+        result.resolve({ text: "" });
+        await stopping;
+      } else {
+        result.reject(new Error("Native failure"));
+      }
+      await host.waitForIdle();
+      const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+      expect(saved.messages.find((item) => item.role === "assistant")).toMatchObject({
+        text: "Native partial answer",
+        completedAt: now,
+        outcome,
+      });
+    },
+  );
+
+  it("preserves native text phases and corrects a late snapshot by its own source identity", async () => {
+    const { host, session, directory } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "text", text: "Inspecting ", sourceId: "comment" });
+      hooks.event({
+        type: "tool",
+        id: "read",
+        name: "read",
+        input: "parser.ts",
+        status: "running",
+      });
+      hooks.event({ type: "text", text: "the parser.", sourceId: "comment" });
+      hooks.event({
+        type: "text",
+        text: "Partial answer",
+        sourceId: "partial",
+        phase: "partial_answer",
+      });
+      // The phase arrives after another item's body: it belongs to both
+      // segments of this exact source, never to the most recent text part.
+      hooks.event({
+        type: "text",
+        text: "Inspecting the parser.",
+        sourceId: "comment",
+        phase: "commentary",
+        replace: true,
+      });
+      hooks.event({
+        type: "text",
+        text: "Corrected partial",
+        sourceId: "partial",
+        phase: "partial_answer",
+        replace: true,
+      });
+      hooks.event({ type: "text", text: "Final", sourceId: "answer", phase: "final_answer" });
+      hooks.event({ type: "text", text: " answer", sourceId: "answer", phase: "final_answer" });
+      hooks.event({
+        type: "text",
+        text: "Final answer.",
+        sourceId: "answer",
+        phase: "final_answer",
+        replace: true,
+      });
+      hooks.event({ type: "text", text: "Unknown phase body", sourceId: "unknown" });
+      return { text: "Inspecting the parser.Corrected partialFinal answer.Unknown phase body" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Go" });
+    await host.waitForIdle();
+    const assistant = host
+      .snapshot()
+      .sessions[0]!.messages.find((message) => message.role === "assistant")!;
+    expect(assistant.text).toBe(
+      "Inspecting the parser.Corrected partialFinal answer.Unknown phase body",
+    );
+    expect(assistant.parts).toEqual([
+      { type: "text", sourceId: "comment", text: "Inspecting ", phase: "commentary" },
+      { type: "tool", toolId: "read" },
+      { type: "text", sourceId: "comment", text: "the parser.", phase: "commentary" },
+      { type: "text", sourceId: "partial", text: "Corrected partial", phase: "partial_answer" },
+      { type: "text", sourceId: "answer", text: "Final answer.", phase: "final_answer" },
+      { type: "text", sourceId: "unknown", text: "Unknown phase body" },
+    ]);
+    const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    expect(saved.messages.find((message) => message.role === "assistant")?.parts).toEqual(
+      assistant.parts,
+    );
+  });
+
+  it("keeps native process status outside assistant content and clears it after every outcome", async () => {
+    const done = deferred<BackendRunResult>();
+    let currentHooks: BackendHooks | undefined;
+    const { host, session, directory } = await fixture((_input, hooks) => {
+      currentHooks = hooks;
+      return done.promise;
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Go" });
+    await until(() => currentHooks !== undefined);
+    currentHooks!.event({ type: "process-status", status: { phase: "compacting" } });
+    expect(host.snapshot().sessions[0]?.processStatus).toEqual({ phase: "compacting" });
+    expect(host.snapshot().sessions[0]?.messages.map((message) => message.role)).toEqual(["user"]);
+    currentHooks!.event({
+      type: "process-status",
+      status: { phase: "retrying", label: "Native connection error" },
+    });
+    expect(host.snapshot().sessions[0]?.processStatus).toEqual({
+      phase: "retrying",
+      label: "Native connection error",
+    });
+    currentHooks!.event({ type: "process-status", status: null });
+    expect(host.snapshot().sessions[0]?.processStatus).toBeUndefined();
+    currentHooks!.event({ type: "process-status", status: { phase: "requesting" } });
+    done.resolve({ text: "" });
+    await host.waitForIdle();
+    expect(host.snapshot().sessions[0]?.processStatus).toBeUndefined();
+    expect(host.snapshot().sessions[0]?.messages).toHaveLength(1);
+    expect(
+      (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]?.processStatus,
+    ).toBeUndefined();
+    // The completed run cannot publish a late lifecycle signal into a later turn.
+    currentHooks!.event({ type: "process-status", status: { phase: "compacting" } });
+    expect(host.snapshot().sessions[0]?.processStatus).toBeUndefined();
+  });
+
+  it("clears a native process status on failure without creating an assistant", async () => {
+    const { host, session } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "process-status", status: { phase: "retrying" } });
+      throw new Error("Native request failed");
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Go" });
+    await host.waitForIdle();
+    expect(host.snapshot().sessions[0]?.processStatus).toBeUndefined();
+    expect(host.snapshot().sessions[0]?.status).toBe("error");
+    expect(
+      host.snapshot().sessions[0]?.messages.some((message) => message.role === "assistant"),
+    ).toBe(false);
+  });
+
   it("persists next-turn configuration and keeps streaming parts in native order", async () => {
     const { host, session, calls, directory } = await fixture(async (_input, hooks) => {
       hooks.event({ type: "reasoning", text: "Think first" });
@@ -317,6 +688,68 @@ describe("WorkbenchHost", () => {
     expect(host.snapshot().sessions.find((item) => item.id === b.id)?.status).toBe("idle");
     gate.resolve();
     await host.waitForIdle();
+  });
+
+  it("preserves the last native tool status and output when its turn is cancelled", async () => {
+    const { host, session, directory } = await fixture(async (_input, hooks) => {
+      hooks.event({
+        type: "tool",
+        id: "native-running",
+        name: "shell",
+        input: "build",
+        output: "Native partial output\n",
+        status: "running",
+      });
+      hooks.event({
+        type: "tool",
+        id: "native-empty",
+        name: "read",
+        input: "parser.ts",
+        status: "running",
+      });
+      hooks.event({
+        type: "tool",
+        id: "native-failed",
+        name: "read",
+        input: "missing.ts",
+        output: "Native file not found",
+        status: "error",
+      });
+      await new Promise<void>((_resolve, reject) =>
+        hooks.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+      );
+      return { text: "unreachable" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Go" });
+    await until(
+      () =>
+        host.snapshot().sessions[0]?.messages.some((message) => message.tools?.length === 3) ??
+        false,
+    );
+    const nativeTools = host
+      .snapshot()
+      .sessions[0]!.messages.find((message) => message.role === "assistant")!.tools;
+    await host.stop(current.id);
+    await host.waitForIdle();
+    const saved = host.snapshot().sessions[0]!;
+    const assistant = saved.messages.find((message) => message.role === "assistant")!;
+    expect(saved.status).toBe("idle");
+    expect(assistant.outcome).toBe("cancelled");
+    expect(assistant.tools).toEqual(nativeTools);
+    expect(assistant.tools?.map((tool) => [tool.status, tool.output])).toEqual([
+      ["running", "Native partial output\n"],
+      ["running", ""],
+      ["error", "Native file not found"],
+    ]);
+    expect(saved.messages.at(-1)).toMatchObject({
+      role: "system",
+      text: expect.stringContaining("执行已取消"),
+    });
+    const persisted = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    expect(persisted.messages.find((message) => message.role === "assistant")?.tools).toEqual(
+      nativeTools,
+    );
   });
 
   it.each([
@@ -794,6 +1227,32 @@ describe("WorkbenchHost", () => {
     state.sessions[0].status = "running";
     state.sessions[0].activeTurnId = "old-turn";
     state.sessions[0].nativeSessionId = "old-native";
+    state.sessions[0].processStatus = { phase: "compacting" };
+    const nativeTools = [
+      {
+        id: "native-running",
+        name: "shell",
+        input: "build",
+        output: "Native partial output\n",
+        status: "running",
+      },
+      { id: "native-empty", name: "read", input: "parser.ts", output: "", status: "running" },
+      {
+        id: "native-failed",
+        name: "read",
+        input: "missing.ts",
+        output: "Native file not found",
+        status: "error",
+      },
+    ];
+    state.sessions[0].messages.push({
+      id: "old-assistant",
+      role: "assistant",
+      text: "",
+      createdAt: 1,
+      turnId: "old-turn",
+      tools: nativeTools,
+    });
     await writeFile(statePath, JSON.stringify(state), "utf8");
     const resumed = await createWorkbenchHost({
       dataDir: path.join(directory, "state"),
@@ -807,8 +1266,45 @@ describe("WorkbenchHost", () => {
     );
     expect(resumed.snapshot().sessions[0]?.nativeSessionId).toBe("old-native");
     expect(resumed.snapshot().sessions[0]?.activeTurnId).toBeUndefined();
+    expect(resumed.snapshot().sessions[0]?.processStatus).toBeUndefined();
+    expect(
+      resumed.snapshot().sessions[0]?.messages.find((message) => message.id === "old-assistant"),
+    ).toMatchObject({ outcome: "error", tools: nativeTools });
+    expect(
+      resumed.snapshot().sessions[0]?.messages.find((message) => message.id === "old-assistant")
+        ?.completedAt,
+    ).toBeUndefined();
+    const persisted = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    expect(persisted.messages.find((message) => message.id === "old-assistant")?.tools).toEqual(
+      nativeTools,
+    );
+    expect(
+      persisted.messages.find((message) => message.id === "old-assistant")?.completedAt,
+    ).toBeUndefined();
     expect(calls).toHaveLength(0);
   });
+
+  it.each([-1, "not-a-timestamp"])(
+    "rejects an invalid stored completion time %s",
+    async (completedAt) => {
+      const { host, session, directory } = await fixture(async () => ({ text: "Native answer" }));
+      const current = await session();
+      await host.send({ sessionId: current.id, text: "Go" });
+      await host.waitForIdle();
+      await host.dispose();
+      const statePath = path.join(directory, "state/workbench-v1.json");
+      const state = JSON.parse(await readFile(statePath, "utf8"));
+      state.sessions[0].messages.find(
+        (item: { role: string }) => item.role === "assistant",
+      ).completedAt = completedAt;
+      const corrupted = JSON.stringify(state);
+      await writeFile(statePath, corrupted, "utf8");
+      await expect(new WorkbenchStore(path.join(directory, "state")).load()).rejects.toThrow(
+        "消息记录损坏",
+      );
+      expect(await readFile(statePath, "utf8")).toBe(corrupted);
+    },
+  );
 
   it("preserves and rejects a corrupt state file instead of silently resetting", async () => {
     const { host, directory } = await fixture(async () => ({ text: "unused" }));

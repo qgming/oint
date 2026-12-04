@@ -8,7 +8,10 @@ import {
   type WorkbenchSession,
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
+import { strings } from "./strings";
 import { WorkbenchApp } from "./WorkbenchApp";
+
+const text = strings("en-US");
 
 const createdAt = 1_730_000_000_000;
 
@@ -94,7 +97,15 @@ function mockApi(initial: WorkbenchSnapshot) {
       });
       return created;
     }),
-    renameSession: vi.fn(async () => {}),
+    renameSession: vi.fn(async (id, title) => {
+      publish({
+        ...current,
+        revision: current.revision + 1,
+        sessions: current.sessions.map((session) =>
+          session.id === id ? { ...session, title } : session,
+        ),
+      });
+    }),
     configureSession: vi.fn(async (id, configuration) => {
       const updated = {
         ...current.sessions.find((session) => session.id === id)!,
@@ -107,7 +118,13 @@ function mockApi(initial: WorkbenchSnapshot) {
       });
       return updated;
     }),
-    deleteSession: vi.fn(async () => {}),
+    deleteSession: vi.fn(async (id) => {
+      publish({
+        ...current,
+        revision: current.revision + 1,
+        sessions: current.sessions.filter((session) => session.id !== id),
+      });
+    }),
     send: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
     respondApproval: vi.fn(async () => {}),
@@ -121,6 +138,7 @@ function mockApi(initial: WorkbenchSnapshot) {
       size: 12,
     })),
     attachmentPreview: vi.fn(async () => "data:image/png;base64,iVBORw0KGgo="),
+    toolImagePreview: vi.fn(async () => "data:image/png;base64,iVBORw0KGgo="),
     filePath: vi.fn(() => ""),
     openPath: vi.fn(async () => {}),
     window: vi.fn(async () => {}),
@@ -131,24 +149,76 @@ function mockApi(initial: WorkbenchSnapshot) {
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("oint.workbench.session", "parent");
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value(this: HTMLDialogElement) {
-      this.setAttribute("open", "");
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value(this: HTMLDialogElement) {
-      this.removeAttribute("open");
-    },
-  });
 });
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   document.documentElement.classList.remove("dark");
 });
+
+async function openChoice(control: HTMLElement) {
+  await waitFor(() => expect(control.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(control);
+  const list = await screen.findByRole("listbox");
+  await waitFor(() =>
+    expect(list.closest(".wb-choice-popup")?.contains(document.activeElement)).toBe(true),
+  );
+  return list;
+}
+
+async function choose(control: HTMLElement, value: string) {
+  const list = await openChoice(control);
+  const option = within(list)
+    .getAllByRole("option")
+    .find((item) => item.dataset.value === value);
+  expect(option, `Missing option: ${value}`).toBeTruthy();
+  fireEvent.pointerDown(option!, { pointerType: "mouse", button: 0 });
+  fireEvent.click(option!);
+  await waitFor(() => expect(control.getAttribute("aria-expanded")).toBe("false"));
+}
+
+async function closeChoice(control: HTMLElement) {
+  fireEvent.keyDown(document.activeElement ?? control, { key: "Escape" });
+  await waitFor(() => expect(control.getAttribute("aria-expanded")).toBe("false"));
+}
+
+function pickFile(file: File) {
+  vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+  fireEvent.click(screen.getByRole("button", { name: text.attach }));
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+  if (!input) throw new Error("The official composer file input is missing");
+  fireEvent.change(input, { target: { files: [file] } });
+}
+
+function attachmentItem(name: string) {
+  const root = screen.getByText(name).closest<HTMLElement>('[data-slot="attachment"]');
+  if (!root) throw new Error(`Missing native attachment: ${name}`);
+  return root;
+}
+
+async function findAttachment(name: string) {
+  await screen.findByText(name);
+  return attachmentItem(name);
+}
+
+function liveStatuses(container: HTMLElement) {
+  return within(container)
+    .queryAllByRole("status")
+    .filter((node) => Boolean(node.textContent?.trim()) && !node.closest("[data-final-process]"));
+}
+
+function nativeTool(container: HTMLElement, name: string) {
+  for (const group of container.querySelectorAll<HTMLButtonElement>(
+    '[data-tool-group] > [data-slot="trace-collapsible-trigger"]',
+  ))
+    if (group.getAttribute("aria-expanded") === "false") fireEvent.click(group);
+  const root = [...container.querySelectorAll<HTMLElement>("[data-native-tool-name]")].find(
+    (node) => node.getAttribute("data-native-tool-name") === name,
+  );
+  const result = root?.querySelector<HTMLButtonElement>('[data-slot="trace-collapsible-trigger"]');
+  if (!result) throw new Error(`Missing native tool ${name}`);
+  return result;
+}
 
 describe("CLI workbench", () => {
   it("creates a conversation with the chosen CLI, model and permission mode", async () => {
@@ -157,10 +227,7 @@ describe("CLI workbench", () => {
     fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
     fireEvent.click(within(dialog).getByRole("radio", { name: /Codex/ }));
-    await within(dialog).findByRole("option", { name: "Test model" });
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), {
-      target: { value: "codex-test-model" },
-    });
+    await choose(within(dialog).getByRole("combobox", { name: "Model" }), "codex-test-model");
     fireEvent.click(within(dialog).getByRole("button", { name: "Create conversation" }));
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
@@ -182,12 +249,18 @@ describe("CLI workbench", () => {
       size: 2048,
       mimeType: "image/png",
     };
-    vi.mocked(api.pickAttachments).mockResolvedValue([file]);
+    vi.mocked(api.filePath).mockReturnValue(file.path);
+    vi.mocked(api.importAttachments).mockResolvedValue([file]);
     render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Add files or images" }));
-    await screen.findByText("screen.png");
-    const input = screen.getByRole("textbox", { name: /Describe a task/ });
+    const send = await screen.findByRole("button", { name: text.send });
+    expect(send.hasAttribute("disabled")).toBe(true);
+    pickFile(new File(["image"], "screen.png", { type: "image/png" }));
+    await screen.findByRole("button", { name: `${text.viewAttachment}: screen.png` });
+    expect(send.hasAttribute("disabled")).toBe(false);
+    const input = screen.getByRole("textbox", { name: text.placeholder });
     fireEvent.change(input, { target: { value: "Inspect this screenshot" } });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(api.send).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() =>
       expect(api.send).toHaveBeenCalledWith({
@@ -197,6 +270,7 @@ describe("CLI workbench", () => {
       }),
     );
     expect((input as HTMLTextAreaElement).value).toBe("");
+    expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(true);
   });
 
   it("restores text and attachments if sending fails", async () => {
@@ -208,17 +282,18 @@ describe("CLI workbench", () => {
       size: 100,
       mimeType: "text/markdown",
     };
-    vi.mocked(api.pickAttachments).mockResolvedValueOnce([attachment]);
+    vi.mocked(api.filePath).mockReturnValue(attachment.path);
+    vi.mocked(api.importAttachments).mockResolvedValueOnce([attachment]);
     vi.mocked(api.send).mockRejectedValueOnce(new Error("CLI could not start"));
     render(<WorkbenchApp api={api} />);
-    const input = await screen.findByRole("textbox", { name: /Describe a task/ });
-    fireEvent.click(screen.getByRole("button", { name: "Add files or images" }));
-    await screen.findByText("notes.md");
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    pickFile(new File(["notes"], "notes.md", { type: "text/markdown" }));
+    await findAttachment("notes.md");
     fireEvent.change(input, { target: { value: "Keep this draft" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.click(screen.getByRole("button", { name: text.send }));
     await screen.findByText("CLI could not start");
     expect((input as HTMLTextAreaElement).value).toBe("Keep this draft");
-    expect(screen.getByText("notes.md")).toBeTruthy();
+    expect(attachmentItem("notes.md")).toBeTruthy();
   });
 
   it("keeps each conversation's draft while switching between CLIs", async () => {
@@ -228,15 +303,15 @@ describe("CLI workbench", () => {
       }),
     );
     render(<WorkbenchApp api={api} />);
-    const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
     fireEvent.change(input, { target: { value: "My unfinished task" } });
-    fireEvent.click(screen.getByRole("button", { name: /Refactor module/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Refactor module" }));
     expect(
-      (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+      (screen.getByRole("textbox", { name: text.placeholder }) as HTMLTextAreaElement).value,
     ).toBe("");
-    fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     expect(
-      (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+      (screen.getByRole("textbox", { name: text.placeholder }) as HTMLTextAreaElement).value,
     ).toBe("My unfinished task");
   });
 
@@ -252,10 +327,18 @@ describe("CLI workbench", () => {
       permissionModes: [{ id: "plan", label: "plan" }],
     });
     render(<WorkbenchApp api={api} />);
-    await screen.findByRole("option", { name: "High" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Reasoning effort" }), {
-      target: { value: "high" },
-    });
+    const composer = (await screen.findByRole("textbox", { name: text.placeholder })).closest(
+      '[data-slot="input-group"]',
+    )!;
+    const left = composer.querySelector('[data-slot="input-group-addon"][data-align="block-end"]')!;
+    expect(left.contains(screen.getByRole("button", { name: text.attach }))).toBe(true);
+    expect(left.contains(await screen.findByRole("combobox", { name: "Permission mode" }))).toBe(
+      true,
+    );
+    expect(left.contains(screen.getByRole("combobox", { name: "Model" }))).toBe(true);
+    expect(left.contains(screen.getByRole("combobox", { name: "Reasoning effort" }))).toBe(true);
+    expect(composer.contains(screen.getByRole("button", { name: text.send }))).toBe(true);
+    await choose(await screen.findByRole("combobox", { name: "Reasoning effort" }), "high");
     await waitFor(() =>
       expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
         model: "",
@@ -263,9 +346,7 @@ describe("CLI workbench", () => {
         reasoningEffort: "high",
       }),
     );
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), {
-      target: { value: "model-b" },
-    });
+    await choose(screen.getByRole("combobox", { name: "Model" }), "model-b");
     await waitFor(() =>
       expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
         model: "model-b",
@@ -273,12 +354,8 @@ describe("CLI workbench", () => {
         reasoningEffort: "",
       }),
     );
-    expect(
-      screen.getByRole("combobox", { name: "Reasoning effort" }).hasAttribute("disabled"),
-    ).toBe(true);
-    fireEvent.change(screen.getByRole("combobox", { name: "Permission mode" }), {
-      target: { value: "plan" },
-    });
+    expect(screen.queryByRole("combobox", { name: "Reasoning effort" })).toBeNull();
+    await choose(screen.getByRole("combobox", { name: "Permission mode" }), "plan");
     await waitFor(() =>
       expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
         model: "model-b",
@@ -286,7 +363,7 @@ describe("CLI workbench", () => {
         reasoningEffort: "",
       }),
     );
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "" } });
+    await choose(screen.getByRole("combobox", { name: "Model" }), "");
     await waitFor(() =>
       expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
         model: "",
@@ -316,18 +393,15 @@ describe("CLI workbench", () => {
         }),
     );
     render(<WorkbenchApp api={api} />);
-    await screen.findByRole("option", { name: "Test model" });
-    fireEvent.change(screen.getByRole("textbox", { name: /Describe a task/ }), {
+    fireEvent.change(await screen.findByRole("textbox", { name: text.placeholder }), {
       target: { value: "Wait for save" },
     });
-    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), {
-      target: { value: "claude-test-model" },
-    });
-    expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+    await choose(screen.getByRole("combobox", { name: "Model" }), "claude-test-model");
+    expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(true);
     await act(async () => reject(new Error("Could not configure")));
     await screen.findByText("Could not configure");
-    expect((screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("");
-    expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("combobox", { name: "Model" }).dataset.value).toBe("");
+    expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(false);
   });
 
   it.each(["", "A newer draft"])(
@@ -346,27 +420,27 @@ describe("CLI workbench", () => {
           }),
       );
       render(<WorkbenchApp api={api} />);
-      const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+      const input = await screen.findByRole("textbox", { name: text.placeholder });
       fireEvent.change(input, { target: { value: "Retain my pending message" } });
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      fireEvent.click(screen.getByRole("button", { name: text.send }));
       await waitFor(() => expect(api.send).toHaveBeenCalled());
-      fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
-      fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Other CLI" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
       if (newText)
-        fireEvent.change(screen.getByRole("textbox", { name: /Describe a task/ }), {
+        fireEvent.change(screen.getByRole("textbox", { name: text.placeholder }), {
           target: { value: newText },
         });
       await act(async () => reject(new Error("Send failed after switch")));
       const recovered = ["Retain my pending message", newText].filter(Boolean).join("\n\n");
       await waitFor(() =>
         expect(
-          (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+          (screen.getByRole("textbox", { name: text.placeholder }) as HTMLTextAreaElement).value,
         ).toBe(recovered),
       );
-      fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
-      fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Other CLI" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
       expect(
-        (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+        (screen.getByRole("textbox", { name: text.placeholder }) as HTMLTextAreaElement).value,
       ).toBe(recovered);
     },
   );
@@ -387,17 +461,17 @@ describe("CLI workbench", () => {
           }),
       );
       render(<WorkbenchApp api={api} />);
-      const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+      const input = await screen.findByRole("textbox", { name: text.placeholder });
       const file = new File(["image"], "slow.png", { type: "image/png" });
       Object.defineProperty(file, "arrayBuffer", {
         value: async () => new Uint8Array([1, 2]).buffer,
       });
       fireEvent.paste(input, { clipboardData: { files: [file] } });
       await waitFor(() => expect(api.importAttachmentData).toHaveBeenCalled());
-      fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
-      fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Other CLI" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
       if (newText)
-        fireEvent.change(screen.getByRole("textbox", { name: /Describe a task/ }), {
+        fireEvent.change(screen.getByRole("textbox", { name: text.placeholder }), {
           target: { value: newText },
         });
       await act(async () =>
@@ -409,18 +483,103 @@ describe("CLI workbench", () => {
           size: 2,
         }),
       );
-      await screen.findByText("slow.png");
+      await screen.findByRole("button", { name: `${text.viewAttachment}: slow.png` });
       expect(
-        (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+        (screen.getByRole("textbox", { name: text.placeholder }) as HTMLTextAreaElement).value,
       ).toBe(newText);
-      fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
-      fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Other CLI" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
       expect(
-        (screen.getByRole("textbox", { name: /Describe a task/ }) as HTMLTextAreaElement).value,
+        (screen.getByRole("textbox", { name: text.placeholder }) as HTMLTextAreaElement).value,
       ).toBe(newText);
-      await screen.findByText("slow.png");
+      await screen.findByRole("button", { name: `${text.viewAttachment}: slow.png` });
     },
   );
+
+  it("recovers an imported image when switching conversations before its preview resolves", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [session(), session({ id: "second", title: "Other CLI", backend: "pi" })],
+      }),
+    );
+    let resolvePreview!: (source: string) => void;
+    vi.mocked(api.attachmentPreview).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePreview = resolve;
+        }),
+    );
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    const file = new File(["image"], "preview.png", { type: "image/png" });
+    Object.defineProperty(file, "arrayBuffer", {
+      value: async () => new Uint8Array([1, 2]).buffer,
+    });
+    fireEvent.paste(input, { clipboardData: { files: [file] } });
+    await waitFor(() => expect(api.attachmentPreview).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Other CLI" }));
+    await act(async () => resolvePreview("data:image/png;base64,iVBORw0KGgo="));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await screen.findByRole("button", { name: `${text.viewAttachment}: image.png` });
+    expect(
+      screen.getAllByRole("button", { name: `${text.removeAttachment}: image.png` }),
+    ).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: text.send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledWith({
+        sessionId: "parent",
+        text: "",
+        attachments: [expect.objectContaining({ id: "paste" })],
+      }),
+    );
+  });
+
+  it("keeps one saved image when reopening and leaving again while its preview is pending", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [session(), session({ id: "second", title: "Other CLI", backend: "pi" })],
+      }),
+    );
+    const previews: Array<(source: string) => void> = [];
+    vi.mocked(api.attachmentPreview)
+      .mockResolvedValueOnce("data:image/png;base64,iVBORw0KGgo=")
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            previews.push(resolve);
+          }),
+      );
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    const file = new File(["image"], "saved.png", { type: "image/png" });
+    Object.defineProperty(file, "arrayBuffer", {
+      value: async () => new Uint8Array([1, 2]).buffer,
+    });
+    fireEvent.paste(input, { clipboardData: { files: [file] } });
+    await screen.findByRole("button", { name: `${text.viewAttachment}: image.png` });
+    fireEvent.click(screen.getByRole("button", { name: "Other CLI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await waitFor(() => expect(api.attachmentPreview).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "Other CLI" }));
+    await act(async () => {
+      for (const resolve of previews) resolve("data:image/png;base64,iVBORw0KGgo=");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await waitFor(() => expect(api.attachmentPreview).toHaveBeenCalledTimes(3));
+    await act(async () => previews.at(-1)!("data:image/png;base64,iVBORw0KGgo="));
+    await screen.findByRole("button", { name: `${text.viewAttachment}: image.png` });
+    expect(
+      screen.getAllByRole("button", { name: `${text.removeAttachment}: image.png` }),
+    ).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: text.send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledWith({
+        sessionId: "parent",
+        text: "",
+        attachments: [expect.objectContaining({ id: "paste" })],
+      }),
+    );
+  });
 
   it("accepts dropped files and does not submit while the IME is composing", async () => {
     const { api } = mockApi(fixture());
@@ -434,14 +593,14 @@ describe("CLI workbench", () => {
     vi.mocked(api.filePath).mockReturnValue("D:\\notes.md");
     vi.mocked(api.importAttachments).mockResolvedValue([imported]);
     render(<WorkbenchApp api={api} />);
-    const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
     fireEvent.drop(screen.getByRole("region", { name: "Review changes" }), {
       dataTransfer: {
         files: [new File(["ok"], "notes.md", { type: "text/markdown" })],
         types: ["Files"],
       },
     });
-    await screen.findByText("notes.md");
+    await findAttachment("notes.md");
     await waitFor(() => expect(api.importAttachments).toHaveBeenCalledWith(["D:\\notes.md"]));
     fireEvent.change(input, { target: { value: "输入中文" } });
     fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 });
@@ -463,7 +622,7 @@ describe("CLI workbench", () => {
       }),
     );
     render(<WorkbenchApp api={api} />);
-    const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
     const image = new File([new Uint8Array([1, 2, 3])], "paste.png", { type: "image/png" });
     Object.defineProperty(image, "arrayBuffer", {
       value: async () => new Uint8Array([1, 2, 3]).buffer,
@@ -473,13 +632,16 @@ describe("CLI workbench", () => {
       expect(api.importAttachmentData).toHaveBeenCalledWith("paste.png", new Uint8Array([1, 2, 3])),
     );
     await waitFor(() => expect(api.attachmentPreview).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: "Open attachment: paste.png" }));
-    expect(screen.getByRole("dialog", { name: "paste.png" })).toBeTruthy();
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
-    fireEvent.click(screen.getByRole("button", { name: /Other CLI/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Review changes/ }));
-    await screen.findByText("image.png");
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: `${text.viewAttachment}: image.png` }),
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Other CLI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await screen.findByRole("button", { name: `${text.viewAttachment}: image.png` });
+    fireEvent.click(screen.getByRole("button", { name: text.send }));
     await waitFor(() =>
       expect(api.send).toHaveBeenCalledWith(
         expect.objectContaining({ attachments: [expect.objectContaining({ id: "paste" })] }),
@@ -487,7 +649,467 @@ describe("CLI workbench", () => {
     );
   });
 
-  it("shows ordered reasoning and preliminary tool output, context usage and stops the active turn", async () => {
+  it("keeps a single activity status from submission through native process and reply updates", async () => {
+    const { api, publish } = mockApi(fixture());
+    const turnId = "activity-turn";
+    const userMessage: WorkbenchSession["messages"][number] = {
+      id: "activity-user",
+      role: "user",
+      createdAt: Date.now(),
+      turnId,
+      text: "Inspect the project",
+    };
+    let revision = 1;
+    const update = (status: WorkbenchSession["status"], messages: WorkbenchSession["messages"]) =>
+      publish(
+        fixture({
+          revision: ++revision,
+          sessions: [session({ status, activeTurnId: turnId, messages })],
+        }),
+      );
+    vi.mocked(api.send).mockImplementation(async () => update("queued", [userMessage]));
+    render(<WorkbenchApp api={api} />);
+    const conversation = await screen.findByRole("region", { name: "Review changes" });
+    const model = within(conversation).getByRole("combobox", { name: "Model" });
+    await waitFor(() => expect(model.hasAttribute("disabled")).toBe(false));
+    expect(liveStatuses(conversation)).toHaveLength(0);
+    fireEvent.change(within(conversation).getByRole("textbox", { name: text.placeholder }), {
+      target: { value: userMessage.text },
+    });
+    fireEvent.click(within(conversation).getByRole("button", { name: text.send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledWith({
+        sessionId: "parent",
+        text: userMessage.text,
+        attachments: [],
+      }),
+    );
+    await waitFor(() => expect(liveStatuses(conversation)[0]!.textContent).toContain("Queued"));
+    expect(conversation.querySelectorAll('[data-part-type="run-status"]')).toHaveLength(1);
+    expect(conversation.querySelectorAll('[data-role="assistant"]')).toHaveLength(0);
+
+    await act(async () => update("running", [userMessage]));
+    expect(liveStatuses(conversation)[0]!.textContent).toContain("Thinking…");
+    expect(conversation.querySelectorAll('[data-part-type="run-status"]')).toHaveLength(1);
+    expect(conversation.querySelectorAll('[data-role="assistant"]')).toHaveLength(0);
+
+    const reasoning: WorkbenchSession["messages"][number] = {
+      id: "activity-answer",
+      role: "assistant",
+      createdAt: userMessage.createdAt + 1,
+      turnId,
+      text: "",
+      reasoning: "Inspecting the project structure",
+      parts: [{ type: "reasoning", text: "Inspecting the project structure" }],
+    };
+    await act(async () => update("running", [userMessage, reasoning]));
+    expect(liveStatuses(conversation)[0]!.textContent).toBe("Thinking…");
+    expect(conversation.querySelector('[data-part-type="run-status"]')).toBeNull();
+    expect(conversation.querySelectorAll('[data-part-type="reasoning"]')).toHaveLength(1);
+
+    const notice: WorkbenchSession["messages"][number] = {
+      id: "activity-notice",
+      role: "system",
+      createdAt: userMessage.createdAt + 2,
+      turnId,
+      text: "Native CLI connection ready",
+    };
+    await act(async () => update("running", [userMessage, reasoning, notice]));
+    expect(liveStatuses(conversation)).toHaveLength(1);
+    expect(conversation.querySelector('[data-part-type="run-status"]')).toBeNull();
+    expect(conversation.querySelectorAll('[data-role="assistant"]')).toHaveLength(1);
+
+    const working: WorkbenchSession["messages"][number] = {
+      ...reasoning,
+      parts: [...reasoning.parts!, { type: "tool", toolId: "activity-shell" }],
+      tools: [
+        {
+          id: "activity-shell",
+          name: "shell",
+          input: JSON.stringify({ command: "pwd" }),
+          output: "",
+          status: "running",
+        },
+      ],
+    };
+    await act(async () => update("running", [userMessage, working, notice]));
+    expect(liveStatuses(conversation)[0]!.textContent).toBe("Thinking…");
+    expect(conversation.querySelector('[data-part-type="run-status"]')).toBeNull();
+    expect(conversation.querySelectorAll("[data-tool-group]")).toHaveLength(0);
+    expect(nativeTool(conversation, "shell").closest("[data-tool-group]")).toBeNull();
+
+    const replying: WorkbenchSession["messages"][number] = {
+      ...working,
+      text: "I found the project entry point.",
+      parts: [...working.parts!, { type: "text", text: "I found the project entry point." }],
+      tools: working.tools!.map((tool) => ({
+        ...tool,
+        status: "completed",
+        output: "D:\\work\\example",
+      })),
+    };
+    await act(async () => update("running", [userMessage, replying]));
+    await within(conversation).findByText(replying.text);
+    expect(liveStatuses(conversation)[0]!.textContent).toContain("Responding…");
+    expect(conversation.querySelectorAll('[data-part-type="run-status"]')).toHaveLength(1);
+    expect(
+      conversation.querySelectorAll('[data-final-process][data-status="running"]'),
+    ).toHaveLength(0);
+    expect(conversation.querySelectorAll('[data-part-type="reasoning"]')).toHaveLength(1);
+
+    await act(async () => update("running", [userMessage, replying, notice]));
+    expect(liveStatuses(conversation)).toHaveLength(1);
+    expect(conversation.querySelectorAll('[data-part-type="run-status"]')).toHaveLength(1);
+    expect(conversation.querySelectorAll('[data-role="assistant"]')).toHaveLength(1);
+
+    await act(async () =>
+      update("idle", [userMessage, { ...replying, outcome: "completed" }, notice]),
+    );
+    expect(liveStatuses(conversation)).toHaveLength(0);
+    expect(conversation.querySelector('[data-part-type="run-status"]')).toBeNull();
+    expect(conversation.querySelectorAll('[data-role="assistant"]')).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      name: "a blank text delta after reasoning",
+      parts: [
+        { type: "reasoning" as const, text: "native thought" },
+        { type: "text" as const, text: "\n" },
+      ],
+      process: true,
+    },
+    {
+      name: "a blank reasoning delta",
+      parts: [{ type: "reasoning" as const, text: " " }],
+      process: false,
+    },
+    {
+      name: "an unresolved tool reference",
+      parts: [{ type: "tool" as const, toolId: "missing-native-tool" }],
+      process: false,
+    },
+    {
+      name: "an unresolved tool reference after reasoning",
+      parts: [
+        { type: "reasoning" as const, text: "native thought" },
+        { type: "tool" as const, toolId: "missing-native-tool" },
+      ],
+      process: true,
+    },
+  ])("keeps one activity owner with $name", async ({ parts, process }) => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [
+          session({
+            status: "running",
+            activeTurnId: "filtered-turn",
+            messages: [
+              {
+                id: "filtered-user",
+                role: "user",
+                turnId: "filtered-turn",
+                createdAt: Date.now(),
+                text: "Inspect native events",
+              },
+              {
+                id: "filtered-assistant",
+                role: "assistant",
+                turnId: "filtered-turn",
+                createdAt: Date.now(),
+                text: "",
+                parts,
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    const conversation = await screen.findByRole("region", { name: "Review changes" });
+    await waitFor(() => expect(api.backendOptions).toHaveResolved());
+    await waitFor(() =>
+      expect(
+        within(conversation).queryByLabelText("Reading CLI models and permissions…"),
+      ).toBeNull(),
+    );
+    const status = liveStatuses(conversation)[0]!;
+    expect(status.textContent).toContain("Thinking…");
+    expect(conversation.querySelectorAll('[data-part-type="run-status"]')).toHaveLength(
+      process ? 0 : 1,
+    );
+    expect(conversation.querySelectorAll('[data-part-type="reasoning"]')).toHaveLength(
+      process ? 1 : 0,
+    );
+    if (process) expect(status.closest('[data-slot="message-content"]')).toBeTruthy();
+    else expect(status.getAttribute("data-part-type")).toBe("run-status");
+  });
+
+  it.each(["cancelled", "error"] as const)(
+    "keeps a previous %s process out of the next turn's live status",
+    async (outcome) => {
+      const historical: WorkbenchSession["messages"] = [
+        {
+          id: "historical-user",
+          role: "user",
+          turnId: "historical-turn",
+          createdAt,
+          text: "Inspect the earlier run",
+        },
+        {
+          id: "historical-assistant",
+          role: "assistant",
+          turnId: "historical-turn",
+          createdAt: createdAt + 1,
+          text: "",
+          parts: [{ type: "reasoning", text: "Earlier native thought" }],
+          outcome,
+        },
+      ];
+      const { api, publish } = mockApi(
+        fixture({ sessions: [session({ activeTurnId: "historical-turn", messages: historical })] }),
+      );
+      const currentUser: WorkbenchSession["messages"][number] = {
+        id: "next-user",
+        role: "user",
+        turnId: "next-turn",
+        createdAt: Date.now(),
+        text: "Start the next run",
+      };
+      vi.mocked(api.send).mockImplementation(async () =>
+        publish(
+          fixture({
+            revision: 2,
+            sessions: [
+              session({
+                status: "queued",
+                activeTurnId: "next-turn",
+                messages: [...historical, currentUser],
+              }),
+            ],
+          }),
+        ),
+      );
+      render(<WorkbenchApp api={api} />);
+      const conversation = await screen.findByRole("region", { name: "Review changes" });
+      const model = within(conversation).getByRole("combobox", { name: "Model" });
+      await waitFor(() => expect(model.hasAttribute("disabled")).toBe(false));
+      fireEvent.change(within(conversation).getByRole("textbox", { name: text.placeholder }), {
+        target: { value: currentUser.text },
+      });
+      fireEvent.click(within(conversation).getByRole("button", { name: text.send }));
+      await waitFor(() => expect(api.send).toHaveBeenCalled());
+      await waitFor(() => expect(liveStatuses(conversation)[0]!.textContent).toContain("Queued"));
+      const history = conversation.querySelector('[data-part-type="reasoning"]')!;
+      expect(history).toBeTruthy();
+      expect(history.querySelector('[role="status"]')).toBeNull();
+      expect(conversation.querySelectorAll('[data-part-type="run-status"]')).toHaveLength(1);
+
+      await act(async () =>
+        publish(
+          fixture({
+            revision: 3,
+            sessions: [
+              session({
+                status: "running",
+                activeTurnId: "next-turn",
+                messages: [
+                  ...historical,
+                  currentUser,
+                  {
+                    id: "next-assistant",
+                    role: "assistant",
+                    turnId: "next-turn",
+                    createdAt: currentUser.createdAt + 1,
+                    text: "",
+                    parts: [{ type: "reasoning", text: "Current native thought" }],
+                  },
+                ],
+              }),
+            ],
+          }),
+        ),
+      );
+      const currentStatus = liveStatuses(conversation)[0]!;
+      expect(currentStatus.textContent).toBe("Thinking…");
+      expect(currentStatus.closest('[data-slot="message-content"]')).toBeTruthy();
+      expect(conversation.querySelectorAll('[data-part-type="reasoning"]')).toHaveLength(2);
+      expect(history.querySelector('[role="status"]')).toBeNull();
+      expect(conversation.querySelector('[data-part-type="run-status"]')).toBeNull();
+    },
+  );
+
+  it.each(["compacting", "retrying", "requesting"] as const)(
+    "shows the native %s status once while reasoning and an unfinished tool are paused",
+    async (phase) => {
+      const current = session({
+        status: "running",
+        activeTurnId: "phase-turn",
+        processStatus: { phase },
+        messages: [
+          { id: "user", role: "user", turnId: "phase-turn", text: "Inspect", createdAt },
+          {
+            id: "answer",
+            role: "assistant",
+            turnId: "phase-turn",
+            text: "",
+            createdAt: createdAt + 1,
+            tools: [
+              {
+                id: "phase-shell",
+                name: "shell",
+                input: "npm test",
+                output: "Last native partial output",
+                status: "running",
+              },
+            ],
+            parts: [
+              { type: "tool", toolId: "phase-shell" },
+              { type: "reasoning", text: "Native reasoning before the process pause" },
+            ],
+          },
+        ],
+      });
+      const { api } = mockApi(fixture({ sessions: [current] }));
+      render(<WorkbenchApp api={api} />);
+      const conversation = await screen.findByRole("region", { name: "Review changes" });
+      await waitFor(() => expect(api.backendOptions).toHaveResolved());
+      await waitFor(() =>
+        expect(
+          within(conversation).queryByLabelText("Reading CLI models and permissions…"),
+        ).toBeNull(),
+      );
+      const expected =
+        phase === "compacting"
+          ? text.compacting
+          : phase === "retrying"
+            ? text.retrying
+            : text.requesting;
+      expect(liveStatuses(conversation)).toHaveLength(1);
+      expect(liveStatuses(conversation)[0]!.textContent).toBe(expected);
+      const native = conversation.querySelector('[data-native-tool-id="phase-shell"]')!;
+      expect(native.getAttribute("data-native-status")).toBe("running");
+      expect(native.getAttribute("data-activity-status")).toBe("pending");
+      expect(native.querySelector('[data-status="running"]')).toBeNull();
+      expect(native.querySelector(".animate-spin")).toBeNull();
+      const thought = conversation.querySelector('[data-part-type="reasoning"]')!;
+      expect(thought.querySelector('[data-status="running"]')).toBeNull();
+      expect(
+        thought
+          .querySelector('[data-slot="trace-collapsible-trigger"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("false");
+      const busyRows = conversation.querySelectorAll(
+        '[data-slot="trace-line"][data-status="running"]',
+      );
+      expect(busyRows).toHaveLength(1);
+      expect(busyRows[0]!.closest('[data-part-type="run-status"]')).toBeTruthy();
+    },
+  );
+
+  it("shows one waiting status after the final native tool finishes and before new response tokens arrive", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [
+          session({
+            status: "running",
+            activeTurnId: "tool-tail-turn",
+            messages: [
+              { id: "user", role: "user", turnId: "tool-tail-turn", text: "Inspect", createdAt },
+              {
+                id: "answer",
+                role: "assistant",
+                turnId: "tool-tail-turn",
+                text: "",
+                createdAt: createdAt + 1,
+                tools: [
+                  {
+                    id: "completed-read",
+                    name: "Read",
+                    input: "src/file.ts",
+                    output: "Native file output",
+                    status: "completed",
+                  },
+                ],
+                parts: [{ type: "tool", toolId: "completed-read" }],
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    const conversation = await screen.findByRole("region", { name: "Review changes" });
+    await waitFor(() => expect(api.backendOptions).toHaveResolved());
+    await waitFor(() =>
+      expect(
+        within(conversation).queryByLabelText("Reading CLI models and permissions…"),
+      ).toBeNull(),
+    );
+    expect(liveStatuses(conversation)).toHaveLength(1);
+    expect(liveStatuses(conversation)[0]!.textContent).toBe(text.thinking);
+    expect(liveStatuses(conversation)[0]!.getAttribute("data-part-type")).toBe("run-status");
+    const tool = conversation.querySelector('[data-native-tool-id="completed-read"]')!;
+    expect(tool.getAttribute("data-native-status")).toBe("completed");
+    expect(tool.querySelector('[data-status="running"]')).toBeNull();
+    expect(conversation.querySelectorAll('[data-part-type="run-status"]')).toHaveLength(1);
+  });
+
+  it("lets the consecutive tool group own activity while an earlier parallel call is still running", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [
+          session({
+            status: "running",
+            activeTurnId: "parallel-turn",
+            messages: [
+              { id: "user", role: "user", turnId: "parallel-turn", text: "Inspect", createdAt },
+              {
+                id: "answer",
+                role: "assistant",
+                turnId: "parallel-turn",
+                text: "",
+                createdAt: createdAt + 1,
+                tools: [
+                  { id: "running-a", name: "Read", input: "a.ts", output: "", status: "running" },
+                  {
+                    id: "completed-b",
+                    name: "Grep",
+                    input: "b.ts",
+                    output: "Native matches",
+                    status: "completed",
+                  },
+                ],
+                parts: [
+                  { type: "tool", toolId: "running-a" },
+                  { type: "tool", toolId: "completed-b" },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    const conversation = await screen.findByRole("region", { name: "Review changes" });
+    await waitFor(() => expect(api.backendOptions).toHaveResolved());
+    await waitFor(() =>
+      expect(
+        within(conversation).queryByLabelText("Reading CLI models and permissions…"),
+      ).toBeNull(),
+    );
+    const group = conversation.querySelector("[data-tool-group]")!;
+    expect(group).toBeTruthy();
+    expect(group.querySelector('[data-slot="trace-line"]')?.getAttribute("data-status")).toBe(
+      "running",
+    );
+    expect(conversation.querySelector('[data-part-type="run-status"]')).toBeNull();
+    expect(liveStatuses(conversation)).toHaveLength(1);
+    expect(liveStatuses(conversation)[0]!.classList.contains("sr-only")).toBe(true);
+    expect(liveStatuses(conversation)[0]!.textContent).toBe(text.thinking);
+  });
+
+  it("preserves ordered process details after the answer starts and stops without the removed context widget", async () => {
     const { api } = mockApi(
       fixture({
         sessions: [
@@ -525,9 +1147,20 @@ describe("CLI workbench", () => {
       }),
     );
     render(<WorkbenchApp api={api} />);
-    await screen.findByText("partial result");
     await screen.findByText("After");
-    const message = document.querySelector(".wb-message")!;
+    const process = screen.getByRole("button", { name: /Reasoning/ });
+    const activity = process.closest('[data-part-type="reasoning"]')!;
+    expect(process.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(process);
+    expect(document.querySelector("[data-final-process]")).toBeNull();
+    const tool = nativeTool(screen.getByRole("region", { name: "Review changes" }), "shell");
+    expect(tool.textContent).not.toContain("No completion reported");
+    expect(tool.querySelector('[data-status="running"]')).toBeTruthy();
+    fireEvent.click(tool);
+    expect(tool.getAttribute("aria-expanded")).toBe("true");
+    expect((await screen.findAllByText("partial result")).length).toBeGreaterThan(0);
+    expect(activity.querySelector('[data-slot="trace-title"]')?.textContent).toContain("Reasoning");
+    const message = document.querySelector('[data-role="assistant"]')!;
     expect(message.textContent!.indexOf("Before")).toBeLessThan(
       message.textContent!.indexOf("Thinking"),
     );
@@ -537,20 +1170,20 @@ describe("CLI workbench", () => {
     expect(message.textContent!.indexOf("partial result")).toBeLessThan(
       message.textContent!.indexOf("After"),
     );
-    expect(screen.getByText("10%")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(screen.queryByText("10%")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Context usage" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: text.stop }));
     await waitFor(() => expect(api.stop).toHaveBeenCalledWith("parent"));
   });
 
   it.each([
     ["claude", "plan"],
     ["codex", "read-only"],
-  ] as const)("does not offer delegation for %s in %s mode", async (backend, permissionMode) => {
+  ] as const)("keeps the composer usable for %s in %s mode", async (backend, permissionMode) => {
     const { api } = mockApi(fixture({ sessions: [session({ backend, permissionMode })] }));
     render(<WorkbenchApp api={api} />);
-    await screen.findByText("This permission mode does not support delegating to subagents.");
-    expect(screen.queryByRole("textbox", { name: /delegate to another/ })).toBeNull();
-    expect(screen.getByRole("textbox", { name: "Describe your task…" })).toBeTruthy();
+    await screen.findByRole("textbox", { name: text.placeholder });
+    expect(screen.getByRole("textbox", { name: text.placeholder })).toBeTruthy();
   });
 
   it("opens a delegated child as read-only and stops it without stopping an unrelated session", async () => {
@@ -584,13 +1217,242 @@ describe("CLI workbench", () => {
     const { api } = mockApi(snapshot);
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Open child conversation" }));
-    expect(screen.queryByRole("textbox", { name: /Describe a task/ })).toBeNull();
-    expect(screen.getByText(/This is a child conversation/)).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: text.placeholder })).toBeNull();
+    expect(screen.queryByRole("button", { name: text.send })).toBeNull();
+    expect(screen.getByText(text.childReadOnly)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Stop child task" }));
     await waitFor(() => expect(api.stop).toHaveBeenCalledWith("child"));
     fireEvent.click(screen.getByRole("button", { name: "Back to parent" }));
     expect(screen.getByRole("region", { name: "Review changes" })).toBeTruthy();
   });
+
+  it("collects a completed child card once inside final history even with a trailing native notice", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [
+          session({
+            messages: [
+              { id: "user", role: "user", turnId: "turn", text: "Inspect with a child", createdAt },
+              {
+                id: "answer",
+                role: "assistant",
+                turnId: "turn",
+                text: "ProgressFinal report",
+                createdAt: createdAt + 1,
+                completedAt: createdAt + 83_000,
+                outcome: "completed",
+                parts: [
+                  { type: "text", text: "Progress" },
+                  { type: "reasoning", text: "Child report checked" },
+                  { type: "text", text: "Final report" },
+                ],
+              },
+              {
+                id: "notice",
+                role: "system",
+                turnId: "turn",
+                text: "Native notice",
+                createdAt: createdAt + 83_000,
+              },
+            ],
+          }),
+        ],
+        tasks: [
+          {
+            id: "folded-task",
+            parentSessionId: "parent",
+            parentTurnId: "turn",
+            childSessionId: "child",
+            attemptId: "attempt",
+            requestId: "request",
+            backend: "codex",
+            task: "Inspect relevant code",
+            status: "completed",
+            createdAt,
+            updatedAt: createdAt + 80_000,
+            result: "Native child findings",
+          },
+        ],
+      }),
+    );
+    const { container } = render(<WorkbenchApp api={api} />);
+    await screen.findByText("Final report");
+    const history = screen.getByRole("button", { name: "Took 1m 23s" });
+    const outer = history.closest("[data-final-process]") as HTMLElement;
+    expect(history.getAttribute("aria-expanded")).toBe("false");
+    expect(within(outer).queryByRole("button", { name: /Inspect relevant code/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open child conversation" })).toBeNull();
+    expect(screen.getByText("Final report").closest("[data-final-process]")).toBeNull();
+    fireEvent.click(history);
+    expect(container.querySelectorAll('[data-task-id="folded-task"]')).toHaveLength(1);
+    expect(outer.querySelector('[data-task-id="folded-task"]')).toBeTruthy();
+    expect(within(outer).getByText("Progress").closest("[hidden]")).toBeNull();
+    expect(within(outer).getByRole("button", { name: "Open child conversation" })).toBeTruthy();
+    expect(history.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("collapses a failed child inside final history and preserves a later manual expansion", async () => {
+    const initial = fixture({
+      sessions: [
+        session({
+          status: "running",
+          activeTurnId: "turn",
+          messages: [
+            { id: "user", role: "user", turnId: "turn", text: "Inspect with a child", createdAt },
+            {
+              id: "answer",
+              role: "assistant",
+              turnId: "turn",
+              text: "Progress",
+              createdAt: createdAt + 1,
+              parts: [{ type: "text", text: "Progress", phase: "commentary" }],
+            },
+          ],
+        }),
+      ],
+      tasks: [
+        {
+          id: "failed-task",
+          parentSessionId: "parent",
+          parentTurnId: "turn",
+          childSessionId: "child",
+          attemptId: "attempt",
+          requestId: "request",
+          backend: "codex",
+          task: "Inspect relevant code",
+          status: "running",
+          createdAt,
+          updatedAt: createdAt,
+        },
+      ],
+    });
+    const { api, publish } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    const liveChild = await screen.findByRole("button", { name: /Inspect relevant code/ });
+    expect(liveChild.getAttribute("aria-expanded")).toBe("false");
+    const failed = {
+      ...initial,
+      revision: 2,
+      tasks: initial.tasks.map((task) => ({
+        ...task,
+        status: "failed" as const,
+        result: "Child command could not finish",
+        updatedAt: createdAt + 80_000,
+      })),
+    };
+    await act(async () => publish(failed));
+    expect(liveChild.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Child command could not finish").closest("[hidden]")).toBeNull();
+
+    const completed = {
+      ...failed,
+      revision: 3,
+      sessions: [
+        session({
+          messages: initial.sessions[0]!.messages.map((message) =>
+            message.role === "assistant"
+              ? {
+                  ...message,
+                  text: "ProgressFinal report",
+                  completedAt: createdAt + 83_000,
+                  outcome: "completed" as const,
+                  parts: [
+                    ...message.parts!,
+                    { type: "text" as const, text: "Final report", phase: "final_answer" as const },
+                  ],
+                }
+              : message,
+          ),
+        }),
+      ],
+    };
+    await act(async () => publish(completed));
+    const history = screen.getByRole("button", { name: "Took 1m 23s" });
+    expect(history.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(history);
+    const child = screen.getByRole("button", { name: /Inspect relevant code/ });
+    expect(child.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText("Child command could not finish").closest("[hidden]")).toBeTruthy();
+    expect(screen.getByText("Final report").closest("[data-final-process]")).toBeNull();
+
+    fireEvent.click(child);
+    expect(child.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Child command could not finish").closest("[hidden]")).toBeNull();
+    await act(async () =>
+      publish({
+        ...completed,
+        revision: 4,
+        tasks: completed.tasks.map((task) => ({ ...task, updatedAt: createdAt + 90_000 })),
+      }),
+    );
+    expect(history.getAttribute("aria-expanded")).toBe("true");
+    expect(child.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Child command could not finish").closest("[hidden]")).toBeNull();
+  });
+
+  it.each([false, true])(
+    "only creates history for a final-only answer when there is a child card: %s",
+    async (hasChild) => {
+      const { api } = mockApi(
+        fixture({
+          sessions: [
+            session({
+              messages: [
+                { id: "user", role: "user", turnId: "turn", text: "Inspect", createdAt },
+                {
+                  id: "answer",
+                  role: "assistant",
+                  turnId: "turn",
+                  text: "Final report",
+                  createdAt: createdAt + 1,
+                  completedAt: createdAt + 83_000,
+                  outcome: "completed",
+                  parts: [{ type: "text", text: "Final report", phase: "final_answer" }],
+                },
+              ],
+            }),
+          ],
+          tasks: hasChild
+            ? [
+                {
+                  id: "only-task",
+                  parentSessionId: "parent",
+                  parentTurnId: "turn",
+                  childSessionId: "child",
+                  attemptId: "attempt",
+                  requestId: "request",
+                  backend: "codex",
+                  task: "Inspect relevant code",
+                  status: "completed",
+                  createdAt,
+                  updatedAt: createdAt + 80_000,
+                  result: "Native child findings",
+                },
+              ]
+            : [],
+        }),
+      );
+      const { container } = render(<WorkbenchApp api={api} />);
+      await screen.findByText("Final report");
+      expect(screen.getByText("Final report").closest("[data-final-process]")).toBeNull();
+      const outer = container.querySelector("[data-final-process]");
+      if (hasChild) {
+        expect(outer).toBeTruthy();
+        expect(container.querySelectorAll('[data-task-id="only-task"]')).toHaveLength(0);
+        const history = screen.getByRole("button", { name: "Took 1m 23s" });
+        expect(history.getAttribute("aria-expanded")).toBe("false");
+        fireEvent.click(history);
+        expect(container.querySelectorAll('[data-task-id="only-task"]')).toHaveLength(1);
+        fireEvent.click(
+          within(outer as HTMLElement).getByRole("button", { name: /Inspect relevant code/ }),
+        );
+        expect(within(outer as HTMLElement).getByText("Native child findings")).toBeTruthy();
+      } else {
+        expect(outer).toBeNull();
+        expect(screen.queryByRole("button", { name: "Took 1m 23s" })).toBeNull();
+      }
+    },
+  );
 
   it("shows child questions on the parent and submits the matching approval answers", async () => {
     const snapshot = fixture({
@@ -726,9 +1588,10 @@ describe("CLI workbench", () => {
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Dark" }));
     expect(within(dialog).getByText("Saving…")).toBeTruthy();
-    expect(within(dialog).getByRole("group", { name: "Theme" }).hasAttribute("disabled")).toBe(
-      true,
-    );
+    for (const button of within(within(dialog).getByRole("group", { name: "Theme" })).getAllByRole(
+      "button",
+    ))
+      expect(button.hasAttribute("disabled")).toBe(true);
     await act(async () => fail?.(new Error("Could not save appearance")));
     expect(within(dialog).getByRole("alert").textContent).toBe("Could not save appearance");
     expect(document.documentElement.classList.contains("dark")).toBe(false);
@@ -749,24 +1612,19 @@ describe("CLI workbench", () => {
     expect(within(dialog).getAllByRole("tab")).toHaveLength(2);
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
     const claude = within(dialog).getByRole("region", { name: "Claude Code" });
-    await within(claude).findByRole("option", { name: "Test model" });
+    const permission = await within(claude).findByRole("combobox", { name: "Permission mode" });
+    const list = await openChoice(permission);
     expect(api.backendOptions).toHaveBeenCalledWith("claude", "project");
-    expect(within(claude).getByRole("combobox", { name: "Model" }).tagName).toBe("SELECT");
     expect(within(claude).getAllByRole("textbox")).toHaveLength(1);
-    expect(within(claude).getByRole("option", { name: "Plan mode" }).getAttribute("value")).toBe(
-      "plan",
-    );
-    expect(within(claude).queryByRole("option", { name: "plan" })).toBeNull();
+    expect(within(list).getByRole("option", { name: "Plan" }).dataset.value).toBe("plan");
+    expect(within(list).queryByRole("option", { name: "plan" })).toBeNull();
+    await closeChoice(permission);
     fireEvent.change(within(claude).getByRole("textbox", { name: "Executable path" }), {
       target: { value: "unfinished-path" },
     });
-    fireEvent.change(within(claude).getByRole("combobox", { name: "Model" }), {
-      target: { value: "claude-test-model" },
-    });
+    await choose(within(claude).getByRole("combobox", { name: "Model" }), "claude-test-model");
     await within(dialog).findByText("Settings saved");
-    fireEvent.change(within(claude).getByRole("combobox", { name: "Permission mode" }), {
-      target: { value: "plan" },
-    });
+    await choose(permission, "plan");
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -776,9 +1634,7 @@ describe("CLI workbench", () => {
         }),
       ),
     );
-    fireEvent.change(within(claude).getByRole("combobox", { name: "Model" }), {
-      target: { value: "" },
-    });
+    await choose(within(claude).getByRole("combobox", { name: "Model" }), "");
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -788,9 +1644,7 @@ describe("CLI workbench", () => {
         }),
       ),
     );
-    fireEvent.change(within(claude).getByRole("combobox", { name: "Permission mode" }), {
-      target: { value: "" },
-    });
+    await choose(permission, "");
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -801,50 +1655,243 @@ describe("CLI workbench", () => {
       ),
     );
     const pi = within(dialog).getByRole("region", { name: "Pi" });
-    expect(
-      within(within(pi).getByRole("combobox", { name: "Permission mode" })).getAllByRole("option"),
-    ).toHaveLength(1);
+    expect(within(pi).queryByRole("combobox", { name: "Permission mode" })).toBeNull();
+    expect(within(pi).queryByText("Permission mode")).toBeNull();
   });
 
-  it("translates native permission labels with the UI language without changing their values", async () => {
+  it("uses the same approval names in English and Chinese while preserving native behaviors", async () => {
     const { api } = mockApi(fixture());
     vi.mocked(api.backendOptions).mockImplementation(async (backend) => ({
-      models: [],
+      models: [{ id: "native-model", label: "Native model", supportsAutoMode: true }],
       permissionModes: (backend === "claude"
-        ? ["manual", "auto", "acceptEdits", "bypassPermissions", "dontAsk", "plan"]
+        ? ["default", "auto", "acceptEdits", "bypassPermissions", "dontAsk", "plan"]
         : backend === "codex"
-          ? [":read-only", ":workspace", ":danger-full-access"]
+          ? [":full-access", ":ask-for-approval", ":approve-for-me"]
           : []
       ).map((id) => ({ id, label: id, description: "Raw CLI description" })),
-      defaultModel: "",
+      defaultModel: "native-model",
       defaultPermission:
-        backend === "claude" ? "default" : backend === "codex" ? "danger-full-access · never" : "",
+        backend === "claude" ? "default" : backend === "codex" ? ":full-access" : "",
     }));
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
-    await within(dialog).findByRole("option", { name: "Bypass permissions" });
-    expect(
-      within(dialog).getByRole("option", { name: "Default (Full access · Never ask)" }),
-    ).toBeTruthy();
-    expect(within(dialog).getByRole("option", { name: "Read only" }).getAttribute("value")).toBe(
-      ":read-only",
+    const claude = within(dialog).getByRole("region", { name: "Claude Code" });
+    const codex = within(dialog).getByRole("region", { name: "Codex" });
+    const claudePermission = await within(claude).findByRole("combobox", {
+      name: "Permission mode",
+    });
+    const codexPermission = await within(codex).findByRole("combobox", { name: "Permission mode" });
+    await openChoice(claudePermission);
+    expect(screen.getByRole("option", { name: "Ask for approval" }).dataset.value).toBe("default");
+    expect(screen.getByRole("option", { name: "Approve for me" }).dataset.value).toBe("auto");
+    expect(screen.getByRole("option", { name: "Full access" }).dataset.value).toBe(
+      "bypassPermissions",
     );
-    expect(within(dialog).queryByText("Raw CLI description")).toBeNull();
+    expect(screen.getByRole("option", { name: "Don't ask" }).dataset.value).toBe("dontAsk");
+    expect(screen.getByRole("option", { name: "Plan" }).dataset.value).toBe("plan");
+    expect(screen.queryByText("Raw CLI description")).toBeNull();
+    await closeChoice(claudePermission);
+    await openChoice(codexPermission);
+    expect(screen.getByRole("option", { name: "Default (Full access)" })).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(4);
+    expect(screen.getByRole("option", { name: "Ask for approval" }).dataset.value).toBe(
+      ":ask-for-approval",
+    );
+    expect(screen.getByRole("option", { name: "Approve for me" }).dataset.value).toBe(
+      ":approve-for-me",
+    );
+    expect(screen.getByRole("option", { name: "Full access" }).dataset.value).toBe(":full-access");
+    await closeChoice(codexPermission);
     fireEvent.click(within(dialog).getByRole("tab", { name: "General" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "简体中文" }));
     await waitFor(() => expect(document.documentElement.lang).toBe("zh-CN"));
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
-    expect(within(dialog).getByRole("option", { name: "标准审批" }).getAttribute("value")).toBe(
-      "manual",
+    await openChoice(claudePermission);
+    expect(screen.getByRole("option", { name: "请求批准" }).dataset.value).toBe("default");
+    expect(screen.getByRole("option", { name: "帮我批准" }).dataset.value).toBe("auto");
+    expect(screen.getByRole("option", { name: "接受编辑" }).dataset.value).toBe("acceptEdits");
+    expect(screen.getByRole("option", { name: "完全访问" }).dataset.value).toBe(
+      "bypassPermissions",
     );
-    expect(within(dialog).getByRole("option", { name: "只读" }).getAttribute("value")).toBe(
-      ":read-only",
+    await closeChoice(claudePermission);
+    await openChoice(codexPermission);
+    expect(screen.getByRole("option", { name: "请求批准" }).dataset.value).toBe(
+      ":ask-for-approval",
     );
-    expect(
-      within(dialog).getByRole("option", { name: "默认 (完全访问 · 不请求审批)" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("option", { name: "帮我批准" }).dataset.value).toBe(":approve-for-me");
+    expect(screen.getByRole("option", { name: "完全访问" }).dataset.value).toBe(":full-access");
+    expect(screen.getByRole("option", { name: "默认 (完全访问)" })).toBeTruthy();
+    await closeChoice(codexPermission);
+  });
+
+  it("hides unsupported permissions in every Pi entry point and ignores a stale creation preference", async () => {
+    const initial = fixture({ sessions: [session({ backend: "pi", permissionMode: "legacy" })] });
+    initial.settings.backends.pi.permissionMode = "legacy";
+    const { api } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    const composerModel = await screen.findByRole("combobox", { name: "Model" });
+    await waitFor(() => expect(composerModel.hasAttribute("disabled")).toBe(false));
+    expect(screen.queryByRole("combobox", { name: "Permission mode" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Reasoning effort" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const settings = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(settings).getByRole("tab", { name: "Agent CLI" }));
+    const pi = within(settings).getByRole("region", { name: "Pi" });
+    await waitFor(() =>
+      expect(within(pi).getByRole("combobox", { name: "Model" }).hasAttribute("disabled")).toBe(
+        false,
+      ),
+    );
+    expect(within(pi).queryByRole("combobox", { name: "Permission mode" })).toBeNull();
+    expect(within(pi).queryByText("Permission mode")).toBeNull();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(api.configureSession).not.toHaveBeenCalled();
+    fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    const dialog = screen.getByRole("dialog", { name: "New conversation" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Pi/ }));
+    const create = within(dialog).getByRole("button", { name: "Create conversation" });
+    await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
+    expect(within(dialog).queryByRole("combobox", { name: "Permission mode" })).toBeNull();
+    expect(within(dialog).queryByText("Permission mode")).toBeNull();
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith({
+        projectId: "project",
+        backend: "pi",
+        model: "",
+        permissionMode: "",
+      }),
+    );
+    expect(initial.settings.backends.pi.permissionMode).toBe("legacy");
+  });
+
+  it("updates Claude approval choices when switching models without retaining unsupported auto mode", async () => {
+    const { api } = mockApi(
+      fixture({ sessions: [session({ model: "supported", permissionMode: "auto" })] }),
+    );
+    vi.mocked(api.backendOptions).mockResolvedValue({
+      models: [
+        { id: "supported", label: "Supports auto", supportsAutoMode: true },
+        { id: "unsupported", label: "Manual approval", supportsAutoMode: false },
+        { id: "unknown", label: "Unknown support" },
+      ],
+      permissionModes: ["default", "auto", "plan"].map((id) => ({ id, label: id })),
+      defaultModel: "supported",
+      defaultPermission: "default",
+    });
+    render(<WorkbenchApp api={api} />);
+    const permission = await screen.findByRole("combobox", { name: "Permission mode" });
+    await openChoice(permission);
+    expect(screen.getByRole("option", { name: "Approve for me" }).dataset.value).toBe("auto");
+    await closeChoice(permission);
+    await choose(screen.getByRole("combobox", { name: "Model" }), "unsupported");
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
+        model: "unsupported",
+        permissionMode: "default",
+        reasoningEffort: "",
+      }),
+    );
+    await openChoice(permission);
+    expect(screen.queryByRole("option", { name: "Approve for me" })).toBeNull();
+    expect(screen.getByRole("option", { name: "Ask for approval" }).dataset.value).toBe("default");
+    await closeChoice(permission);
+    await choose(screen.getByRole("combobox", { name: "Model" }), "supported");
+    await choose(permission, "auto");
+    await choose(screen.getByRole("combobox", { name: "Model" }), "unknown");
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
+        model: "unknown",
+        permissionMode: "default",
+        reasoningEffort: "",
+      }),
+    );
+    await openChoice(permission);
+    expect(screen.queryByRole("option", { name: "Approve for me" })).toBeNull();
+    await closeChoice(permission);
+  });
+
+  it("uses the canonical Claude approval mode for a legacy manual new-conversation preference", async () => {
+    const initial = fixture();
+    initial.settings.backends.claude.permissionMode = "manual";
+    const { api } = mockApi(initial);
+    vi.mocked(api.backendOptions).mockResolvedValue({
+      models: [],
+      permissionModes: [{ id: "default", label: "default" }],
+      defaultModel: "",
+      defaultPermission: "default",
+    });
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
+    const dialog = screen.getByRole("dialog", { name: "New conversation" });
+    const permission = await within(dialog).findByRole("combobox", { name: "Permission mode" });
+    await waitFor(() => expect(permission.getAttribute("data-value")).toBe("default"));
+    expect(permission.textContent).toContain("Ask for approval");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create conversation" }));
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith({
+        projectId: "project",
+        backend: "claude",
+        model: "",
+        permissionMode: "default",
+      }),
+    );
+    expect(initial.settings.backends.claude.permissionMode).toBe("manual");
+  });
+
+  it("saves the Claude settings auto fallback together with the model change", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.backendOptions).mockResolvedValue({
+      models: [
+        { id: "supported", label: "Supports auto", supportsAutoMode: true },
+        { id: "unsupported", label: "Manual approval", supportsAutoMode: false },
+      ],
+      permissionModes: ["default", "auto", "plan"].map((id) => ({ id, label: id })),
+      defaultModel: "supported",
+      defaultPermission: "default",
+    });
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    const region = within(dialog).getByRole("region", { name: "Claude Code" });
+    const permission = await within(region).findByRole("combobox", { name: "Permission mode" });
+    await choose(permission, "auto");
+    await waitFor(() => expect(permission.getAttribute("data-value")).toBe("auto"));
+    await choose(within(region).getByRole("combobox", { name: "Model" }), "unsupported");
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          backends: expect.objectContaining({
+            claude: { executable: "", model: "unsupported", permissionMode: "default" },
+          }),
+        }),
+      ),
+    );
+    expect(permission.getAttribute("data-value")).toBe("default");
+  });
+
+  it("omits unavailable saved permissions from choices without changing them until selection", async () => {
+    const { api } = mockApi(fixture({ sessions: [session({ permissionMode: "auto" })] }));
+    render(<WorkbenchApp api={api} />);
+    const permission = await screen.findByRole("combobox", { name: "Permission mode" });
+    const list = await openChoice(permission);
+    expect(within(list).getAllByRole("option")).toHaveLength(2);
+    expect(within(list).queryByRole("option", { name: /Auto|Unavailable/ })).toBeNull();
+    expect(within(list).getByRole("option", { name: "Plan" }).dataset.value).toBe("plan");
+    expect(api.configureSession).not.toHaveBeenCalled();
+    await closeChoice(permission);
+    await choose(permission, "");
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenCalledWith("parent", {
+        model: "",
+        permissionMode: "",
+        reasoningEffort: "",
+      }),
+    );
   });
 
   it("preserves path drafts across tabs and reports a failed save", async () => {
@@ -853,8 +1900,12 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.keyDown(within(dialog).getByRole("tab", { name: "General" }), { key: "ArrowDown" });
-    expect(document.activeElement).toBe(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    act(() => within(dialog).getByRole("tab", { name: "General" }).focus());
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(dialog).getByRole("tab", { name: "Agent CLI" })),
+    );
     const codex = within(dialog).getByRole("region", { name: "Codex" });
     fireEvent.change(within(codex).getByRole("textbox", { name: "Executable path" }), {
       target: { value: "D:\\tools\\codex.cmd" },
@@ -887,10 +1938,14 @@ describe("CLI workbench", () => {
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
     await within(dialog).findByText(/Catalog unavailable/);
     const model = within(dialog).getByRole("combobox", { name: "Model" });
-    expect(within(model).getAllByRole("option")).toHaveLength(1);
-    expect((model as HTMLSelectElement).value).toBe("");
+    const list = await openChoice(model);
+    expect(within(list).getAllByRole("option")).toHaveLength(1);
+    expect(model.dataset.value).toBe("");
+    await closeChoice(model);
     fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
-    await within(dialog).findByRole("option", { name: "Test model" });
+    await openChoice(model);
+    expect(screen.getByRole("option", { name: "Test model" })).toBeTruthy();
+    await closeChoice(model);
   });
 
   it("blocks an unavailable saved model and refreshes choices when the project changes", async () => {
@@ -907,18 +1962,24 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
-    await within(dialog).findByRole("option", { name: "Model for project" });
+    const model = within(dialog).getByRole("combobox", { name: "Model" });
+    await openChoice(model);
+    expect(screen.getByRole("option", { name: "Model for project" })).toBeTruthy();
+    expect(
+      screen
+        .getByRole("option", { name: "removed-model (Unavailable)" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    await closeChoice(model);
     expect(
       within(dialog).getByRole("button", { name: "Create conversation" }).hasAttribute("disabled"),
     ).toBe(true);
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "Project" }), {
-      target: { value: "other" },
-    });
-    await within(dialog).findByRole("option", { name: "Model for other" });
-    expect(within(dialog).queryByRole("option", { name: "Model for project" })).toBeNull();
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), {
-      target: { value: "" },
-    });
+    await choose(within(dialog).getByRole("combobox", { name: "Project" }), "other");
+    await openChoice(model);
+    expect(screen.getByRole("option", { name: "Model for other" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Model for project" })).toBeNull();
+    await closeChoice(model);
+    await choose(model, "");
     fireEvent.click(within(dialog).getByRole("button", { name: "Create conversation" }));
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
@@ -926,6 +1987,244 @@ describe("CLI workbench", () => {
         backend: "claude",
         model: "",
         permissionMode: "",
+      }),
+    );
+  });
+
+  it("filters model labels and ids without saving typed text, selects with the keyboard and restores focus", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.backendOptions).mockResolvedValue({
+      models: [
+        { id: "provider/fast-model", label: "Fast model" },
+        { id: "provider/deep-model", label: "Deep model" },
+      ],
+      permissionModes: [],
+      defaultModel: "",
+      defaultPermission: "",
+    });
+    render(<WorkbenchApp api={api} />);
+    const model = await screen.findByRole("combobox", { name: "Model" });
+    await openChoice(model);
+    const search = screen.getByRole("combobox", { name: "Search options…" });
+    fireEvent.change(search, { target: { value: "missing" } });
+    expect(screen.getByText("No matching options")).toBeTruthy();
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    fireEvent.change(search, { target: { value: "DEEP MODEL" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: "Deep model" })).toBeTruthy();
+    fireEvent.change(search, { target: { value: "provider/fast" } });
+    expect(screen.getByRole("option", { name: "Fast model" })).toBeTruthy();
+    expect(api.configureSession).not.toHaveBeenCalled();
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenCalledWith("parent", {
+        model: "provider/fast-model",
+        permissionMode: "default",
+        reasoningEffort: "",
+      }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(model));
+    await openChoice(model);
+    expect(
+      (screen.getByRole("combobox", { name: "Search options…" }) as HTMLInputElement).value,
+    ).toBe("");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    await closeChoice(model);
+  });
+
+  it("closes a nested model popup with Escape before closing its settings dialog", async () => {
+    const { api } = mockApi(fixture());
+    render(<WorkbenchApp api={api} />);
+    const settings = await screen.findByRole("button", { name: "Settings" });
+    act(() => settings.focus());
+    fireEvent.click(settings);
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    const claude = within(dialog).getByRole("region", { name: "Claude Code" });
+    const model = within(claude).getByRole("combobox", { name: "Model" });
+    await openChoice(model);
+    await closeChoice(model);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    await waitFor(() => expect(document.activeElement).toBe(model));
+    fireEvent.keyDown(model, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(settings));
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it("opens rename and delete from an unselected session row without changing selection", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [session(), session({ id: "second", title: "Refactor module", backend: "pi" })],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    const parent = await screen.findByRole("button", { name: "Review changes" });
+    const secondActions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+    expect(secondActions).toBeTruthy();
+    const trigger = within(secondActions as HTMLElement).getByRole("button", {
+      name: "Conversation actions: Refactor module",
+    });
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename conversation" }));
+    const dialog = screen.getByRole("dialog", { name: "Rename conversation" });
+    const input = within(dialog).getByRole("textbox");
+    expect((input as HTMLInputElement).value).toBe("Refactor module");
+    fireEvent.change(input, { target: { value: "Renamed other" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.renameSession).toHaveBeenCalledWith("second", "Renamed other"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(parent.getAttribute("aria-current")).toBe("page");
+    expect(document.querySelector('[data-session-id="second"]')?.textContent).toContain(
+      "Renamed other",
+    );
+
+    const renamedActions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+    fireEvent.click(
+      within(renamedActions as HTMLElement).getByRole("button", {
+        name: "Conversation actions: Renamed other",
+      }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete conversation" }));
+    const confirm = screen.getByRole("dialog", { name: "Delete conversation" });
+    expect(confirm.textContent).toContain("Renamed other");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Delete conversation" }));
+    await waitFor(() => expect(api.deleteSession).toHaveBeenCalledWith("second"));
+    await waitFor(() => expect(document.querySelector('[data-session-id="second"]')).toBeNull());
+    expect(parent.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("keeps the session row agent icon first and removes legacy row/header status controls", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [session(), session({ id: "second", title: "Refactor module", backend: "pi" })],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("button", { name: "Review changes" });
+    for (const id of ["parent", "second"]) {
+      const row = document.querySelector<HTMLElement>(`[data-session-id="${id}"]`);
+      expect(row).toBeTruthy();
+      expect(row?.firstElementChild?.classList.contains("wb-agent-icon")).toBe(true);
+      expect(row?.querySelector(".wb-agent-icon")).toBe(row?.firstElementChild);
+      expect(row?.querySelector(".lucide-message-square, .lucide-git-branch")).toBeNull();
+      expect(row?.querySelector(".wb-status-dot")).toBeNull();
+    }
+    expect(document.querySelector(".wb-header-actions .wb-status")).toBeNull();
+    expect(
+      document.querySelector(".wb-header-actions [data-slot=dropdown-menu-trigger]"),
+    ).toBeNull();
+  });
+
+  it.each(["queued", "running", "waiting-child", "waiting-approval", "stopping"] as const)(
+    "disables delete for an unselected %s session while leaving the selected idle session usable",
+    async (status) => {
+      const { api } = mockApi(
+        fixture({
+          sessions: [
+            session(),
+            session({ id: "second", title: "Active other", backend: "pi", status }),
+          ],
+        }),
+      );
+      render(<WorkbenchApp api={api} />);
+      await screen.findByRole("button", { name: "Review changes" });
+      const actions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+      const trigger = within(actions as HTMLElement).getByRole("button", {
+        name: "Conversation actions: Active other",
+      });
+      fireEvent.click(trigger);
+      const remove = await screen.findByRole("menuitem", { name: "Delete conversation" });
+      expect(remove.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(remove);
+      expect(api.deleteSession).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog", { name: "Delete conversation" })).toBeNull();
+    },
+  );
+
+  it("opens a row menu from the keyboard, keeps it visible while focus moves, and restores focus", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [session(), session({ id: "second", title: "Keyboard row", backend: "pi" })],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("button", { name: "Review changes" });
+    const actions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+    const trigger = within(actions as HTMLElement).getByRole("button", {
+      name: "Conversation actions: Keyboard row",
+    });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter", code: "Enter" });
+    // jsdom does not dispatch a native button's keyboard activation click.
+    fireEvent.click(trigger, { detail: 0 });
+    const menu = await screen.findByRole("menu");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(menu.closest("[hidden]")).toBeNull();
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menuitem"));
+    fireEvent.keyDown(document.activeElement as HTMLElement, {
+      key: "ArrowDown",
+      code: "ArrowDown",
+    });
+    expect(menu.closest("[hidden]")).toBeNull();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+    expect(api.renameSession).not.toHaveBeenCalled();
+  });
+
+  it("retains multiple approval choices and free text after a failed response", async () => {
+    const { api } = mockApi(
+      fixture({
+        approvals: [
+          {
+            id: "question",
+            sessionId: "parent",
+            turnId: "turn",
+            backend: "claude",
+            kind: "question",
+            title: "Choose checks",
+            description: "Select checks",
+            createdAt,
+            choices: [{ id: "submit", label: "Run checks" }],
+            questions: [
+              {
+                id: "checks",
+                label: "Checks",
+                multiple: true,
+                options: [
+                  { id: "lint", label: "Lint" },
+                  { id: "test", label: "Tests" },
+                ],
+              },
+              { id: "notes", label: "Notes" },
+            ],
+          },
+        ],
+      }),
+    );
+    vi.mocked(api.respondApproval).mockRejectedValueOnce(new Error("Response failed"));
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Lint" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Tests" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Lint" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Notes" }), {
+      target: { value: "Keep notes" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run checks" }));
+    await screen.findByText("Response failed");
+    expect(screen.getByRole("checkbox", { name: "Tests" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect((screen.getByRole("textbox", { name: "Notes" }) as HTMLInputElement).value).toBe(
+      "Keep notes",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Run checks" }));
+    await waitFor(() =>
+      expect(api.respondApproval).toHaveBeenLastCalledWith("question", {
+        choice: "submit",
+        answers: { checks: ["test"], notes: ["Keep notes"] },
       }),
     );
   });
@@ -940,20 +2239,13 @@ describe("CLI workbench", () => {
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
     const claude = within(dialog).getByRole("region", { name: "Claude Code" });
     const codex = within(dialog).getByRole("region", { name: "Codex" });
-    await within(claude).findByRole("option", { name: "Test model" });
-    fireEvent.change(within(claude).getByRole("combobox", { name: "Model" }), {
-      target: { value: "claude-test-model" },
-    });
+    await choose(within(claude).getByRole("combobox", { name: "Model" }), "claude-test-model");
     await within(dialog).findByText("Settings saved");
     const first = vi.mocked(api.saveSettings).mock.calls[0]![0];
-    fireEvent.change(within(codex).getByRole("combobox", { name: "Model" }), {
-      target: { value: "codex-test-model" },
-    });
+    await choose(within(codex).getByRole("combobox", { name: "Model" }), "codex-test-model");
     await within(dialog).findByText("Settings saved");
     act(() => publish({ ...initial, settings: first, revision: 2 }));
-    fireEvent.change(within(claude).getByRole("combobox", { name: "Permission mode" }), {
-      target: { value: "plan" },
-    });
+    await choose(within(claude).getByRole("combobox", { name: "Permission mode" }), "plan");
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -990,7 +2282,7 @@ describe("CLI workbench", () => {
     snapshot.backends[0]!.available = false;
     const { api } = mockApi(snapshot);
     render(<WorkbenchApp api={api} />);
-    const input = await screen.findByRole("textbox", { name: /Describe a task/ });
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
     fireEvent.change(input, { target: { value: "Cannot send" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(api.send).not.toHaveBeenCalled();

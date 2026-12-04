@@ -7,6 +7,7 @@ import { createBackend } from "./workbench/adapters";
 import { detectBackends } from "./workbench/discovery";
 import { createWorkbenchHost, type WorkbenchHost } from "./workbench/host";
 import { registerWorkbenchIpc } from "./workbench/ipc";
+import { readNativeSessionTitles } from "./workbench/native-titles";
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -173,6 +174,7 @@ if (!app.requestSingleInstanceLock()) {
         console.error("托盘不可用，关闭窗口时将退出：", error);
       }
       host.setBackends(await detectBackends(host.snapshot().settings));
+      await host.refreshSessionTitles(readNativeSessionTitles);
     })
     .catch((error: unknown) => {
       dialog.showErrorBox("Oint 启动失败", error instanceof Error ? error.message : String(error));

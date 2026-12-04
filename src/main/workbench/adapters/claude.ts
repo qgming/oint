@@ -3,6 +3,7 @@ import {
   createSdkMcpServer,
   type EffortLevel,
   filterEscalatingDefaultMode,
+  getSessionInfo,
   type HookCallback,
   type PermissionMode,
   type Query,
@@ -12,6 +13,7 @@ import {
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import { elicitationContent, elicitationForm } from "@/shared/elicitation";
 import type { BackendInfo } from "@/shared/workbench";
 import {
   type BackendAdapter,
@@ -26,6 +28,7 @@ import { delegatePaused, delegationInput } from "./delegation";
 import {
   array,
   deferred,
+  type JsonObject,
   messageOf,
   OwnedProcess,
   object,
@@ -33,8 +36,41 @@ import {
   string,
   timeout,
 } from "./process";
+import { toolOutput } from "./tool-output";
 
 const mcpToolName = `mcp__oint__${DELEGATION_TOOL_NAME}`;
+
+/** Read the CLI's actual custom/AI title, never its prompt-based summary fallback. */
+export async function readClaudeSessionTitle(
+  nativeSessionId: string,
+  cwd: string,
+): Promise<string | undefined> {
+  try {
+    const metadata = await timeout(
+      getSessionInfo(nativeSessionId, { dir: cwd }),
+      1000,
+      "Claude Code session title unavailable",
+    );
+    if (metadata?.sessionId !== nativeSessionId) return undefined;
+    return metadata.customTitle?.trim() || undefined;
+  } catch {
+    // Missing metadata (including older CLIs) must not fail a model turn.
+    return undefined;
+  }
+}
+
+function nativePermissionMode(value: string): PermissionMode {
+  // The CLI accepts "manual" as an alias; the SDK uses the canonical value.
+  return (value === "manual" ? "default" : value) as PermissionMode;
+}
+
+interface NativeTask {
+  toolId: string;
+  metadata: JsonObject;
+  terminal: boolean;
+  status: "running" | "completed" | "error";
+}
+
 export class ClaudeAdapter implements BackendAdapter {
   private process?: OwnedProcess;
   private query?: Query;
@@ -53,12 +89,25 @@ export class ClaudeAdapter implements BackendAdapter {
     const inputClosed = deferred<void>();
     const configurationReady = deferred<void>();
     let nativeSessionId = input.nativeSessionId;
+    let sessionTitle = "";
+    const refreshSessionTitle = async () => {
+      if (!nativeSessionId || hooks.signal.aborted) return;
+      const title = await readClaudeSessionTitle(nativeSessionId, input.cwd);
+      if (title && title !== sessionTitle && !hooks.signal.aborted) {
+        sessionTitle = title;
+        hooks.event({ type: "session-title", title });
+      }
+    };
     let text = "";
     let resultSeen = false;
     let delegationId = "";
     let delegationActive = false;
     const delegated = new Map<string, Promise<string>>();
     const toolNames = new Map<string, string>();
+    const toolInputs = new Map<string, string>();
+    const toolResults = new Map<string, string>();
+    const nativeTasks = new Map<string, NativeTask>();
+    let processPhase: "compacting" | "retrying" | "requesting" | null = null;
     const blocks = new Map<string, string>();
     const thinkingBlocks = new Set<string>();
     const streamingTools = new Map<string, { id: string; name: string; input: string }>();
@@ -67,6 +116,108 @@ export class ClaudeAdapter implements BackendAdapter {
       void this.abort().catch(() => undefined);
     };
     hooks.signal.addEventListener("abort", abort, { once: true });
+
+    const processStatus = (phase: typeof processPhase) => {
+      processPhase = phase;
+      hooks.event({ type: "process-status", status: phase ? { phase } : null });
+    };
+    const taskForTool = (id: string) =>
+      [...nativeTasks.values()].find((task) => task.toolId === id);
+    const taskOutput = (task: NativeTask) => {
+      const output = toolResults.get(task.toolId);
+      let envelope: JsonObject = {};
+      if (output !== undefined) {
+        try {
+          const parsed = object(JSON.parse(output));
+          if (Array.isArray(parsed.content)) envelope = parsed;
+          else envelope.content = [{ type: "text", text: output }];
+        } catch {
+          envelope.content = [{ type: "text", text: output }];
+        }
+      } else {
+        const summary = string(task.metadata.summary);
+        envelope.content = summary ? [{ type: "text", text: summary }] : [];
+      }
+      return JSON.stringify({ ...envelope, native_task: task.metadata });
+    };
+    const nativeTask = (message: JsonObject) => {
+      const id = string(message.task_id);
+      if (!id) return;
+      let task = nativeTasks.get(id);
+      const runId = string(message.run_id);
+      const previousRunId = string(task?.metadata.run_id);
+      // The SDK explicitly defines lexical ordering for successive task runs.
+      if (runId && previousRunId && runId < previousRunId) return;
+      const newRun = !!(runId && previousRunId && runId > previousRunId);
+      if (task?.terminal && !newRun && message.subtype !== "task_notification") return;
+      if (!task) {
+        task = {
+          toolId: string(message.tool_use_id) || `task:${id}`,
+          metadata: {},
+          terminal: false,
+          status: "running",
+        };
+        nativeTasks.set(id, task);
+      } else if (newRun) {
+        task.metadata = { prompt: task.metadata.prompt };
+        task.terminal = false;
+        toolResults.delete(task.toolId);
+      }
+      for (const key of [
+        "task_id",
+        "run_id",
+        "tool_use_id",
+        "description",
+        "subagent_type",
+        "is_backgrounded",
+        "spawn_depth",
+        "parent_task_id",
+        "task_type",
+        "workflow_name",
+        "prompt",
+        "usage",
+        "last_tool_name",
+        "summary",
+        "status",
+        "reason",
+        "output_file",
+        "duration_ms",
+        "resource_links",
+        "skip_transcript",
+        "ambient",
+      ]) {
+        if (message[key] !== undefined) task.metadata[key] = message[key];
+      }
+      task.terminal = message.subtype === "task_notification";
+      task.status = task.terminal
+        ? message.status === "completed"
+          ? "completed"
+          : "error"
+        : "running";
+      if (task.metadata.skip_transcript === true || task.metadata.ambient === true) return;
+      const name =
+        toolNames.get(task.toolId) ||
+        (task.metadata.task_type === "local_agent" || task.metadata.subagent_type
+          ? "Agent"
+          : task.metadata.task_type === "local_bash"
+            ? "Bash"
+            : string(task.metadata.task_type) || "Task");
+      hooks.event({
+        type: "tool",
+        id: task.toolId,
+        name,
+        input:
+          toolInputs.get(task.toolId) ??
+          JSON.stringify({
+            description: task.metadata.description,
+            prompt: task.metadata.prompt,
+            subagent_type: task.metadata.subagent_type,
+            task_type: task.metadata.task_type,
+          }),
+        output: taskOutput(task),
+        status: task.status,
+      });
+    };
 
     const preTool: HookCallback = async (event) => {
       if (event.hook_event_name !== "PreToolUse") return {};
@@ -193,6 +344,7 @@ export class ClaudeAdapter implements BackendAdapter {
         });
       }
       hooks.signal.throwIfAborted();
+      await refreshSessionTitle();
       async function* prompt(): AsyncGenerator<SDKUserMessage> {
         await configurationReady.promise;
         if (controller.signal.aborted) return;
@@ -215,7 +367,7 @@ export class ClaudeAdapter implements BackendAdapter {
           ...(input.reasoningEffort ? { effort: input.reasoningEffort as EffortLevel } : {}),
           ...(input.nativeSessionId ? { resume: input.nativeSessionId } : {}),
           ...(input.permissionMode
-            ? { permissionMode: input.permissionMode as PermissionMode }
+            ? { permissionMode: nativePermissionMode(input.permissionMode) }
             : {}),
           ...(input.permissionMode === "bypassPermissions"
             ? { allowDangerouslySkipPermissions: true }
@@ -315,35 +467,33 @@ export class ClaudeAdapter implements BackendAdapter {
             };
           },
           onElicitation: async (request) => {
-            const schema = object(object(request).requestedSchema);
-            const properties = object(schema.properties);
-            const questions = Object.entries(properties).map(([id, value]) => ({
-              id,
-              label: string(object(value).title) || id,
-              options: array(object(value).enum).map((option) => ({
-                id: String(option),
-                label: String(option),
-              })),
-            }));
+            const mode = string(object(request).mode);
+            if (mode && !["form", "url"].includes(mode))
+              throw new Error(
+                `暂不支持 Claude Code MCP 输入模式 ${mode}。 / Unsupported Claude Code MCP elicitation mode: ${mode}.`,
+              );
+            const urlMode = mode === "url";
+            const schema = object(request).requestedSchema;
+            const fields = urlMode ? {} : elicitationForm(schema);
             const answer = await hooks.approve({
               kind: "question",
               title: "Claude Code MCP 请求输入",
-              description: string(object(request).message) || string(object(request).url),
+              description: [string(object(request).message), string(object(request).url)]
+                .filter(Boolean)
+                .join("\n"),
+              ...(urlMode && string(object(request).url)
+                ? { url: string(object(request).url) }
+                : {}),
               choices: [
                 { id: "accept", label: "提交" },
                 { id: "decline", label: "拒绝" },
               ],
-              questions,
+              ...fields,
             });
             if (answer.choice !== "accept") return { action: "decline" };
             return {
               action: "accept",
-              content: Object.fromEntries(
-                questions.map((question) => [
-                  question.id,
-                  answer.answers?.[question.id]?.[0] ?? answer.text ?? "",
-                ]),
-              ),
+              ...(urlMode ? {} : { content: elicitationContent(schema, answer.answers) }),
             };
           },
         },
@@ -374,9 +524,9 @@ export class ClaudeAdapter implements BackendAdapter {
         // Apply before releasing the prompt; these are session-only control calls.
         await active.setModel(model);
         await active.setPermissionMode(
-          (input.permissionMode ||
-            settings.permissions?.defaultMode ||
-            "default") as PermissionMode,
+          nativePermissionMode(
+            input.permissionMode || settings.permissions?.defaultMode || "default",
+          ),
         );
         await active.applyFlagSettings({
           effortLevel: (input.reasoningEffort ||
@@ -409,6 +559,7 @@ export class ClaudeAdapter implements BackendAdapter {
         if (message.type === "stream_event") {
           if (message.parent_tool_use_id) continue;
           const event = object(message.event);
+          if (processPhase === "retrying" && event.type !== "ping") processStatus(null);
           if (event.type === "message_start") streamingMessageId = string(object(event.message).id);
           const blockKey = `${streamingMessageId}:${String(event.index)}`;
           if (event.type === "content_block_start") {
@@ -417,6 +568,7 @@ export class ClaudeAdapter implements BackendAdapter {
               const tool = { id: string(block.id), name: string(block.name), input: "" };
               streamingTools.set(blockKey, tool);
               toolNames.set(tool.id, tool.name);
+              toolInputs.set(tool.id, tool.input);
               hooks.event({ type: "tool", ...tool, status: "running" });
             }
           }
@@ -427,7 +579,11 @@ export class ClaudeAdapter implements BackendAdapter {
               text += part;
               const key = `${streamingMessageId}:${String(event.index)}`;
               blocks.set(key, (blocks.get(key) ?? "") + part);
-              hooks.event({ type: "text", text: part });
+              hooks.event({
+                type: "text",
+                text: part,
+                ...(streamingMessageId ? { sourceId: streamingMessageId } : {}),
+              });
             } else if (delta.type === "thinking_delta") {
               thinkingBlocks.add(blockKey);
               hooks.event({ type: "reasoning", text: string(delta.thinking) });
@@ -435,11 +591,13 @@ export class ClaudeAdapter implements BackendAdapter {
               const tool = streamingTools.get(blockKey);
               if (tool) {
                 tool.input += string(delta.partial_json);
+                toolInputs.set(tool.id, tool.input);
                 hooks.event({ type: "tool", ...tool, status: "running" });
               }
             }
           }
         } else if (message.type === "assistant") {
+          if (!message.parent_tool_use_id && processPhase === "retrying") processStatus(null);
           const body = object(message.message);
           if (!message.parent_tool_use_id && body.usage) {
             const usage = object(body.usage);
@@ -471,6 +629,7 @@ export class ClaudeAdapter implements BackendAdapter {
               const id = string(block.id);
               const name = string(block.name);
               toolNames.set(id, name);
+              toolInputs.set(id, JSON.stringify(block.input ?? {}));
               hooks.event({
                 type: "tool",
                 id,
@@ -491,30 +650,61 @@ export class ClaudeAdapter implements BackendAdapter {
               if (!hasStreaming) {
                 const part = string(block.text);
                 text += part;
-                hooks.event({ type: "text", text: part });
+                hooks.event({
+                  type: "text",
+                  text: part,
+                  ...(string(body.id) ? { sourceId: string(body.id) } : {}),
+                });
               }
             }
           }
         } else if (message.type === "user") {
-          for (const value of array(object(message.message).content)) {
+          const results = array(object(message.message).content).filter(
+            (value) => object(value).type === "tool_result",
+          );
+          for (const value of results) {
             const block = object(value);
-            if (block.type !== "tool_result") continue;
             const id = string(block.tool_use_id);
+            const name = toolNames.get(id) || "tool";
+            const output = toolOutput(
+              block.content,
+              typeof block.content === "string"
+                ? block.content
+                : array(block.content)
+                    .map((part) => string(object(part).text))
+                    .join("\n"),
+            );
+            // The SDK attaches structured native results to the envelope, not
+            // to each tool_result block. Only associate an unambiguous result.
+            const structured =
+              results.length === 1 &&
+              ["WebSearch", "TodoWrite"].includes(name) &&
+              message.tool_use_result !== undefined
+                ? message.tool_use_result
+                : undefined;
+            const nativeOutput =
+              structured === undefined
+                ? output
+                : JSON.stringify({
+                    content:
+                      typeof block.content === "string"
+                        ? [{ type: "text", text: block.content }]
+                        : block.content,
+                    tool_use_result: structured,
+                  });
+            toolResults.set(id, nativeOutput);
+            const task = taskForTool(id);
             hooks.event({
               type: "tool",
               id,
-              name: toolNames.get(id) || "tool",
-              output:
-                typeof block.content === "string"
-                  ? block.content
-                  : array(block.content)
-                      .map((part) => string(object(part).text))
-                      .join("\n"),
-              status: block.is_error ? "error" : "completed",
+              name,
+              output: task ? taskOutput(task) : nativeOutput,
+              status: block.is_error ? "error" : (task?.status ?? "completed"),
             });
           }
         } else if (message.type === "result") {
           resultSeen = true;
+          if (processPhase) processStatus(null);
           if (message.is_error || message.subtype !== "success")
             throw new Error(
               string(message.result) ||
@@ -542,13 +732,22 @@ export class ClaudeAdapter implements BackendAdapter {
             });
           break;
         } else if (message.type === "system") {
-          if (message.subtype === "notification")
+          if (
+            ["task_started", "task_progress", "task_notification"].includes(string(message.subtype))
+          )
+            nativeTask(message);
+          else if (message.subtype === "status") {
+            if (
+              message.status === "compacting" ||
+              message.status === "requesting" ||
+              message.status === null
+            )
+              processStatus(message.status);
+            if (string(message.compact_error))
+              hooks.event({ type: "notice", text: string(message.compact_error) });
+          } else if (message.subtype === "notification")
             hooks.event({ type: "notice", text: string(message.message) });
-          else if (message.subtype === "api_retry")
-            hooks.event({
-              type: "notice",
-              text: `Claude Code 正在重试模型连接（${String(message.attempt)}/${String(message.max_retries)}${message.error_status ? `，HTTP ${String(message.error_status)}` : "，连接未响应"}）。`,
-            });
+          else if (message.subtype === "api_retry") processStatus("retrying");
           else if (message.subtype === "session_writes_lost")
             throw new Error("Claude Code 无法持久化当前原生会话。请检查磁盘与目录权限后重试。");
         }
@@ -561,6 +760,8 @@ export class ClaudeAdapter implements BackendAdapter {
       // native shells on Windows. Do not release cwd until this completes.
       if (resultSeen && !hooks.signal.aborted) await this.process?.finish();
       else await this.process?.stop();
+      // The CLI flushes generated title metadata with its transcript on exit.
+      await refreshSessionTitle();
       inputClosed.resolve();
       this.query?.close();
       controller.abort();

@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   type ApprovalAnswer,
   type ApprovalRequest,
+  type AssistantTextPhase,
   type Attachment,
   BACKEND_IDS,
   BACKEND_LABELS,
@@ -11,6 +12,7 @@ import {
   type DelegationInput,
   type DelegationResult,
   type DelegationTask,
+  type MessagePart,
   type SessionConfiguration,
   type WorkbenchMessage,
   type WorkbenchProject,
@@ -24,6 +26,8 @@ import type {
   BackendEvent,
   BackendFactory,
   BackendRunResult,
+  NativeTitleReader,
+  NativeTitleTarget,
 } from "./backend";
 import { cancelledError, DirectoryScheduler, directoryKey, resolveDirectory } from "./scheduler";
 import {
@@ -98,6 +102,26 @@ function restrictedDelegation(session: WorkbenchSession): boolean {
   );
 }
 
+function titleSource(session: WorkbenchSession): NonNullable<WorkbenchSession["titleSource"]> {
+  if (session.titleSource) return session.titleSource;
+  // Preserve custom names in older records while allowing their automatic placeholders
+  // to be replaced by real CLI metadata on the next native connection.
+  const first = session.messages.find((message) => message.role === "user");
+  if (!first)
+    return session.title === `新 ${BACKEND_LABELS[session.backend]} 会话` ? "default" : "manual";
+  const promptTitle =
+    first.text.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || first.attachments?.[0]?.name;
+  const delegatedTitle =
+    session.parentSessionId && first.text.startsWith("任务：\n")
+      ? first.text.slice("任务：\n".length).trim().split(/\r?\n/, 1)[0]?.slice(0, 60)
+      : undefined;
+  return session.title === promptTitle || session.title === delegatedTitle ? "prompt" : "manual";
+}
+
+function normalizedTitle(value: string): string {
+  return value.replace(/\s+/gu, " ").trim().slice(0, 160);
+}
+
 function delegationPrompt(input: DelegationInput): string {
   const sections = [`任务：\n${input.task.trim()}`];
   if (input.context?.trim()) sections.push(`背景：\n${input.context.trim()}`);
@@ -164,6 +188,7 @@ export class WorkbenchHost {
   private emitTimer?: ReturnType<typeof setTimeout>;
   private saveTimer?: ReturnType<typeof setTimeout>;
   private persistenceError?: Error;
+  private titleRefreshGeneration = 0;
   private disposed = false;
   private disposal?: Promise<void>;
 
@@ -178,6 +203,10 @@ export class WorkbenchHost {
   async recover(): Promise<void> {
     let changed = false;
     for (const session of this.data.sessions) {
+      if (session.processStatus) {
+        delete session.processStatus;
+        changed = true;
+      }
       if (ACTIVE_SESSION_STATUSES.has(session.status) || session.activeTurnId) {
         session.status = "interrupted";
         session.error = "上次执行已中断。请确认项目状态后发送消息继续；不会自动重跑。";
@@ -188,12 +217,6 @@ export class WorkbenchHost {
             !message.outcome
           )
             message.outcome = "error";
-          for (const tool of message.tools ?? []) {
-            if (tool.status === "running") {
-              tool.status = "error";
-              tool.output ||= "执行已中断，结局未确认。";
-            }
-          }
         }
         delete session.activeTurnId;
         changed = true;
@@ -226,6 +249,86 @@ export class WorkbenchHost {
     this.backends = structuredClone(backends);
     this.data.revision++;
     this.publish();
+  }
+
+  /** Metadata-only refresh: never starts/resumes a conversation or requests a model turn. */
+  async refreshSessionTitles(read: NativeTitleReader): Promise<void> {
+    if (this.disposed) return;
+    const generation = ++this.titleRefreshGeneration;
+    const before = new Map(
+      this.data.sessions.map((session) => [
+        session.id,
+        { title: session.title, updatedAt: session.updatedAt },
+      ]),
+    );
+    const targets: NativeTitleTarget[] = this.data.sessions.flatMap((session) => {
+      if (
+        !session.nativeSessionId ||
+        this.runs.has(session.id) ||
+        titleSource(session) === "manual"
+      )
+        return [];
+      const backend = this.backends.find((item) => item.id === session.backend);
+      const project = this.data.projects.find((item) => item.id === session.projectId);
+      const connection = session.nativeConnection;
+      if (
+        !backend?.available ||
+        !backend.path ||
+        !project ||
+        !connection ||
+        connection.backend !== session.backend ||
+        connection.transport !== nativeTransports[session.backend] ||
+        directoryKey(connection.executable) !== directoryKey(backend.path)
+      )
+        return [];
+      return [
+        {
+          sessionId: session.id,
+          backend: session.backend,
+          nativeSessionId: session.nativeSessionId,
+          nativeSessionFile: session.nativeSessionFile,
+          cwd: project.path,
+          executable: backend.path,
+        },
+      ];
+    });
+    if (!targets.length) return;
+    let titles: Map<string, string>;
+    try {
+      titles = await read(targets);
+    } catch {
+      // A missing/unsupported metadata endpoint leaves the existing names intact.
+      return;
+    }
+    if (this.disposed || generation !== this.titleRefreshGeneration) return;
+    let changed = false;
+    for (const target of targets) {
+      const session = this.data.sessions.find((item) => item.id === target.sessionId);
+      const backend = this.backends.find((item) => item.id === target.backend);
+      const previous = before.get(target.sessionId);
+      const title = normalizedTitle(titles.get(target.sessionId) ?? "");
+      if (
+        !title ||
+        !session ||
+        session.title !== previous?.title ||
+        session.updatedAt !== previous.updatedAt ||
+        session.backend !== target.backend ||
+        session.nativeSessionId !== target.nativeSessionId ||
+        session.nativeSessionFile !== target.nativeSessionFile ||
+        this.runs.has(session.id) ||
+        titleSource(session) === "manual" ||
+        !backend?.available ||
+        !backend.path ||
+        directoryKey(backend.path) !== directoryKey(target.executable)
+      )
+        continue;
+      if (session.title === title && session.titleSource === "native") continue;
+      session.title = title;
+      session.titleSource = "native";
+      changed = true;
+    }
+    // Reading metadata does not change conversation ordering or completion times.
+    if (changed) await this.commit();
   }
 
   async saveSettings(settings: WorkbenchSettings): Promise<void> {
@@ -283,6 +386,7 @@ export class WorkbenchHost {
     if (typeof title !== "string" || !title.trim()) throw new Error("会话名称不能为空。");
     const session = this.session(id);
     session.title = title.trim().slice(0, 160);
+    session.titleSource = "manual";
     session.updatedAt = Date.now();
     await this.commit();
   }
@@ -346,12 +450,17 @@ export class WorkbenchHost {
     this.session(session.id); // Deletion may have occurred while resolving the path.
     // Another send may have completed its path check in the meantime.
     if (this.runs.has(session.id)) throw new Error("该会话仍在执行，请等待结束或先停止。");
+    const previousTitleSource = titleSource(session);
     const run = this.prepareRun(session, cwd, input.text.trim(), attachments);
-    if (session.messages.filter((message) => message.role === "user").length === 1) {
+    if (
+      session.messages.filter((message) => message.role === "user").length === 1 &&
+      previousTitleSource === "default"
+    ) {
       session.title =
         input.text.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) ||
         attachments[0]?.name ||
         session.title;
+      session.titleSource = "prompt";
     }
     try {
       await this.commit();
@@ -490,6 +599,7 @@ export class WorkbenchHost {
       projectId: input.projectId,
       backend: input.backend,
       title: `新 ${BACKEND_LABELS[input.backend]} 会话`,
+      titleSource: "default",
       createdAt: now,
       updatedAt: now,
       status: "idle",
@@ -531,6 +641,7 @@ export class WorkbenchHost {
     session.activeTurnId = turnId;
     session.updatedAt = Date.now();
     delete session.error;
+    delete session.processStatus;
     session.messages.push({
       id: randomUUID(),
       role: "user",
@@ -647,20 +758,24 @@ export class WorkbenchHost {
       pending.reject(cancelledError());
     }
     delete session.activeTurnId;
-    session.updatedAt = Date.now();
+    delete session.processStatus;
+    const completedAt = Date.now();
+    session.updatedAt = completedAt;
     session.status =
       outcome.status === "failed"
         ? "error"
         : outcome.status === "interrupted"
           ? "interrupted"
           : "idle";
-    if (run.assistant)
+    if (run.assistant) {
+      run.assistant.completedAt = completedAt;
       run.assistant.outcome =
         outcome.status === "completed"
           ? "completed"
           : outcome.status === "cancelled"
             ? "cancelled"
             : "error";
+    }
     if (outcome.status !== "completed") {
       const text =
         outcome.status === "cancelled" ? "执行已取消。已经写入的文件不会自动回滚。" : outcome.text;
@@ -672,12 +787,6 @@ export class WorkbenchHost {
         createdAt: Date.now(),
         turnId: run.turnId,
       });
-      for (const tool of run.assistant?.tools ?? []) {
-        if (tool.status === "running") {
-          tool.status = "error";
-          tool.output ||= text;
-        }
-      }
     }
     if (run.task) {
       run.task.status = outcome.status;
@@ -766,6 +875,7 @@ export class WorkbenchHost {
         child.title =
           input.task.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) ||
           `${BACKEND_LABELS[input.backend]} 子任务`;
+        child.titleSource = "prompt";
       }
       const now = Date.now();
       const task: StoredDelegationTask = {
@@ -877,9 +987,18 @@ export class WorkbenchHost {
         ),
       );
       session.contextUsage = { ...session.contextUsage, ...reading };
+    } else if (event.type === "process-status") {
+      if (event.status) session.processStatus = structuredClone(event.status);
+      else delete session.processStatus;
     } else if (event.type === "native-session") {
       session.nativeSessionId = event.id;
       if (event.file) session.nativeSessionFile = event.file;
+    } else if (event.type === "session-title") {
+      const title = normalizedTitle(event.title);
+      if (!title || titleSource(session) === "manual") return;
+      if (session.title === title && session.titleSource === "native") return;
+      session.title = title;
+      session.titleSource = "native";
     } else if (event.type === "notice") {
       session.messages.push({
         id: randomUUID(),
@@ -892,12 +1011,25 @@ export class WorkbenchHost {
       const assistant = this.assistant(run);
       assistant.parts ??= [];
       if (event.type === "text") {
-        if (event.replace) this.replaceAssistantText(assistant, event.text);
+        if (event.replace && event.sourceId)
+          this.replaceAssistantSource(assistant, event.sourceId, event.text, event.phase);
+        else if (event.replace) this.replaceAssistantText(assistant, event.text);
         else {
           assistant.text += event.text;
           const last = assistant.parts.at(-1);
-          if (last?.type === "text") last.text += event.text;
-          else if (event.text) assistant.parts.push({ type: "text", text: event.text });
+          if (
+            last?.type === "text" &&
+            last.phase === event.phase &&
+            last.sourceId === event.sourceId
+          )
+            last.text += event.text;
+          else if (event.text)
+            assistant.parts.push({
+              type: "text",
+              text: event.text,
+              ...(event.sourceId ? { sourceId: event.sourceId } : {}),
+              ...(event.phase ? { phase: event.phase } : {}),
+            });
         }
       }
       if (event.type === "reasoning") {
@@ -940,6 +1072,50 @@ export class WorkbenchHost {
       this.replaceAssistantText(this.assistant(run), result.text);
   }
 
+  private replaceAssistantSource(
+    message: WorkbenchMessage,
+    sourceId: string,
+    text: string,
+    phase?: AssistantTextPhase,
+  ): void {
+    message.parts ??= [];
+    const existing = message.parts.filter(
+      (part): part is Extract<MessagePart, { type: "text" }> =>
+        part.type === "text" && part.sourceId === sourceId,
+    );
+    const previous = existing.map((part) => part.text).join("");
+    if (phase)
+      for (const part of existing) {
+        part.phase = phase;
+      }
+    if (text !== previous) {
+      const last = existing.at(-1);
+      if (last && text.startsWith(previous)) {
+        last.text += text.slice(previous.length);
+      } else {
+        // A native snapshot can correct its own streamed body without replacing
+        // another item's text or moving the intervening tools/reasoning.
+        const firstIndex = message.parts.findIndex(
+          (part) => part.type === "text" && part.sourceId === sourceId,
+        );
+        const knownPhase = phase ?? existing.find((part) => part.phase)?.phase;
+        message.parts = message.parts.filter(
+          (part) => part.type !== "text" || part.sourceId !== sourceId,
+        );
+        if (text)
+          message.parts.splice(firstIndex < 0 ? message.parts.length : firstIndex, 0, {
+            type: "text",
+            text,
+            sourceId,
+            ...(knownPhase ? { phase: knownPhase } : {}),
+          });
+      }
+    }
+    message.text = message.parts
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("");
+  }
+
   private replaceAssistantText(message: WorkbenchMessage, text: string): void {
     if (message.text === text) return;
     message.parts ??= [];
@@ -947,7 +1123,7 @@ export class WorkbenchHost {
     if (text.startsWith(message.text)) {
       const delta = text.slice(message.text.length);
       const last = message.parts.at(-1);
-      if (last?.type === "text") last.text += delta;
+      if (last?.type === "text" && !last.phase && !last.sourceId) last.text += delta;
       else if (delta) message.parts.push({ type: "text", text: delta });
     } else {
       message.parts = message.parts.filter((part) => part.type !== "text");

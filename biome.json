@@ -50,6 +50,35 @@
   },
   "overrides": [
     {
+      "includes": ["src/renderer/components/markdown.tsx", "src/renderer/lib/highlighter.tsx"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noArrayIndexKey": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/renderer/components/ui/code-block.tsx"],
+      "linter": {
+        "rules": {
+          "a11y": {
+            "noNoninteractiveTabindex": "off"
+          },
+          "suspicious": {
+            "noArrayIndexKey": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/renderer/lib/shadcn-styles.css"],
+      "formatter": {
+        "enabled": false
+      }
+    },
+    {
       "includes": ["**/*.test.ts", "**/*.test.tsx"],
       "linter": {
         "rules": {

@@ -1,6 +1,7 @@
 import type {
   ApprovalAnswer,
   ApprovalQuestion,
+  AssistantTextPhase,
   Attachment,
   BackendId,
   BackendInfo,
@@ -8,11 +9,20 @@ import type {
   ContextUsage,
   DelegationInput,
   DelegationResult,
+  SessionProcessStatus,
 } from "@/shared/workbench";
 
 export type BackendEvent =
   | { type: "usage"; usage: ContextUsage }
-  | { type: "text"; text: string; replace?: boolean }
+  | { type: "process-status"; status: SessionProcessStatus | null }
+  | {
+      type: "text";
+      text: string;
+      /** With sourceId, replace targets only that native message item. */
+      replace?: boolean;
+      sourceId?: string;
+      phase?: AssistantTextPhase;
+    }
   | { type: "reasoning"; text: string }
   | {
       type: "tool";
@@ -23,7 +33,19 @@ export type BackendEvent =
       status: "running" | "completed" | "error";
     }
   | { type: "native-session"; id: string; file?: string }
+  | { type: "session-title"; title: string }
   | { type: "notice"; text: string };
+
+export interface NativeTitleTarget {
+  sessionId: string;
+  backend: BackendId;
+  nativeSessionId: string;
+  nativeSessionFile?: string;
+  cwd: string;
+  executable: string;
+}
+
+export type NativeTitleReader = (targets: NativeTitleTarget[]) => Promise<Map<string, string>>;
 
 export interface BackendApproval {
   title: string;
@@ -31,6 +53,8 @@ export interface BackendApproval {
   kind: "permission" | "question";
   choices: Choice[];
   questions?: ApprovalQuestion[];
+  form?: { errors?: string[] };
+  url?: string;
 }
 
 export interface BackendRunInput {

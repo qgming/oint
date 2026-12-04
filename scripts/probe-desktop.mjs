@@ -109,11 +109,29 @@ async function waitFor(expression, label, timeout = 10000) {
 }
 async function click(selector) {
   await waitFor(`Boolean(document.querySelector(${JSON.stringify(selector)}))`, selector);
-  await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  // Let popup entry animations and catalog-driven layout updates settle before measuring.
+  await delay(200);
+  const point = await evaluate(`(() => {
+    const element = document.querySelector(${JSON.stringify(selector)});
+    if (element.disabled) throw new Error("Control is disabled");
+    element.scrollIntoView({ block: "nearest" });
+    const rect = element.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`);
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+  await call("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...point });
+  await call("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...point });
+}
+async function choose(selector, value) {
+  await click(selector);
+  const option = `.wb-choice-popup[data-open] [role=option][data-value=${JSON.stringify(value)}]`;
+  await waitFor(`Boolean(document.querySelector(${JSON.stringify(option)}))`, "choice list");
+  await click(option);
+  await waitFor(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-expanded') === 'false'`, "selected choice");
 }
 async function setInput(selector, value, elementType = "HTMLInputElement") {
   await evaluate(
-    `(() => { const input = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(${elementType}.prototype, "value").set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event(${JSON.stringify(elementType === "HTMLSelectElement" ? "change" : "input")}, { bubbles: true })); })()`,
+    `(() => { const input = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(${elementType}.prototype, "value").set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event("input", { bubbles: true })); })()`,
   );
 }
 async function screenshot(name) {
@@ -127,7 +145,7 @@ async function screenshot(name) {
 async function layout() {
   return evaluate(`(() => {
     const rect = (selector) => { const node = document.querySelector(selector); if (!node) return null; const box = node.getBoundingClientRect(); return { x: box.x, y: box.y, width: box.width, height: box.height, scrollWidth: node.scrollWidth }; };
-    return { viewport: { width: innerWidth, height: innerHeight }, pageWidth: document.documentElement.scrollWidth, sidebar: rect(".wb-sidebar"), composer: rect(".wb-composer"), dialogs: document.querySelectorAll("dialog[open]").length };
+    return { viewport: { width: innerWidth, height: innerHeight }, pageWidth: document.documentElement.scrollWidth, sidebar: rect(".wb-sidebar"), composer: rect('[data-slot="prompt-input"]'), dialogs: document.querySelectorAll("[data-slot=dialog-content]").length };
   })()`);
 }
 
@@ -160,7 +178,8 @@ try {
   await screenshot("01-workbench");
 
   if (options.exercise) {
-    if (await evaluate("Boolean(document.querySelector('dialog[open]'))"))
+    await call("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (await evaluate("Boolean(document.querySelector('[data-slot=dialog-content]'))"))
       throw new Error("Close existing dialogs before --exercise");
     initialSettings = initial.settings;
     initialSelection = await evaluate(
@@ -178,17 +197,17 @@ try {
     if (!backend) throw new Error("No available CLI for the empty-conversation UI check");
     await click(".wb-new-session");
     await waitFor("Boolean(document.querySelector('.wb-agent-picker'))", "new conversation dialog");
-    await setInput("dialog select", project.id, "HTMLSelectElement");
-    await click(`dialog input[name=backend][value=${backend.id}]`);
+    await choose(".wb-modal .wb-choice-trigger", project.id);
+    await click(`label[for="new-session-agent-${backend.id}"]`);
     await waitFor(
-      "document.querySelector('dialog button[type=submit]')?.disabled === false",
+      "document.querySelector('.wb-modal button[type=submit]')?.disabled === false",
       "native CLI model and permission catalog",
       45_000,
     );
     await screenshot("02-new-conversation");
-    await click("dialog button[type=submit]");
+    await click(".wb-modal button[type=submit]");
     await waitFor(
-      "!document.querySelector('dialog[open]') && Boolean(document.querySelector('.wb-composer'))",
+      `!document.querySelector('.wb-modal') && Boolean(document.querySelector('[data-slot="prompt-input"]'))`,
       "created conversation",
     );
     const afterCreate = await evaluate("window.oint.snapshot()");
@@ -204,32 +223,34 @@ try {
       messages: created.messages.length,
     };
 
-    await click(".wb-header-actions .wb-menu summary");
-    await click(".wb-header-actions .wb-menu-items button:first-child");
-    await waitFor("Boolean(document.querySelector('dialog input'))", "rename dialog");
+    await click(
+      `[data-session-actions="${created.id}"] [data-slot=dropdown-menu-trigger]`,
+    );
+    await click("[data-slot=dropdown-menu-content] [role=menuitem]:first-child");
+    await waitFor("Boolean(document.querySelector('.wb-modal input'))", "rename dialog");
     const title = `Desktop probe ${Date.now()}`;
-    await setInput("dialog input", title);
-    await click("dialog button[type=submit]");
+    await setInput(".wb-modal input", title);
+    await click(".wb-modal button[type=submit]");
     await waitFor(
       `window.oint.snapshot().then(state => state.sessions.some(session => session.id === ${JSON.stringify(created.id)} && session.title === ${JSON.stringify(title)}))`,
       "renamed conversation",
     );
     await waitFor(
-      `!document.querySelector('dialog[open]') && document.querySelector(${JSON.stringify(`[data-session-id="${created.id}"]`)})?.title.endsWith(${JSON.stringify(title)})`,
+      `!document.querySelector('.wb-modal') && document.querySelector(${JSON.stringify(`[data-session-id="${created.id}"]`)})?.title.endsWith(${JSON.stringify(title)})`,
       "renamed session in sidebar",
     );
     report.checks.rename = true;
 
     const draft = "Desktop UI probe draft — never sent to a model.";
-    await setInput(".wb-composer textarea", draft, "HTMLTextAreaElement");
+    await setInput('[data-slot="prompt-input"] textarea', draft, "HTMLTextAreaElement");
     await click(`[data-project-id="${project.id}"]`);
-    await waitFor("!document.querySelector('.wb-composer')", "project overview");
+    await waitFor(`!document.querySelector('[data-slot="prompt-input"]')`, "project overview");
     await click(`[data-session-id="${created.id}"]`);
     await waitFor(
-      `document.querySelector('.wb-composer textarea')?.value === ${JSON.stringify(draft)}`,
+      `document.querySelector('[data-slot="prompt-input"] textarea')?.value === ${JSON.stringify(draft)}`,
       "restored draft",
     );
-    await setInput(".wb-composer textarea", "", "HTMLTextAreaElement");
+    await setInput('[data-slot="prompt-input"] textarea', "", "HTMLTextAreaElement");
     report.checks.draftRestored = true;
 
     await evaluate(
@@ -267,8 +288,10 @@ try {
   process.exitCode = 1;
 } finally {
   if (socket.readyState === WebSocket.OPEN) {
+    if (options.exercise)
+      await call("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
     await call("Emulation.clearDeviceMetricsOverride").catch(() => {});
-    await evaluate("document.querySelector('dialog .wb-modal-header button')?.click()").catch(
+    await evaluate("document.querySelector('.wb-modal-header button')?.click()").catch(
       () => {},
     );
     if (initialSelection)

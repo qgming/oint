@@ -35,6 +35,7 @@ export interface ModelChoice extends Choice {
   aliases?: string[];
   reasoningEfforts?: string[];
   defaultReasoningEffort?: string;
+  supportsAutoMode?: boolean;
 }
 
 export interface SessionConfiguration {
@@ -54,8 +55,18 @@ export interface ContextUsage {
   estimated?: boolean;
 }
 
+/** An explicit native CLI lifecycle signal, separate from message content. */
+export interface SessionProcessStatus {
+  phase: "compacting" | "retrying" | "requesting";
+  /** Native human-readable detail, when the CLI actually supplied one. */
+  label?: string;
+}
+
+export type AssistantTextPhase = "commentary" | "partial_answer" | "final_answer";
+
 export type MessagePart =
-  | { type: "text" | "reasoning"; text: string }
+  | { type: "text"; text: string; phase?: AssistantTextPhase; sourceId?: string }
+  | { type: "reasoning"; text: string }
   | { type: "tool"; toolId: string };
 
 export interface BackendPreference {
@@ -109,6 +120,8 @@ export interface WorkbenchMessage {
   text: string;
   reasoning?: string;
   createdAt: number;
+  /** Actual host-observed end of this assistant run, absent when completion is unknown. */
+  completedAt?: number;
   turnId?: string;
   attachments?: Attachment[];
   tools?: ToolActivity[];
@@ -121,6 +134,8 @@ export interface WorkbenchSession {
   projectId: string;
   backend: BackendId;
   title: string;
+  /** Local renames take precedence over CLI metadata; older records may omit provenance. */
+  titleSource?: "default" | "prompt" | "native" | "manual";
   createdAt: number;
   updatedAt: number;
   status: SessionStatus;
@@ -131,6 +146,7 @@ export interface WorkbenchSession {
   permissionMode: string;
   reasoningEffort?: string;
   contextUsage?: ContextUsage;
+  processStatus?: SessionProcessStatus;
   activeTurnId?: string;
   error?: string;
   messages: WorkbenchMessage[];
@@ -181,9 +197,22 @@ export interface DelegationTask {
 export interface ApprovalQuestion {
   id: string;
   label: string;
+  description?: string;
   options?: Choice[];
   multiple?: boolean;
   secret?: boolean;
+  field?: {
+    type: "string" | "number" | "integer" | "boolean" | "string-array";
+    required: boolean;
+    default?: string | number | boolean | string[];
+    minimum?: number;
+    maximum?: number;
+    minLength?: number;
+    maxLength?: number;
+    minItems?: number;
+    maxItems?: number;
+    format?: "email" | "uri" | "date" | "date-time";
+  };
 }
 
 export interface ApprovalRequest {
@@ -196,6 +225,9 @@ export interface ApprovalRequest {
   kind: "permission" | "question";
   choices: Choice[];
   questions?: ApprovalQuestion[];
+  form?: { errors?: string[] };
+  /** The native MCP URL-mode destination, never extracted from prose. */
+  url?: string;
   createdAt: number;
 }
 
@@ -240,6 +272,7 @@ export interface WorkbenchApi {
   importAttachments(paths: string[]): Promise<Attachment[]>;
   importAttachmentData(name: string, data: Uint8Array): Promise<Attachment>;
   attachmentPreview(path: string): Promise<string>;
+  toolImagePreview(sessionId: string, toolId: string): Promise<string>;
   filePath(file: File): string;
   openPath(path: string): Promise<void>;
   window(action: "minimize" | "maximize" | "close" | "quit"): Promise<void>;

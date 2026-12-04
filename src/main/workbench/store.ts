@@ -170,6 +170,10 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       typeof session.projectId !== "string" ||
       !BACKEND_IDS.includes(session.backend as (typeof BACKEND_IDS)[number]) ||
       typeof session.title !== "string" ||
+      !(
+        session.titleSource === undefined ||
+        ["default", "prompt", "native", "manual"].includes(String(session.titleSource))
+      ) ||
       ![
         "idle",
         "queued",
@@ -191,6 +195,12 @@ function validateData(value: unknown): asserts value is WorkbenchData {
               ? typeof value === "boolean"
               : typeof value === "number" && Number.isFinite(value) && value >= 0,
           ))
+      ) ||
+      !(
+        session.processStatus === undefined ||
+        (record(session.processStatus) &&
+          ["compacting", "retrying", "requesting"].includes(String(session.processStatus.phase)) &&
+          optionalString(session.processStatus.label))
       ) ||
       !optionalString(session.parentSessionId) ||
       !optionalString(session.nativeSessionId) ||
@@ -227,10 +237,22 @@ function validateData(value: unknown): asserts value is WorkbenchData {
                 (part.type === "tool"
                   ? typeof part.toolId === "string"
                   : ["text", "reasoning"].includes(String(part.type)) &&
-                    typeof part.text === "string"),
+                    typeof part.text === "string" &&
+                    (part.type !== "text" ||
+                      (optionalString(part.sourceId) &&
+                        (part.phase === undefined ||
+                          ["commentary", "partial_answer", "final_answer"].includes(
+                            String(part.phase),
+                          ))))),
             ))
         ) ||
-        !Number.isFinite(message.createdAt)
+        !Number.isFinite(message.createdAt) ||
+        !(
+          message.completedAt === undefined ||
+          (typeof message.completedAt === "number" &&
+            Number.isFinite(message.completedAt) &&
+            message.completedAt >= 0)
+        )
       ) {
         throw new Error("消息记录损坏。");
       }

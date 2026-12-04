@@ -1,106 +1,40 @@
-import type {
-  AttachmentAdapter,
-  CompleteAttachment,
-  Attachment as RuntimeAttachment,
-  ThreadMessageLike,
-} from "@assistant-ui/react";
-import type {
-  Attachment,
-  WorkbenchApi,
-  WorkbenchMessage,
-  WorkbenchSession,
-} from "@/shared/workbench";
-import { isActive } from "./strings";
+import type { WorkbenchMessage, WorkbenchSession } from "@/shared/workbench";
+import { toolNativeStopped } from "./tool-details";
 
-export function toRuntimeAttachment(attachment: Attachment): CompleteAttachment {
-  return {
-    id: attachment.id,
-    name: attachment.name,
-    type: attachment.mimeType.startsWith("image/") ? "image" : "file",
-    contentType: attachment.mimeType,
-    status: { type: "complete" },
-    content: [{ type: "data", name: "oint-attachment", data: attachment }],
-  };
-}
+export type RuntimePart =
+  | {
+      type: "text";
+      text: string;
+      id?: string;
+      providerMetadata?: { oint: { phase?: string; sourceId?: string } };
+    }
+  | { type: "reasoning"; text: string; id?: string }
+  | {
+      type: "tool-call";
+      toolCallId: string;
+      toolName: string;
+      argsText: string;
+      result?: string;
+      isError?: boolean;
+      isPreliminary?: boolean;
+    };
+type RuntimeContent = RuntimePart[];
 
-export function nativeAttachment(
-  attachment: Pick<RuntimeAttachment, "content">,
-): Attachment | undefined {
-  const part = attachment.content?.find(
-    (part) => part.type === "data" && part.name === "oint-attachment",
-  );
-  return part?.type === "data" ? (part.data as Attachment) : undefined;
-}
-
-export function createAttachmentAdapter(
-  api: WorkbenchApi,
-  reportError: (error: unknown) => void,
-  onImported?: (attachment: Attachment, file: File) => void,
-): AttachmentAdapter {
-  return {
-    accept: "*",
-    async *add({ file }) {
-      const pending = {
-        id: crypto.randomUUID(),
-        name: file.name,
-        file,
-        contentType: file.type,
-        type: file.type.startsWith("image/") ? "image" : "file",
-      };
-      yield { ...pending, status: { type: "running", reason: "uploading", progress: 0 } };
-      try {
-        if (file.size > 20 * 1024 * 1024)
-          throw new Error("附件不能超过 20 MB。 / Attachments must be under 20 MB.");
-        const path = api.filePath(file);
-        const imported = path
-          ? (await api.importAttachments([path]))[0]
-          : await api.importAttachmentData(
-              file.name || "image.png",
-              new Uint8Array(await file.arrayBuffer()),
-            );
-        if (!imported) throw new Error("附件导入失败。 / Attachment import failed.");
-        onImported?.(imported, file);
-        yield {
-          ...pending,
-          content: toRuntimeAttachment(imported).content,
-          status: { type: "requires-action", reason: "composer-send" },
-        };
-      } catch (error) {
-        reportError(error);
-        yield {
-          ...pending,
-          status: { type: "incomplete", reason: "error", message: String(error) },
-        };
-      }
-    },
-    async send(attachment) {
-      if (!nativeAttachment(attachment))
-        throw new Error("附件尚未导入。 / Attachment not imported.");
-      return { ...attachment, status: { type: "complete" }, content: attachment.content ?? [] };
-    },
-    async remove() {
-      /* Imported files can be referenced by a sent message or another draft. */
-    },
-  };
-}
-
-export function toRuntimeMessage(
-  message: WorkbenchMessage,
-  session: WorkbenchSession,
-): ThreadMessageLike {
-  const toolPart = (id: string) => {
+/** Preserve native order while omitting empty content and missing tool references. */
+export function runtimeMessageContent(message: WorkbenchMessage): RuntimeContent {
+  const toolPart = (id: string): RuntimeContent => {
     const tool = message.tools?.find((item) => item.id === id);
     return tool
       ? [
           {
-            type: "tool-call" as const,
+            type: "tool-call",
             toolCallId: tool.id,
             toolName: tool.name,
             argsText: tool.input,
             ...(tool.status !== "running" || tool.output
               ? {
                   result: tool.output,
-                  isError: tool.status === "error",
+                  isError: tool.status === "error" && !toolNativeStopped(tool.output),
                   isPreliminary: tool.status === "running",
                 }
               : {}),
@@ -108,36 +42,116 @@ export function toRuntimeMessage(
         ]
       : [];
   };
-  const content: Exclude<ThreadMessageLike["content"], string> =
-    message.role === "assistant"
-      ? message.parts?.length
-        ? message.parts.flatMap(
-            (part): Exclude<ThreadMessageLike["content"], string> =>
-              part.type === "tool" ? toolPart(part.toolId) : [part],
-          )
-        : [
-            ...(message.reasoning ? [{ type: "reasoning" as const, text: message.reasoning }] : []),
-            ...(message.text ? [{ type: "text" as const, text: message.text }] : []),
-            ...(message.tools ?? []).flatMap((tool) => toolPart(tool.id)),
-          ]
-      : [{ type: "text", text: message.text }];
-  const current = Boolean(message.turnId && message.turnId === session.activeTurnId);
-  return {
-    id: message.id,
-    role: message.role,
-    createdAt: new Date(message.createdAt),
-    content,
-    ...(message.role === "assistant"
-      ? {
-          status:
-            current && isActive(session.status)
-              ? { type: "running" as const }
-              : message.outcome && message.outcome !== "completed"
-                ? { type: "incomplete" as const, reason: message.outcome }
-                : { type: "complete" as const, reason: "stop" as const },
-        }
-      : {}),
-    attachments: message.attachments?.map(toRuntimeAttachment),
-    metadata: { custom: { native: message }, ...(message.turnId ? { runId: message.turnId } : {}) },
-  };
+  if (message.role !== "assistant") return [{ type: "text", text: message.text }];
+  const sources = new Map<string, number>();
+  const content: RuntimeContent = message.parts?.length
+    ? message.parts.flatMap((part, index): RuntimeContent => {
+        if (part.type === "tool") return toolPart(part.toolId);
+        if (part.type === "reasoning") return [{ ...part, id: `reasoning-${index}` }];
+        const occurrence = sources.get(part.sourceId ?? "") ?? 0;
+        sources.set(part.sourceId ?? "", occurrence + 1);
+        return [
+          {
+            type: "text",
+            text: part.text,
+            id: part.sourceId ? `${part.sourceId}:${occurrence}` : `text-${index}`,
+            ...(part.phase || part.sourceId
+              ? {
+                  providerMetadata: {
+                    oint: {
+                      ...(part.phase ? { phase: part.phase } : {}),
+                      ...(part.sourceId ? { sourceId: part.sourceId } : {}),
+                    },
+                  },
+                }
+              : {}),
+          },
+        ];
+      })
+    : [
+        ...(message.reasoning ? [{ type: "reasoning" as const, text: message.reasoning }] : []),
+        ...(message.text ? [{ type: "text" as const, text: message.text }] : []),
+        ...(message.tools ?? []).flatMap((tool) => toolPart(tool.id)),
+      ];
+  return content.filter((part) =>
+    part.type === "text" || part.type === "reasoning" ? Boolean(part.text.trim()) : true,
+  );
+}
+
+/** Only an explicit native commentary phase is process text. */
+export function isCommentaryPart(part: RuntimePart): boolean {
+  return part.type === "text" && part.providerMetadata?.oint?.phase === "commentary";
+}
+
+/** A final answer is explicit, or the trailing answer after a successful native turn. */
+export function finalAnswerStart(message: WorkbenchMessage | undefined): number | undefined {
+  if (message?.role !== "assistant" || (message.outcome && message.outcome !== "completed"))
+    return undefined;
+  const parts = runtimeMessageContent(message);
+  let start = parts.length;
+  while (start > 0) {
+    const part = parts[start - 1];
+    if (part?.type !== "text" || isCommentaryPart(part)) break;
+    start--;
+  }
+  if (start === parts.length) return undefined;
+  const explicit = parts.findIndex(
+    (part, index) =>
+      index >= start &&
+      part.type === "text" &&
+      part.providerMetadata?.oint?.phase === "final_answer",
+  );
+  if (explicit >= 0) return explicit;
+  if (message.outcome !== "completed") return undefined;
+  // Claude and Pi preserve assistant-message boundaries without claiming a
+  // final phase. Only after success can the last message be the final answer.
+  const tail = parts.at(-1);
+  const source = tail?.type === "text" ? tail.providerMetadata?.oint?.sourceId : undefined;
+  if (typeof source === "string" && source) {
+    while (start < parts.length - 1) {
+      const part = parts[start];
+      if (part?.type === "text" && part.providerMetadata?.oint?.sourceId === source) break;
+      start++;
+    }
+  }
+  return start;
+}
+
+export function formatRunDuration(milliseconds: number, language: "zh-CN" | "en-US"): string {
+  const total = Math.floor(Math.max(0, milliseconds) / 1000);
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  return language === "zh-CN"
+    ? `用时${days ? `${days}天` : ""}${days || hours ? `${hours}小时` : ""}${minutes || hours || days ? `${minutes}分` : ""}${seconds}秒`
+    : `Took ${days ? `${days}d ` : ""}${days || hours ? `${hours}h ` : ""}${minutes || hours || days ? `${minutes}m ` : ""}${seconds}s`;
+}
+
+export function processOwnsRunStatus(message: WorkbenchMessage | undefined): boolean {
+  if (message?.outcome) return false;
+  const parts = message ? runtimeMessageContent(message) : [];
+  if (parts.at(-1)?.type === "reasoning") return true;
+  // Parallel tools can finish out of order. The trailing group owns the
+  // activity indicator only while at least one real native call is pending.
+  for (let index = parts.length - 1; index >= 0; index--) {
+    const part = parts[index];
+    if (part?.type !== "tool-call") break;
+    if (
+      !part.isError &&
+      !toolNativeStopped(part.result) &&
+      message?.tools?.some((tool) => tool.id === part.toolCallId && tool.status === "running")
+    )
+      return true;
+  }
+  return false;
+}
+
+export function currentAssistant(session: WorkbenchSession): WorkbenchMessage | undefined {
+  if (!session.activeTurnId) return undefined;
+  for (let index = session.messages.length - 1; index >= 0; index--) {
+    const message = session.messages[index];
+    if (message?.role === "assistant" && message.turnId === session.activeTurnId) return message;
+  }
+  return undefined;
 }

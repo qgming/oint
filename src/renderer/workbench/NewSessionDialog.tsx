@@ -1,5 +1,7 @@
 import { Check } from "lucide-react";
 import { useId, useState } from "react";
+import { Button } from "@/renderer/components/ui/button";
+import { RadioGroup, RadioGroupItem } from "@/renderer/components/ui/radio-group";
 import {
   BACKEND_IDS,
   BACKEND_LABELS,
@@ -8,8 +10,9 @@ import {
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
-import { NativeSelect, PermissionSelect, useBackendOptions } from "./BackendOptions";
+import { ChoiceSelect, PermissionSelect, useBackendOptions } from "./BackendOptions";
 import { Modal } from "./Modal";
+import { permissionAfterModelChange, permissionChoices, permissionValue } from "./permissions";
 import type { UIStrings } from "./strings";
 
 export function NewSessionDialog({
@@ -47,11 +50,16 @@ export function NewSessionDialog({
     info?.path ?? "",
     info?.available === true,
   );
+  const effectivePermission =
+    catalog.options && !catalog.options.permissionModes.length
+      ? ""
+      : permissionValue(backend, permission);
+  const availablePermissions = permissionChoices(backend, catalog.options, model);
   const unavailableSelection =
     !catalog.loading &&
     ((model !== "" && !catalog.options?.models.some((choice) => choice.id === model)) ||
-      (permission !== "" &&
-        !catalog.options?.permissionModes.some((choice) => choice.id === permission)));
+      (effectivePermission !== "" &&
+        !availablePermissions.some((choice) => choice.id === effectivePermission)));
 
   async function create() {
     if (busy || catalog.loading || unavailableSelection || !projectId || !info?.available) return;
@@ -62,7 +70,7 @@ export function NewSessionDialog({
         projectId,
         backend,
         model: model.trim(),
-        permissionMode: permission,
+        permissionMode: effectivePermission,
       });
       onCreated(session.id);
     } catch (reason) {
@@ -80,92 +88,117 @@ export function NewSessionDialog({
         }}
       >
         <div className="wb-modal-body">
-          <label className="wb-field">
+          <label className="wb-field" htmlFor={`${id}-project`}>
             <span>{text.project}</span>
-            <select
+            <ChoiceSelect
+              id={`${id}-project`}
+              label={text.project}
               value={projectId}
               disabled={busy}
-              onChange={(event) => setProjectId(event.target.value)}
-              required
-            >
-              <option value="" disabled>
-                {text.chooseProject}
-              </option>
-              {snapshot.projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
+              onChange={setProjectId}
+              placeholder={text.chooseProject}
+              defaultLabel={text.chooseProject}
+              choices={snapshot.projects.map((project) => ({
+                id: project.id,
+                label: project.name,
+              }))}
+              text={text}
+              searchable
+            />
           </label>
-          <fieldset className="wb-agent-picker">
+          <fieldset className="wb-agent-fieldset">
             <legend>{text.chooseAgent}</legend>
-            {BACKEND_IDS.map((id) => {
-              const candidate = snapshot.backends.find((item) => item.id === id);
-              return (
-                <label
-                  className={`wb-agent-choice ${backend === id ? "is-selected" : ""} ${!candidate?.available ? "is-unavailable" : ""}`}
-                  key={id}
-                >
-                  <input
-                    type="radio"
-                    name="backend"
-                    value={id}
-                    checked={backend === id}
-                    disabled={!candidate?.available || busy}
-                    onChange={() => {
-                      setBackend(id);
-                      setModel(snapshot.settings.backends[id].model);
-                      setPermission(snapshot.settings.backends[id].permissionMode);
-                    }}
-                  />
-                  <AgentIcon backend={id} size={24} />
-                  <span className="wb-agent-choice-label">
-                    <strong>{BACKEND_LABELS[id]}</strong>
-                    <small>
-                      {candidate?.available
-                        ? candidate.version || text.installed
-                        : text.unavailable}
-                    </small>
-                  </span>
-                  {backend === id && candidate?.available && <Check size={16} />}
-                </label>
-              );
-            })}
+            <RadioGroup
+              className="wb-agent-picker"
+              aria-label={text.chooseAgent}
+              value={backend}
+              disabled={busy}
+              onValueChange={(value) => {
+                const next = value as BackendId;
+                setBackend(next);
+                setModel(snapshot.settings.backends[next].model);
+                setPermission(snapshot.settings.backends[next].permissionMode);
+              }}
+            >
+              {BACKEND_IDS.map((id) => {
+                const candidate = snapshot.backends.find((item) => item.id === id);
+                return (
+                  <label
+                    className={`wb-agent-choice ${backend === id ? "is-selected" : ""} ${!candidate?.available ? "is-unavailable" : ""}`}
+                    key={id}
+                    htmlFor={`new-session-agent-${id}`}
+                  >
+                    <RadioGroupItem
+                      id={`new-session-agent-${id}`}
+                      className="wb-agent-radio"
+                      value={id}
+                      disabled={!candidate?.available || busy}
+                    />
+                    <AgentIcon backend={id} size={24} />
+                    <span className="wb-agent-choice-label">
+                      <strong>{BACKEND_LABELS[id]}</strong>
+                      <small>
+                        {candidate?.available
+                          ? candidate.version || text.installed
+                          : text.unavailable}
+                      </small>
+                    </span>
+                    {backend === id && candidate?.available && <Check size={16} />}
+                  </label>
+                );
+              })}
+            </RadioGroup>
           </fieldset>
           <p className="wb-muted">{text.chooseAgentDescription}</p>
           {!snapshot.backends.some((item) => item.available) && (
             <div className="wb-inline-notice">
               <p>{text.noAgents}</p>
-              <button type="button" className="wb-text-button" onClick={onSettings}>
+              <Button
+                variant="unstyled"
+                size="unstyled"
+                type="button"
+                className="wb-text-button"
+                onClick={onSettings}
+              >
                 {text.backendSettings}
-              </button>
+              </Button>
             </div>
           )}
           <div className="wb-fields-row">
             <label className="wb-field" htmlFor={`${id}-model`}>
               <span>{text.model}</span>
-              <NativeSelect
+              <ChoiceSelect
                 id={`${id}-model`}
                 value={model}
-                onChange={setModel}
+                onChange={(next) => {
+                  setModel(next);
+                  setPermission(
+                    permissionAfterModelChange(backend, catalog.options, next, permission),
+                  );
+                }}
                 choices={catalog.options?.models ?? []}
                 disabled={busy || catalog.loading}
                 text={text}
+                searchable
+                loading={catalog.loading}
               />
             </label>
-            <label className="wb-field" htmlFor={`${id}-permission`}>
-              <span>{text.permission}</span>
-              <PermissionSelect
-                id={`${id}-permission`}
-                value={permission}
-                onChange={setPermission}
-                backend={backend}
-                options={catalog.options}
-                disabled={busy || catalog.loading}
-                text={text}
-              />
-            </label>
+            {availablePermissions.length > 0 && (
+              <label className="wb-field" htmlFor={`${id}-permission`}>
+                <span>{text.permission}</span>
+                <PermissionSelect
+                  id={`${id}-permission`}
+                  value={effectivePermission}
+                  onChange={setPermission}
+                  backend={backend}
+                  options={catalog.options}
+                  model={model}
+                  disabled={busy || catalog.loading}
+                  text={text}
+                  loading={catalog.loading}
+                />
+              </label>
+            )}
           </div>
           {catalog.loading && (
             <p className="wb-muted" role="status">
@@ -177,9 +210,15 @@ export function NewSessionDialog({
               <span>
                 {text.cliOptionsFailed} {catalog.error}
               </span>
-              <button type="button" className="wb-text-button" onClick={catalog.refresh}>
+              <Button
+                variant="unstyled"
+                size="unstyled"
+                type="button"
+                className="wb-text-button"
+                onClick={catalog.refresh}
+              >
                 {text.retry}
-              </button>
+              </Button>
             </div>
           )}
           {unavailableSelection && (
@@ -187,8 +226,8 @@ export function NewSessionDialog({
               {text.selectAvailableOptions}
             </p>
           )}
-          {((backend === "claude" && permission === "plan") ||
-            (backend === "codex" && ["read-only", ":read-only"].includes(permission))) && (
+          {((backend === "claude" && effectivePermission === "plan") ||
+            (backend === "codex" && ["read-only", ":read-only"].includes(effectivePermission))) && (
             <p className="wb-permission-note">{text.delegationRestricted}</p>
           )}
           {error && (
@@ -198,10 +237,18 @@ export function NewSessionDialog({
           )}
         </div>
         <footer className="wb-modal-footer">
-          <button type="button" className="wb-button" onClick={onClose}>
+          <Button
+            variant="unstyled"
+            size="unstyled"
+            type="button"
+            className="wb-button"
+            onClick={onClose}
+          >
             {text.cancel}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="unstyled"
+            size="unstyled"
             type="submit"
             className="wb-button wb-button-primary"
             disabled={
@@ -209,7 +256,7 @@ export function NewSessionDialog({
             }
           >
             {busy ? text.loading : text.create}
-          </button>
+          </Button>
         </footer>
       </form>
     </Modal>
