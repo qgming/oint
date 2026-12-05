@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
-import { type BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, type BrowserWindow, dialog, ipcMain, shell } from "electron";
 import {
   type ApprovalAnswer,
   type Attachment,
@@ -10,6 +10,7 @@ import {
   type SendMode,
   WORKBENCH_IPC,
   type WorkbenchSettings,
+  type WorkspaceOpenerId,
 } from "@/shared/workbench";
 import { detectBackends } from "./discovery";
 import type { WorkbenchHost } from "./host";
@@ -19,6 +20,7 @@ import { readBackendOptions } from "./options";
 import { listProjectFiles, readProjectFile } from "./project-files";
 import { importProjectIcon } from "./project-icon";
 import { toolImagePreview } from "./tool-image";
+import { installedWorkspaceOpeners, openWorkspace } from "./workspace-openers";
 
 function text(value: unknown): string {
   if (typeof value !== "string" || value.length > 1_000_000) throw new Error("无效的文本参数。");
@@ -52,7 +54,11 @@ export function registerWorkbenchIpc(
       case "backendOptions": {
         const snapshot = host.snapshot();
         const backend = snapshot.backends.find((item) => item.id === text(args[0]));
-        if (!backend?.available || !backend.path)
+        if (
+          !backend?.available ||
+          !backend.path ||
+          snapshot.settings.backends[backend.id].enabled === false
+        )
           throw new Error("CLI 不可用，请先检查路径。 / CLI unavailable. Check its path first.");
         const session = snapshot.sessions.find((item) => item.id === args[1]);
         const project =
@@ -76,6 +82,7 @@ export function registerWorkbenchIpc(
           BACKEND_IDS.some(
             (id) =>
               previous.backends[id].executable !== current.backends[id].executable ||
+              previous.backends[id].enabled !== current.backends[id].enabled ||
               previous.backends[id].launchMode !== current.backends[id].launchMode ||
               previous.backends[id].magpieExecutable !== current.backends[id].magpieExecutable,
           )
@@ -142,6 +149,7 @@ export function registerWorkbenchIpc(
       case "configureSession": {
         const input = object(args[1]);
         return host.configureSession(text(args[0]), {
+          ...(input.backend === undefined ? {} : { backend: text(input.backend) as BackendId }),
           model: text(input.model),
           permissionMode: text(input.permissionMode),
           reasoningEffort: text(input.reasoningEffort),
@@ -150,6 +158,12 @@ export function registerWorkbenchIpc(
       }
       case "deleteSession":
         return host.deleteSession(text(args[0]));
+      case "sendQueuedMessage":
+        return host.sendQueuedMessage(
+          text(args[0]),
+          text(args[1]),
+          text(args[2]) as "now" | "next",
+        );
       case "send": {
         const input = object(args[0]);
         const attachments: Attachment[] = [];
@@ -219,6 +233,27 @@ export function registerWorkbenchIpc(
         if (result) throw new Error(result);
         return;
       }
+      case "workspaceOpeners":
+        return Promise.all(
+          (await installedWorkspaceOpeners()).map(async ({ executable, ...opener }) => ({
+            ...opener,
+            ...(executable
+              ? {
+                  icon: await app.getFileIcon(executable, { size: "small" }).then(
+                    (image) => image.toDataURL(),
+                    () => undefined,
+                  ),
+                }
+              : {}),
+          })),
+        );
+      case "openWorkspace":
+        return openWorkspace(
+          host.snapshot(),
+          text(args[0]),
+          text(args[1]) as WorkspaceOpenerId,
+          (directory) => shell.openPath(directory),
+        );
       case "window": {
         switch (args[0]) {
           case "minimize":

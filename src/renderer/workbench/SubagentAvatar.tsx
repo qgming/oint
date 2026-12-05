@@ -4,21 +4,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/renderer/components/u
 
 const CompactAvatarsContext = createContext(false);
 
-/** A conversation entry opens its agent in the inspector; details live there. */
-export function SubagentAvatar({
-  title,
-  description,
-  icon,
-  status,
-  onClick,
-}: {
-  title: string;
-  description: string;
-  icon: ReactNode;
-  status: string;
-  onClick(): void;
-}) {
-  const compact = useContext(CompactAvatarsContext);
+export function SubagentStatusDot({ status }: { status: string }) {
   const state = ["failed", "errored", "error", "notFound"].includes(status)
     ? "failed"
     : status === "completed"
@@ -35,6 +21,24 @@ export function SubagentAvatar({
             ].includes(status)
           ? "running"
           : "unconfirmed";
+  return <span aria-hidden="true" className="wb-subagent-status" data-state={state} />;
+}
+
+/** A conversation entry opens its agent in the inspector; details live there. */
+export function SubagentAvatar({
+  title,
+  description,
+  icon,
+  status,
+  onClick,
+}: {
+  title: string;
+  description: string;
+  icon: ReactNode;
+  status: string;
+  onClick(): void;
+}) {
+  const compact = useContext(CompactAvatarsContext);
   return (
     <Tooltip>
       <TooltipTrigger
@@ -53,7 +57,7 @@ export function SubagentAvatar({
       >
         <span className="wb-subagent-avatar">
           {icon}
-          <span aria-hidden="true" className="wb-subagent-status" data-state={state} />
+          <SubagentStatusDot status={status} />
         </span>
         {!compact && (
           <span className="wb-subagent-instruction" aria-hidden="true">

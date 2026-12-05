@@ -23,6 +23,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/renderer/components/ui/collapsible";
+import { truncateLabel } from "@/renderer/lib/utils";
 import type {
   ProjectDirectory,
   ProjectFileEntry,
@@ -196,7 +197,9 @@ function FilePreview({
   return (
     <CodeBlock size="sm" className="wb-file-code" aria-label={text.filePreview}>
       <CodeBlockHeader>
-        <CodeBlockTitle>{path.split("/").at(-1)}</CodeBlockTitle>
+        <CodeBlockTitle title={path.split("/").at(-1)}>
+          {truncateLabel(path.split("/").at(-1) ?? path, 10)}
+        </CodeBlockTitle>
         <CodeBlockActions>
           <CodeBlockCopyButton value={data.content ?? ""} />
         </CodeBlockActions>
@@ -238,8 +241,8 @@ export function ProjectFiles({
             <ArrowLeft />
           </Button>
         )}
-        <span className="wb-inspector-path" title={selection ?? project.path}>
-          {selection ?? project.name}
+        <span className="wb-inspector-path" title={selection ?? project.name}>
+          {selection ? truncateLabel(selection.split("/").at(-1) ?? selection, 10) : project.name}
         </span>
         <Button
           variant="ghost"
@@ -251,9 +254,6 @@ export function ProjectFiles({
           <RefreshCw />
         </Button>
       </div>
-      <p className="wb-project-root" title={project.path}>
-        {project.path}
-      </p>
       <nav className="wb-file-tree" hidden={selection !== null} aria-label={text.projectFiles}>
         <DirectoryEntries
           api={api}

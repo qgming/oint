@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   inlineRaster,
+  isImageTool,
   MAX_DIFF_TEXT,
   parseToolPatch,
   parseToolValue,
+  recordedImagePath,
   toolDiffs,
   toolImages,
   toolNativeStopped,
@@ -126,6 +128,28 @@ describe("native tool presentation parsing", () => {
         { aggregatedOutput: "", exitCode: 0 },
       ),
     ).toEqual({ command: "exit 0", cwd: "D:/project", output: "", exitCode: 0 });
+  });
+
+  it("recognizes local image readers without mistaking ordinary reads or remote URLs for images", () => {
+    expect(recordedImagePath("Read", { file_path: "D:\\demo\\screen.PNG" })).toBe(
+      "D:\\demo\\screen.PNG",
+    );
+    expect(recordedImagePath("functions.view_image", '{"path":"screen.png"}')).toBe("screen.png");
+    expect(recordedImagePath("Read", { file_path: "README.md" })).toBe("");
+    expect(recordedImagePath("read", { filePath: "screen.png" })).toBe("screen.png");
+    expect(recordedImagePath("Write", { path: "screen.png" })).toBe("");
+    expect(recordedImagePath("Read", { file_path: "https://example.com/screen.png" })).toBe("");
+    expect(recordedImagePath("view_image", { path: "file:///screen.png" })).toBe("");
+    expect(recordedImagePath("Read", '{"file_path":')).toBe("");
+    expect(isImageTool("Read", '{"file_path":"screen.png"}', "Viewed image")).toBe(true);
+    expect(isImageTool("Read", '{"file_path":"README.md"}', "Contains screenshot.png")).toBe(false);
+    const result = {
+      tool_use_result: {
+        content: [{ type: "image", source: { media_type: "image/png", data: png } }],
+      },
+    };
+    expect(toolImages(result)[0]?.src).toBe(`data:image/png;base64,${png}`);
+    expect(isImageTool("screenshot", "{}", result)).toBe(true);
   });
 
   it("keeps base64 image payloads out of visible result and shell previews", () => {

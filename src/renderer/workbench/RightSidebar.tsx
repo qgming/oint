@@ -1,27 +1,24 @@
-import {
-  ArrowLeft,
-  Bot,
-  Check,
-  ChevronRight,
-  CircleAlert,
-  CircleMinus,
-  Files,
-  LoaderCircle,
-  Square,
-  X,
-} from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Tabs } from "@base-ui/react/tabs";
+import { ArrowLeft, Bot, ChevronRight, Files, Images, Plus, Square, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "@/renderer/components/markdown";
 import { Button } from "@/renderer/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/renderer/components/ui/tabs";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/renderer/components/ui/dropdown-menu";
 import {
   Trace,
   TraceCollapsible,
   TraceCollapsibleContent,
   TraceCollapsibleTrigger,
+  TraceIcon,
   TraceLine,
   TraceTitle,
 } from "@/renderer/components/ui/trace";
+import { truncateLabel } from "@/renderer/lib/utils";
 import {
   BACKEND_LABELS,
   type ToolActivity,
@@ -33,6 +30,8 @@ import {
 import { AgentIcon } from "./AgentIcon";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { ProjectFiles } from "./ProjectFiles";
+import { ResizableInspector } from "./ResizableInspector";
+import { SubagentStatusDot } from "./SubagentAvatar";
 import { isActive, nativeAgentStatusLabel, statusLabel, type UIStrings } from "./strings";
 import {
   descendantSessions,
@@ -42,6 +41,10 @@ import {
   SubagentNavigationContext,
 } from "./subagents";
 import { ToolDetails } from "./ToolDetails";
+import { isImageTool } from "./tool-details";
+
+export type InspectorSurface = "files" | "agents";
+export type InspectorTab = InspectorSurface | "menu";
 
 function NativeExecutionTool({
   api,
@@ -60,32 +63,45 @@ function NativeExecutionTool({
     () => api.toolImagePreview(sessionId, tool.id),
     [api, sessionId, tool.id],
   );
+  const image = useMemo(
+    () => isImageTool(tool.name, tool.input, tool.output),
+    [tool.name, tool.input, tool.output],
+  );
+  const [expanded, setExpanded] = useState<boolean>();
+  const details = (
+    <ToolDetails
+      toolName={tool.name}
+      argsText={tool.input}
+      result={tool.output}
+      running={active && tool.status === "running"}
+      loadImage={tool.status === "completed" ? loadImage : undefined}
+      text={text}
+    />
+  );
+  if (image && tool.status === "completed")
+    return (
+      <Trace className="wb-native-tool" aria-label={tool.name}>
+        <TraceCollapsible open={expanded ?? true} onOpenChange={setExpanded}>
+          <TraceCollapsibleTrigger>
+            <TraceLine>
+              <TraceIcon>
+                <Images />
+              </TraceIcon>
+              <TraceTitle>
+                {tool.name === "imageGeneration" ? text.imageGenerated : text.imageViewed}
+              </TraceTitle>
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          <TraceCollapsibleContent>{details}</TraceCollapsibleContent>
+        </TraceCollapsible>
+      </Trace>
+    );
   return (
     <section className="wb-native-tool" aria-label={tool.name}>
       <p className="wb-native-tool-name">{tool.name}</p>
-      <ToolDetails
-        toolName={tool.name}
-        argsText={tool.input}
-        result={tool.output}
-        running={active && tool.status === "running"}
-        loadImage={tool.status === "completed" ? loadImage : undefined}
-        text={text}
-      />
+      {details}
     </section>
   );
-}
-
-export function AgentStatusIcon({ status, active }: { status: string; active: boolean }) {
-  if (
-    active &&
-    ["running", "queued", "waiting-child", "waiting-approval", "stopping", "pendingInit"].includes(
-      status,
-    )
-  )
-    return <LoaderCircle size={14} className="wb-spinning" />;
-  if (status === "completed") return <Check size={14} />;
-  if (["failed", "error", "errored"].includes(status)) return <CircleAlert size={14} />;
-  return <CircleMinus size={14} />;
 }
 
 export function RightSidebar({
@@ -93,6 +109,7 @@ export function RightSidebar({
   tab,
   selection,
   opened,
+  surfaces,
   drafts,
   onDraftChange,
   session,
@@ -104,13 +121,15 @@ export function RightSidebar({
   onTabChange,
   onInspect,
   onCloseDetail,
+  onCloseSurface,
   onSelect,
   reportError,
 }: {
   open: boolean;
-  tab: "files" | "agents";
+  tab: InspectorTab;
   selection: InspectorSelection | null;
   opened: InspectorSelection[];
+  surfaces: InspectorSurface[];
   drafts: Record<string, ConversationDraft>;
   onDraftChange: (id: string, draft: ConversationDraft, recover?: boolean) => void;
   session?: WorkbenchSession;
@@ -119,9 +138,10 @@ export function RightSidebar({
   api: WorkbenchApi;
   text: UIStrings;
   onClose: () => void;
-  onTabChange: (tab: "files" | "agents") => void;
+  onTabChange: (tab: InspectorTab) => void;
   onInspect: (selection: InspectorSelection | null) => void;
   onCloseDetail: (selection: InspectorSelection) => void;
+  onCloseSurface: (surface: InspectorSurface) => void;
   onSelect: (id: string) => void;
   reportError: (error: unknown) => void;
 }) {
@@ -162,6 +182,39 @@ export function RightSidebar({
   const count = children.length + native.length;
   const title = child?.title || nativeEntry?.title;
   const detailSession = child ?? nativeOwner;
+  const detailStatus = child
+    ? isActive(child.status)
+      ? child.status
+      : (childTask?.status ?? child.status)
+    : (nativeEntry?.status ?? "unconfirmed");
+  const detailStatusLabel = child
+    ? statusLabel(
+        isActive(child.status) ? child.status : (childTask?.status ?? child.status),
+        snapshot.settings.language,
+      )
+    : detailStatus === "unconfirmed"
+      ? text.toolUnconfirmed
+      : nativeAgentStatusLabel(detailStatus, text);
+  const activeTab =
+    tab === "menu" ? null : tab === "agents" && selection ? inspectorSelectionId(selection) : tab;
+  const addButton = useRef<HTMLButtonElement>(null);
+  const [surfaceMenuOpen, setSurfaceMenuOpen] = useState(false);
+  const header = useRef<HTMLElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Reveal the selected tab after programmatic navigation as well as keyboard input.
+  useEffect(() => {
+    if (open)
+      header.current
+        ?.querySelector('[aria-selected="true"]')
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTab, open]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Close transient UI when its workspace or visibility changes.
+  useEffect(() => setSurfaceMenuOpen(false), [open, session?.id]);
+  function chooseSurface(surface: InspectorSurface) {
+    onTabChange(surface);
+    requestAnimationFrame(() =>
+      header.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus(),
+    );
+  }
   const fileOwner = child ?? nativeOwner ?? session;
   const baseProject = snapshot.projects.find((item) => item.id === fileOwner?.projectId) ?? project;
   const fileProject =
@@ -187,147 +240,228 @@ export function RightSidebar({
         aria-label={text.hideInspector}
         onClick={onClose}
       />
-      <aside
-        id="workbench-inspector"
-        className="wb-inspector"
-        data-open={open}
-        aria-label={text.inspector}
-        aria-hidden={!open}
-        inert={!open}
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !event.defaultPrevented) {
-            event.preventDefault();
-            onClose();
-          }
-        }}
-      >
-        <Tabs
-          value={tab}
-          onValueChange={(value) => onTabChange(value === "agents" ? "agents" : "files")}
-          className="wb-inspector-tabs"
+      <ResizableInspector open={open} text={text}>
+        <aside
+          id="workbench-inspector"
+          className="wb-inspector"
+          data-open={open}
+          aria-label={text.inspector}
+          aria-hidden={!open}
+          inert={!open}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.defaultPrevented) {
+              event.preventDefault();
+              onClose();
+            }
+          }}
         >
-          <TabsList variant="line" className="wb-inspector-tab-list" aria-label={text.inspector}>
-            <TabsTrigger value="files">
-              <Files />
-              {text.projectFiles}
-            </TabsTrigger>
-            <TabsTrigger value="agents">
-              <Bot />
-              {text.subagents}
-              <span className="wb-inspector-count">{count}</span>
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent value="files" keepMounted className="wb-inspector-panel">
-            {Object.values(fileRoots).map((root) => (
-              <div
-                className="wb-agent-pane"
-                key={`${root.id}:${root.path}`}
-                hidden={root.id !== fileProject?.id}
-              >
-                <ProjectFiles
-                  api={api}
-                  project={root}
-                  text={text}
-                  visible={open && tab === "files" && root.id === fileProject?.id}
-                />
-              </div>
-            ))}
-            {!fileProject && <p className="wb-inspector-notice">{text.selectProjectFiles}</p>}
-          </TabsContent>
-          <TabsContent value="agents" keepMounted className="wb-inspector-panel">
-            {opened.length > 0 && (
-              <nav className="wb-agent-open-tabs" aria-label={text.openExecutions}>
-                {opened.map((item) => {
-                  const owner = snapshot.sessions.find((owner) => owner.id === item.sessionId);
-                  const label =
-                    item.kind === "child"
-                      ? owner?.title
-                      : owner &&
-                        nativeAgents(owner).find((entry) => entry.id === item.toolId)?.title;
+          <Tabs.Root
+            value={activeTab}
+            onValueChange={(value) => {
+              if (value === "files" || value === "agents") onTabChange(value);
+              else {
+                const target = opened.find((item) => inspectorSelectionId(item) === value);
+                if (target) onInspect(target);
+              }
+            }}
+            className="wb-inspector-tabs"
+          >
+            <header className="wb-inspector-header" ref={header}>
+              <Tabs.List className="wb-surface-tabs" aria-label={text.openSurfaces}>
+                {surfaces.map((surface) => {
+                  const label = surface === "files" ? text.projectFiles : text.subagents;
                   return (
                     <div
-                      className="wb-agent-open-tab"
-                      key={inspectorSelectionId(item)}
-                      data-active={
-                        selection && inspectorSelectionId(selection) === inspectorSelectionId(item)
-                      }
+                      className="wb-surface-tab"
+                      key={surface}
+                      data-active={activeTab === surface}
                     >
+                      <Tabs.Tab value={surface} className="wb-surface-tab-trigger" title={label}>
+                        <span className="wb-surface-tab-icon" aria-hidden="true">
+                          {surface === "files" ? <Files size={14} /> : <Bot size={14} />}
+                        </span>
+                        <span>{label}</span>
+                      </Tabs.Tab>
                       <Button
-                        variant="ghost"
-                        size="sm"
-                        title={label}
-                        onClick={() => onInspect(item)}
+                        variant="unstyled"
+                        size="unstyled"
+                        className="wb-surface-tab-close"
+                        aria-label={`${text.close}: ${label}`}
+                        title={`${text.close}: ${label}`}
+                        onClick={() => {
+                          addButton.current?.focus();
+                          onCloseSurface(surface);
+                        }}
                       >
-                        {label ?? text.childAgent}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`${text.close}: ${label ?? text.childAgent}`}
-                        onClick={() => onCloseDetail(item)}
-                      >
-                        <X />
+                        <X size={12} />
                       </Button>
                     </div>
                   );
                 })}
-              </nav>
-            )}
-            {title && detailSession ? (
-              <>
-                <div className="wb-inspector-toolbar">
+                {opened.map((item) => {
+                  const owner = snapshot.sessions.find((owner) => owner.id === item.sessionId);
+                  const label =
+                    (item.kind === "child"
+                      ? owner?.title
+                      : owner &&
+                        nativeAgents(owner).find((entry) => entry.id === item.toolId)?.title) ??
+                    text.childAgent;
+                  const id = inspectorSelectionId(item);
+                  return (
+                    <div className="wb-surface-tab" key={id} data-active={activeTab === id}>
+                      <Tabs.Tab
+                        value={id}
+                        className="wb-surface-tab-trigger"
+                        title={label}
+                        aria-label={label}
+                      >
+                        <span className="wb-surface-tab-icon" aria-hidden="true">
+                          {owner ? (
+                            <AgentIcon backend={owner.backend} size={14} />
+                          ) : (
+                            <Bot size={14} />
+                          )}
+                        </span>
+                        <span>{truncateLabel(label, 4)}</span>
+                      </Tabs.Tab>
+                      <Button
+                        variant="unstyled"
+                        size="unstyled"
+                        className="wb-surface-tab-close"
+                        aria-label={`${text.close}: ${label}`}
+                        title={`${text.close}: ${label}`}
+                        onClick={() => {
+                          addButton.current?.focus();
+                          onCloseDetail(item);
+                        }}
+                      >
+                        <X size={12} />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </Tabs.List>
+              <DropdownMenu open={surfaceMenuOpen} onOpenChange={setSurfaceMenuOpen}>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      variant="unstyled"
+                      size="unstyled"
+                      className="wb-icon-button wb-surface-add"
+                      ref={addButton}
+                      aria-label={text.addSurface}
+                      title={text.addSurface}
+                    />
+                  }
+                >
+                  <Plus size={16} />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  className="wb-menu-content wb-surface-dropdown"
+                  align="start"
+                  sideOffset={8}
+                >
+                  <DropdownMenuItem onClick={() => chooseSurface("files")}>
+                    <Files size={16} />
+                    {text.projectFiles}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => chooseSurface("agents")}>
+                    <Bot size={16} />
+                    {text.subagents}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </header>
+            <nav className="wb-surface-menu" hidden={tab !== "menu"} aria-label={text.openSurface}>
+              <div className="wb-surface-menu-content">
+                <h2>{text.openSurface}</h2>
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  className="wb-surface-choice"
+                  onClick={() => chooseSurface("files")}
+                >
+                  <Files size={18} />
+                  <span>{text.projectFiles}</span>
+                  <ChevronRight size={14} />
+                </Button>
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  className="wb-surface-choice"
+                  onClick={() => chooseSurface("agents")}
+                >
+                  <Bot size={18} />
+                  <span>{text.subagents}</span>
+                  <span className="wb-inspector-count">{count}</span>
+                  <ChevronRight size={14} />
+                </Button>
+              </div>
+            </nav>
+            <Tabs.Panel value="files" keepMounted className="wb-inspector-panel">
+              {Object.values(fileRoots).map((root) => (
+                <div
+                  className="wb-agent-pane"
+                  key={`${root.id}:${root.path}`}
+                  hidden={root.id !== fileProject?.id}
+                >
+                  <ProjectFiles
+                    api={api}
+                    project={root}
+                    text={text}
+                    visible={open && tab === "files" && root.id === fileProject?.id}
+                  />
+                </div>
+              ))}
+              {!fileProject && <p className="wb-inspector-notice">{text.selectProjectFiles}</p>}
+            </Tabs.Panel>
+            {tab === "agents" && title && detailSession && (
+              <div className="wb-inspector-toolbar">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={text.backToAgents}
+                  title={text.backToAgents}
+                  onClick={() => {
+                    if (selection) onCloseDetail(selection);
+                    chooseSurface("agents");
+                  }}
+                >
+                  <ArrowLeft />
+                </Button>
+                <span className="wb-inspector-path" title={title}>
+                  {truncateLabel(title, 10)}
+                </span>
+                {child && isActive(child.status) && (
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={text.backToAgents}
-                    title={text.backToAgents}
-                    onClick={() => onInspect(null)}
+                    aria-label={text.stopChild}
+                    title={text.stopChild}
+                    disabled={child.status === "stopping"}
+                    onClick={() => void api.stop(child.id).catch(reportError)}
                   >
-                    <ArrowLeft />
+                    <Square />
                   </Button>
-                  <span className="wb-inspector-path" title={title}>
-                    {title}
-                  </span>
-                  {child && isActive(child.status) && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={text.stopChild}
-                      title={text.stopChild}
-                      disabled={child.status === "stopping"}
-                      onClick={() => void api.stop(child.id).catch(reportError)}
-                    >
-                      <Square />
-                    </Button>
-                  )}
-                  {child && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={text.openChild}
-                      title={text.openChild}
-                      onClick={() => onSelect(child.id)}
-                    >
-                      <ChevronRight />
-                    </Button>
-                  )}
-                </div>
-                <div className="wb-inspector-meta">
-                  <AgentIcon backend={detailSession.backend} size={15} />
-                  <span>{BACKEND_LABELS[detailSession.backend]}</span>
-                  {detailSession.model && (
-                    <span title={detailSession.model}>{detailSession.model}</span>
-                  )}
-                  <span>
-                    {child
-                      ? statusLabel(childTask?.status ?? child.status, snapshot.settings.language)
-                      : nativeEntry?.status === "unconfirmed"
-                        ? text.toolUnconfirmed
-                        : nativeAgentStatusLabel(nativeEntry?.status ?? "", text)}
-                  </span>
-                </div>
-              </>
-            ) : (
+                )}
+                <span
+                  className="wb-subagent-avatar wb-inspector-avatar"
+                  role="img"
+                  aria-label={`${BACKEND_LABELS[detailSession.backend]} · ${detailStatusLabel}`}
+                  title={[
+                    BACKEND_LABELS[detailSession.backend],
+                    detailSession.model,
+                    detailStatusLabel,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                >
+                  <AgentIcon backend={detailSession.backend} size={17} />
+                  <SubagentStatusDot status={detailStatus} />
+                </span>
+              </div>
+            )}
+            <Tabs.Panel value="agents" keepMounted className="wb-inspector-panel">
               <nav className="wb-agent-list" aria-label={text.subagents}>
                 {children.map((item, index) => {
                   const task = tasks
@@ -336,6 +470,17 @@ export function RightSidebar({
                   const status = isActive(item.status)
                     ? item.status
                     : (task?.status ?? item.status);
+                  const description = [
+                    item.title,
+                    BACKEND_LABELS[item.backend],
+                    item.model,
+                    statusLabel(status, snapshot.settings.language),
+                    item.parentSessionId !== session?.id
+                      ? snapshot.sessions.find((owner) => owner.id === item.parentSessionId)?.title
+                      : undefined,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
                   return (
                     <div key={item.id}>
                       {(index === 0 ||
@@ -349,51 +494,58 @@ export function RightSidebar({
                         variant="ghost"
                         size="sm"
                         className="wb-agent-entry"
+                        aria-label={description}
+                        title={description}
                         onClick={() => onInspect({ kind: "child", sessionId: item.id })}
                       >
-                        <AgentIcon backend={item.backend} size={18} />
-                        <span className="wb-agent-entry-copy">
-                          <strong>{item.title}</strong>
-                          <span>
-                            {BACKEND_LABELS[item.backend]}
-                            {item.model ? ` · ${item.model}` : ""} ·{" "}
-                            {statusLabel(status, snapshot.settings.language)}
-                            {item.parentSessionId !== session?.id
-                              ? ` · ↳ ${snapshot.sessions.find((owner) => owner.id === item.parentSessionId)?.title ?? ""}`
-                              : ""}
-                          </span>
+                        <span
+                          className="wb-subagent-avatar wb-agent-entry-avatar"
+                          aria-hidden="true"
+                        >
+                          <AgentIcon backend={item.backend} size={16} />
+                          <SubagentStatusDot status={status} />
                         </span>
-                        <AgentStatusIcon status={status} active={isActive(item.status)} />
+                        <span className="wb-agent-entry-name">{item.title}</span>
                       </Button>
                     </div>
                   );
                 })}
-                {native.map((item) => (
-                  <Button
-                    key={`${item.sessionId}:${item.id}`}
-                    variant="ghost"
-                    size="sm"
-                    className="wb-agent-entry"
-                    onClick={() =>
-                      onInspect({ kind: "native", sessionId: item.sessionId, toolId: item.id })
-                    }
-                  >
-                    <Bot size={18} />
-                    <span className="wb-agent-entry-copy">
-                      <strong>{item.title}</strong>
-                      <span>
-                        {text.nativeAgent} ·{" "}
-                        {item.status === "unconfirmed"
-                          ? text.toolUnconfirmed
-                          : nativeAgentStatusLabel(item.status, text)}
-                        {item.sessionId !== session?.id
-                          ? ` · ↳ ${children.find((owner) => owner.id === item.sessionId)?.title ?? ""}`
-                          : ""}
+                {native.map((item) => {
+                  const owner = snapshot.sessions.find((owner) => owner.id === item.sessionId);
+                  const description = [
+                    item.title,
+                    text.nativeAgent,
+                    item.status === "unconfirmed"
+                      ? text.toolUnconfirmed
+                      : nativeAgentStatusLabel(item.status, text),
+                    item.sessionId !== session?.id ? owner?.title : undefined,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <Button
+                      key={`${item.sessionId}:${item.id}`}
+                      variant="ghost"
+                      size="sm"
+                      className="wb-agent-entry"
+                      aria-label={description}
+                      title={description}
+                      onClick={() =>
+                        onInspect({ kind: "native", sessionId: item.sessionId, toolId: item.id })
+                      }
+                    >
+                      <span className="wb-subagent-avatar wb-agent-entry-avatar" aria-hidden="true">
+                        {owner ? (
+                          <AgentIcon backend={owner.backend} size={16} />
+                        ) : (
+                          <Bot size={16} />
+                        )}
+                        <SubagentStatusDot status={item.status} />
                       </span>
-                    </span>
-                    <AgentStatusIcon status={item.status} active={item.active} />
-                  </Button>
-                ))}
+                      <span className="wb-agent-entry-name">{item.title}</span>
+                    </Button>
+                  );
+                })}
                 {!count && (
                   <div className="wb-inspector-empty">
                     <Bot size={25} />
@@ -402,7 +554,7 @@ export function RightSidebar({
                   </div>
                 )}
               </nav>
-            )}
+            </Tabs.Panel>
             {opened
               .filter((item) => item.kind === "native")
               .map((item) => {
@@ -412,13 +564,12 @@ export function RightSidebar({
                 const nativeEntry =
                   owner && nativeAgents(owner).find((entry) => entry.id === item.toolId);
                 if (!nativeEntry) return null;
-                const active =
-                  selection && inspectorSelectionId(selection) === inspectorSelectionId(item);
                 return (
-                  <div
-                    className="wb-native-execution wb-agent-pane"
+                  <Tabs.Panel
+                    value={inspectorSelectionId(item)}
+                    keepMounted
+                    className="wb-inspector-panel wb-native-execution"
                     key={inspectorSelectionId(item)}
-                    hidden={!active}
                   >
                     <p className="wb-inspector-notice">{text.nativeAgentDetails}</p>
                     {nativeEntry.messages.map((message) =>
@@ -453,7 +604,7 @@ export function RightSidebar({
                         />
                       ))}
                     </SubagentNavigationContext>
-                  </div>
+                  </Tabs.Panel>
                 );
               })}
             {opened
@@ -461,10 +612,14 @@ export function RightSidebar({
               .map((item) => {
                 const target = children.find((candidate) => candidate.id === item.sessionId);
                 if (!target) return null;
-                const active = selection?.kind === "child" && selection.sessionId === target.id;
                 const history = tasks.filter((task) => task.childSessionId === target.id);
                 return (
-                  <div className="wb-agent-pane" key={target.id} hidden={!active}>
+                  <Tabs.Panel
+                    value={inspectorSelectionId(item)}
+                    keepMounted
+                    className="wb-inspector-panel"
+                    key={target.id}
+                  >
                     {history.length > 0 && (
                       <details className="wb-agent-task-history">
                         <summary>
@@ -490,12 +645,12 @@ export function RightSidebar({
                       onDraftChange={onDraftChange}
                       embedded
                     />
-                  </div>
+                  </Tabs.Panel>
                 );
               })}
-          </TabsContent>
-        </Tabs>
-      </aside>
+          </Tabs.Root>
+        </aside>
+      </ResizableInspector>
     </>
   );
 }

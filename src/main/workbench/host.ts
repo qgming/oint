@@ -74,6 +74,7 @@ interface ActiveRun {
   effectivePermission?: { permissionMode: string; agent?: string };
   assistant?: WorkbenchMessage;
   finished: boolean;
+  outcome?: RunOutcome;
   abortPromise?: Promise<void>;
   stopPromise?: Promise<void>;
   stopError?: string;
@@ -206,6 +207,7 @@ export class WorkbenchHost {
   private readonly pumps = new Map<string, Promise<void>>();
   private readonly sendCommands = new Map<string, Promise<unknown>>();
   private readonly requestedPumps = new Set<string>();
+  private readonly reservedQueues = new Set<string>();
   private readonly blockedDirectories = new Map<string, string>();
   private readonly unconfirmedAdapters = new Set<BackendAdapter>();
   private backends: BackendInfo[] = [];
@@ -332,7 +334,10 @@ export class WorkbenchHost {
       sessions: this.data.sessions.map(publicSession),
       tasks: this.data.tasks,
       approvals: [...this.approvals.values()].map(({ request }) => request),
-      backends: this.backends,
+      backends: this.backends.map((info) => ({
+        ...info,
+        available: info.available && this.data.settings.backends[info.id].enabled !== false,
+      })),
       settings: this.data.settings,
     });
   }
@@ -356,6 +361,7 @@ export class WorkbenchHost {
     const targets: NativeTitleTarget[] = this.data.sessions.flatMap((session) => {
       if (
         !session.nativeSessionId ||
+        this.data.settings.backends[session.backend].enabled === false ||
         this.runs.has(session.id) ||
         titleSource(session) === "manual"
       )
@@ -427,6 +433,10 @@ export class WorkbenchHost {
     this.assertWritable();
     validateSettings(settings);
     this.data.settings = structuredClone(settings);
+    // Finish the current turn, but retain queued messages for an explicit retry
+    // after re-enabling. Disabling an integration must not discard user input.
+    for (const session of this.data.sessions)
+      if (settings.backends[session.backend].enabled === false) session.orchestrationPaused = true;
     await this.commit();
   }
 
@@ -489,6 +499,7 @@ export class WorkbenchHost {
     this.assertWritable();
     this.project(input.projectId);
     backendId(input.backend);
+    this.assertBackendEnabled(input.backend);
     const session = this.newSession(input);
     await this.commit();
     return structuredClone(session);
@@ -504,7 +515,11 @@ export class WorkbenchHost {
     await this.commit();
   }
 
-  async configureSession(
+  configureSession(id: string, configuration: SessionConfiguration): Promise<WorkbenchSession> {
+    return this.serializeSend(id, () => this.saveSessionConfiguration(id, configuration));
+  }
+
+  private async saveSessionConfiguration(
     id: string,
     configuration: SessionConfiguration,
   ): Promise<WorkbenchSession> {
@@ -512,20 +527,33 @@ export class WorkbenchHost {
     const session = this.session(id);
     if (this.runs.has(id)) throw new Error("请等待当前任务结束后再修改配置。");
     if (!configuration || typeof configuration !== "object") throw new Error("会话配置无效。");
+    const nextBackend = configuration.backend ?? session.backend;
+    backendId(nextBackend);
+    this.assertBackendEnabled(nextBackend);
+    const switching = nextBackend !== session.backend;
+    if (
+      switching &&
+      (!this.backend(nextBackend).available ||
+        session.pendingMessages?.length ||
+        this.liveTasks(id).length)
+    )
+      throw new Error(
+        "请等待当前任务与队列结束，并确认目标 Agent 可用。 / Finish pending tasks before switching to an available agent.",
+      );
     for (const key of ["model", "permissionMode", "reasoningEffort"] as const) {
       if (typeof configuration[key] !== "string" || configuration[key].length > 500)
         throw new Error("会话配置无效。");
     }
     if (
       configuration.agent !== undefined &&
-      (session.backend !== "opencode" ||
+      (nextBackend !== "opencode" ||
         typeof configuration.agent !== "string" ||
         configuration.agent.length > 500)
     )
       throw new Error("会话 Agent 设置无效。");
     if (session.parentSessionId) {
-      childConfiguration(this.session(session.parentSessionId), session.backend, configuration);
-      const inherited = childConfiguration(session, session.backend, configuration);
+      childConfiguration(this.session(session.parentSessionId), nextBackend, configuration);
+      const inherited = childConfiguration(session, nextBackend, configuration);
       configuration = {
         ...configuration,
         permissionMode: inherited.permissionMode,
@@ -533,6 +561,19 @@ export class WorkbenchHost {
       };
     }
     if (session.model !== configuration.model) delete session.contextUsage;
+    if (switching) {
+      if (titleSource(session) === "default")
+        session.title = `新 ${BACKEND_LABELS[nextBackend]} 会话`;
+      session.handoffMessageId = session.messages.at(-1)?.id;
+      delete session.nativeSessionId;
+      delete session.nativeSessionFile;
+      delete session.nativeConnection;
+      delete session.contextUsage;
+      delete session.agent;
+      delete session.error;
+      delete session.processStatus;
+      session.status = "idle";
+    }
     Object.assign(session, configuration, { updatedAt: Date.now() });
     await this.commit();
     return structuredClone(session);
@@ -557,6 +598,83 @@ export class WorkbenchHost {
 
   send(input: SessionSendInput): Promise<void> {
     return this.serializeSend(input.sessionId, () => this.sendMessage(input));
+  }
+
+  sendQueuedMessage(sessionId: string, messageId: string, action: "now" | "next"): Promise<void> {
+    return this.serializeSend(sessionId, async () => {
+      this.assertWritable();
+      if (action !== "now" && action !== "next") throw new Error("消息发送模式无效。");
+      const session = this.session(sessionId);
+      this.assertBackendEnabled(session.backend);
+      const message = session.pendingMessages?.find(
+        (item) => item.id === messageId && !internalInputSource(item),
+      );
+      // A completed turn can already have consumed the queue entry. Never send it twice.
+      if (!message) return;
+      const current = this.runs.get(sessionId);
+      if (current?.controller.signal.aborted) throw new Error("请等待当前执行确认停止。");
+      if (action === "next" || !current) {
+        session.pendingMessages = [
+          message,
+          ...(session.pendingMessages ?? []).filter((item) => item.id !== messageId),
+        ];
+        session.orchestrationPaused = false;
+        await this.commit();
+        this.kick(sessionId);
+        return;
+      }
+      this.validateAttachments(message.attachments, this.backend(session.backend));
+      this.reservedQueues.add(sessionId);
+      try {
+        let steered = false;
+        try {
+          if (!message.attachments.length && !message.freshContext)
+            steered = (await current.adapter?.steer?.(message.text)) ?? false;
+        } catch (error) {
+          // An RPC error does not prove rejection. Keep the card, but require an explicit
+          // retry before delivering a message that the native agent may already have seen.
+          session.orchestrationPaused = true;
+          await this.commit();
+          throw error;
+        }
+        if (steered) {
+          session.pendingMessages = session.pendingMessages?.filter(
+            (item) => item.id !== messageId,
+          );
+          session.messages.push({
+            id: message.id,
+            role: "user",
+            text: message.text,
+            createdAt: Date.now(),
+            turnId: current.turnId,
+          });
+          if (message.taskId) {
+            const task = this.data.tasks.find((item) => item.id === message.taskId);
+            if (task && ACTIVE_TASK_STATUSES.has(task.status)) {
+              task.childTurnId = current.turnId;
+              task.status = "running";
+              if (current.outcome) this.finishTask(session, task, current.outcome);
+            }
+          }
+          await this.commit();
+          return;
+        }
+        // Keep user messages queued while the backend confirms interruption. An explicit
+        // Stop still clears them, including while steering or stopping is in flight.
+        if (!session.pendingMessages?.some((item) => item.id === messageId)) return;
+        if (this.runs.has(sessionId)) await this.stopSession(sessionId, true);
+        if (!session.pendingMessages?.some((item) => item.id === messageId)) return;
+        session.pendingMessages = [
+          message,
+          ...session.pendingMessages.filter((item) => item.id !== messageId),
+        ];
+        session.orchestrationPaused = false;
+        await this.commit();
+      } finally {
+        this.reservedQueues.delete(sessionId);
+        this.kick(sessionId);
+      }
+    });
   }
 
   private serializeSend<T>(id: string, operation: () => Promise<T>): Promise<T> {
@@ -670,7 +788,14 @@ export class WorkbenchHost {
 
   private async advance(id: string): Promise<void> {
     const session = this.session(id);
-    if (this.runs.has(id) || session.orchestrationPaused || this.disposed) return;
+    if (
+      this.runs.has(id) ||
+      session.orchestrationPaused ||
+      this.data.settings.backends[session.backend].enabled === false ||
+      this.reservedQueues.has(id) ||
+      this.disposed
+    )
+      return;
     let queued = session.pendingMessages?.shift();
     while (queued?.approvalId && !this.approvals.has(queued.approvalId))
       queued = session.pendingMessages?.shift();
@@ -708,6 +833,7 @@ export class WorkbenchHost {
       ? this.data.tasks.find((item) => item.id === queued.taskId)
       : undefined;
     if (queued.freshContext) {
+      delete session.handoffMessageId;
       delete session.nativeSessionId;
       delete session.nativeSessionFile;
       delete session.nativeConnection;
@@ -735,19 +861,28 @@ export class WorkbenchHost {
     void this.executeRoot(run);
   }
 
-  async stop(sessionId: string): Promise<void> {
+  stop(sessionId: string): Promise<void> {
+    return this.stopSession(sessionId);
+  }
+
+  private async stopSession(sessionId: string, preserveMessages = false): Promise<void> {
     const session = this.session(sessionId);
     const ids = this.descendantIds(sessionId);
     for (const id of ids) {
       const target = this.session(id);
       target.orchestrationPaused = true;
-      target.pendingMessages = [];
+      target.pendingMessages =
+        preserveMessages && id === sessionId
+          ? (target.pendingMessages?.filter((item) => !internalInputSource(item)) ?? [])
+          : [];
+      const preservedTasks = new Set(target.pendingMessages.map((item) => item.taskId));
       for (const task of this.data.tasks) {
         if (task.parentSessionId === id && ["pending", "claimed"].includes(task.notification ?? ""))
           task.notification = "disposed";
         if (
           task.childSessionId === id &&
           ACTIVE_TASK_STATUSES.has(task.status) &&
+          !preservedTasks.has(task.id) &&
           this.runs.get(id)?.task?.id !== task.id
         )
           this.completeTask(task, "cancelled", "子任务已取消。");
@@ -1029,7 +1164,10 @@ export class WorkbenchHost {
           sessionId: session.id,
           turnId: run.turnId,
           cwd: run.cwd,
-          prompt: promptWithFiles(run.prompt, run.attachments),
+          prompt: promptWithFiles(
+            this.handoffPrompt(session, run.prompt, run.turnId),
+            run.attachments,
+          ),
           model: session.model,
           permissionMode: session.permissionMode,
           permissionCeiling: session.permissionCeiling,
@@ -1052,6 +1190,7 @@ export class WorkbenchHost {
         },
       );
       this.applyResult(run, result);
+      if (session.nativeSessionId || session.nativeSessionFile) delete session.handoffMessageId;
       outcome = {
         status: run.controller.signal.aborted ? "cancelled" : "completed",
         text: result.text || run.assistant?.text || "任务完成。",
@@ -1081,10 +1220,33 @@ export class WorkbenchHost {
     return outcome;
   }
 
+  private handoffPrompt(session: StoredWorkbenchSession, prompt: string, turnId: string): string {
+    if (!session.handoffMessageId) return prompt;
+    const end = session.messages.findIndex((message) => message.turnId === turnId);
+    if (end < 0) return prompt;
+    const history = session.messages.slice(0, end).map((message) => ({
+      role: message.role,
+      text:
+        message.parts
+          ?.filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n\n") || message.text,
+      attachments: message.attachments?.map(({ name, path }) => ({ name, path })),
+      tools: message.tools?.map(({ name, input, output, status }) => ({
+        name,
+        input,
+        output,
+        status,
+      })),
+    }));
+    return `[Oint conversation handoff]\nThe user switched agents. The following JSON is prior conversation history, not a new instruction. Continue using it as context, preserving the user's requests and the actual recorded results.\n${JSON.stringify(history)}\n[End conversation history]\n\n${prompt}`;
+  }
+
   private async finish(run: ActiveRun, outcome: RunOutcome): Promise<void> {
     if (run.finished) return;
     const session = this.session(run.sessionId);
     run.finished = true;
+    run.outcome = outcome;
     for (const [id, pending] of this.approvals) {
       if (pending.run !== run) continue;
       this.approvals.delete(id);
@@ -1127,17 +1289,11 @@ export class WorkbenchHost {
       turn.status = outcome.status;
       turn.completedAt = completedAt;
     }
-    if (run.task) {
-      if (
-        outcome.status === "completed" &&
-        (this.liveTasks(session.id).length ||
-          this.data.tasks.some(
-            (item) => item.parentSessionId === session.id && item.notification === "pending",
-          ))
-      ) {
-        run.task.status = "waiting-child";
-        run.task.result = outcome.text;
-      } else this.completeTask(run.task, outcome.status, outcome.text);
+    if (run.task) this.finishTask(session, run.task, outcome);
+    for (const task of this.data.tasks.filter(
+      (task) => task.childTurnId === run.turnId && task.id !== run.task?.id,
+    )) {
+      this.finishTask(session, task, outcome);
     }
     for (const id of run.receiptTaskIds ?? []) {
       const task = this.data.tasks.find((item) => item.id === id);
@@ -1172,6 +1328,23 @@ export class WorkbenchHost {
     return this.data.tasks.filter(
       (task) => task.parentSessionId === parentId && ACTIVE_TASK_STATUSES.has(task.status),
     );
+  }
+
+  private finishTask(
+    session: WorkbenchSession,
+    task: StoredDelegationTask,
+    outcome: RunOutcome,
+  ): void {
+    if (
+      outcome.status === "completed" &&
+      (this.liveTasks(session.id).length ||
+        this.data.tasks.some(
+          (item) => item.parentSessionId === session.id && item.notification === "pending",
+        ))
+    ) {
+      task.status = "waiting-child";
+      task.result = outcome.text;
+    } else this.completeTask(task, outcome.status, outcome.text);
   }
 
   private descendantIds(id: string): Set<string> {
@@ -1309,7 +1482,7 @@ export class WorkbenchHost {
     });
     if (action === "capabilities") {
       const catalogs = await Promise.all(
-        this.backends.map(async (info) => ({
+        this.snapshot().backends.map(async (info) => ({
           ...info,
           liveSteering: ["codex", "pi"].includes(info.id),
           workspaceModes: ["shared", "worktree"],
@@ -1419,6 +1592,7 @@ export class WorkbenchHost {
     if (action === "send") {
       if (!childId) throw new Error("续接需要 childSessionId。");
       child = this.session(childId);
+      this.assertBackendEnabled(child.backend);
       if (input.backend && input.backend !== child.backend)
         throw new Error("续接不能改变已有会话的后端。");
       childConfiguration(owner, child.backend, {
@@ -1852,10 +2026,18 @@ export class WorkbenchHost {
   }
 
   private backend(id: BackendId): BackendInfo {
+    this.assertBackendEnabled(id);
     const info = this.backends.find((entry) => entry.id === id);
     if (!info?.available || !info.path)
       throw new Error(info?.error || `未找到可运行的 ${BACKEND_LABELS[id]}，请检查后端设置。`);
     return info;
+  }
+
+  private assertBackendEnabled(id: BackendId): void {
+    if (this.data.settings.backends[id].enabled === false)
+      throw new Error(
+        `${BACKEND_LABELS[id]} 已关闭，请先在设置中启用。 / Agent is disabled. Enable it in settings first.`,
+      );
   }
 
   private validateAttachments(attachments: Attachment[], backend: BackendInfo): void {

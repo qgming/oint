@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/renderer/components/ui/button";
 import { Input } from "@/renderer/components/ui/input";
+import { Switch } from "@/renderer/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/renderer/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/renderer/components/ui/toggle-group";
 import {
@@ -18,7 +19,7 @@ import { author, productName, repository, version } from "../../../package.json"
 import { AgentIcon } from "./AgentIcon";
 import {
   AgentSelect,
-  ChoiceSelect,
+  ModelSelect,
   PermissionSelect,
   refreshBackendOptions,
   useBackendOptions,
@@ -108,6 +109,7 @@ function CliSettings({
   busy: boolean;
 }) {
   const preference = settings.backends[backend];
+  const enabled = preference.enabled !== false;
   const [pathDraft, setPathDraft] = useState(preference.executable);
   const [magpiePathDraft, setMagpiePathDraft] = useState(preference.magpieExecutable ?? "");
   const [detecting, setDetecting] = useState(false);
@@ -117,7 +119,7 @@ function CliSettings({
     backend,
     projectId,
     backendCatalogIdentity(info),
-    info?.available === true,
+    enabled && info?.available === true,
   );
   const id = useId();
   const magpieMode = backend === "antigravity" && preference.launchMode === "magpie";
@@ -204,7 +206,7 @@ function CliSettings({
       };
     });
   }
-  const disabled = busy || detecting;
+  const disabled = busy || detecting || !enabled;
   const permissions = permissionChoices(backend, catalog.options, preference.model);
   return (
     <section className="wb-settings-cli" aria-label={BACKEND_LABELS[backend]}>
@@ -213,10 +215,10 @@ function CliSettings({
         <h4>{BACKEND_LABELS[backend]}</h4>
         <span className="wb-settings-health">
           <span
-            className={`wb-settings-status-dot${info?.available ? " is-available" : ""}`}
+            className={`wb-settings-status-dot${enabled && info?.available ? " is-available" : ""}`}
             aria-hidden="true"
           />
-          {info?.available ? text.installed : text.unavailable}
+          {!enabled ? text.agentDisabled : info?.available ? text.installed : text.unavailable}
         </span>
         {info?.version && <span className="wb-settings-version">{info.version}</span>}
         <Button
@@ -234,7 +236,22 @@ function CliSettings({
           />
           {detecting ? text.detecting : dirty ? text.saveAndDetect : text.detect}
         </Button>
+        <Switch
+          aria-label={`${text.enableAgent} ${BACKEND_LABELS[backend]}`}
+          checked={enabled}
+          disabled={busy || detecting}
+          onCheckedChange={(next) =>
+            void save((current) => ({
+              ...current,
+              backends: {
+                ...current.backends,
+                [backend]: { ...current.backends[backend], enabled: next },
+              },
+            }))
+          }
+        />
       </div>
+      {!enabled && <p className="wb-settings-description">{text.agentDisabledDescription}</p>}
       {backend === "antigravity" && (
         <SettingsRow
           label={text.cliLaunchMode}
@@ -308,7 +325,7 @@ function CliSettings({
         </>
       )}
       {dirty && <p className="wb-settings-description">{text.preferencesUnsaved}</p>}
-      {(detectError || info?.error) && (
+      {enabled && (detectError || info?.error) && (
         <p className="wb-error-text" role="alert">
           {detectError || info?.error}
         </p>
@@ -322,11 +339,11 @@ function CliSettings({
         }
         htmlFor={`${id}-model`}
       >
-        <ChoiceSelect
+        <ModelSelect
           id={`${id}-model`}
           className="wb-settings-input wb-settings-row-control"
           value={preference.model}
-          choices={catalog.options?.models ?? []}
+          options={catalog.options}
           disabled={disabled || (catalog.loading && !catalog.options)}
           onChange={(value) => choose("model", value)}
           text={text}
@@ -347,7 +364,6 @@ function CliSettings({
             onChange={(value) => choose("permissionMode", value)}
             text={text}
             loading={catalog.loading}
-            defaultLabel={text.nativeDefault}
           />
         </SettingsRow>
       )}

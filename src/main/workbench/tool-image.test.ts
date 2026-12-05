@@ -69,7 +69,27 @@ describe("recorded tool image preview", () => {
     await expect(
       toolImagePreview(test.snapshot, test.dataDir, "session", "other-tool"),
     ).rejects.toThrow("record not found");
-    test.snapshot.sessions[0]!.messages[0]!.tools![0]!.name = "Read";
+    test.snapshot.sessions[0]!.messages[0]!.tools![0]!.name = "Write";
+    await expect(toolImagePreview(test.snapshot, test.dataDir, "session", "tool")).rejects.toThrow(
+      "record not found",
+    );
+  });
+
+  it.each([
+    ["Read", "file_path"],
+    ["read", "path"],
+    ["read_file", "path"],
+    ["view_image", "path"],
+    ["functions.view_image", "path"],
+  ])("previews recorded %s image input without accepting text reads", async (name, field) => {
+    const test = await fixture("picture.png", name);
+    const tool = test.snapshot.sessions[0]!.messages[0]!.tools![0]!;
+    tool.input = JSON.stringify({ [field]: "picture.png" });
+    expect(await toolImagePreview(test.snapshot, test.dataDir, "session", "tool")).toBe(
+      `data:image/png;base64,${test.bytes.toString("base64")}`,
+    );
+    tool.name = "Read";
+    tool.input = '{"file_path":"notes.txt"}';
     await expect(toolImagePreview(test.snapshot, test.dataDir, "session", "tool")).rejects.toThrow(
       "record not found",
     );

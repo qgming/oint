@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DelegationTask, ToolActivity, WorkbenchSession } from "@/shared/workbench";
-import { delegatedToolTasks, nativeAgents } from "./subagents";
+import { delegatedToolTasks, nativeAgents, sessionAgents } from "./subagents";
 
 function session(tools: ToolActivity[], active = true): WorkbenchSession {
   return {
@@ -201,5 +201,75 @@ describe("application subagent tool references", () => {
     expect(delegatedToolTasks(tool("query", {}, "Inspect source", "oint_delegate"), tasks)).toEqual(
       [],
     );
+  });
+});
+
+describe("conversation status agents", () => {
+  it("counts only live native children and keeps nested native ownership", () => {
+    const parent = session([
+      tool("finished", { description: "Finished review" }, "Done", "Agent"),
+      tool(
+        "spawn",
+        { type: "collabAgentToolCall", receiverThreadIds: ["live"] },
+        { agentsStates: { live: { status: "running" } } },
+      ),
+    ]);
+    const child = {
+      ...session([tool("nested", { description: "Nested review" }, "Done", "Agent")]),
+      id: "child",
+      title: "Delegated task",
+      parentSessionId: "parent",
+    };
+    const entries = sessionAgents(
+      parent,
+      [parent, child, { ...child, id: "unrelated", parentSessionId: "another" }],
+      [],
+    );
+    expect(entries).toHaveLength(4);
+    expect(entries.filter((entry) => entry.active)).toHaveLength(2);
+    expect(entries.find((entry) => entry.title === "Finished review")?.active).toBe(false);
+    expect(entries.find((entry) => entry.title === "Nested review")).toMatchObject({
+      parentTitle: "Delegated task",
+      selection: { kind: "native", sessionId: "child", toolId: "nested" },
+    });
+    expect(entries.every((entry) => entry.startedAt === undefined)).toBe(true);
+  });
+
+  it("uses the latest execution's timestamps and status when an existing child is resumed", () => {
+    const parent = session([]);
+    const child = {
+      ...session([], false),
+      id: "child",
+      parentSessionId: "parent",
+      turns: [{ id: "resumed", status: "failed" as const, createdAt: 20, completedAt: 45 }],
+    };
+    const task: DelegationTask = {
+      id: "original",
+      parentSessionId: "parent",
+      parentTurnId: "turn",
+      childSessionId: "child",
+      attemptId: "attempt",
+      requestId: "request",
+      backend: "codex",
+      task: "Initial run",
+      status: "completed",
+      createdAt: 1,
+      updatedAt: 10,
+    };
+    const entries = sessionAgents(parent, [parent, child], [task]);
+    expect(entries[0]).toMatchObject({
+      status: "failed",
+      active: false,
+      startedAt: 20,
+      completedAt: 45,
+    });
+    child.status = "running";
+    child.activeTurnId = "resumed";
+    expect(sessionAgents(parent, [parent, child], [task])[0]).toMatchObject({
+      status: "running",
+      active: true,
+      startedAt: 20,
+      completedAt: undefined,
+    });
   });
 });

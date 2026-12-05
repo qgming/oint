@@ -1,5 +1,6 @@
 import { open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { recordedImagePath } from "@/shared/tool-images";
 import type { WorkbenchSnapshot } from "@/shared/workbench";
 
 const IMAGE_TYPES: Record<string, string> = {
@@ -45,16 +46,9 @@ export async function toolImagePreview(
   const tool = session?.messages
     .flatMap((message) => message.tools ?? [])
     .find((item) => item.id === toolId);
-  if (!project || !tool || !["imageView", "imageGeneration"].includes(tool.name))
+  const target = tool && recordedImagePath(tool.name, tool.input);
+  if (!project || !tool || !target)
     throw new Error("图片工具记录不存在。 / Image tool record not found.");
-  let target: unknown;
-  try {
-    target = (JSON.parse(tool.input) as { path?: unknown } | null)?.path;
-  } catch {
-    throw new Error("图片工具没有返回有效路径。 / Image tool returned no valid path.");
-  }
-  if (typeof target !== "string" || !target || target.length > 32_768)
-    throw new Error("图片工具没有返回有效路径。 / Image tool returned no valid path.");
   const cwd = session?.cwd ?? project.path;
   const [root, canonical, imported] = await Promise.all([
     realpath(cwd),

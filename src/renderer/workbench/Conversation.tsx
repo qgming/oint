@@ -2,7 +2,6 @@ import {
   ArrowLeft,
   ArrowUp,
   Check,
-  ChevronDown,
   Copy,
   FileText,
   ImageIcon,
@@ -26,12 +25,6 @@ import { Bubble, BubbleContent } from "@/renderer/components/ui/bubble";
 import { Button } from "@/renderer/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/renderer/components/ui/dialog";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/renderer/components/ui/dropdown-menu";
-import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
@@ -54,7 +47,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/renderer/components/u
 import { UILocaleProvider } from "@/renderer/lib/ui-locale";
 import type {
   Attachment,
-  SendMode,
   WorkbenchApi,
   WorkbenchMessage,
   WorkbenchSession,
@@ -69,6 +61,7 @@ import {
 } from "./ConversationParts";
 import { currentAssistant, finalAnswerStart, processOwnsRunStatus } from "./conversation-runtime";
 import { DelegationGroup } from "./DelegationCard";
+import { QueuedMessages } from "./QueuedMessages";
 import { isActive, statusLabel, type UIStrings } from "./strings";
 import { DelegationTasksContext, delegatedToolTasks } from "./subagents";
 
@@ -232,6 +225,7 @@ export function Conversation({
   const active = isActive(session.status);
   const child = Boolean(session.parentSessionId);
   const backend = snapshot.backends.find((item) => item.id === session.backend);
+  const backendEnabled = snapshot.settings.backends[session.backend].enabled !== false;
   const importing = pendingFiles.size > 0;
   const canSend =
     session.status !== "stopping" &&
@@ -239,6 +233,7 @@ export function Conversation({
     !configuring &&
     !importing &&
     Boolean(backend?.available) &&
+    backendEnabled &&
     Boolean(draft.text.trim() || draft.attachments.length);
 
   useEffect(() => {
@@ -331,7 +326,7 @@ export function Conversation({
     );
   }
 
-  async function send(mode?: SendMode, freshContext = false) {
+  async function send() {
     if (!canSend || sendingRef.current || imports.current.size) return;
     sendingRef.current = true;
     setSending(true);
@@ -344,8 +339,7 @@ export function Conversation({
       await api.send({
         sessionId: session.id,
         ...submitted,
-        ...(mode ? { mode } : {}),
-        ...(freshContext ? { freshContext } : {}),
+        ...(active ? { mode: "queue" as const } : {}),
       });
     } catch (error) {
       reportError(error);
@@ -592,14 +586,19 @@ export function Conversation({
             </MessageScroller>
             {
               <div className="mx-auto w-full max-w-3xl shrink-0 px-5 pb-5 sm:px-8">
-                {!backend?.available && (
-                  <p className="wb-composer-notice">{text.backendUnavailable}</p>
-                )}
-                {!!session.pendingMessages?.length && (
+                {(!backend?.available || !backendEnabled) && (
                   <p className="wb-composer-notice">
-                    {text.queuedMessages}: {session.pendingMessages.length}
+                    {backendEnabled ? text.backendUnavailable : text.backendDisabled}
                   </p>
                 )}
+                <QueuedMessages
+                  messages={session.pendingMessages ?? []}
+                  sessionId={session.id}
+                  api={api}
+                  text={text}
+                  disabled={!backendEnabled || stopping || session.status === "stopping"}
+                  reportError={reportError}
+                />
                 <form
                   ref={formRef}
                   data-slot="prompt-input"
@@ -621,7 +620,7 @@ export function Conversation({
                       event.target.value = "";
                     }}
                   />
-                  <InputGroup>
+                  <InputGroup className="rounded-2xl">
                     {(draft.attachments.length > 0 || importing) && (
                       <InputGroupAddon align="block-start" className="flex-wrap">
                         {!!draft.attachments.length && (
@@ -744,37 +743,6 @@ export function Conversation({
                       >
                         {sending ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
                       </InputGroupButton>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          render={
-                            <InputGroupButton
-                              size="icon-sm"
-                              aria-label={text.sendOptions}
-                              disabled={!canSend}
-                            />
-                          }
-                        >
-                          <ChevronDown />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => void send("queue")}>
-                            {text.sendQueued}
-                          </DropdownMenuItem>
-                          {active && (
-                            <DropdownMenuItem onClick={() => void send("steer")}>
-                              {text.sendSteer}
-                            </DropdownMenuItem>
-                          )}
-                          {active && (
-                            <DropdownMenuItem onClick={() => void send("restart")}>
-                              {text.sendRestart}
-                            </DropdownMenuItem>
-                          )}
-                          <DropdownMenuItem onClick={() => void send("queue", true)}>
-                            {text.sendFresh}
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
                     </InputGroupAddon>
                   </InputGroup>
                 </form>

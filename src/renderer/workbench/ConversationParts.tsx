@@ -3,6 +3,7 @@ import {
   Check,
   CircleAlert,
   CircleMinus,
+  Images,
   LoaderCircle,
   Terminal,
   Wrench,
@@ -37,7 +38,7 @@ import {
   SubagentNavigationContext,
 } from "./subagents";
 import { ToolDetails } from "./ToolDetails";
-import { toolNativeStopped } from "./tool-details";
+import { isImageTool, toolNativeStopped } from "./tool-details";
 
 export const ToolImagePreviewContext = createContext<
   ((toolId: string) => Promise<string>) | undefined
@@ -59,6 +60,12 @@ function NativeTool({
 }) {
   const preview = useContext(ToolImagePreviewContext);
   const tool = message.tools?.find((item) => item.id === part.toolCallId);
+  const image = useMemo(
+    () => isImageTool(part.toolName, part.argsText, part.result),
+    [part.toolName, part.argsText, part.result],
+  );
+  const [expanded, setExpanded] = useState<boolean>();
+  const completedImage = image && tool?.status === "completed";
   const current = !session || currentAssistant(session)?.id === message.id;
   const stopped =
     toolNativeStopped(part.result) ||
@@ -101,6 +108,8 @@ function NativeTool({
   );
   return (
     <TraceCollapsible
+      open={expanded ?? completedImage}
+      onOpenChange={setExpanded}
       data-native-tool-id={part.toolCallId}
       data-native-tool-name={part.toolName}
       data-part-type="tool"
@@ -122,10 +131,26 @@ function NativeTool({
           status={animatedRunning ? "running" : failed ? "error" : pending ? "pending" : undefined}
         >
           <TraceIcon>
-            <Icon className={animatedRunning ? "animate-spin" : undefined} />
+            {completedImage ? (
+              <Images />
+            ) : (
+              <Icon className={animatedRunning ? "animate-spin" : undefined} />
+            )}
           </TraceIcon>
           <TraceTitle>
-            {label} · <b>{part.toolName}</b>
+            {completedImage ? (
+              part.toolName === "imageGeneration" ? (
+                text.imageGenerated
+              ) : (
+                text.imageViewed
+              )
+            ) : image && animatedRunning && part.toolName !== "imageGeneration" ? (
+              text.imageViewing
+            ) : (
+              <>
+                {label} · <b>{part.toolName}</b>
+              </>
+            )}
           </TraceTitle>
         </TraceLine>
       </TraceCollapsibleTrigger>
@@ -315,6 +340,20 @@ function Parts({
   );
   const isAgentPart = (part: RuntimePart | undefined) =>
     part?.type === "tool-call" && Boolean(agentParts.get(part.toolCallId)?.size);
+  const imageParts = useMemo(
+    () =>
+      new Set(
+        parts
+          .filter(
+            (part) =>
+              part.type === "tool-call" && isImageTool(part.toolName, part.argsText, part.result),
+          )
+          .map((part) => (part.type === "tool-call" ? part.toolCallId : "")),
+      ),
+    [parts],
+  );
+  const isImagePart = (part: RuntimePart | undefined) =>
+    part?.type === "tool-call" && imageParts.has(part.toolCallId);
   const current = Boolean(
     !message.outcome &&
       session &&
@@ -360,7 +399,12 @@ function Parts({
       );
     } else {
       const tools = [part];
-      while (parts[index + 1]?.type === "tool-call" && !isAgentPart(parts[index + 1])) {
+      while (
+        !isImagePart(part) &&
+        parts[index + 1]?.type === "tool-call" &&
+        !isAgentPart(parts[index + 1]) &&
+        !isImagePart(parts[index + 1])
+      ) {
         const next = parts[++index];
         if (next?.type === "tool-call") tools.push(next);
       }

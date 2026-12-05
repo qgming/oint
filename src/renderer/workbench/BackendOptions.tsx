@@ -153,6 +153,8 @@ export function ChoiceSelect({
   icon,
   placeholder,
   showUnavailableChoice = true,
+  includeDefault = true,
+  resolvedValue,
 }: {
   id?: string;
   label?: string;
@@ -170,16 +172,22 @@ export function ChoiceSelect({
   icon?: ReactNode;
   placeholder?: string;
   showUnavailableChoice?: boolean;
+  includeDefault?: boolean;
+  /** Display the resolved native choice while keeping inherited settings untouched until selection. */
+  resolvedValue?: string;
 }) {
   const typeaheadKey = useRef<KeyboardEvent | null>(null);
+  const selectedId = resolvedValue ?? value;
   const items = useMemo(
     () => [
-      { id: "", label: defaultLabel || text.nativeDefault, disabled: Boolean(placeholder) },
-      ...(showUnavailableChoice && value && !choices.some((choice) => choice.id === value)
+      ...(includeDefault
+        ? [{ id: "", label: defaultLabel || text.nativeDefault, disabled: Boolean(placeholder) }]
+        : []),
+      ...(showUnavailableChoice && selectedId && !choices.some((choice) => choice.id === selectedId)
         ? [
             {
-              id: value,
-              label: `${unavailableLabel || value}${loading ? "" : ` (${text.unavailable})`}`,
+              id: selectedId,
+              label: `${unavailableLabel || selectedId}${loading ? "" : ` (${text.unavailable})`}`,
               disabled: true,
             },
           ]
@@ -188,19 +196,21 @@ export function ChoiceSelect({
     ],
     [
       choices,
-      value,
+      selectedId,
       defaultLabel,
       unavailableLabel,
       loading,
       placeholder,
       showUnavailableChoice,
+      includeDefault,
       text.nativeDefault,
       text.unavailable,
     ],
   );
-  const selected = items.find((item) => item.id === value) ?? {
-    id: value,
-    label: unavailableLabel || value || text.nativeDefault,
+  const selected = items.find((item) => item.id === selectedId) ?? {
+    id: selectedId,
+    label:
+      unavailableLabel || selectedId || (includeDefault ? text.nativeDefault : text.unavailable),
     disabled: true,
   };
   const triggerClass = cn("wb-choice-trigger", compact && "wb-choice-compact", className);
@@ -208,7 +218,7 @@ export function ChoiceSelect({
     <>
       <span className="wb-choice-icon">{icon}</span>
       <span className="wb-choice-value">
-        {value || !placeholder ? selected.label : placeholder}
+        {selectedId || !placeholder ? selected.label : placeholder}
       </span>
     </>
   );
@@ -217,8 +227,9 @@ export function ChoiceSelect({
       <Combobox
         items={items}
         value={selected}
-        onValueChange={(item) => {
-          if (item && !item.disabled && item.id !== value) onChange(item.id);
+        onValueChange={(item, details) => {
+          if (item && !item.disabled && item.id !== value && details.reason !== "none")
+            onChange(item.id);
         }}
         itemToStringLabel={(item) => item.label}
         itemToStringValue={(item) => item.id}
@@ -233,7 +244,7 @@ export function ChoiceSelect({
           id={id}
           aria-label={label}
           title={selected.label}
-          data-value={value}
+          data-value={selectedId}
           className={triggerClass}
           render={<Button variant="outline" />}
         >
@@ -268,7 +279,7 @@ export function ChoiceSelect({
     );
   return (
     <Select
-      value={value}
+      value={selectedId}
       disabled={disabled}
       items={items.map((item) => ({ value: item.id, label: item.label }))}
       onValueChange={(next, details) => {
@@ -289,7 +300,7 @@ export function ChoiceSelect({
         id={id}
         aria-label={label}
         title={selected.label}
-        data-value={value}
+        data-value={selectedId}
         className={triggerClass}
         onKeyDownCapture={(event) => {
           if (event.key.length !== 1 || event.ctrlKey || event.altKey || event.metaKey) return;
@@ -335,21 +346,38 @@ export function PermissionSelect({
 }) {
   const choices = permissionChoices(backend, options, model);
   if (!choices.length) return null;
+  const value = permissionValue(backend, props.value || options?.defaultPermission || "");
   return (
     <ChoiceSelect
       {...props}
       value={permissionValue(backend, props.value)}
+      resolvedValue={value}
+      includeDefault={false}
       showUnavailableChoice={false}
-      defaultLabel={
-        options?.defaultPermission
-          ? `${props.text.defaultOption} (${permissionLabel(backend, options.defaultPermission, props.text)})`
-          : props.text.nativeDefault
+      unavailableLabel={
+        value ? permissionLabel(backend, value, props.text) : props.text.unavailable
       }
-      unavailableLabel={permissionLabel(backend, props.value, props.text)}
       choices={choices.map(({ id }) => ({
         id,
         label: permissionLabel(backend, id, props.text),
       }))}
+    />
+  );
+}
+
+export function ModelSelect({
+  options,
+  ...props
+}: Omit<Parameters<typeof ChoiceSelect>[0], "choices"> & { options?: BackendOptions }) {
+  const value = props.value || options?.defaultModel || "";
+  const model = options?.models.find((item) => item.id === value || item.aliases?.includes(value));
+  return (
+    <ChoiceSelect
+      {...props}
+      resolvedValue={model?.id ?? value}
+      choices={options?.models ?? []}
+      includeDefault={false}
+      searchable
     />
   );
 }
@@ -374,17 +402,17 @@ export function AgentSelect({
   );
 }
 
-export function reasoningEffortLabel(value: string, text: UIStrings): string {
+export function reasoningEffortLabel(value: string): string {
   const labels: Record<string, string> = {
-    off: text.effortOff,
-    none: text.effortOff,
-    minimal: text.effortMinimal,
-    low: text.effortLow,
-    medium: text.effortMedium,
-    high: text.effortHigh,
-    xhigh: text.effortXhigh,
-    max: text.effortMax,
-    ultra: text.effortUltra,
+    off: "Off",
+    none: "None",
+    minimal: "Minimal",
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    xhigh: "XHigh",
+    max: "Max",
+    ultra: "Ultra",
   };
   return labels[value] ?? value;
 }

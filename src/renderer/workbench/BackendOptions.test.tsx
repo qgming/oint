@@ -11,7 +11,13 @@ import {
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendOptions, WorkbenchApi } from "@/shared/workbench";
-import { ChoiceSelect, preloadBackendOptions, useBackendOptions } from "./BackendOptions";
+import {
+  ChoiceSelect,
+  ModelSelect,
+  PermissionSelect,
+  preloadBackendOptions,
+  useBackendOptions,
+} from "./BackendOptions";
 import { strings } from "./strings";
 
 const text = strings("en-US");
@@ -70,6 +76,63 @@ async function selectOption(name: string) {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+describe("resolved model and permission selections", () => {
+  it("shows a native model alias as its actual model without a default option or implicit save", async () => {
+    const onChange = vi.fn();
+    render(
+      <ModelSelect
+        label="Model"
+        value=""
+        options={{
+          models: [{ id: "sonnet-id", label: "Sonnet", aliases: ["sonnet"] }],
+          defaultModel: "sonnet",
+          permissionModes: [],
+          defaultPermission: "",
+        }}
+        text={text}
+        onChange={onChange}
+      />,
+    );
+    const trigger = screen.getByRole("combobox", { name: "Model" });
+    expect(trigger.textContent).toContain("Sonnet");
+    fireEvent.click(trigger);
+    const list = await screen.findByRole("listbox");
+    expect(within(list).getAllByRole("option")).toHaveLength(1);
+    expect(within(list).queryByText(/Default/)).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("displays composite Codex policy without making it a selectable permission id", async () => {
+    const onChange = vi.fn();
+    render(
+      <PermissionSelect
+        backend="codex"
+        label="Permission"
+        value=""
+        options={{
+          models: [],
+          defaultModel: "",
+          defaultPermission: "workspace-write · on-request · user",
+          permissionModes: [{ id: ":read-only", label: "Read only" }],
+        }}
+        text={text}
+        onChange={onChange}
+      />,
+    );
+    const trigger = screen.getByRole("combobox", { name: "Permission" });
+    expect(trigger.textContent).not.toContain("Default");
+    expect(trigger.textContent).toContain(" · ");
+    const list = await openMenu();
+    expect(within(list).getAllByRole("option")).toHaveLength(1);
+    expect(within(list).getByRole("option").dataset.value).toBe(":read-only");
+    expect(onChange).not.toHaveBeenCalled();
+    const option = within(list).getByRole("option");
+    fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
+    fireEvent.click(option);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(":read-only");
+  });
 });
 
 describe("shared backend catalogs", () => {

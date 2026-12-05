@@ -154,6 +154,7 @@ export async function detectBackends(settings: WorkbenchSettings): Promise<Backe
   return Promise.all(
     BACKEND_IDS.map(async (id) => {
       const info = backendInfo(id);
+      if (settings.backends[id].enabled === false) return info;
       try {
         const preference = settings.backends[id];
         const configured = preference.executable.trim();

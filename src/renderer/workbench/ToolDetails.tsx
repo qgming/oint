@@ -8,10 +8,8 @@ import {
   CircleXIcon,
   CodeIcon,
   GlobeIcon,
-  ImageOffIcon,
   RouteIcon,
   TerminalIcon,
-  XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Markdown } from "@/renderer/components/markdown";
@@ -19,12 +17,9 @@ import {
   Attachment,
   AttachmentContent,
   AttachmentDescription,
-  AttachmentMedia,
   AttachmentTitle,
-  AttachmentTrigger,
 } from "@/renderer/components/ui/attachment";
 import { Badge } from "@/renderer/components/ui/badge";
-import { Button } from "@/renderer/components/ui/button";
 import {
   CodeBlock,
   CodeBlockActions,
@@ -34,13 +29,6 @@ import {
   CodeBlockLine,
   CodeBlockTitle,
 } from "@/renderer/components/ui/code-block";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogTitle,
-  DialogTrigger,
-} from "@/renderer/components/ui/dialog";
 import {
   Trace,
   TraceCollapsible,
@@ -52,6 +40,7 @@ import {
   TraceTitle,
 } from "@/renderer/components/ui/trace";
 import { nativeAgentStatusLabel, type UIStrings } from "./strings";
+import { ToolImage } from "./ToolImage";
 import {
   inlineRaster,
   parseToolValue,
@@ -429,59 +418,6 @@ function ShellDetails({
   );
 }
 
-function ToolImage({ src, name, text }: { src: string; name: string; text: UIStrings }) {
-  const [open, setOpen] = useState(false);
-  const [state, setState] = useState<"processing" | "done" | "error">("processing");
-  const label = name || text.output;
-  const previewLabel = `${text.viewAttachment}: ${label}`;
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <Attachment data-native-image orientation="vertical" className="w-48" state={state}>
-        <AttachmentMedia variant="image">
-          {state === "error" ? (
-            <ImageOffIcon />
-          ) : (
-            <img
-              src={src}
-              alt={label}
-              onLoad={() => setState("done")}
-              onError={() => {
-                setState("error");
-                setOpen(false);
-              }}
-            />
-          )}
-        </AttachmentMedia>
-        <AttachmentContent>
-          <AttachmentTitle>{label}</AttachmentTitle>
-          {state !== "done" && (
-            <AttachmentDescription role="status">
-              {state === "error" ? text.attachmentFailed : text.importingAttachment}
-            </AttachmentDescription>
-          )}
-        </AttachmentContent>
-        {state !== "error" && (
-          <DialogTrigger
-            render={<AttachmentTrigger />}
-            aria-label={previewLabel}
-            disabled={state !== "done"}
-          />
-        )}
-      </Attachment>
-      <DialogContent showCloseButton={false} className="w-fit sm:max-w-[calc(100vw-2rem)]">
-        <DialogTitle className="sr-only">{previewLabel}</DialogTitle>
-        <img src={src} alt={label} className="max-h-[80vh] max-w-full object-contain" />
-        <DialogClose
-          aria-label={text.close}
-          render={<Button variant="ghost" size="icon-sm" className="absolute top-2 right-2" />}
-        >
-          <XIcon />
-        </DialogClose>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 function RecordedToolImage({
   name,
   loadImage,
@@ -588,6 +524,8 @@ export function ToolDetails({
   const visibleBody =
     special &&
     !parsed.shell &&
+    !parsed.images.length &&
+    !parsed.path &&
     body &&
     (typeof parsed.output === "string" || body !== toolText(parsed.output))
       ? body
@@ -622,7 +560,7 @@ export function ToolDetails({
         // biome-ignore lint/suspicious/noArrayIndexKey: native output order is stable; identical images may appear twice.
         <ToolImage key={`${index}-${image.src}`} {...image} text={text} />
       ))}
-      {!running && parsed.path && loadImage && (
+      {!running && !parsed.images.length && parsed.path && loadImage && (
         <RecordedToolImage name={parsed.path} loadImage={loadImage} text={text} />
       )}
       {visibleBody && <RawToolValue value={visibleBody} label={text.output} />}

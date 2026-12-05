@@ -53,6 +53,8 @@ export interface ModelChoice extends Choice {
 }
 
 export interface SessionConfiguration {
+  /** Switching CLI creates a new native context while preserving the product conversation. */
+  backend?: BackendId;
   model: string;
   permissionMode: string;
   reasoningEffort: string;
@@ -91,6 +93,8 @@ export interface BackendLaunchConfiguration {
 }
 
 export interface BackendPreference extends BackendLaunchConfiguration {
+  /** Existing installations stay enabled when the preference is absent. */
+  enabled?: boolean;
   executable: string;
   model: string;
   permissionMode: string;
@@ -368,6 +372,14 @@ export interface ProjectFilePreview {
   content?: string;
 }
 
+export type WorkspaceOpenerId = "explorer" | "vscode" | "winc";
+
+export interface WorkspaceOpener {
+  id: WorkspaceOpenerId;
+  label: string;
+  icon?: string;
+}
+
 export interface WorkbenchApi {
   snapshot(): Promise<WorkbenchSnapshot>;
   subscribe(callback: (snapshot: WorkbenchSnapshot) => void): () => void;
@@ -396,6 +408,7 @@ export interface WorkbenchApi {
   configureSession(id: string, configuration: SessionConfiguration): Promise<WorkbenchSession>;
   deleteSession(id: string): Promise<void>;
   send(input: SessionSendInput): Promise<void>;
+  sendQueuedMessage(sessionId: string, messageId: string, action: "now" | "next"): Promise<void>;
   stop(sessionId: string): Promise<void>;
   respondApproval(id: string, answer: ApprovalAnswer): Promise<void>;
   pickAttachments(): Promise<Attachment[]>;
@@ -407,6 +420,8 @@ export interface WorkbenchApi {
   readProjectFile(projectId: string, path: string): Promise<ProjectFilePreview>;
   filePath(file: File): string;
   openPath(path: string): Promise<void>;
+  workspaceOpeners(): Promise<WorkspaceOpener[]>;
+  openWorkspace(sessionId: string, opener: WorkspaceOpenerId): Promise<void>;
   window(action: "minimize" | "maximize" | "close" | "quit"): Promise<void>;
 }
 

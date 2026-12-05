@@ -14,6 +14,7 @@ import { AgentIcon } from "./AgentIcon";
 import {
   AgentSelect,
   ChoiceSelect,
+  ModelSelect,
   PermissionSelect,
   reasoningEffortLabel,
   useBackendOptions,
@@ -39,7 +40,10 @@ export function NewSessionDialog({
   onClose: () => void;
   onSettings: () => void;
 }) {
-  const initialBackend = snapshot.backends.find((item) => item.available)?.id ?? "claude";
+  const initialBackend =
+    snapshot.backends.find(
+      (item) => item.available && snapshot.settings.backends[item.id].enabled !== false,
+    )?.id ?? "claude";
   const id = useId();
   const [backend, setBackend] = useState<BackendId>(initialBackend);
   const [projectId, setProjectId] = useState(initialProjectId ?? snapshot.projects[0]?.id ?? "");
@@ -52,12 +56,14 @@ export function NewSessionDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const info = snapshot.backends.find((item) => item.id === backend);
+  const available =
+    info?.available === true && snapshot.settings.backends[backend].enabled !== false;
   const catalog = useBackendOptions(
     api,
     backend,
     projectId || undefined,
     backendCatalogIdentity(info),
-    info?.available === true,
+    available,
   );
   const effectivePermission =
     catalog.options && !catalog.options.permissionModes.length
@@ -89,7 +95,7 @@ export function NewSessionDialog({
       (catalog.loading && !catalog.options) ||
       unavailableSelection ||
       !projectId ||
-      !info?.available
+      !available
     )
       return;
     setBusy(true);
@@ -158,9 +164,11 @@ export function NewSessionDialog({
             >
               {BACKEND_IDS.map((id) => {
                 const candidate = snapshot.backends.find((item) => item.id === id);
+                const enabled = snapshot.settings.backends[id].enabled !== false;
+                const selectable = enabled && candidate?.available;
                 return (
                   <label
-                    className={`wb-agent-choice ${backend === id ? "is-selected" : ""} ${!candidate?.available ? "is-unavailable" : ""}`}
+                    className={`wb-agent-choice ${backend === id ? "is-selected" : ""} ${!selectable ? "is-unavailable" : ""}`}
                     key={id}
                     htmlFor={`new-session-agent-${id}`}
                   >
@@ -168,25 +176,29 @@ export function NewSessionDialog({
                       id={`new-session-agent-${id}`}
                       className="wb-agent-radio"
                       value={id}
-                      disabled={!candidate?.available || busy}
+                      disabled={!selectable || busy}
                     />
                     <AgentIcon backend={id} size={24} />
                     <span className="wb-agent-choice-label">
                       <strong>{BACKEND_LABELS[id]}</strong>
                       <small>
-                        {candidate?.available
-                          ? candidate.version || text.installed
-                          : text.unavailable}
+                        {!enabled
+                          ? text.agentDisabled
+                          : candidate?.available
+                            ? candidate.version || text.installed
+                            : text.unavailable}
                       </small>
                     </span>
-                    {backend === id && candidate?.available && <Check size={16} />}
+                    {backend === id && selectable && <Check size={16} />}
                   </label>
                 );
               })}
             </RadioGroup>
           </fieldset>
           <p className="wb-muted">{text.chooseAgentDescription}</p>
-          {!snapshot.backends.some((item) => item.available) && (
+          {!snapshot.backends.some(
+            (item) => item.available && snapshot.settings.backends[item.id].enabled !== false,
+          ) && (
             <div className="wb-inline-notice">
               <p>{text.noAgents}</p>
               <Button
@@ -203,7 +215,7 @@ export function NewSessionDialog({
           <div className="wb-fields-row">
             <label className="wb-field" htmlFor={`${id}-model`}>
               <span>{text.model}</span>
-              <ChoiceSelect
+              <ModelSelect
                 id={`${id}-model`}
                 value={model}
                 onChange={(next) => {
@@ -213,7 +225,7 @@ export function NewSessionDialog({
                     permissionAfterModelChange(backend, catalog.options, next, permission),
                   );
                 }}
-                choices={catalog.options?.models ?? []}
+                options={catalog.options}
                 disabled={busy || (catalog.loading && !catalog.options)}
                 text={text}
                 searchable
@@ -260,11 +272,12 @@ export function NewSessionDialog({
                 onChange={setReasoningEffort}
                 choices={efforts.map((value) => ({
                   id: value,
-                  label: reasoningEffortLabel(value, text),
+                  label: reasoningEffortLabel(value),
                 }))}
                 disabled={busy || (catalog.loading && !catalog.options)}
                 text={text}
                 loading={catalog.loading}
+                defaultLabel="Default"
               />
             </label>
           )}
@@ -329,7 +342,7 @@ export function NewSessionDialog({
               (catalog.loading && !catalog.options) ||
               unavailableSelection ||
               !projectId ||
-              !info?.available
+              !available
             }
           >
             {busy ? text.loading : text.create}

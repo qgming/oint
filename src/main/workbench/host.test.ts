@@ -109,7 +109,392 @@ afterEach(async () => {
   }
 });
 
+describe("agent enable preferences", () => {
+  it("persists disabled agents and blocks create, switch, send and queued delivery with stale discovery", async () => {
+    const { host, session, project, directory, calls } = await fixture(async () => ({
+      text: "done",
+    }));
+    const current = await session("codex");
+    const other = await session("claude");
+    const settings = host.snapshot().settings;
+    settings.backends.codex.enabled = false;
+    await host.saveSettings(settings);
+    host.setBackends(infos);
+    expect(host.snapshot().backends.find((item) => item.id === "codex")?.available).toBe(false);
+    await expect(session("codex")).rejects.toThrow("disabled");
+    await expect(
+      host.configureSession(other.id, {
+        backend: "codex",
+        model: "",
+        permissionMode: "",
+        reasoningEffort: "",
+      }),
+    ).rejects.toThrow("disabled");
+    await expect(
+      host.send({ sessionId: current.id, text: "blocked", attachments: [] }),
+    ).rejects.toThrow("disabled");
+    await expect(host.sendQueuedMessage(current.id, "missing", "next")).rejects.toThrow("disabled");
+    expect(calls).toHaveLength(0);
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      factory: () => {
+        throw Error("unexpected launch");
+      },
+    });
+    hosts.push(reopened);
+    expect(reopened.snapshot().settings.backends.codex.enabled).toBe(false);
+    expect(
+      reopened
+        .snapshot()
+        .sessions.some((item) => item.id === current.id && item.projectId === project.id),
+    ).toBe(true);
+    await expect(
+      reopened.createSession({ projectId: project.id, backend: "codex" }),
+    ).rejects.toThrow("disabled");
+    settings.backends.codex.enabled = true;
+    await host.saveSettings(settings);
+    await host.send({ sessionId: current.id, text: "enabled", attachments: [] });
+    await host.waitForIdle();
+    expect(calls.map((input) => input.prompt)).toEqual(["enabled"]);
+  });
+
+  it("finishes the active turn and preserves the queue until explicitly resumed after re-enabling", async () => {
+    const completion = deferred<BackendRunResult>();
+    const { host, session, calls, aborted } = await fixture(async (input) =>
+      input.prompt === "first" ? completion.promise : { text: "next done" },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "first", attachments: [] });
+    await until(() => calls.length === 1);
+    await host.send({ sessionId: current.id, text: "second", attachments: [], mode: "queue" });
+    const queuedId = host.snapshot().sessions[0]!.pendingMessages![0]!.id;
+    const settings = host.snapshot().settings;
+    settings.backends.claude.enabled = false;
+    await host.saveSettings(settings);
+    completion.resolve({ text: "first done" });
+    await host.waitForIdle();
+    expect(calls).toHaveLength(1);
+    expect(aborted).toEqual([]);
+    expect(host.snapshot().sessions[0]!.pendingMessages?.[0]?.id).toBe(queuedId);
+    settings.backends.claude.enabled = true;
+    await host.saveSettings(settings);
+    await host.waitForIdle();
+    expect(calls).toHaveLength(1);
+    await host.sendQueuedMessage(current.id, queuedId, "next");
+    await host.waitForIdle();
+    expect(calls.map((input) => input.prompt)).toEqual(["first", "second"]);
+  });
+
+  it("rejects malformed enable preferences", async () => {
+    const { host } = await fixture(async () => ({ text: "done" }));
+    const settings = host.snapshot().settings;
+    Object.assign(settings.backends.claude, { enabled: "false" });
+    await expect(host.saveSettings(settings)).rejects.toThrow("设置格式无效");
+    expect(host.snapshot().settings.backends.claude.enabled).toBeUndefined();
+  });
+});
+
 describe("WorkbenchHost", () => {
+  it("switches agents with a fresh native session and carries existing dialogue into only its first run", async () => {
+    const backends: BackendId[] = [];
+    const { host, session, calls, directory } = await fixture(
+      async (input) => ({
+        text: `Reply to ${input.prompt}`,
+        nativeSessionId: `native-${calls.length}`,
+      }),
+      { created: (backend) => backends.push(backend) },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Keep our earlier requirements" });
+    await host.waitForIdle();
+    const history = host.snapshot().sessions[0]!.messages;
+    const changed = await host.configureSession(current.id, {
+      backend: "codex",
+      model: "target",
+      permissionMode: ":ask-for-approval",
+      reasoningEffort: "high",
+    });
+    expect(changed.id).toBe(current.id);
+    expect(changed.backend).toBe("codex");
+    expect(changed.messages).toEqual(history);
+    expect(changed.nativeSessionId).toBeUndefined();
+    const saved = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(saved.sessions[0]!.handoffMessageId).toBe(history.at(-1)!.id);
+    await host.send({ sessionId: current.id, text: "Continue on the new agent" });
+    await host.waitForIdle();
+    expect(calls[1]!.nativeSessionId).toBeUndefined();
+    expect(calls[1]!.prompt).toContain("Keep our earlier requirements");
+    expect(calls[1]!.prompt).toContain("Continue on the new agent");
+    expect(calls[1]!.model).toBe("target");
+    await host.send({ sessionId: current.id, text: "One more detail" });
+    await host.waitForIdle();
+    expect(calls[2]!.prompt).toBe("One more detail");
+    expect(calls[2]!.nativeSessionId).toBe("native-2");
+    expect(backends).toEqual(["claude", "codex", "codex"]);
+  });
+
+  it("rejects switching a running agent without modifying its configuration or history", async () => {
+    const finished = deferred<BackendRunResult>();
+    const { host, session } = await fixture(async () => finished.promise);
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Running task" });
+    await until(() => host.snapshot().sessions[0]?.status === "running");
+    await expect(
+      host.configureSession(current.id, {
+        backend: "codex",
+        model: "",
+        permissionMode: "",
+        reasoningEffort: "",
+      }),
+    ).rejects.toThrow("当前任务");
+    expect(host.snapshot().sessions[0]!.backend).toBe("claude");
+    finished.resolve({ text: "done" });
+    await host.waitForIdle();
+  });
+
+  it("restores a pending agent handoff after reopening the workspace", async () => {
+    const { host, session, directory } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "text", text: "Earlier result" });
+      return { text: "Earlier result", nativeSessionId: "old-native" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Earlier instruction" });
+    await host.waitForIdle();
+    await host.configureSession(current.id, {
+      backend: "codex",
+      model: "",
+      reasoningEffort: "",
+      permissionMode: "",
+    });
+    await host.dispose();
+    const run = vi.fn(async () => ({ text: "Continued", nativeSessionId: "new-native" }));
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      factory: () => ({ run, abort: async () => {}, dispose: async () => {} }),
+    });
+    hosts.push(reopened);
+    reopened.setBackends(infos);
+    await reopened.send({ sessionId: current.id, text: "Continue" });
+    await reopened.waitForIdle();
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nativeSessionId: undefined,
+        prompt: expect.stringContaining("Earlier instruction"),
+      }),
+      expect.anything(),
+    );
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: expect.stringContaining("Earlier result") }),
+      expect.anything(),
+    );
+  });
+
+  it("sends a queued message through native steering exactly once while preserving other messages", async () => {
+    const finished = deferred<BackendRunResult>();
+    const steer = vi.fn(async () => true);
+    const { host, session, calls } = await fixture(
+      async (input) => (input.prompt === "start" ? finished.promise : { text: "next" }),
+      { steer },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "start" });
+    await until(() => calls.length === 1);
+    await host.send({ sessionId: current.id, text: "priority", mode: "queue" });
+    await host.send({ sessionId: current.id, text: "later", mode: "queue" });
+    const id = host.snapshot().sessions[0]!.pendingMessages![0]!.id;
+    await host.sendQueuedMessage(current.id, id, "now");
+    await host.sendQueuedMessage(current.id, id, "now");
+    expect(steer).toHaveBeenCalledTimes(1);
+    expect(host.snapshot().sessions[0]!.pendingMessages!.map((item) => item.text)).toEqual([
+      "later",
+    ]);
+    expect(
+      host.snapshot().sessions[0]!.messages.filter((item) => item.text === "priority"),
+    ).toHaveLength(1);
+    finished.resolve({ text: "done" });
+    await host.waitForIdle();
+    expect(calls.map((item) => item.prompt)).toEqual(["start", "later"]);
+  });
+
+  it("interrupts an unsupported backend and keeps every user queue entry in the requested order", async () => {
+    const { host, session, calls, aborted } = await fixture(async (input, hooks) => {
+      if (input.prompt !== "start") return { text: "done" };
+      return new Promise((resolve) =>
+        hooks.signal.addEventListener("abort", () => resolve({ text: "interrupted" }), {
+          once: true,
+        }),
+      );
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "start" });
+    await until(() => calls.length === 1);
+    await host.send({ sessionId: current.id, text: "later", mode: "queue" });
+    await host.send({ sessionId: current.id, text: "priority", mode: "queue" });
+    const id = host.snapshot().sessions[0]!.pendingMessages![1]!.id;
+    await host.sendQueuedMessage(current.id, id, "now");
+    await host.waitForIdle();
+    expect(aborted).toEqual([current.id]);
+    expect(calls.map((item) => item.prompt)).toEqual(["start", "priority", "later"]);
+  });
+
+  it("keeps the queue reserved when a run ends while its steering request is in flight", async () => {
+    const finished = deferred<BackendRunResult>();
+    const steered = deferred<boolean>();
+    const { host, session, calls } = await fixture(
+      async (input) => (input.prompt === "start" ? finished.promise : { text: "done" }),
+      { steer: () => steered.promise },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "start" });
+    await until(() => calls.length === 1);
+    await host.send({ sessionId: current.id, text: "priority", mode: "queue" });
+    const id = host.snapshot().sessions[0]!.pendingMessages![0]!.id;
+    const sending = host.sendQueuedMessage(current.id, id, "now");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    finished.resolve({ text: "done" });
+    await until(() => host.snapshot().sessions[0]?.status === "idle");
+    expect(calls).toHaveLength(1);
+    steered.resolve(false);
+    await sending;
+    await host.waitForIdle();
+    expect(calls.map((item) => item.prompt)).toEqual(["start", "priority"]);
+  });
+
+  it("prioritizes a selected next-turn message without interrupting the active run", async () => {
+    const finished = deferred<BackendRunResult>();
+    const { host, session, calls, aborted } = await fixture(async (input) =>
+      input.prompt === "start" ? finished.promise : { text: "done" },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "start" });
+    await until(() => calls.length === 1);
+    await host.send({ sessionId: current.id, text: "later", mode: "queue" });
+    await host.send({ sessionId: current.id, text: "next", mode: "queue" });
+    const id = host.snapshot().sessions[0]!.pendingMessages![1]!.id;
+    await host.sendQueuedMessage(current.id, id, "next");
+    expect(aborted).toEqual([]);
+    expect(calls).toHaveLength(1);
+    finished.resolve({ text: "done" });
+    await host.waitForIdle();
+    expect(calls.map((item) => item.prompt)).toEqual(["start", "next", "later"]);
+  });
+
+  it("pauses queued delivery after an ambiguous native steering error", async () => {
+    const finished = deferred<BackendRunResult>();
+    const { host, session, calls } = await fixture(
+      async (input) => (input.prompt === "start" ? finished.promise : { text: "done" }),
+      {
+        steer: async () => {
+          throw new Error("RPC timed out");
+        },
+      },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "start" });
+    await until(() => calls.length === 1);
+    await host.send({ sessionId: current.id, text: "possibly accepted", mode: "queue" });
+    const id = host.snapshot().sessions[0]!.pendingMessages![0]!.id;
+    await expect(host.sendQueuedMessage(current.id, id, "now")).rejects.toThrow("RPC timed out");
+    finished.resolve({ text: "done" });
+    await host.waitForIdle();
+    expect(calls).toHaveLength(1);
+    expect(host.snapshot().sessions[0]!.pendingMessages?.map((item) => item.id)).toEqual([id]);
+    await host.sendQueuedMessage(current.id, id, "next");
+    await host.waitForIdle();
+    expect(calls.map((item) => item.prompt)).toEqual(["start", "possibly accepted"]);
+  });
+
+  it.each([false, true])(
+    "settles a steered child task when acceptance arrives after completion: %s",
+    async (late) => {
+      const finished = deferred<BackendRunResult>();
+      const accepted = deferred<boolean>();
+      const steer = vi.fn(() => accepted.promise);
+      const { host, session } = await fixture(
+        async (input, hooks) => {
+          if (input.prompt === "setup")
+            await hooks.delegate({ task: "child task", backend: "codex" });
+          if (input.prompt.includes("任务：\nchild task")) return finished.promise;
+          return { text: "done" };
+        },
+        { steer },
+      );
+      const parent = await session();
+      await host.send({ sessionId: parent.id, text: "setup" });
+      await until(() =>
+        host.snapshot().sessions.some((item) => item.parentSessionId && item.status === "running"),
+      );
+      const child = host.snapshot().sessions.find((item) => item.parentSessionId)!;
+      await host.send({ sessionId: child.id, text: "extra child requirement", mode: "queue" });
+      const id = host.snapshot().sessions.find((item) => item.id === child.id)!
+        .pendingMessages![0]!.id;
+      const sending = host.sendQueuedMessage(child.id, id, "now");
+      await until(() => steer.mock.calls.length === 1);
+      if (late) {
+        finished.resolve({ text: "child result" });
+        await until(
+          () => host.snapshot().sessions.find((item) => item.id === child.id)?.status === "idle",
+        );
+      }
+      accepted.resolve(true);
+      await sending;
+      if (!late) finished.resolve({ text: "child result" });
+      await host.waitForIdle();
+      const task = host.snapshot().tasks.find((item) => item.task === "extra child requirement");
+      expect(task).toMatchObject({ status: "completed", result: "child result" });
+      expect(
+        host.snapshot().sessions.find((item) => item.id === child.id)!.pendingMessages,
+      ).toEqual([]);
+    },
+  );
+
+  it("does not resurrect messages cancelled by Stop during a pending interruption", async () => {
+    const steered = deferred<boolean>();
+    const steer = vi.fn(() => steered.promise);
+    const { host, session, calls } = await fixture(
+      async (_input, hooks) =>
+        new Promise((resolve) =>
+          hooks.signal.addEventListener("abort", () => resolve({ text: "stopped" }), {
+            once: true,
+          }),
+        ),
+      { steer },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "start" });
+    await until(() => calls.length === 1);
+    await host.send({ sessionId: current.id, text: "cancel me", mode: "queue" });
+    const id = host.snapshot().sessions[0]!.pendingMessages![0]!.id;
+    const sending = host.sendQueuedMessage(current.id, id, "now");
+    await until(() => steer.mock.calls.length === 1);
+    await host.stop(current.id);
+    steered.resolve(false);
+    await sending;
+    await host.waitForIdle();
+    expect(host.snapshot().sessions[0]!.pendingMessages).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("retains queued messages when an immediate interruption cannot confirm backend shutdown", async () => {
+    const finished = deferred<BackendRunResult>();
+    const { host, session, calls } = await fixture(async () => finished.promise, {
+      abort: async () => {
+        throw new Error("Abort failed");
+      },
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "start" });
+    await until(() => calls.length === 1);
+    await host.send({ sessionId: current.id, text: "keep me", mode: "queue" });
+    const id = host.snapshot().sessions[0]!.pendingMessages![0]!.id;
+    await expect(host.sendQueuedMessage(current.id, id, "now")).rejects.toThrow("Abort failed");
+    expect(host.snapshot().sessions[0]!.pendingMessages?.map((item) => item.text)).toEqual([
+      "keep me",
+    ]);
+    finished.resolve({ text: "ended" });
+    await host.waitForIdle();
+    expect(calls).toHaveLength(1);
+  });
   it("persists custom project names and icons while keeping legacy directory imports idempotent", async () => {
     const { host, directory, project } = await fixture(async () => ({ text: "unused" }));
     const target = path.join(directory, "actual-folder");
@@ -1570,6 +1955,26 @@ describe("WorkbenchHost", () => {
         reasoningEffort: "",
       }),
     ).rejects.toThrow("不能高于父会话");
+    await expect(
+      host.configureSession(child.id, {
+        backend: "codex",
+        model: "",
+        permissionMode: ":full-access",
+        reasoningEffort: "",
+      }),
+    ).rejects.toThrow("不能高于父会话");
+    const switched = await host.configureSession(child.id, {
+      backend: "codex",
+      model: "",
+      permissionMode: ":read-only",
+      reasoningEffort: "",
+    });
+    expect(switched).toMatchObject({
+      backend: "codex",
+      permissionCeiling: 0,
+      parentSessionId: root,
+      permissionMode: ":read-only",
+    });
     expect(host.snapshot().tasks).toHaveLength(1);
     expect(host.snapshot().sessions.every((item) => !item.error)).toBe(true);
   });

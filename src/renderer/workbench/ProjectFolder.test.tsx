@@ -118,7 +118,7 @@ describe("project folder sessions", () => {
     expect(toggle.textContent).toBe(custom.name);
   });
 
-  it("orders recent parent sessions first and keeps each parent's children in creation order", () => {
+  it("orders recent main conversations first and hides all child sessions", () => {
     const { visibleSessions } = folder([
       session("Older task", { updatedAt: 10 }),
       session("Later child", { parentSessionId: "Recent task", createdAt: 5, updatedAt: 100 }),
@@ -126,35 +126,32 @@ describe("project folder sessions", () => {
       session("Earlier child", { parentSessionId: "Recent task", createdAt: 2, updatedAt: 200 }),
       session("Other project", { projectId: "other", updatedAt: 300 }),
       session("Older task child", { parentSessionId: "Older task", updatedAt: 400 }),
+      session("Nested child", { parentSessionId: "Earlier child", updatedAt: 500 }),
     ]);
-    expect(visibleSessions()).toEqual([
-      "Recent task",
-      "Earlier child",
-      "Later child",
-      "Older task",
-      "Older task child",
-    ]);
+    expect(visibleSessions()).toEqual(["Recent task", "Older task"]);
   });
 
-  it("keeps matching children selectable when their parent does not match or no longer exists", () => {
+  it("searches only main conversations without promoting matching children or orphans", () => {
     const { visibleSessions, onSelect } = folder(
       [
         session("Unmatched parent", { updatedAt: 30 }),
         session("Review child", { parentSessionId: "Unmatched parent", updatedAt: 20 }),
         session("Review orphan", { parentSessionId: "deleted", updatedAt: 10 }),
+        session("Review task", { updatedAt: 5 }),
       ],
       "review",
     );
-    expect(visibleSessions()).toEqual(["Review child", "Review orphan"]);
-    fireEvent.click(screen.getByRole("button", { name: "Review child" }));
-    expect(onSelect).toHaveBeenCalledWith("Review child");
-    fireEvent.click(screen.getByRole("button", { name: "Review orphan" }));
-    expect(onSelect).toHaveBeenLastCalledWith("Review orphan");
+    expect(visibleSessions()).toEqual(["Review task"]);
+    fireEvent.click(screen.getByRole("button", { name: "Review task" }));
+    expect(onSelect).toHaveBeenCalledWith("Review task");
   });
 
   it("disables project removal when a running session is hidden by search", async () => {
     const { visibleSessions, onRemove } = folder(
-      [session("Visible result"), session("Hidden running task", { status: "running" })],
+      [
+        session("Visible result"),
+        session("Hidden running task", { status: "running", parentSessionId: "Visible result" }),
+      ],
       "visible",
       `project:${project.id}`,
     );

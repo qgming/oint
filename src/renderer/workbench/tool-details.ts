@@ -1,3 +1,7 @@
+import { recordedImagePath } from "@/shared/tool-images";
+
+export { recordedImagePath };
+
 /** Bounded presentation parsing only: no filesystem reads, URL fetching, or inferred tool results. */
 export const MAX_DIFF_TEXT = 160_000;
 const MAX_DIFF_LINES = 1_200;
@@ -311,7 +315,7 @@ export function toolImages(result: unknown): ToolImage[] {
         ? `data:${mime.toLowerCase()};base64,${data}`
         : null);
     if (src) images.push({ src, name: stringField(item, "filename", "name", "alt") });
-    for (const key of ["content", "images", "result"])
+    for (const key of ["content", "images", "result", "tool_use_result"])
       if (item[key] !== undefined) visit(item[key], depth + 1);
   }
   visit(result, 0);
@@ -417,8 +421,8 @@ export function toolResultBody(value: unknown): string {
   return toolText(value);
 }
 
-export function recordedImagePath(toolName: string, args: unknown): string {
-  return ["imageView", "imageGeneration"].includes(toolName) ? stringField(args, "path") : "";
+export function isImageTool(toolName: string, args: unknown, result: unknown): boolean {
+  return Boolean(recordedImagePath(toolName, args) || toolImages(parseToolValue(result)).length);
 }
 
 /** Native plan statuses can be out of order; never infer completion from an active index. */

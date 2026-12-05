@@ -41,6 +41,8 @@ export interface NativeConnection {
 /** Installation identity is host-only; renderer contracts stay backend-neutral. */
 export interface StoredWorkbenchSession extends WorkbenchSession {
   nativeConnection?: NativeConnection;
+  /** Last historical message to inject into the next CLI's first native turn. */
+  handoffMessageId?: string;
 }
 
 export function defaultWorkbenchSettings(): WorkbenchSettings {
@@ -151,6 +153,7 @@ export function validateSettings(value: unknown): asserts value is WorkbenchSett
       typeof item.executable !== "string" ||
       typeof item.model !== "string" ||
       typeof item.permissionMode !== "string" ||
+      (item.enabled !== undefined && typeof item.enabled !== "boolean") ||
       (item.agent !== undefined && (backend !== "opencode" || typeof item.agent !== "string")) ||
       (item.launchMode !== undefined &&
         (backend !== "antigravity" || !["direct", "magpie"].includes(String(item.launchMode)))) ||
@@ -284,6 +287,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       !optionalString(session.parentSessionId) ||
       !optionalString(session.nativeSessionId) ||
       !optionalString(session.nativeSessionFile) ||
+      !optionalString(session.handoffMessageId) ||
       !optionalString(session.activeTurnId) ||
       !optionalString(session.error) ||
       !nativeConnection(session.nativeConnection) ||

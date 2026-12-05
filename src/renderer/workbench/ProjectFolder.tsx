@@ -27,8 +27,8 @@ import { isActive, statusLabel, type UIStrings } from "./strings";
 type ProjectSessions = { visible: WorkbenchSession[]; active: boolean };
 export const emptyProjectSessions: ProjectSessions = { visible: [], active: false };
 
-// Build the tree only when session data or the search changes. Folder and sidebar
-// toggles reuse these arrays, so they never rescan or sort the whole workspace.
+// Index main conversations only. Child sessions live in the conversation status
+// panel, but still count as active when deciding whether a project can be removed.
 export function indexProjectSessions(sessions: WorkbenchSession[], query: string) {
   const projects = new Map<string, WorkbenchSession[]>();
   for (const session of sessions) {
@@ -38,23 +38,14 @@ export function indexProjectSessions(sessions: WorkbenchSession[], query: string
   }
   const result = new Map<string, ProjectSessions>();
   for (const [projectId, group] of projects) {
-    const matches = query
-      ? group.filter((session) => session.title.toLocaleLowerCase().includes(query))
-      : group;
-    const ids = new Set(matches.map((session) => session.id));
-    const children = new Map<string, WorkbenchSession[]>();
-    const roots: WorkbenchSession[] = [];
-    for (const session of matches) {
-      if (session.parentSessionId && ids.has(session.parentSessionId)) {
-        const siblings = children.get(session.parentSessionId);
-        if (siblings) siblings.push(session);
-        else children.set(session.parentSessionId, [session]);
-      } else roots.push(session);
-    }
-    roots.sort((a, b) => b.updatedAt - a.updatedAt);
-    for (const siblings of children.values()) siblings.sort((a, b) => a.createdAt - b.createdAt);
     result.set(projectId, {
-      visible: roots.flatMap((root) => [root, ...(children.get(root.id) ?? [])]),
+      visible: group
+        .filter(
+          (session) =>
+            !session.parentSessionId &&
+            (!query || session.title.toLocaleLowerCase().includes(query)),
+        )
+        .sort((a, b) => b.updatedAt - a.updatedAt),
       active: group.some((session) => isActive(session.status)),
     });
   }
@@ -85,7 +76,7 @@ const SessionRow = memo(function SessionRow({
   return (
     <div
       data-session-actions={session.id}
-      className={`wb-session-row ${session.parentSessionId ? "is-child" : ""} ${selected ? "is-selected" : ""}`}
+      className={`wb-session-row ${selected ? "is-selected" : ""}`}
     >
       <Button
         variant="unstyled"

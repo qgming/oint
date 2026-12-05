@@ -1,5 +1,4 @@
 import {
-  Bot,
   ChevronRight,
   FolderOpen,
   FolderPlus,
@@ -41,11 +40,11 @@ import { NewSessionDialog } from "./NewSessionDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import { emptyProjectSessions, indexProjectSessions, ProjectFolder } from "./ProjectFolder";
 import { ResizableSidebar } from "./ResizableSidebar";
-import { RightSidebar } from "./RightSidebar";
+import { type InspectorSurface, type InspectorTab, RightSidebar } from "./RightSidebar";
+import { SessionStatus } from "./SessionStatus";
 import { SettingsDialog } from "./SettingsDialog";
 import { strings } from "./strings";
 import {
-  descendantSessions,
   type InspectorSelection,
   inspectorSelectionId,
   nativeAgents,
@@ -70,6 +69,7 @@ function readSelection(key: string): string | null {
 
 function recentSession(sessions: WorkbenchSession[], projectId: string | null) {
   return sessions.reduce<WorkbenchSession | undefined>((latest, item) => {
+    if (item.parentSessionId) return latest;
     if (!latest) return item;
     const inProject = item.projectId === projectId;
     const latestInProject = latest.projectId === projectId;
@@ -90,6 +90,7 @@ type ProjectEditor = { kind: "add" } | { kind: "edit"; project: WorkbenchProject
 function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSnapshot }) {
   const text = strings(snapshot.settings.language);
   const reducedMotion = useMotionPreference();
+  const contentHeader = useRef<HTMLDivElement>(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     readSelection("oint.workbench.session"),
@@ -144,7 +145,8 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     Record<
       string,
       {
-        tab: "files" | "agents";
+        tab: InspectorTab;
+        surfaces: InspectorSurface[];
         selection: InspectorSelection | null;
         opened: InspectorSelection[];
       }
@@ -152,7 +154,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   >({});
   const inspectorOwnerId = activeSessionId ?? "";
   const inspectorView = inspectorViews[inspectorOwnerId];
-  const inspectorTab = inspectorView?.tab ?? "files";
+  const inspectorTab = inspectorView?.tab ?? "menu";
   const inspectorSelection = inspectorView?.selection ?? null;
   const inspect = useCallback(
     (selection: InspectorSelection | null) => {
@@ -172,10 +174,12 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
         entry && selection?.kind === "native" ? { ...selection, toolId: entry.id } : selection;
       setInspectorViews((views) => {
         const opened = views[inspectorOwnerId]?.opened ?? [];
+        const surfaces = views[inspectorOwnerId]?.surfaces ?? [];
         return {
           ...views,
           [inspectorOwnerId]: {
             tab: "agents",
+            surfaces: !target && !surfaces.includes("agents") ? [...surfaces, "agents"] : surfaces,
             selection: target,
             opened:
               target &&
@@ -190,7 +194,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     [inspectorOwnerId, snapshot.sessions],
   );
   const closeInspector = useCallback(() => {
-    if (document.activeElement?.closest(".wb-inspector, .wb-inspector-scrim"))
+    if (document.activeElement?.closest(".wb-inspector-frame, .wb-inspector-scrim"))
       inspectorToggle.current?.focus();
     setInspectorOpen(false);
   }, []);
@@ -201,19 +205,15 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       /* Optional layout preference. */
     }
   }, [inspectorOpen]);
-  const agentCount = useMemo(() => {
-    if (!session) return 0;
-    const descendants = descendantSessions(snapshot.sessions, session.id);
-    return (
-      descendants.length +
-      [session, ...descendants].reduce((count, owner) => count + nativeAgents(owner).length, 0)
-    );
-  }, [snapshot.sessions, session]);
   useEffect(() => {
     for (const backend of snapshot.backends)
-      if (backend.available && backend.path)
+      if (
+        backend.available &&
+        backend.path &&
+        snapshot.settings.backends[backend.id].enabled !== false
+      )
         void preloadBackendOptions(api, backend.id, project?.id, backendCatalogIdentity(backend));
-  }, [api, project?.id, snapshot.backends]);
+  }, [api, project?.id, snapshot.backends, snapshot.settings.backends]);
   const reportError = useCallback((reason: unknown) => setError(errorMessage(reason)), []);
   const saveDraft = useCallback((id: string, draft: ConversationDraft, recover = false) => {
     setDrafts((previous) => {
@@ -326,36 +326,6 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       return next;
     });
   }, []);
-  const selectNavigation = useCallback(
-    (id: string) => {
-      const target = snapshot.sessions.find((item) => item.id === id);
-      if (
-        target?.parentSessionId &&
-        snapshot.sessions.some((item) => item.id === target.parentSessionId)
-      ) {
-        const ownerId = target.parentSessionId;
-        select(ownerId);
-        setInspectorViews((views) => {
-          const selection: InspectorSelection = { kind: "child", sessionId: id };
-          const opened = views[ownerId]?.opened ?? [];
-          return {
-            ...views,
-            [ownerId]: {
-              tab: "agents",
-              selection,
-              opened: opened.some(
-                (item) => inspectorSelectionId(item) === inspectorSelectionId(selection),
-              )
-                ? opened
-                : [...opened, selection],
-            },
-          };
-        });
-        setInspectorOpen(true);
-      } else select(id);
-    },
-    [snapshot.sessions, select],
-  );
   const renameSession = useCallback((session: WorkbenchSession) => {
     setRename(session.title);
     setConfirmationError("");
@@ -501,7 +471,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                       text={text}
                       language={snapshot.settings.language}
                       onToggle={toggleProject}
-                      onSelect={selectNavigation}
+                      onSelect={select}
                       onMenuChange={setOpenMenu}
                       onNewSession={setNewSessionProject}
                       onRename={renameSession}
@@ -539,77 +509,70 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                 </footer>
               </aside>
             </ResizableSidebar>
-            <main className="wb-main">
-              <header className="wb-content-header">
-                {!sidebar && (
-                  <Button
-                    variant="unstyled"
-                    size="unstyled"
-                    type="button"
-                    className="wb-icon-button wb-sidebar-toggle"
-                    ref={showSidebarButton}
-                    aria-label={text.showSidebar}
-                    title={text.showSidebar}
-                    onClick={() => setSidebarOpen(true)}
-                  >
-                    <PanelLeftOpen size={16} />
-                  </Button>
-                )}
-                <div className="wb-breadcrumb">
-                  <span>{project?.name ?? "Oint"}</span>
-                  {session && (
-                    <>
-                      <ChevronRight size={13} />
-                      <strong title={session.title}>{session.title}</strong>
-                    </>
+            <main className="wb-main" data-inspector-open={inspectorOpen}>
+              <div className="wb-titlebar-anchor" ref={contentHeader} />
+              <div className="wb-conversation-pane">
+                <header className="wb-content-header">
+                  {!sidebar && (
+                    <Button
+                      variant="unstyled"
+                      size="unstyled"
+                      type="button"
+                      className="wb-icon-button wb-sidebar-toggle"
+                      ref={showSidebarButton}
+                      aria-label={text.showSidebar}
+                      title={text.showSidebar}
+                      onClick={() => setSidebarOpen(true)}
+                    >
+                      <PanelLeftOpen size={16} />
+                    </Button>
                   )}
-                </div>
-                {session && agentCount > 0 && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="wb-subagent-shortcut"
-                    aria-label={`${text.subagents} (${agentCount})`}
-                    title={text.subagents}
-                    onClick={() => inspect(null)}
-                  >
-                    <Bot size={16} />
-                    <span>{agentCount}</span>
-                  </Button>
+                  <div className="wb-breadcrumb">
+                    <span>{project?.name ?? "Oint"}</span>
+                    {session && (
+                      <>
+                        <ChevronRight size={13} />
+                        <strong title={session.title}>{session.title}</strong>
+                      </>
+                    )}
+                  </div>
+                  {session && (
+                    <SessionStatus
+                      key={session.id}
+                      anchorRef={contentHeader}
+                      session={session}
+                      api={api}
+                      snapshot={snapshot}
+                      text={text}
+                      onOpen={() => {
+                        // On narrow overlays, make room for the status panel before opening it.
+                        if (
+                          inspectorOpen &&
+                          (contentHeader.current?.getBoundingClientRect().right ?? 0) < 304
+                        )
+                          setInspectorOpen(false);
+                      }}
+                      reportError={reportError}
+                      onInspect={inspect}
+                    />
+                  )}
+                </header>
+                {error && (
+                  <div className="wb-error-banner" role="alert">
+                    <span>{error}</span>
+                    <Button
+                      variant="unstyled"
+                      size="unstyled"
+                      type="button"
+                      className="wb-icon-button"
+                      aria-label={text.dismiss}
+                      onClick={() => setError("")}
+                    >
+                      <X size={15} />
+                    </Button>
+                  </div>
                 )}
-                <Button
-                  variant="unstyled"
-                  size="unstyled"
-                  type="button"
-                  ref={inspectorToggle}
-                  className="wb-icon-button wb-inspector-toggle"
-                  aria-controls="workbench-inspector"
-                  aria-expanded={inspectorOpen}
-                  aria-label={inspectorOpen ? text.hideInspector : text.showInspector}
-                  title={inspectorOpen ? text.hideInspector : text.showInspector}
-                  onClick={() => (inspectorOpen ? closeInspector() : setInspectorOpen(true))}
-                >
-                  {inspectorOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-                </Button>
-                <WindowControls api={api} text={text} onError={reportError} />
-              </header>
-              {error && (
-                <div className="wb-error-banner" role="alert">
-                  <span>{error}</span>
-                  <Button
-                    variant="unstyled"
-                    size="unstyled"
-                    type="button"
-                    className="wb-icon-button"
-                    aria-label={text.dismiss}
-                    onClick={() => setError("")}
-                  >
-                    <X size={15} />
-                  </Button>
-                </div>
-              )}
-              <div className="wb-content-body">
-                <div className="wb-conversation-pane">
+                <div className="wb-content-body">
                   {session ? (
                     <MemoizedConversation
                       key={session.id}
@@ -667,51 +630,98 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                     </div>
                   ) : null}
                 </div>
-                <RightSidebar
-                  open={inspectorOpen}
-                  drafts={drafts}
-                  onDraftChange={saveDraft}
-                  tab={inspectorTab}
-                  selection={inspectorSelection}
-                  opened={inspectorView?.opened ?? []}
-                  session={session}
-                  project={project}
-                  snapshot={snapshot}
-                  api={api}
-                  text={text}
-                  onClose={closeInspector}
-                  onTabChange={(tab) =>
-                    setInspectorViews((views) => ({
+              </div>
+              <RightSidebar
+                open={inspectorOpen}
+                drafts={drafts}
+                onDraftChange={saveDraft}
+                tab={inspectorTab}
+                selection={inspectorSelection}
+                opened={inspectorView?.opened ?? []}
+                surfaces={inspectorView?.surfaces ?? []}
+                session={session}
+                project={project}
+                snapshot={snapshot}
+                api={api}
+                text={text}
+                onClose={closeInspector}
+                onTabChange={(tab) =>
+                  setInspectorViews((views) => ({
+                    ...views,
+                    [inspectorOwnerId]: {
+                      tab,
+                      surfaces:
+                        tab === "menu"
+                          ? (views[inspectorOwnerId]?.surfaces ?? [])
+                          : Array.from(
+                              new Set([...(views[inspectorOwnerId]?.surfaces ?? []), tab]),
+                            ),
+                      selection: tab === "agents" ? null : inspectorSelection,
+                      opened: views[inspectorOwnerId]?.opened ?? [],
+                    },
+                  }))
+                }
+                onCloseSurface={(surface) =>
+                  setInspectorViews((views) => {
+                    const view = views[inspectorOwnerId];
+                    if (!view) return views;
+                    return {
                       ...views,
                       [inspectorOwnerId]: {
-                        tab,
-                        selection: inspectorSelection,
-                        opened: views[inspectorOwnerId]?.opened ?? [],
+                        ...view,
+                        surfaces: view.surfaces.filter((item) => item !== surface),
+                        tab:
+                          view.tab === surface && (surface === "files" || !view.selection)
+                            ? "menu"
+                            : view.tab,
                       },
-                    }))
-                  }
-                  onCloseDetail={(target) =>
-                    setInspectorViews((views) => {
-                      const view = views[inspectorOwnerId];
-                      if (!view) return views;
-                      const id = inspectorSelectionId(target);
-                      return {
-                        ...views,
-                        [inspectorOwnerId]: {
-                          ...view,
-                          opened: view.opened.filter((item) => inspectorSelectionId(item) !== id),
-                          selection:
-                            view.selection && inspectorSelectionId(view.selection) === id
-                              ? null
-                              : view.selection,
-                        },
-                      };
-                    })
-                  }
-                  onInspect={inspect}
-                  onSelect={select}
-                  reportError={reportError}
-                />
+                    };
+                  })
+                }
+                onCloseDetail={(target) =>
+                  setInspectorViews((views) => {
+                    const view = views[inspectorOwnerId];
+                    if (!view) return views;
+                    const id = inspectorSelectionId(target);
+                    return {
+                      ...views,
+                      [inspectorOwnerId]: {
+                        ...view,
+                        opened: view.opened.filter((item) => inspectorSelectionId(item) !== id),
+                        tab:
+                          view.tab === "agents" &&
+                          view.selection &&
+                          inspectorSelectionId(view.selection) === id
+                            ? "menu"
+                            : view.tab,
+                        selection:
+                          view.selection && inspectorSelectionId(view.selection) === id
+                            ? null
+                            : view.selection,
+                      },
+                    };
+                  })
+                }
+                onInspect={inspect}
+                onSelect={select}
+                reportError={reportError}
+              />
+              <div className="wb-titlebar-actions">
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  type="button"
+                  ref={inspectorToggle}
+                  className="wb-icon-button wb-inspector-toggle"
+                  aria-controls="workbench-inspector"
+                  aria-expanded={inspectorOpen}
+                  aria-label={inspectorOpen ? text.hideInspector : text.showInspector}
+                  title={inspectorOpen ? text.hideInspector : text.showInspector}
+                  onClick={() => (inspectorOpen ? closeInspector() : setInspectorOpen(true))}
+                >
+                  {inspectorOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
+                </Button>
+                <WindowControls api={api} text={text} onError={reportError} />
               </div>
             </main>
           </div>

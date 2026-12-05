@@ -1,7 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DelegationTask, WorkbenchMessage, WorkbenchSession } from "@/shared/workbench";
-import { ConversationRunStatus, MessageContent } from "./ConversationParts";
+import {
+  ConversationRunStatus,
+  MessageContent,
+  ToolImagePreviewContext,
+} from "./ConversationParts";
 import { finalAnswerStart, formatRunDuration } from "./conversation-runtime";
 import { strings } from "./strings";
 import { DelegationTasksContext, SubagentNavigationContext } from "./subagents";
@@ -1278,19 +1282,34 @@ describe("conversation presentation", () => {
     expect(thumbnail.getAttribute("src")).toBe(imageSource);
     const previewLabel = `${text.viewAttachment}: ${text.output}`;
     const open = screen.getByRole("button", { name: previewLabel });
+    expect((open as HTMLButtonElement).disabled).toBe(true);
     fireEvent.load(thumbnail);
     fireEvent.click(open);
     const modal = await screen.findByRole("dialog", { name: previewLabel });
     expect(within(modal).getByRole("img", { name: text.output }).getAttribute("src")).toBe(
       imageSource,
     );
+    const fit = within(modal).getByRole("button", { name: text.fitImage });
+    expect(fit.textContent).toBe("100%");
+    fireEvent.click(within(modal).getByRole("button", { name: text.zoomIn }));
+    expect(fit.textContent).toBe("125%");
+    fireEvent.click(within(modal).getByRole("button", { name: text.zoomOut }));
+    expect(fit.textContent).toBe("100%");
+    fireEvent.keyDown(modal, { key: "+" });
+    expect(fit.textContent).toBe("125%");
+    fireEvent.click(fit);
+    expect(fit.textContent).toBe("100%");
+    const download = within(modal).getByRole("link", { name: text.downloadImage });
+    expect(download.getAttribute("href")).toBe(imageSource);
+    expect(download.getAttribute("download")).toBe("image.png");
     fireEvent.click(within(modal).getByRole("button", { name: text.close }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.error(thumbnail);
     expect(container.querySelector('[data-native-image][data-state="error"]')).toBeTruthy();
     expect(screen.getByText(text.attachmentFailed)).toBeTruthy();
     expect(screen.queryByRole("img")).toBeNull();
-    expect(screen.getByText("Native screenshot result")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: text.output }));
+    expect(screen.getByLabelText(text.output).textContent).toContain("Native screenshot result");
   });
 
   it("requests a recorded image only after completion and displays the returned native preview", async () => {
@@ -1342,5 +1361,88 @@ describe("conversation presentation", () => {
     await screen.findByText("Recorded image path: native output updated");
     expect(loadImage).toHaveBeenCalledExactlyOnceWith();
     expect(screen.getByText(text.attachmentFailed)).toBeTruthy();
+  });
+
+  it.each(["Read", "functions.view_image"])(
+    "expands a completed %s image separately from adjacent tools",
+    async (name) => {
+      const preview = vi.fn(async () => imageSource);
+      const current = session({
+        messages: [
+          {
+            id: "image-message",
+            role: "assistant",
+            createdAt,
+            text: "",
+            tools: [
+              {
+                id: "before",
+                name: "Read",
+                input: '{"file_path":"README.md"}',
+                output: "readme",
+                status: "completed",
+              },
+              {
+                id: "picture",
+                name,
+                input: JSON.stringify({ file_path: "screen.png", path: "screen.png" }),
+                output: "Native image result",
+                status: "running",
+              },
+              { id: "after", name: "shell", input: "pwd", output: "/project", status: "completed" },
+            ],
+            parts: ["before", "picture", "after"].map((toolId) => ({ type: "tool", toolId })),
+          },
+        ],
+        status: "running",
+      });
+      const view = render(
+        <ToolImagePreviewContext value={preview}>
+          <MessageFixture current={current} />
+        </ToolImagePreviewContext>,
+      );
+      expect(preview).not.toHaveBeenCalled();
+      const completed = {
+        ...current,
+        messages: current.messages.map((message) => ({
+          ...message,
+          tools: message.tools?.map((tool) => ({ ...tool, status: "completed" as const })),
+        })),
+      };
+      view.rerender(
+        <ToolImagePreviewContext value={preview}>
+          <MessageFixture current={completed} />
+        </ToolImagePreviewContext>,
+      );
+      const image = await screen.findByRole("img", { name: "screen.png" });
+      expect(image.getAttribute("src")).toBe(imageSource);
+      expect(preview).toHaveBeenCalledExactlyOnceWith("picture");
+      expect(view.container.querySelector("[data-tool-group]")).toBeNull();
+      const toggle = screen.getByRole("button", { name: text.imageViewed });
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(
+        view.container
+          .querySelector('[data-native-tool-id="before"] button')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("false");
+    },
+  );
+
+  it("uses inline tool images without rereading the same local file", async () => {
+    const loadImage = vi.fn(async () => imageSource);
+    render(
+      <ToolDetails
+        toolName="Read"
+        argsText='{"file_path":"screen.png"}'
+        result={{ content: [{ type: "image", mimeType: "image/png", data: PNG }] }}
+        text={text}
+        running={false}
+        loadImage={loadImage}
+      />,
+    );
+    expect(screen.getAllByRole("img")).toHaveLength(1);
+    expect(loadImage).not.toHaveBeenCalled();
   });
 });

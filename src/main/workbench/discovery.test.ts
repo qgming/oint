@@ -36,6 +36,27 @@ afterEach(async () => {
 });
 
 describe("CLI discovery and executable resolution", () => {
+  it("does not launch installed agents when disabled, and discovers them after re-enabling", async () => {
+    const directory = await fixture();
+    const executable = path.join(directory, "disabled.cjs");
+    const marker = path.join(directory, "invoked.txt");
+    await writeFile(
+      executable,
+      `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'invoked'); process.stdout.write('1.5.24');`,
+    );
+    const settings = defaultWorkbenchSettings();
+    for (const id of BACKEND_IDS)
+      settings.backends[id] = { ...settings.backends[id], executable, enabled: false };
+    expect((await detectBackends(settings)).every((info) => !info.available && !info.error)).toBe(
+      true,
+    );
+    await expect(access(marker)).rejects.toThrow();
+    settings.backends.antigravity.enabled = true;
+    expect(
+      (await detectBackends(settings)).find((info) => info.id === "antigravity"),
+    ).toMatchObject({ available: true, path: executable });
+    expect(await readFile(marker, "utf8")).toBe("invoked");
+  });
   it("discovers Magpie independently and does not fall back from an invalid explicit path", async () => {
     const directory = await fixture();
     const magpie = path.join(directory, process.platform === "win32" ? "magpie.exe" : "magpie");

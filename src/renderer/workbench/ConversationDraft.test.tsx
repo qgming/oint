@@ -105,6 +105,7 @@ function fixture() {
     configureSession: vi.fn(async () => sessions[0]!),
     deleteSession: vi.fn(async () => {}),
     send: vi.fn(async () => {}),
+    sendQueuedMessage: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
     respondApproval: vi.fn(async () => {}),
     pickAttachments: vi.fn(async () => []),
@@ -114,6 +115,8 @@ function fixture() {
     toolImagePreview: vi.fn(async () => imageSource),
     filePath: vi.fn(() => ""),
     openPath: vi.fn(async () => {}),
+    workspaceOpeners: vi.fn(async () => [{ id: "explorer" as const, label: "File Explorer" }]),
+    openWorkspace: vi.fn(async () => {}),
     window: vi.fn(async () => {}),
   };
   return { snapshot, api };

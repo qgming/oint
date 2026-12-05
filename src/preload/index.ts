@@ -27,6 +27,8 @@ const api: WorkbenchApi = {
   configureSession: (id, configuration) => invoke("configureSession", id, configuration),
   deleteSession: (id) => invoke("deleteSession", id),
   send: (input) => invoke("send", input),
+  sendQueuedMessage: (sessionId, messageId, action) =>
+    invoke("sendQueuedMessage", sessionId, messageId, action),
   stop: (sessionId) => invoke("stop", sessionId),
   respondApproval: (id, answer) => invoke("respondApproval", id, answer),
   pickAttachments: () => invoke("pickAttachments"),
@@ -38,6 +40,8 @@ const api: WorkbenchApi = {
   readProjectFile: (projectId, path) => invoke("readProjectFile", projectId, path),
   filePath: (file) => webUtils.getPathForFile(file),
   openPath: (target) => invoke("openPath", target),
+  workspaceOpeners: () => invoke("workspaceOpeners"),
+  openWorkspace: (sessionId, opener) => invoke("openWorkspace", sessionId, opener),
   window: (action) => invoke("window", action),
 };
 

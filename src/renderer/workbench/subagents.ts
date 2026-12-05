@@ -1,5 +1,6 @@
 import { createContext } from "react";
 import type {
+  BackendId,
   DelegationTask,
   NativeAgentMessage,
   ToolActivity,
@@ -51,6 +52,76 @@ export function descendantSessions(sessions: WorkbenchSession[], rootId: string)
   for (const parentId of ids)
     for (const session of sessions) if (session.parentSessionId === parentId) ids.add(session.id);
   return sessions.filter((session) => session.id !== rootId && ids.has(session.id));
+}
+
+export interface SessionAgentEntry {
+  selection: InspectorSelection;
+  title: string;
+  backend: BackendId;
+  status: string;
+  active: boolean;
+  native: boolean;
+  parentTitle?: string;
+  startedAt?: number;
+  completedAt?: number;
+}
+
+/** The status panel includes every descendant and native child, scoped to its conversation. */
+export function sessionAgents(
+  session: WorkbenchSession,
+  sessions: WorkbenchSession[],
+  tasks: DelegationTask[],
+): SessionAgentEntry[] {
+  const children = descendantSessions(sessions, session.id);
+  const owners = new Map([session, ...children].map((owner) => [owner.id, owner]));
+  const latestTasks = new Map<string, DelegationTask>();
+  for (const task of tasks) {
+    const previous = latestTasks.get(task.childSessionId);
+    if (!previous || task.createdAt >= previous.createdAt)
+      latestTasks.set(task.childSessionId, task);
+  }
+  const entries: SessionAgentEntry[] = children.map((child) => {
+    const task = latestTasks.get(child.id);
+    const turn = child.activeTurnId
+      ? child.turns?.find((item) => item.id === child.activeTurnId)
+      : child.turns?.at(-1);
+    const activity = turn && (!task || turn.createdAt >= task.createdAt) ? turn : task;
+    const status = child.status === "idle" ? (activity?.status ?? child.status) : child.status;
+    const active = isActive(child.status);
+    const completedAt =
+      activity && !active && !isActive(activity.status)
+        ? "updatedAt" in activity
+          ? activity.updatedAt
+          : activity.completedAt
+        : undefined;
+    return {
+      selection: { kind: "child", sessionId: child.id },
+      title: child.title,
+      backend: child.backend,
+      status,
+      active,
+      native: false,
+      parentTitle:
+        child.parentSessionId && child.parentSessionId !== session.id
+          ? owners.get(child.parentSessionId)?.title
+          : undefined,
+      startedAt: activity?.createdAt,
+      completedAt,
+    };
+  });
+  for (const owner of owners.values()) {
+    for (const entry of nativeAgents(owner))
+      entries.push({
+        selection: { kind: "native", sessionId: owner.id, toolId: entry.id },
+        title: entry.title,
+        backend: owner.backend,
+        status: entry.status,
+        active: entry.active && ["running", "pendingInit"].includes(entry.status),
+        native: true,
+        parentTitle: owner.id !== session.id ? owner.title : undefined,
+      });
+  }
+  return entries.sort((a, b) => Number(b.active) - Number(a.active));
 }
 
 export interface NativeAgentEntry {
