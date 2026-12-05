@@ -12,6 +12,7 @@ import {
   type DelegationInput,
   type DelegationResult,
   type DelegationTask,
+  type ExecutionTurn,
   type MessagePart,
   type ProjectAppearance,
   type QueuedMessage,
@@ -102,6 +103,21 @@ const ACTIVE_TASK_STATUSES = new Set([
   "waiting-approval",
   "stopping",
 ]);
+
+const SUBAGENT_RESULTS_HEADER = "[Oint 子代理执行回执 / subagent results]\n";
+
+function internalInputSource(input: QueuedMessage): ExecutionTurn["internal"] {
+  if (input.receiptTaskIds?.length) return "subagent-results";
+  if (input.approvalId) return "subagent-attention";
+  return undefined;
+}
+
+function publicSession(session: WorkbenchSession): WorkbenchSession {
+  return {
+    ...session,
+    pendingMessages: session.pendingMessages?.filter((input) => !internalInputSource(input)),
+  };
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -209,7 +225,7 @@ export class WorkbenchHost {
   }
 
   async recover(): Promise<void> {
-    let changed = false;
+    let changed = this.repairReceiptHistory();
     for (const session of this.data.sessions) {
       if (
         session.pendingMessages?.length ||
@@ -266,11 +282,54 @@ export class WorkbenchHost {
     if (changed) await this.commit();
   }
 
+  /** Repair only host receipts proven by durable delivery IDs, never user-authored prefixes. */
+  private repairReceiptHistory(): boolean {
+    let changed = false;
+    for (const session of this.data.sessions) {
+      for (const turn of session.turns ?? []) {
+        if (turn.internal) continue;
+        const receipts = this.data.tasks.filter(
+          (task) => task.parentSessionId === session.id && task.notificationTurnId === turn.id,
+        );
+        if (!receipts.length) continue;
+        const message = session.messages.find(
+          (item) => item.role === "user" && item.turnId === turn.id,
+        );
+        if (!message?.text.startsWith(SUBAGENT_RESULTS_HEADER) || message.attachments?.length)
+          continue;
+        let payload: unknown;
+        try {
+          payload = JSON.parse(message.text.slice(SUBAGENT_RESULTS_HEADER.length));
+        } catch {
+          continue;
+        }
+        if (
+          !Array.isArray(payload) ||
+          payload.length !== receipts.length ||
+          !receipts.every((task) =>
+            payload.some(
+              (item) =>
+                item?.taskId === task.id &&
+                item.childSessionId === task.childSessionId &&
+                typeof item.status === "string" &&
+                typeof item.text === "string",
+            ),
+          )
+        )
+          continue;
+        turn.internal = "subagent-results";
+        session.messages = session.messages.filter((item) => item.id !== message.id);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   snapshot(): WorkbenchSnapshot {
     return structuredClone({
       revision: this.data.revision,
       projects: this.data.projects,
-      sessions: this.data.sessions,
+      sessions: this.data.sessions.map(publicSession),
       tasks: this.data.tasks,
       approvals: [...this.approvals.values()].map(({ request }) => request),
       backends: this.backends,
@@ -571,7 +630,7 @@ export class WorkbenchHost {
     session.pendingMessages ??= [];
     session.pendingMessages.push(message);
     if (!this.runs.has(session.id)) session.status = "queued";
-    if (titleSource(session) === "default") {
+    if (!internalInputSource(message) && titleSource(session) === "default") {
       session.title =
         message.text.split(/\r?\n/, 1)[0]?.slice(0, 60) ||
         message.attachments[0]?.name ||
@@ -623,7 +682,8 @@ export class WorkbenchHost {
         queued = {
           id: randomUUID(),
           text:
-            "[Oint 子代理执行回执 / subagent results]\n" +
+            SUBAGENT_RESULTS_HEADER +
+            "这是 Oint 宿主的内部通知。将结果用于当前任务，不要向用户复述回执或 JSON；已处理的结果无需重复回答。\n" +
             JSON.stringify(receipts.map((task) => this.taskResult(task))),
           attachments: [],
           createdAt: Date.now(),
@@ -656,11 +716,9 @@ export class WorkbenchHost {
     const run = this.prepareRun(
       session,
       session.cwd ?? this.project(session.projectId).path,
-      queued.text,
-      queued.attachments,
+      queued,
       task,
     );
-    run.receiptTaskIds = queued.receiptTaskIds;
     for (const receiptId of queued.receiptTaskIds ?? []) {
       const receipt = this.data.tasks.find((item) => item.id === receiptId);
       if (receipt) {
@@ -864,8 +922,7 @@ export class WorkbenchHost {
   private prepareRun(
     session: WorkbenchSession,
     cwd: string,
-    prompt: string,
-    attachments: Attachment[],
+    input: QueuedMessage,
     task?: StoredDelegationTask,
   ): ActiveRun {
     let resolveDone = () => {};
@@ -873,13 +930,15 @@ export class WorkbenchHost {
       resolveDone = resolve;
     });
     const turnId = randomUUID();
+    const internal = internalInputSource(input);
     const run: ActiveRun = {
       sessionId: session.id,
       turnId,
       cwd,
       key: directoryKey(cwd),
-      prompt,
-      attachments,
+      prompt: input.text,
+      attachments: input.attachments,
+      receiptTaskIds: input.receiptTaskIds,
       controller: new AbortController(),
       task,
       done,
@@ -887,21 +946,28 @@ export class WorkbenchHost {
       finished: false,
     };
     session.turns ??= [];
-    session.turns.push({ id: turnId, taskId: task?.id, status: "queued", createdAt: Date.now() });
+    session.turns.push({
+      id: turnId,
+      taskId: task?.id,
+      internal,
+      status: "queued",
+      createdAt: Date.now(),
+    });
     if (task) task.childTurnId = turnId;
     session.status = "queued";
     session.activeTurnId = turnId;
     session.updatedAt = Date.now();
     delete session.error;
     delete session.processStatus;
-    session.messages.push({
-      id: randomUUID(),
-      role: "user",
-      text: prompt,
-      createdAt: Date.now(),
-      turnId,
-      ...(attachments.length ? { attachments } : {}),
-    });
+    if (!internal)
+      session.messages.push({
+        id: randomUUID(),
+        role: "user",
+        text: input.text,
+        createdAt: Date.now(),
+        turnId,
+        ...(input.attachments.length ? { attachments: input.attachments } : {}),
+      });
     this.runs.set(session.id, run);
     return run;
   }
@@ -1126,6 +1192,23 @@ export class WorkbenchHost {
         : "pending";
   }
 
+  /** Only the intended recipient can consume a terminal result through a tool reply. */
+  private acknowledgeResults(parent: ActiveRun, tasks: StoredDelegationTask[]): boolean {
+    if (!this.isCurrent(parent) || parent.controller.signal.aborted) throw cancelledError();
+    let changed = false;
+    for (const task of tasks) {
+      if (
+        task.parentSessionId === parent.sessionId &&
+        !ACTIVE_TASK_STATUSES.has(task.status) &&
+        ["none", "pending", "delivered"].includes(task.notification ?? "none")
+      ) {
+        task.notification = "acknowledged";
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   private settleWaitingTasks(session: WorkbenchSession): void {
     if (
       this.runs.has(session.id) ||
@@ -1242,22 +1325,31 @@ export class WorkbenchHost {
     }
     const scope = this.descendantIds(owner.id);
     scope.delete(owner.id);
-    if (action === "list")
-      return result(
-        this.data.sessions
-          .filter((session) => scope.has(session.id))
-          .map((session) => ({
-            id: session.id,
-            parentSessionId: session.parentSessionId,
-            title: session.title,
-            backend: session.backend,
-            model: session.model,
-            status: session.status,
-            cwd: session.cwd,
-            pendingMessages: session.pendingMessages?.length ?? 0,
-            tasks: this.data.tasks.filter((task) => task.childSessionId === session.id),
-          })),
+    if (action === "list") {
+      const changed = this.acknowledgeResults(
+        parent,
+        this.data.tasks.filter((task) => scope.has(task.childSessionId)),
       );
+      const response = result(
+        structuredClone(
+          this.data.sessions
+            .filter((session) => scope.has(session.id))
+            .map((session) => ({
+              id: session.id,
+              parentSessionId: session.parentSessionId,
+              title: session.title,
+              backend: session.backend,
+              model: session.model,
+              status: session.status,
+              cwd: session.cwd,
+              pendingMessages: publicSession(session).pendingMessages?.length ?? 0,
+              tasks: this.data.tasks.filter((task) => task.childSessionId === session.id),
+            })),
+        ),
+      );
+      if (changed) await this.commit();
+      return response;
+    }
     let task = input.taskId ? this.data.tasks.find((item) => item.id === input.taskId) : undefined;
     if (task && input.childSessionId && task.childSessionId !== input.childSessionId)
       throw new Error("taskId 与 childSessionId 不匹配。");
@@ -1268,7 +1360,19 @@ export class WorkbenchHost {
     if (action === "read") {
       if (!childId) throw new Error("需要 childSessionId。");
       const child = this.session(childId);
-      return result({ ...child, messages: child.messages.slice(-50) });
+      const tasks = this.data.tasks.filter(
+        (item) => item.childSessionId === childId && (!input.taskId || item.id === input.taskId),
+      );
+      const changed = this.acknowledgeResults(parent, tasks);
+      const response = result(
+        structuredClone({
+          ...publicSession(child),
+          messages: child.messages.slice(-50),
+          tasks,
+        }),
+      );
+      if (changed) await this.commit();
+      return response;
     }
     if (["status", "wait", "cancel"].includes(action)) {
       if (!childId) throw new Error("需要 taskId 或 childSessionId。");
@@ -1290,10 +1394,14 @@ export class WorkbenchHost {
             this.kick(task.parentSessionId);
           } else await this.stop(childId);
         }
-        return this.taskResult(task);
+        const changed = this.acknowledgeResults(parent, [task]);
+        const response = this.taskResult(task);
+        if (changed) await this.commit();
+        return response;
       }
       if (action === "wait") return this.awaitTask(parent, task, input.timeoutMs ?? 30_000);
-      return {
+      const changed = this.acknowledgeResults(parent, [task]);
+      const response = {
         ...this.taskResult(task),
         data: {
           approvals: [...this.approvals.values()]
@@ -1301,6 +1409,8 @@ export class WorkbenchHost {
             .map((item) => item.request),
         },
       };
+      if (changed) await this.commit();
+      return response;
     }
     if (!input.task?.trim()) throw new Error("子代理 task 不能为空。");
     if (action === "delegate" && (input.childSessionId || input.taskId))
@@ -1413,11 +1523,11 @@ export class WorkbenchHost {
         setTimeout(resolve, Math.min(25, Math.max(1, deadline - Date.now()))),
       );
     }
+    this.acknowledgeResults(parent, [task]);
     if (ACTIVE_TASK_STATUSES.has(task.status)) task.notifyParent = true;
-    else if (["pending", "none"].includes(task.notification ?? "none"))
-      task.notification = "acknowledged";
+    const response = this.taskResult(task);
     await this.commit();
-    return this.taskResult(task);
+    return response;
   }
 
   private taskResult(task: DelegationTask): DelegationResult {

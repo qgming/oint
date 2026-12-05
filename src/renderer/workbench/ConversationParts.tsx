@@ -9,7 +9,6 @@ import {
 } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { Markdown } from "@/renderer/components/markdown";
-import { Button } from "@/renderer/components/ui/button";
 import {
   Trace,
   TraceCollapsible,
@@ -20,6 +19,7 @@ import {
   TraceTitle,
 } from "@/renderer/components/ui/trace";
 import type { WorkbenchMessage, WorkbenchSession } from "@/shared/workbench";
+import { AgentIcon } from "./AgentIcon";
 import {
   currentAssistant,
   finalAnswerStart,
@@ -27,8 +27,15 @@ import {
   type RuntimePart,
   runtimeMessageContent,
 } from "./conversation-runtime";
-import { isActive, statusLabel, strings, type UIStrings } from "./strings";
-import { isSubagentTool, SubagentNavigationContext } from "./subagents";
+import { DelegationCard } from "./DelegationCard";
+import { SubagentAvatar, SubagentAvatars } from "./SubagentAvatar";
+import { isActive, nativeAgentStatusLabel, statusLabel, strings, type UIStrings } from "./strings";
+import {
+  DelegationTasksContext,
+  delegatedToolTasks,
+  nativeAgents,
+  SubagentNavigationContext,
+} from "./subagents";
 import { ToolDetails } from "./ToolDetails";
 import { toolNativeStopped } from "./tool-details";
 
@@ -51,7 +58,6 @@ function NativeTool({
   finalHistory: boolean;
 }) {
   const preview = useContext(ToolImagePreviewContext);
-  const inspect = useContext(SubagentNavigationContext);
   const tool = message.tools?.find((item) => item.id === part.toolCallId);
   const current = !session || currentAssistant(session)?.id === message.id;
   const stopped =
@@ -123,15 +129,6 @@ function NativeTool({
           </TraceTitle>
         </TraceLine>
       </TraceCollapsibleTrigger>
-      {tool && session && inspect && isSubagentTool(tool) && (
-        <Button
-          variant="ghost"
-          size="xs"
-          onClick={() => inspect({ kind: "native", sessionId: session.id, toolId: tool.id })}
-        >
-          {text.viewExecution}
-        </Button>
-      )}
       <TraceCollapsibleContent>
         <ToolDetails
           toolName={part.toolName}
@@ -219,8 +216,9 @@ function FinalProcess({
     session && isActive(session.status) && currentAssistant(session)?.id === message.id,
   );
   const startedAt = message.turnId
-    ? session?.messages.find((item) => item.role === "user" && item.turnId === message.turnId)
-        ?.createdAt
+    ? (session?.turns?.find((turn) => turn.id === message.turnId)?.createdAt ??
+      session?.messages.find((item) => item.role === "user" && item.turnId === message.turnId)
+        ?.createdAt)
     : undefined;
   useEffect(() => {
     if (!running || message.completedAt !== undefined || startedAt === undefined) return;
@@ -264,6 +262,59 @@ function Parts({
   finalHistory?: boolean;
 }) {
   const nodes: ReactNode[] = [];
+  const inspect = useContext(SubagentNavigationContext);
+  const tasks = useContext(DelegationTasksContext);
+  const native = useMemo(() => (session ? nativeAgents(session) : []), [session]);
+  const agentsFor = (part: RuntimePart | undefined) => {
+    const entries = new Map<string, ReactNode>();
+    if (!inspect || !session || part?.type !== "tool-call") return entries;
+    const tool = message.tools?.find((item) => item.id === part.toolCallId);
+    if (!tool) return entries;
+    for (const task of delegatedToolTasks(tool, tasks)) {
+      const id = `child:${task.childSessionId}`;
+      entries.set(
+        id,
+        <DelegationCard
+          key={id}
+          task={task}
+          language={text === strings("zh-CN") ? "zh-CN" : "en-US"}
+          onSelect={(sessionId) => inspect({ kind: "child", sessionId })}
+        />,
+      );
+    }
+    for (const entry of native.filter((entry) => entry.tools.some((item) => item.id === tool.id))) {
+      const id = `native:${entry.id}`;
+      entries.set(
+        id,
+        <div
+          key={id}
+          className="shrink-0"
+          data-native-agent-id={entry.id}
+          data-native-status={entry.status}
+        >
+          <SubagentAvatar
+            title={entry.instruction || entry.title}
+            description={
+              entry.status === "unconfirmed"
+                ? text.toolUnconfirmed
+                : nativeAgentStatusLabel(entry.status, text)
+            }
+            icon={<AgentIcon backend={session.backend} size={18} />}
+            status={entry.status}
+            onClick={() => inspect({ kind: "native", sessionId: session.id, toolId: entry.id })}
+          />
+        </div>,
+      );
+    }
+    return entries;
+  };
+  const agentParts = new Map(
+    parts
+      .filter((part) => part.type === "tool-call")
+      .map((part) => [part.toolCallId, agentsFor(part)]),
+  );
+  const isAgentPart = (part: RuntimePart | undefined) =>
+    part?.type === "tool-call" && Boolean(agentParts.get(part.toolCallId)?.size);
   const current = Boolean(
     !message.outcome &&
       session &&
@@ -295,9 +346,21 @@ function Parts({
           </ReasoningRow>
         </Trace>,
       );
+    } else if (isAgentPart(part)) {
+      const agents = new Map(agentParts.get(part.toolCallId));
+      while (isAgentPart(parts[index + 1])) {
+        const next = parts[++index];
+        if (next?.type === "tool-call")
+          for (const [id, node] of agentParts.get(next.toolCallId) ?? []) agents.set(id, node);
+      }
+      nodes.push(
+        <SubagentAvatars key={key} label={text.subagents}>
+          {[...agents.values()]}
+        </SubagentAvatars>,
+      );
     } else {
       const tools = [part];
-      while (parts[index + 1]?.type === "tool-call") {
+      while (parts[index + 1]?.type === "tool-call" && !isAgentPart(parts[index + 1])) {
         const next = parts[++index];
         if (next?.type === "tool-call") tools.push(next);
       }

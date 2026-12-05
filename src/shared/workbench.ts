@@ -230,6 +230,8 @@ export interface QueuedMessage {
 export interface ExecutionTurn {
   id: string;
   taskId?: string;
+  /** Host input has no user message in the product transcript. */
+  internal?: "subagent-results" | "subagent-attention";
   status: "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
   createdAt: number;
   completedAt?: number;

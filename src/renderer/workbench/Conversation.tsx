@@ -68,8 +68,9 @@ import {
   ToolImagePreviewContext,
 } from "./ConversationParts";
 import { currentAssistant, finalAnswerStart, processOwnsRunStatus } from "./conversation-runtime";
-import { DelegationCard } from "./DelegationCard";
+import { DelegationGroup } from "./DelegationCard";
 import { isActive, statusLabel, type UIStrings } from "./strings";
+import { DelegationTasksContext, delegatedToolTasks } from "./subagents";
 
 export interface ConversationDraft {
   text: string;
@@ -382,7 +383,15 @@ export function Conversation({
   function imageError(path: string) {
     setPreviewErrors((previous) => new Set(previous).add(path));
   }
-  const tasks = snapshot.tasks.filter((task) => task.parentSessionId === session.id);
+  const delegatedTasks = snapshot.tasks.filter((task) => task.parentSessionId === session.id);
+  const linkedTaskIds = new Set(
+    session.messages.flatMap((message) =>
+      (message.tools ?? []).flatMap((tool) =>
+        delegatedToolTasks(tool, delegatedTasks).map((task) => task.id),
+      ),
+    ),
+  );
+  const tasks = delegatedTasks.filter((task) => !linkedTaskIds.has(task.id));
   const linkedTurns = new Set(session.messages.map((message) => message.turnId).filter(Boolean));
   const foldedTaskTurns = new Set(
     session.messages.flatMap((message) =>
@@ -401,17 +410,11 @@ export function Conversation({
     [api, session.id],
   );
   const current = currentAssistant(session);
-  const renderTask = (task: (typeof tasks)[number], finalHistory = false) => (
-    <DelegationCard
-      key={task.id}
-      task={task}
-      finalHistory={finalHistory}
-      text={text}
-      language={snapshot.settings.language}
-      onSelect={onSelect}
-      onStop={(id) => void api.stop(id).catch(reportError)}
-    />
-  );
+  const renderTasks = (items: typeof tasks) =>
+    items.length > 0 ? (
+      <DelegationGroup tasks={items} language={snapshot.settings.language} onSelect={onSelect} />
+    ) : null;
+  const unlinkedTasks = tasks.filter((task) => !linkedTurns.has(task.parentTurnId));
 
   return (
     <UILocaleProvider language={snapshot.settings.language}>
@@ -478,9 +481,7 @@ export function Conversation({
                             .filter((task) => task.parentTurnId === message.turnId)
                             .sort((a, b) => a.createdAt - b.createdAt)
                         : [];
-                    const historyTasks = turnTasks.map((task) =>
-                      renderTask(task, finalStart !== undefined),
-                    );
+                    const historyTasks = renderTasks(turnTasks);
                     const running =
                       !user && Boolean(session.activeTurnId) && current?.id === message.id;
                     return (
@@ -515,16 +516,18 @@ export function Conversation({
                               )
                             ) : (
                               <>
-                                <MessageContent
-                                  message={message}
-                                  text={text}
-                                  session={session}
-                                  historyExtra={
-                                    finalStart !== undefined && historyTasks.length > 0
-                                      ? historyTasks
-                                      : undefined
-                                  }
-                                />
+                                <DelegationTasksContext value={delegatedTasks}>
+                                  <MessageContent
+                                    message={message}
+                                    text={text}
+                                    session={session}
+                                    historyExtra={
+                                      finalStart !== undefined && turnTasks.length > 0
+                                        ? historyTasks
+                                        : undefined
+                                    }
+                                  />
+                                </DelegationTasksContext>
                                 {finalStart === undefined && historyTasks}
                                 {running &&
                                   (session.status === "running" &&
@@ -557,13 +560,11 @@ export function Conversation({
                       <ConversationRunStatus session={session} text={text} />
                     </MessageScrollerItem>
                   )}
-                  {tasks
-                    .filter((task) => !linkedTurns.has(task.parentTurnId))
-                    .map((task) => (
-                      <MessageScrollerItem key={task.id} messageId={`task:${task.id}`}>
-                        {renderTask(task)}
-                      </MessageScrollerItem>
-                    ))}
+                  {unlinkedTasks.length > 0 && (
+                    <MessageScrollerItem messageId={`tasks:${session.id}`}>
+                      {renderTasks(unlinkedTasks)}
+                    </MessageScrollerItem>
+                  )}
                   {approvals.map((request) => (
                     <MessageScrollerItem key={request.id} messageId={`approval:${request.id}`}>
                       <ApprovalCard

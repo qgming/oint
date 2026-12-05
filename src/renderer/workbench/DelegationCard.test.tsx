@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DelegationTask } from "@/shared/workbench";
-import { DelegationCard } from "./DelegationCard";
+import { DelegationCard, DelegationGroup } from "./DelegationCard";
 import { strings } from "./strings";
+import { SubagentNavigationContext } from "./subagents";
 
 afterEach(cleanup);
 
@@ -21,83 +22,110 @@ const task: DelegationTask = {
   updatedAt: 2,
 };
 
-describe("native delegated tasks", () => {
-  it("keeps native child controls outside disclosure and targets the real child session", () => {
+describe("delegated agent avatars", () => {
+  it("opens the actual child in the inspector with one avatar and no disclosure or extra controls", () => {
     const onSelect = vi.fn();
-    const onStop = vi.fn();
+    const inspect = vi.fn();
     const { container } = render(
-      <DelegationCard
-        task={task}
-        language="en-US"
-        text={text}
-        onSelect={onSelect}
-        onStop={onStop}
-      />,
+      <SubagentNavigationContext value={inspect}>
+        <DelegationCard task={task} language="en-US" onSelect={onSelect} />
+      </SubagentNavigationContext>,
     );
     const trigger = screen.getByRole("button", {
-      name: /Review native integration\s*Codex · Working/,
+      name: /Review native integration.*Codex · Working/,
     });
-    const openChild = screen.getByRole("button", { name: text.openChild });
-    const stopChild = screen.getByRole("button", { name: text.stopChild });
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(trigger.contains(openChild)).toBe(false);
-    expect(trigger.contains(stopChild)).toBe(false);
-    fireEvent.click(openChild);
-    fireEvent.click(stopChild);
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith("child-1");
-    expect(onStop).toHaveBeenCalledExactlyOnceWith("child-1");
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector('[data-child-session-id="child-1"]')).toBeTruthy();
-    expect(container.querySelector('[data-status="running"]')).toBeTruthy();
-  });
-
-  it("opens a newly failed task, preserves its actual Markdown result, then folds at final history", () => {
-    const props = {
-      language: "en-US",
-      text,
-      onSelect: vi.fn(),
-      onStop: vi.fn(),
-    };
-    const view = render(<DelegationCard {...props} task={task} />);
-    const failed: DelegationTask = {
-      ...task,
-      status: "failed",
-      result: "**Actual findings** from the child.",
-    };
-    view.rerender(<DelegationCard {...props} task={failed} />);
-    const trigger = screen.getByRole("button", {
-      name: /Review native integration\s*Codex · Failed/,
-    });
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("Actual findings")).toBeTruthy();
-    expect(screen.queryByText(failed.result!)).toBeNull();
-    expect(screen.queryByRole("button", { name: text.stopChild })).toBeNull();
-    expect(view.container.querySelector('[data-status="error"]')).toBeTruthy();
-    view.rerender(<DelegationCard {...props} task={failed} finalHistory />);
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(trigger.hasAttribute("aria-expanded")).toBe(false);
+    expect(trigger.getAttribute("aria-controls")).toBe("workbench-inspector");
+    expect(trigger.querySelector(".wb-subagent-instruction")?.textContent).toBe(task.task);
     fireEvent.click(trigger);
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("Actual findings")).toBeTruthy();
-    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(inspect).toHaveBeenCalledExactlyOnceWith({ kind: "child", sessionId: "child-1" });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-child-session-id="child-1"]')).toBeTruthy();
+    expect(container.querySelector('[data-state="running"]')).toBeTruthy();
+    expect(container.querySelector('[data-slot="trace-collapsible"]')).toBeNull();
   });
 
-  it("keeps a cancelled task neutral and translates its real native status", () => {
-    const zhText = strings("zh-CN");
-    const { container } = render(
+  it.each(["running", "completed", "cancelled", "failed"] as const)(
+    "updates the %s state without expanding results",
+    (status) => {
+      const onSelect = vi.fn();
+      const view = render(<DelegationCard task={task} language="en-US" onSelect={onSelect} />);
+      view.rerender(
+        <DelegationCard
+          task={{ ...task, status, result: "Child details" }}
+          language="en-US"
+          onSelect={onSelect}
+        />,
+      );
+      expect(view.container.querySelector(`[data-state="${status}"]`)).toBeTruthy();
+      expect(screen.queryByText("Child details")).toBeNull();
+      const avatar = screen.getByRole("button", { name: /Review native integration/ });
+      expect(avatar.hasAttribute("aria-expanded")).toBe(false);
+      fireEvent.click(avatar);
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith("child-1");
+    },
+  );
+
+  it("groups children into one strip and uses one avatar for a continued child", () => {
+    const onSelect = vi.fn();
+    render(
+      <DelegationGroup
+        language="en-US"
+        onSelect={onSelect}
+        tasks={[
+          task,
+          {
+            ...task,
+            id: "second",
+            childSessionId: "child-2",
+            task: "Second child",
+            status: "cancelled",
+          },
+          { ...task, id: "followup", status: "completed" },
+        ]}
+      />,
+    );
+    const group = screen.getByRole("group", { name: text.subagents });
+    expect(within(group).getAllByRole("button")).toHaveLength(2);
+    const avatar = within(group).getByRole("button", {
+      name: /Review native integration.*Completed/,
+    });
+    fireEvent.click(avatar);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("child-1");
+  });
+
+  it("uses capsules for up to three agents and switches the whole group to avatars at four", () => {
+    const tasks = Array.from({ length: 4 }, (_, index) => ({
+      ...task,
+      id: `task-${index}`,
+      childSessionId: `child-${index}`,
+      task: `Instruction ${index}`,
+    }));
+    const props = { language: "en-US", onSelect: vi.fn() };
+    const view = render(<DelegationGroup {...props} tasks={tasks.slice(0, 3)} />);
+    expect(view.container.querySelectorAll(".wb-subagent-instruction")).toHaveLength(3);
+    expect(view.container.querySelectorAll('button[data-compact="false"]')).toHaveLength(3);
+    view.rerender(<DelegationGroup {...props} tasks={tasks} />);
+    expect(view.container.querySelectorAll(".wb-subagent-instruction")).toHaveLength(0);
+    expect(view.container.querySelectorAll('button[data-compact="true"]')).toHaveLength(4);
+    for (const avatar of screen.getAllByRole("button"))
+      expect(avatar.querySelector(".wb-subagent-instruction")).toBeNull();
+    view.rerender(<DelegationGroup {...props} tasks={tasks.slice(0, 1)} />);
+    expect(view.container.querySelectorAll(".wb-subagent-instruction")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /Instruction 0/ })).toBeTruthy();
+  });
+
+  it("keeps the translated status available to keyboard and screen reader users", async () => {
+    render(
       <DelegationCard
         task={{ ...task, status: "cancelled" }}
         language="zh-CN"
-        text={zhText}
         onSelect={vi.fn()}
-        onStop={vi.fn()}
       />,
     );
-    const trigger = screen.getByRole("button", {
-      name: /Review native integration\s*Codex · 已取消/,
-    });
-    expect(within(trigger).getByText(/已取消/)).toBeTruthy();
-    expect(container.querySelector('[data-status="running"],[data-status="error"]')).toBeNull();
-    expect(container.querySelector('[data-native-status="cancelled"]')).toBeTruthy();
-    expect(screen.queryByRole("button", { name: zhText.stopChild })).toBeNull();
+    const avatar = screen.getByRole("button", { name: /Review native integration.*已取消/ });
+    fireEvent.focus(avatar);
+    expect((await screen.findByRole("tooltip")).textContent).toContain("已取消");
   });
 });

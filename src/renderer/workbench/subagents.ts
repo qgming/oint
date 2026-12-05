@@ -1,5 +1,10 @@
 import { createContext } from "react";
-import type { NativeAgentMessage, ToolActivity, WorkbenchSession } from "@/shared/workbench";
+import type {
+  DelegationTask,
+  NativeAgentMessage,
+  ToolActivity,
+  WorkbenchSession,
+} from "@/shared/workbench";
 import { currentAssistant } from "./conversation-runtime";
 import { isActive } from "./strings";
 import { parseToolValue, toolNativeTask, toolSubagent } from "./tool-details";
@@ -18,6 +23,29 @@ export const SubagentNavigationContext = createContext<
   ((selection: InspectorSelection) => void) | undefined
 >(undefined);
 
+export const DelegationTasksContext = createContext<DelegationTask[]>([]);
+
+/** Resolve Oint tool records by structured IDs, never by matching task prose. */
+export function delegatedToolTasks(tool: ToolActivity, tasks: DelegationTask[]): DelegationTask[] {
+  if (!/^(?:mcp__oint__|oint[./_]|oint \/ )?oint_delegate$/.test(tool.name)) return [];
+  const args = object(parseToolValue(tool.input));
+  const result = parseToolValue(tool.output);
+  const envelope = object(result);
+  const blocks = Array.isArray(result) ? result : (envelope.content ?? envelope.contentItems);
+  const replies = Array.isArray(blocks)
+    ? blocks.map((block) => object(parseToolValue(object(block).text)))
+    : [envelope];
+  const taskId = replies.find((item) => item.taskId)?.taskId || args.taskId;
+  if (taskId) return tasks.filter((task) => task.id === taskId);
+  const childId =
+    replies.find((item) => item.childSessionId)?.childSessionId || args.childSessionId;
+  if (childId) {
+    const latest = [...tasks].reverse().find((task) => task.childSessionId === childId);
+    return latest ? [latest] : [];
+  }
+  return tasks.filter((task) => task.requestId === tool.id);
+}
+
 export function descendantSessions(sessions: WorkbenchSession[], rootId: string) {
   const ids = new Set([rootId]);
   for (const parentId of ids)
@@ -29,6 +57,7 @@ export interface NativeAgentEntry {
   id: string;
   sessionId: string;
   title: string;
+  instruction: string;
   status: string;
   tools: ToolActivity[];
   messages: NativeAgentMessage[];
@@ -59,13 +88,21 @@ export function nativeAgents(session: WorkbenchSession): NativeAgentEntry[] {
       active: message.id === current?.id && !message.outcome && isActive(session.status),
     })),
   );
-  function add(id: string, title: string, status: string, tool: ToolActivity, active: boolean) {
+  function add(
+    id: string,
+    title: string,
+    status: string,
+    tool: ToolActivity,
+    active: boolean,
+    instruction = "",
+  ) {
     let entry = entries.get(id);
     if (!entry) {
       entry = {
         id,
         sessionId: session.id,
         title: title || id,
+        instruction,
         status: "",
         tools: [],
         messages: [],
@@ -74,6 +111,7 @@ export function nativeAgents(session: WorkbenchSession): NativeAgentEntry[] {
       entries.set(id, entry);
     }
     if (title && entry.title === id) entry.title = title;
+    if (instruction && !entry.instruction) entry.instruction = instruction;
     if (status) entry.status = status;
     entry.active ||= active;
     if (!entry.tools.some((item) => item.id === tool.id)) entry.tools.push(tool);
@@ -94,7 +132,14 @@ export function nativeAgents(session: WorkbenchSession): NativeAgentEntry[] {
       const ids = new Set([...receivers, ...(agent?.agents.map((item) => item.id) ?? [])]);
       if (!ids.size) ids.add(tool.id);
       for (const id of ids)
-        add(id, title, agent?.agents.find((item) => item.id === id)?.status || "", tool, active);
+        add(
+          id,
+          title,
+          agent?.agents.find((item) => item.id === id)?.status || "",
+          tool,
+          active,
+          agent?.prompt,
+        );
     } else {
       add(
         tool.id,
@@ -103,6 +148,7 @@ export function nativeAgents(session: WorkbenchSession): NativeAgentEntry[] {
           (tool.status === "completed" ? "completed" : tool.status === "error" ? "failed" : ""),
         tool,
         active,
+        agent?.prompt,
       );
     }
   }
@@ -120,6 +166,7 @@ export function nativeAgents(session: WorkbenchSession): NativeAgentEntry[] {
           id,
           sessionId: session.id,
           title: native.title || id,
+          instruction: "",
           status: "",
           tools: [],
           messages: [],

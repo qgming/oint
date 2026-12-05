@@ -273,6 +273,8 @@ function validateData(value: unknown): asserts value is WorkbenchData {
               record(turn) &&
               typeof turn.id === "string" &&
               optionalString(turn.taskId) &&
+              (turn.internal === undefined ||
+                ["subagent-results", "subagent-attention"].includes(String(turn.internal))) &&
               ["queued", "running", "completed", "failed", "cancelled", "interrupted"].includes(
                 String(turn.status),
               ) &&

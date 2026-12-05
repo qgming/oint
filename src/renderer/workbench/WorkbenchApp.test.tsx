@@ -388,7 +388,7 @@ describe("CLI workbench", () => {
     });
     const { api, publish } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: text.viewExecution }));
+    fireEvent.click(await screen.findByRole("button", { name: /Inspect native changes/ }));
     const inspector = screen.getByRole("complementary", { name: text.inspector });
     expect(within(inspector).getAllByText("Inspect native changes").length).toBeGreaterThan(0);
     const next = structuredClone(initial);
@@ -2132,7 +2132,7 @@ describe("CLI workbench", () => {
     });
     const { api } = mockApi(snapshot);
     render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: text.viewExecution }));
+    fireEvent.click(await screen.findByRole("button", { name: /Run the relevant tests/ }));
     const inspector = screen.getByRole("complementary", { name: text.inspector });
     expect(within(inspector).getByRole("textbox", { name: text.placeholder })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Review changes" })).toBeTruthy();
@@ -2241,8 +2241,11 @@ describe("CLI workbench", () => {
     ).toBeTruthy();
     fireEvent.click(within(inspector).getByRole("button", { name: /Image child.*Claude/ }));
     await waitFor(() => expect(api.backendOptions).toHaveBeenCalledWith("claude", "image-child"));
-    fireEvent.click(await within(inspector).findByRole("button", { name: `2 ${text.toolCount}` }));
-    fireEvent.click(within(inspector).getAllByRole("button", { name: text.viewExecution })[0]!);
+    fireEvent.click(
+      await within(inspector).findByRole("button", {
+        name: `Image reviewer · ${text.toolUnconfirmed}`,
+      }),
+    );
     await within(inspector).findByAltText("child.png");
     expect(api.toolImagePreview).toHaveBeenCalledWith("image-child", "image-tool");
     expect(api.toolImagePreview).not.toHaveBeenCalledWith("image-child", "unfinished-image");
@@ -2312,11 +2315,15 @@ describe("CLI workbench", () => {
     expect(container.querySelectorAll('[data-task-id="folded-task"]')).toHaveLength(1);
     expect(outer.querySelector('[data-task-id="folded-task"]')).toBeTruthy();
     expect(within(outer).getByText("Progress").closest("[hidden]")).toBeNull();
-    expect(within(outer).getByRole("button", { name: text.viewExecution })).toBeTruthy();
+    expect(
+      within(outer)
+        .getByRole("button", { name: /Inspect relevant code/ })
+        .hasAttribute("aria-expanded"),
+    ).toBe(false);
     expect(history.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("collapses a failed child inside final history and preserves a later manual expansion", async () => {
+  it("updates a failed child's capsule and opens its result in the inspector from final history", async () => {
     const initial = fixture({
       sessions: [
         session({
@@ -2333,6 +2340,12 @@ describe("CLI workbench", () => {
               parts: [{ type: "text", text: "Progress", phase: "commentary" }],
             },
           ],
+        }),
+        session({
+          id: "child",
+          title: "Review child",
+          parentSessionId: "parent",
+          backend: "codex",
         }),
       ],
       tasks: [
@@ -2353,66 +2366,34 @@ describe("CLI workbench", () => {
     });
     const { api, publish } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
-    const liveChild = await screen.findByRole("button", { name: /Inspect relevant code/ });
-    expect(liveChild.getAttribute("aria-expanded")).toBe("false");
-    const failed = {
-      ...initial,
-      revision: 2,
-      tasks: initial.tasks.map((task) => ({
-        ...task,
-        status: "failed" as const,
-        result: "Child command could not finish",
-        updatedAt: createdAt + 80_000,
-      })),
-    };
-    await act(async () => publish(failed));
-    expect(liveChild.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("Child command could not finish").closest("[hidden]")).toBeNull();
-
-    const completed = {
-      ...failed,
-      revision: 3,
-      sessions: [
-        session({
-          messages: initial.sessions[0]!.messages.map((message) =>
-            message.role === "assistant"
-              ? {
-                  ...message,
-                  text: "ProgressFinal report",
-                  completedAt: createdAt + 83_000,
-                  outcome: "completed" as const,
-                  parts: [
-                    ...message.parts!,
-                    { type: "text" as const, text: "Final report", phase: "final_answer" as const },
-                  ],
-                }
-              : message,
-          ),
-        }),
+    const avatar = await screen.findByRole("button", { name: /Inspect relevant code/ });
+    expect(avatar.hasAttribute("aria-expanded")).toBe(false);
+    const completed = structuredClone(initial);
+    completed.revision++;
+    completed.tasks[0]!.status = "failed";
+    completed.tasks[0]!.result = "Child command could not finish";
+    completed.sessions[0]!.status = "idle";
+    delete completed.sessions[0]!.activeTurnId;
+    Object.assign(completed.sessions[0]!.messages[1]!, {
+      text: "Final report",
+      outcome: "completed",
+      completedAt: createdAt + 83_000,
+      parts: [
+        { type: "text", text: "Progress", phase: "commentary" },
+        { type: "text", text: "Final report", phase: "final_answer" },
       ],
-    };
-    await act(async () => publish(completed));
-    const history = screen.getByRole("button", { name: "Took 1m 23s" });
-    expect(history.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(history);
-    const child = screen.getByRole("button", { name: /Inspect relevant code/ });
-    expect(child.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByText("Child command could not finish").closest("[hidden]")).toBeTruthy();
-    expect(screen.getByText("Final report").closest("[data-final-process]")).toBeNull();
-
-    fireEvent.click(child);
-    expect(child.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("Child command could not finish").closest("[hidden]")).toBeNull();
-    await act(async () =>
-      publish({
-        ...completed,
-        revision: 4,
-        tasks: completed.tasks.map((task) => ({ ...task, updatedAt: createdAt + 90_000 })),
-      }),
-    );
-    expect(history.getAttribute("aria-expanded")).toBe("true");
-    expect(child.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("Child command could not finish").closest("[hidden]")).toBeNull();
+    });
+    act(() => publish(completed));
+    fireEvent.click(screen.getByRole("button", { name: "Took 1m 23s" }));
+    const failed = screen.getByRole("button", { name: /Inspect relevant code.*Failed/ });
+    expect(failed.querySelector('[data-state="failed"]')).toBeTruthy();
+    expect(screen.queryByText("Child command could not finish")).toBeNull();
+    fireEvent.click(failed);
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    expect(within(inspector).getByText("Child command could not finish")).toBeTruthy();
+    expect(within(inspector).getByRole("textbox", { name: text.placeholder })).toBeTruthy();
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+    expect(failed.hasAttribute("aria-expanded")).toBe(false);
   });
 
   it.each([false, true])(
@@ -2471,7 +2452,12 @@ describe("CLI workbench", () => {
         fireEvent.click(
           within(outer as HTMLElement).getByRole("button", { name: /Inspect relevant code/ }),
         );
-        expect(within(outer as HTMLElement).getByText("Native child findings")).toBeTruthy();
+        expect(within(outer as HTMLElement).queryByText("Native child findings")).toBeNull();
+        expect(
+          within(outer as HTMLElement)
+            .getByRole("button", { name: /Inspect relevant code/ })
+            .hasAttribute("aria-expanded"),
+        ).toBe(false);
       } else {
         expect(outer).toBeNull();
         expect(screen.queryByRole("button", { name: "Took 1m 23s" })).toBeNull();

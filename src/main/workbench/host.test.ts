@@ -1193,9 +1193,174 @@ describe("WorkbenchHost", () => {
       ),
     ).toBe(true);
     expect(state.sessions[0]?.messages.at(-1)?.text).toBe("synthesized");
+    expect(state.sessions[0]?.messages.filter((message) => message.role === "user")).toEqual([
+      expect.objectContaining({ text: "start" }),
+    ]);
+    const receipts = calls.filter(
+      (call) => call.sessionId === root && call.prompt.startsWith("[Oint"),
+    );
+    expect(receipts.length).toBeGreaterThan(0);
+    const results = receipts.flatMap((call) => JSON.parse(call.prompt.split("\n").at(-1)!));
+    expect(results).toHaveLength(2);
+    for (const task of state.tasks) {
+      expect(results).toContainEqual({
+        taskId: task.id,
+        childSessionId: task.childSessionId,
+        status: "completed",
+        text: `result:${task.childSessionId}`,
+      });
+      expect(state.sessions[0]?.turns).toContainEqual(
+        expect.objectContaining({
+          id: task.notificationTurnId,
+          internal: "subagent-results",
+          status: "completed",
+        }),
+      );
+    }
     expect(calls.filter((call) => call.sessionId === root).length).toBeLessThanOrEqual(3);
     const saved = await new WorkbenchStore(path.join(directory, "state")).load();
     expect(saved.tasks).toEqual(state.tasks);
+    expect(saved.sessions[0]?.messages).toEqual(state.sessions[0]?.messages);
+    expect(saved.sessions[0]?.turns).toEqual(state.sessions[0]?.turns);
+  });
+
+  it.each(["status", "read", "list", "wait"] as const)(
+    "does not wake a parent again after it receives completed results through %s",
+    async (action) => {
+      let root = "";
+      const gate = deferred<void>();
+      const { host, session, calls, directory } = await fixture(async (input, hooks) => {
+        if (input.sessionId !== root) {
+          await gate.promise;
+          return { text: "child result already consumed" };
+        }
+        if (input.prompt !== "start") return { text: "redundant wakeup" };
+        const child = await hooks.delegate({ task: "child" });
+        const query = { action, taskId: child.taskId };
+        await hooks.delegate(action === "wait" ? { ...query, timeoutMs: 0 } : query);
+        expect(host.snapshot().tasks[0]?.notification).not.toBe("acknowledged");
+        gate.resolve();
+        await until(() => host.snapshot().tasks[0]?.status === "completed");
+        const response = await hooks.delegate(query);
+        expect(response.text).toContain("child result already consumed");
+        return { text: "final answer with child result" };
+      });
+      root = (await session()).id;
+      await host.send({ sessionId: root, text: "start" });
+      await host.waitForIdle();
+      expect(calls.filter((call) => call.sessionId === root)).toHaveLength(1);
+      expect(host.snapshot().tasks[0]?.notification).toBe("acknowledged");
+      expect(host.snapshot().sessions[0]?.messages.map((message) => message.text)).toEqual([
+        "start",
+        "final answer with child result",
+      ]);
+      const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).tasks[0];
+      expect(saved?.notification).toBe("acknowledged");
+      expect(saved?.notificationTurnId).toBeUndefined();
+    },
+  );
+
+  it("does not acknowledge another parent's result when an ancestor inspects a descendant", async () => {
+    let root = "";
+    const inspected = deferred<void>();
+    const { host, session, calls } = await fixture(async (input, hooks) => {
+      if (input.prompt.startsWith("[Oint")) return { text: "received internal result" };
+      if (input.sessionId === root) {
+        const middle = await hooks.delegate({ task: "middle" });
+        await until(() =>
+          host.snapshot().tasks.some((task) => task.task === "leaf" && task.status === "completed"),
+        );
+        const leaf = host.snapshot().tasks.find((task) => task.task === "leaf")!;
+        expect((await hooks.delegate({ action: "status", taskId: leaf.id })).text).toBe(
+          "leaf result",
+        );
+        expect(host.snapshot().tasks.find((task) => task.id === leaf.id)?.notification).toBe(
+          "pending",
+        );
+        inspected.resolve();
+        await hooks.delegate({ action: "wait", taskId: middle.taskId });
+        return { text: "root final" };
+      }
+      if (input.prompt.includes("middle")) {
+        await hooks.delegate({ task: "leaf" });
+        await inspected.promise;
+        return { text: "middle dispatched" };
+      }
+      return { text: "leaf result" };
+    });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
+    await host.waitForIdle();
+    const leaf = host.snapshot().tasks.find((task) => task.task === "leaf")!;
+    expect(
+      calls.filter(
+        (call) => call.sessionId === leaf.parentSessionId && call.prompt.startsWith("[Oint"),
+      ),
+    ).toHaveLength(1);
+    expect(calls.filter((call) => call.sessionId === root)).toHaveLength(1);
+    expect(leaf.notification).toBe("acknowledged");
+  });
+
+  it("repairs a stored host receipt using delivery IDs while preserving a user's identical quote", async () => {
+    let root = "";
+    const { host, session, directory } = await fixture(async (input, hooks) => {
+      if (input.sessionId !== root) return { text: "child done" };
+      if (input.prompt === "start") await hooks.delegate({ task: "child" });
+      return { text: "parent answer" };
+    });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
+    await host.waitForIdle();
+    const task = host.snapshot().tasks[0]!;
+    const leaked =
+      "[Oint 子代理执行回执 / subagent results]\n" +
+      JSON.stringify([
+        {
+          taskId: task.id,
+          childSessionId: task.childSessionId,
+          status: "completed",
+          text: "child done",
+        },
+      ]);
+    // A real user can paste the exact protocol text to report a bug.
+    await host.send({ sessionId: root, text: leaked });
+    await host.waitForIdle();
+    await host.dispose();
+    const store = new WorkbenchStore(path.join(directory, "state"));
+    const saved = await store.load();
+    const parent = saved.sessions.find((item) => item.id === root)!;
+    const turn = parent.turns!.find((item) => item.id === task.notificationTurnId)!;
+    delete turn.internal;
+    parent.messages.splice(2, 0, {
+      id: "leaked-receipt",
+      role: "user",
+      text: leaked,
+      turnId: turn.id,
+      createdAt: turn.createdAt,
+    });
+    // Preserve a genuine steer in the receipt's own turn as well.
+    parent.messages.splice(3, 0, {
+      id: "real-user-steer",
+      role: "user",
+      text: leaked,
+      turnId: turn.id,
+      createdAt: turn.createdAt + 1,
+    });
+    await store.save(saved);
+    const factory = vi.fn((): BackendAdapter => {
+      throw new Error("Must not execute on repair");
+    });
+    const restored = await createWorkbenchHost({ dataDir: store.directory, factory });
+    hosts.push(restored);
+    const repaired = restored.snapshot().sessions.find((item) => item.id === root)!;
+    expect(repaired.messages.some((message) => message.id === "leaked-receipt")).toBe(false);
+    expect(repaired.messages.filter((message) => message.text === leaked)).toHaveLength(2);
+    expect(repaired.turns!.find((item) => item.id === turn.id)?.internal).toBe("subagent-results");
+    expect(repaired.messages.filter((message) => message.role === "assistant")).toHaveLength(3);
+    expect((await store.load()).sessions.find((item) => item.id === root)?.messages).toEqual(
+      repaired.messages,
+    );
+    expect(factory).not.toHaveBeenCalled();
   });
 
   it("continues a child from UI or tool with a new task and preserves native context", async () => {
@@ -1488,9 +1653,13 @@ describe("WorkbenchHost", () => {
 
   it("notifies a parent about child approval, exposes its real owner and invalidates it on cancellation", async () => {
     let root = "";
-    const { host, session, calls } = await fixture(async (input, hooks) => {
+    const parentGate = deferred<void>();
+    const { host, session, calls, directory } = await fixture(async (input, hooks) => {
       if (input.sessionId === root) {
-        if (input.prompt === "start") await hooks.delegate({ task: "needs approval" });
+        if (input.prompt === "start") {
+          await hooks.delegate({ task: "needs approval" });
+          await parentGate.promise;
+        }
         return { text: "parent informed" };
       }
       await hooks.approve({
@@ -1506,6 +1675,9 @@ describe("WorkbenchHost", () => {
     });
     root = (await session()).id;
     await host.send({ sessionId: root, text: "start" });
+    await until(() => host.snapshot().approvals.length === 1);
+    expect(host.snapshot().sessions.find((item) => item.id === root)?.pendingMessages).toEqual([]);
+    parentGate.resolve();
     await until(() => calls.some((call) => call.prompt.includes("user attention required")));
     const approval = host.snapshot().approvals[0]!;
     expect(approval.sessionId).not.toBe(root);
@@ -1513,6 +1685,18 @@ describe("WorkbenchHost", () => {
     await host.respondApproval(approval.id, { choice: "allow" });
     await host.waitForIdle();
     expect(host.snapshot().tasks[0]?.result).toBe("approved child");
+    const parent = host.snapshot().sessions.find((item) => item.id === root)!;
+    expect(parent.messages.filter((message) => message.role === "user")).toEqual([
+      expect.objectContaining({ text: "start" }),
+    ]);
+    expect(parent.turns).toContainEqual(
+      expect.objectContaining({ internal: "subagent-attention", status: "completed" }),
+    );
+    expect(
+      (await new WorkbenchStore(path.join(directory, "state")).load()).sessions.find(
+        (item) => item.id === root,
+      )?.messages,
+    ).toEqual(parent.messages);
     await expect(host.respondApproval(approval.id, { choice: "allow" })).rejects.toThrow("失效");
   });
 

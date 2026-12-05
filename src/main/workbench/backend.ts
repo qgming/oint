@@ -112,10 +112,13 @@ export const DELEGATION_TOOL_NAME = "oint_delegate";
 export const DELEGATION_DESCRIPTION =
   `Orchestrate local agents (${BACKEND_IDS.join(", ")}). action=delegate creates an independent child conversation; ` +
   "many children, the same backend and nested delegation are supported. Default mode=async returns IDs immediately; " +
-  "completion is durably delivered after this conversation's current turn. mode=wait waits up to timeoutMs (default 30000, max 45000), " +
+  "unconsumed completion is durably delivered as an internal host notification after this conversation's current turn. " +
+  "These notifications are not user messages; use the results without quoting receipt payloads or repeating an already delivered answer. " +
+  "mode=wait waits up to timeoutMs (default 30000, max 45000), " +
   "then returns live status without cancelling. Use action=send with childSessionId and task to continue an existing child; " +
   "sendMode=auto steers when supported, otherwise queues; queue waits, steer requires native support, restart cancels then resumes. " +
   "freshContext resets native context. action=list/read/status/wait/cancel inspect or cancel owned descendants; capabilities discovers installed providers and model/options. " +
+  "Retrieving terminal results acknowledges delivery to their intended parent, so they will not trigger another notification. " +
   "Use taskId for one execution attempt, childSessionId for a conversation. Shared workspace permits concurrent changes: coordinate disjoint files. " +
   "workspace=worktree creates an isolated Git worktree from HEAD, excluding uncommitted changes. Child permissions cannot exceed the parent's. " +
   "Return concise results and verification evidence. Never poll in a tight loop; asynchronous completion wakes the parent.";

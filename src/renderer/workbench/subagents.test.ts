@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ToolActivity, WorkbenchSession } from "@/shared/workbench";
-import { nativeAgents } from "./subagents";
+import type { DelegationTask, ToolActivity, WorkbenchSession } from "@/shared/workbench";
+import { delegatedToolTasks, nativeAgents } from "./subagents";
 
 function session(tools: ToolActivity[], active = true): WorkbenchSession {
   return {
@@ -38,6 +38,22 @@ function tool(id: string, input: unknown, output: unknown, name = "spawn_agent")
 }
 
 describe("native subagent index", () => {
+  it("keeps the full dispatch instruction separately from a native child's short title", () => {
+    const entries = nativeAgents(
+      session([
+        tool(
+          "agent-call",
+          { description: "Review", prompt: "Inspect cancellation races and report evidence." },
+          "Done",
+          "Agent",
+        ),
+      ]),
+    );
+    expect(entries[0]).toMatchObject({
+      title: "Review",
+      instruction: "Inspect cancellation races and report evidence.",
+    });
+  });
   it("includes text-only children and attaches messages to their owning Agent call", () => {
     const current = session([tool("agent-call", { prompt: "Inspect" }, "Done", "Agent")]);
     current.messages[0]!.nativeMessages = [
@@ -132,5 +148,58 @@ describe("native subagent index", () => {
     );
     expect(entries.map((item) => item.status)).toEqual(["unconfirmed", "unconfirmed"]);
     expect(entries.every((item) => !item.active)).toBe(true);
+  });
+});
+
+describe("application subagent tool references", () => {
+  const first: DelegationTask = {
+    id: "task-first",
+    parentSessionId: "parent",
+    parentTurnId: "turn",
+    childSessionId: "child",
+    attemptId: "attempt",
+    requestId: "dispatch-request",
+    backend: "codex",
+    task: "Inspect source",
+    status: "completed",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const next = { ...first, id: "task-next", requestId: "continuation", createdAt: 3 };
+  const tasks = [first, next];
+  const reply = { taskId: first.id, childSessionId: first.childSessionId };
+
+  it.each([
+    ["oint_delegate", reply],
+    ["mcp__oint__oint_delegate", [{ type: "text", text: JSON.stringify(reply) }]],
+    [
+      "oint / oint_delegate",
+      { contentItems: [{ type: "inputText", text: JSON.stringify(reply) }] },
+    ],
+    ["oint.oint_delegate", { content: [{ type: "text", text: JSON.stringify(reply) }] }],
+  ])("resolves the real task from %s without using instruction text", (name, output) => {
+    expect(delegatedToolTasks(tool("query", {}, output, name as string), tasks)).toEqual([first]);
+  });
+
+  it("uses exact input task IDs, child continuations and in-flight request IDs", () => {
+    expect(
+      delegatedToolTasks(tool("status", { taskId: first.id }, "", "oint_delegate"), tasks),
+    ).toEqual([first]);
+    expect(
+      delegatedToolTasks(tool("send", { childSessionId: "child" }, "", "oint_delegate"), tasks),
+    ).toEqual([next]);
+    expect(delegatedToolTasks(tool("dispatch-request", {}, "", "oint_delegate"), tasks)).toEqual([
+      first,
+    ]);
+  });
+
+  it("does not turn unrelated tools, missing IDs or freeform result prose into agents", () => {
+    expect(delegatedToolTasks(tool("read", {}, reply, "Read"), tasks)).toEqual([]);
+    expect(
+      delegatedToolTasks(tool("query", { taskId: "missing" }, reply, "oint_delegate"), []),
+    ).toEqual([]);
+    expect(delegatedToolTasks(tool("query", {}, "Inspect source", "oint_delegate"), tasks)).toEqual(
+      [],
+    );
   });
 });

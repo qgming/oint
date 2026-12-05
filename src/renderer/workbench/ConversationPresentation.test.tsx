@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DelegationTask, WorkbenchMessage, WorkbenchSession } from "@/shared/workbench";
 import { ConversationRunStatus, MessageContent } from "./ConversationParts";
 import { finalAnswerStart, formatRunDuration } from "./conversation-runtime";
-import { DelegationCard } from "./DelegationCard";
 import { strings } from "./strings";
+import { DelegationTasksContext, SubagentNavigationContext } from "./subagents";
 import { ToolDetails } from "./ToolDetails";
 
 const text = strings("en-US");
@@ -94,91 +94,217 @@ afterEach(() => {
 });
 
 describe("conversation presentation", () => {
-  it("opens the actual delegated result in place and navigates to its native child separately", async () => {
-    const onSelect = vi.fn();
-    const onStop = vi.fn();
+  it("groups consecutive application and native agents without crossing text or ordinary tools", () => {
+    const inspect = vi.fn();
+    const current = session({
+      status: "running",
+      activeTurnId: "turn",
+      messages: [
+        {
+          id: "answer",
+          role: "assistant",
+          text: "Boundary",
+          createdAt,
+          turnId: "turn",
+          tools: [
+            {
+              id: "app",
+              name: "oint_delegate",
+              input: "{}",
+              output: JSON.stringify({
+                taskId: "delegation-native-id",
+                childSessionId: "codex-native-child",
+              }),
+              status: "completed",
+            },
+            {
+              id: "native",
+              name: "Agent",
+              input: JSON.stringify({ prompt: "Native review" }),
+              output: "",
+              status: "running",
+            },
+            {
+              id: "wait",
+              name: "oint_delegate",
+              input: JSON.stringify({ action: "status", taskId: "delegation-native-id" }),
+              output: "",
+              status: "completed",
+            },
+            { id: "read", name: "Read", input: "{}", output: "source", status: "completed" },
+          ],
+          parts: [
+            { type: "tool", toolId: "app" },
+            { type: "tool", toolId: "native" },
+            { type: "tool", toolId: "wait" },
+            { type: "text", text: "Boundary" },
+            { type: "tool", toolId: "native" },
+            { type: "tool", toolId: "read" },
+            { type: "tool", toolId: "app" },
+          ],
+        },
+      ],
+    });
     const { container } = render(
-      <DelegationCard
-        task={task({ status: "completed", result: "Verified **parser contract** in the child." })}
-        text={text}
-        language="en-US"
-        onSelect={onSelect}
-        onStop={onStop}
-      />,
+      <SubagentNavigationContext value={inspect}>
+        <DelegationTasksContext value={[task()]}>
+          <MessageFixture current={current} />
+        </DelegationTasksContext>
+      </SubagentNavigationContext>,
     );
-    const disclosure = screen.getByRole("button", { name: /Inspect the parser/ });
-    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector("[data-task-id]")?.getAttribute("data-task-id")).toBe(
-      "delegation-native-id",
-    );
-    expect(screen.queryByRole("progressbar")).toBeNull();
-    expect(screen.queryByRole("button", { name: text.stopChild })).toBeNull();
-    fireEvent.click(disclosure);
-    await waitFor(() => expect(disclosure.getAttribute("aria-expanded")).toBe("true"));
-    expect(screen.getByText("parser contract").getAttribute("data-streamdown")).toBe("strong");
-    expect(onSelect).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: text.openChild }));
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith("codex-native-child");
-    expect(onStop).not.toHaveBeenCalled();
+    const groups = screen.getAllByRole("group", { name: text.subagents });
+    expect(groups.map((group) => within(group).getAllByRole("button").length)).toEqual([2, 1, 1]);
+    expect(container.querySelector("[data-tool-group]")).toBeNull();
+    expect(container.querySelectorAll('[data-native-tool-name="Read"]')).toHaveLength(1);
+    expect(groups[0]!.querySelector('[data-slot="trace-collapsible"]')).toBeNull();
+    const app = within(groups[0]!).getByRole("button", { name: /Inspect the parser/ });
+    fireEvent.click(app);
+    expect(inspect).toHaveBeenLastCalledWith({ kind: "child", sessionId: "codex-native-child" });
+    fireEvent.click(within(groups[0]!).getByRole("button", { name: /Native review/ }));
+    expect(inspect).toHaveBeenLastCalledWith({
+      kind: "native",
+      sessionId: "parent",
+      toolId: "native",
+    });
   });
 
-  it("exposes failed reports immediately and stops only the selected running child", async () => {
-    const onSelect = vi.fn();
-    const onStop = vi.fn();
-    const renderCard = (value: DelegationTask) => (
-      <DelegationCard
-        task={value}
-        text={text}
-        language="en-US"
-        onSelect={onSelect}
-        onStop={onStop}
-      />
+  it("deduplicates a native multi-agent wait and opens each real agent separately", () => {
+    const inspect = vi.fn();
+    const current = session({
+      status: "running",
+      activeTurnId: "turn",
+      messages: [
+        {
+          id: "answer",
+          role: "assistant",
+          text: "",
+          createdAt,
+          turnId: "turn",
+          tools: [
+            {
+              id: "spawn",
+              name: "spawn_agent",
+              input: JSON.stringify({
+                type: "collabAgentToolCall",
+                prompt: "Review",
+                receiverThreadIds: ["agent-a"],
+              }),
+              output: "",
+              status: "completed",
+            },
+            {
+              id: "wait",
+              name: "wait",
+              input: JSON.stringify({
+                type: "collabAgentToolCall",
+                receiverThreadIds: ["agent-a", "agent-b"],
+              }),
+              output: JSON.stringify({
+                agentsStates: {
+                  "agent-a": { status: "completed" },
+                  "agent-b": { status: "running" },
+                },
+              }),
+              status: "completed",
+            },
+          ],
+        },
+      ],
+    });
+    render(
+      <SubagentNavigationContext value={inspect}>
+        <MessageFixture current={current} />
+      </SubagentNavigationContext>,
     );
-    const view = render(renderCard(task({ status: "failed", result: "Native process exited." })));
+    const group = screen.getByRole("group", { name: text.subagents });
+    const avatars = within(group).getAllByRole("button");
+    expect(avatars).toHaveLength(2);
+    expect(avatars[0]!.querySelector('[data-state="completed"]')).toBeTruthy();
+    expect(avatars[1]!.querySelector('[data-state="running"]')).toBeTruthy();
+    fireEvent.click(avatars[1]!);
+    expect(inspect).toHaveBeenCalledExactlyOnceWith({
+      kind: "native",
+      sessionId: "parent",
+      toolId: "agent-b",
+    });
+  });
+
+  it("keeps earlier dispatch instructions intact when a child is continued after intervening text", () => {
+    const first = task({ status: "completed" });
+    const followup = task({ id: "followup", task: "Now verify the fix", status: "running" });
+    const current = session({
+      status: "running",
+      activeTurnId: "turn",
+      messages: [
+        {
+          id: "answer",
+          role: "assistant",
+          text: "Continue after review",
+          turnId: "turn",
+          createdAt,
+          tools: [first, followup].map((item) => ({
+            id: item.id,
+            name: "oint_delegate",
+            input: "{}",
+            output: JSON.stringify({ taskId: item.id, childSessionId: item.childSessionId }),
+            status: "completed",
+          })),
+          parts: [
+            { type: "tool", toolId: first.id },
+            { type: "text", text: "Continue after review" },
+            { type: "tool", toolId: followup.id },
+          ],
+        },
+      ],
+    });
+    render(
+      <SubagentNavigationContext value={vi.fn()}>
+        <DelegationTasksContext value={[first, followup]}>
+          <MessageFixture current={current} />
+        </DelegationTasksContext>
+      </SubagentNavigationContext>,
+    );
+    const groups = screen.getAllByRole("group", { name: text.subagents });
+    expect(groups).toHaveLength(2);
     expect(
-      screen.getByRole("button", { name: /Inspect the parser/ }).getAttribute("aria-expanded"),
-    ).toBe("true");
-    expect(screen.getByText("Native process exited.")).toBeTruthy();
-    expect(document.querySelector('[data-task-id][data-native-status="failed"]')).toBeTruthy();
-    expect(screen.queryByRole("button", { name: text.stopChild })).toBeNull();
-    view.unmount();
-    const runningView = render(renderCard(task()));
-    fireEvent.click(screen.getByRole("button", { name: text.stopChild }));
-    expect(onStop).toHaveBeenCalledExactlyOnceWith("codex-native-child");
-    expect(onSelect).not.toHaveBeenCalled();
-    runningView.rerender(renderCard(task({ status: "stopping" })));
-    expect(screen.getByRole("button", { name: text.stopChild }).hasAttribute("disabled")).toBe(
-      true,
-    );
+      within(groups[0]!).getByRole("button", { name: /Inspect the parser.*Completed/ }),
+    ).toBeTruthy();
+    expect(
+      within(groups[1]!).getByRole("button", { name: /Now verify the fix.*Working/ }),
+    ).toBeTruthy();
   });
 
-  it("opens a newly failed delegation without resetting a manual choice on subsequent updates", async () => {
-    const renderCard = (value: DelegationTask) => (
-      <DelegationCard
-        task={value}
-        text={text}
-        language="en-US"
-        onSelect={vi.fn()}
-        onStop={vi.fn()}
-      />
-    );
-    const view = render(renderCard(task()));
-    const disclosure = screen.getByRole("button", { name: /Inspect the parser/ });
-    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(disclosure);
-    view.rerender(renderCard(task({ status: "waiting-approval" })));
-    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(disclosure);
-    view.rerender(renderCard(task({ status: "failed", result: "Actual child failure" })));
-    await waitFor(() => expect(disclosure.getAttribute("aria-expanded")).toBe("true"));
-    expect(screen.getByText("Actual child failure")).toBeTruthy();
-    fireEvent.click(disclosure);
-    view.rerender(
-      renderCard(
-        task({ status: "failed", result: "Actual child failure", updatedAt: createdAt + 1000 }),
-      ),
-    );
-    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  it("times an internal synthesis from its execution turn without inserting a user bubble", () => {
+    const current = session({
+      turns: [
+        {
+          id: "receipt",
+          internal: "subagent-results",
+          status: "completed",
+          createdAt,
+          completedAt: createdAt + 12_000,
+        },
+      ],
+      messages: [
+        {
+          id: "answer",
+          role: "assistant",
+          text: "Final synthesis",
+          createdAt: createdAt + 1,
+          turnId: "receipt",
+          completedAt: createdAt + 12_000,
+          outcome: "completed",
+          parts: [
+            { type: "reasoning", text: "Internal analysis" },
+            { type: "text", text: "Final synthesis", phase: "final_answer" },
+          ],
+        },
+      ],
+    });
+    const { container } = render(<MessageFixture current={current} />);
+    expect(screen.getByRole("button", { name: "Took 12s" })).toBeTruthy();
+    expect(screen.getByText("Final synthesis")).toBeTruthy();
+    expect(container.querySelector('[data-role="user"]')).toBeNull();
   });
 
   it("groups adjacent successful tools without crossing native text boundaries and expands each result", async () => {
