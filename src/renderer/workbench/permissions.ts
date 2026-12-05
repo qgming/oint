@@ -39,6 +39,7 @@ const labels: Record<BackendId, Record<string, keyof UIStrings>> = {
     auto: "permissionAuto",
     plan: "permissionPlan",
   },
+  opencode: {},
 };
 
 export function permissionValue(backend: BackendId, value: string): string {

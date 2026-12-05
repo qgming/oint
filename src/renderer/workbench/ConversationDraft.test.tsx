@@ -64,6 +64,7 @@ function fixture() {
         codex: { executable: "", model: "", permissionMode: "" },
         pi: { executable: "", model: "", permissionMode: "" },
         antigravity: { executable: "", model: "", permissionMode: "" },
+        opencode: { executable: "", model: "", permissionMode: "" },
       },
     },
     backends: BACKEND_IDS.map((id) => ({

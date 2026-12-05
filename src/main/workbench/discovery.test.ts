@@ -2,6 +2,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promise
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BACKEND_IDS } from "@/shared/workbench";
 import {
   detectBackends,
   executableCommand,
@@ -51,8 +52,9 @@ describe("CLI discovery and executable resolution", () => {
     await writeFile(agy, "process.stdout.write('1.5.24');");
     await writeFile(magpie, "throw new Error('Discovery must not query Magpie environment');");
     const settings = defaultWorkbenchSettings();
-    for (const id of ["claude", "codex", "pi"] as const)
-      settings.backends[id].executable = path.join(directory, `missing-${id}`);
+    for (const id of BACKEND_IDS)
+      if (id !== "antigravity")
+        settings.backends[id].executable = path.join(directory, `missing-${id}`);
     settings.backends.antigravity = {
       executable: agy,
       model: "",
@@ -140,6 +142,7 @@ describe("CLI discovery and executable resolution", () => {
     settings.backends.codex.executable = path.join(directory, "missing-codex.exe");
     settings.backends.pi.executable = path.join(directory, "missing-pi.exe");
     settings.backends.antigravity.executable = path.join(directory, "missing-agy.exe");
+    settings.backends.opencode.executable = path.join(directory, "missing-opencode.exe");
     const infos = await detectBackends(settings);
     expect(infos.find((info) => info.id === "claude")).toMatchObject({
       available: true,
@@ -162,8 +165,9 @@ describe("CLI discovery and executable resolution", () => {
       codex: "codex-cli version unknown",
       pi: "1.9.0-rc.1",
       antigravity: "1.5.23",
+      opencode: "2.4.4",
     } as const;
-    for (const backend of ["claude", "codex", "pi", "antigravity"] as const) {
+    for (const backend of BACKEND_IDS) {
       const entry = path.join(directory, `${backend}.cjs`);
       await writeFile(entry, `process.stdout.write(${JSON.stringify(versions[backend])});`, "utf8");
       settings.backends[backend].executable = entry;
@@ -203,6 +207,7 @@ describe("native CLI version requirements", () => {
     ["codex", "codex-cli 0.174.0"],
     ["pi", "Pi 1.8.0"],
     ["antigravity", "1.5.24"],
+    ["opencode", "opencode v2.4.5"],
   ] as const)(
     "accepts the minimum supported %s version from native version output",
     (backend, output) => {
@@ -215,6 +220,7 @@ describe("native CLI version requirements", () => {
     ["codex", "0.173.99", "0.174.0"],
     ["pi", "1.7.99", "1.8.0"],
     ["antigravity", "1.5.23", "1.5.24"],
+    ["opencode", "opencode v2.4.4", "2.4.5"],
   ] as const)(
     "rejects an older %s version with its required version",
     (backend, output, minimum) => {
@@ -223,7 +229,7 @@ describe("native CLI version requirements", () => {
     },
   );
 
-  it.each(["claude", "codex", "pi"] as const)("rejects unknown %s version output", (backend) => {
+  it.each(BACKEND_IDS)("rejects unknown %s version output", (backend) => {
     expect(() => validateCliVersion(backend, "development snapshot (version unknown)")).toThrow(
       "稳定版版本",
     );
@@ -234,6 +240,7 @@ describe("native CLI version requirements", () => {
     ["claude", "2.2.0-beta.1"],
     ["codex", "codex-cli 0.175.0-alpha.3"],
     ["pi", "Pi 1.9.0-rc.1"],
+    ["opencode", "opencode v2.5.0-beta.1"],
   ] as const)("rejects an unverified %s prerelease even above the minimum", (backend, output) => {
     expect(() => validateCliVersion(backend, output)).toThrow("稳定版版本");
   });
@@ -242,6 +249,7 @@ describe("native CLI version requirements", () => {
     ["claude", "2.2.0 (Claude Code)"],
     ["codex", "codex-cli 0.175.0"],
     ["pi", "Pi 1.9.0"],
+    ["opencode", "opencode v2.5.0"],
   ] as const)("accepts a future stable %s minor version", (backend, output) => {
     expect(() => validateCliVersion(backend, output)).not.toThrow();
   });

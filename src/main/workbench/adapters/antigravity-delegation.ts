@@ -13,7 +13,7 @@ import { delegatePaused, delegationInput } from "./delegation";
 import { type JsonObject, messageOf, type OwnedProcess, object } from "./process";
 
 /** The native CLI owns this stdio MCP helper; only its authenticated loopback request reaches Oint. */
-export function antigravityBridgeSource(): string {
+export function acpBridgeSource(backend: "antigravity" | "opencode"): string {
   return `const readline = require('node:readline');
 const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
 readline.createInterface({ input: process.stdin }).on('line', async line => {
@@ -28,7 +28,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     } else if (message.method === 'tools/list') {
       send(message.id, { tools: [{ name: ${JSON.stringify(DELEGATION_TOOL_NAME)}, description: ${JSON.stringify(DELEGATION_DESCRIPTION)}, inputSchema: ${JSON.stringify(DELEGATION_SCHEMA)} }] });
     } else if (message.method === 'tools/call' && message.params?.name === ${JSON.stringify(DELEGATION_TOOL_NAME)}) {
-      const response = await fetch(process.env.OINT_DELEGATE_URL, { method: 'POST', headers: { authorization: 'Bearer ' + process.env.OINT_DELEGATE_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ arguments: message.params.arguments, requestId: 'antigravity-mcp:' + message.id }) });
+      const response = await fetch(process.env.OINT_DELEGATE_URL, { method: 'POST', headers: { authorization: 'Bearer ' + process.env.OINT_DELEGATE_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ arguments: message.params.arguments, requestId: ${JSON.stringify(`${backend}-mcp:`)} + message.id }) });
       if (!response.ok) throw new Error('Oint delegation failed (' + response.status + ')');
       send(message.id, await response.json());
     } else {
@@ -41,17 +41,32 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
 `;
 }
 
-export async function antigravityDelegationBridge(
+export function antigravityBridgeSource(): string {
+  return acpBridgeSource("antigravity");
+}
+
+export function antigravityDelegationBridge(
   directory: string,
   hooks: BackendHooks,
   owned: () => OwnedProcess | undefined,
   allowed: () => boolean,
 ) {
+  return acpDelegationBridge("antigravity", directory, hooks, owned, allowed);
+}
+
+export async function acpDelegationBridge(
+  backend: "antigravity" | "opencode",
+  directory: string,
+  hooks: BackendHooks,
+  owned: () => OwnedProcess | undefined,
+  allowed: () => boolean,
+) {
+  const label = backend === "opencode" ? "OpenCode" : "Antigravity";
   const node = await findExecutable("node");
-  if (!node) throw new Error("Antigravity 跨 CLI 派遣需要本机 Node.js。");
+  if (!node) throw new Error(`${label} 跨 CLI 派遣需要本机 Node.js。`);
   await mkdir(directory, { recursive: true });
   const entry = path.join(directory, "oint-delegate.cjs");
-  await writeFile(entry, antigravityBridgeSource(), "utf8");
+  await writeFile(entry, acpBridgeSource(backend), "utf8");
   const token = randomUUID();
   const requests = new Map<string, Promise<JsonObject>>();
   let active = false;
@@ -77,7 +92,7 @@ export async function antigravityDelegationBridge(
       if (!result) {
         const process = owned();
         hooks.signal.throwIfAborted();
-        if (!allowed()) throw new Error("当前 Antigravity 会话为计划模式或没有派遣权限。");
+        if (!allowed()) throw new Error(`当前 ${label} 会话为计划模式或没有派遣权限。`);
         if (!process || active) throw new Error("已有子代理正在执行，或父会话已停止。");
         const task = delegationInput(input.arguments, input.requestId);
         active = true;
@@ -107,7 +122,7 @@ export async function antigravityDelegationBridge(
   const address = server.address();
   if (!address || typeof address === "string") {
     server.close();
-    throw new Error("无法启动 Antigravity 派遣桥接。");
+    throw new Error(`无法启动 ${label} 派遣桥接。`);
   }
   return {
     config: {

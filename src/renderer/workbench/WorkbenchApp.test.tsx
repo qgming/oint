@@ -5,6 +5,7 @@ import {
   type Attachment,
   BACKEND_IDS,
   BACKEND_LABELS,
+  type BackendOptions,
   type WorkbenchApi,
   type WorkbenchSession,
   type WorkbenchSnapshot,
@@ -15,6 +16,26 @@ import { WorkbenchApp } from "./WorkbenchApp";
 const text = strings("en-US");
 
 const createdAt = 1_730_000_000_000;
+
+const openCodeCatalog: BackendOptions = {
+  models: [
+    {
+      id: "anthropic/claude-sonnet-4-5",
+      label: "Claude Sonnet · Anthropic",
+      reasoningEfforts: ["low", "high", "review-deep"],
+    },
+    { id: "openai/gpt-5", label: "GPT · OpenAI", reasoningEfforts: [] },
+  ],
+  permissionModes: [],
+  agentModes: [
+    { id: "build", label: "Build", description: "Make changes in the workspace." },
+    { id: "plan", label: "Plan", description: "Inspect and plan the work." },
+    { id: "team-review", label: "Team Review", description: "Custom project agent." },
+  ],
+  defaultModel: "anthropic/claude-sonnet-4-5",
+  defaultPermission: "",
+  defaultAgent: "build",
+};
 
 function session(overrides: Partial<WorkbenchSession> = {}): WorkbenchSession {
   return {
@@ -47,6 +68,7 @@ function fixture(overrides: Partial<WorkbenchSnapshot> = {}): WorkbenchSnapshot 
         codex: { executable: "", model: "", permissionMode: "" },
         pi: { executable: "", model: "", permissionMode: "" },
         antigravity: { executable: "", model: "", permissionMode: "" },
+        opencode: { executable: "", model: "", permissionMode: "" },
       },
     },
     backends: BACKEND_IDS.map((id) => ({
@@ -78,11 +100,20 @@ function mockApi(initial: WorkbenchSnapshot) {
     backendOptions: vi.fn(async (backend) => ({
       models: [{ id: `${backend}-test-model`, label: "Test model" }],
       permissionModes:
-        backend === "pi"
+        backend === "pi" || backend === "opencode"
           ? []
           : [{ id: backend === "claude" ? "plan" : ":read-only", label: "Read only" }],
+      ...(backend === "opencode"
+        ? {
+            agentModes: [
+              { id: "build", label: "Build" },
+              { id: "plan", label: "Plan" },
+            ],
+            defaultAgent: "build",
+          }
+        : {}),
       defaultModel: `${backend}-configured-model`,
-      defaultPermission: backend === "pi" ? "" : "configured-permissions",
+      defaultPermission: backend === "pi" || backend === "opencode" ? "" : "configured-permissions",
     })),
     saveSettings: vi.fn(async (settings) =>
       publish({ ...current, settings, revision: current.revision + 1 }),
@@ -661,6 +692,247 @@ describe("CLI workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(screen.getByRole("combobox", { name: text.reasoningEffort }).dataset.value).toBe("low");
     expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
+  });
+
+  it("creates and configures OpenCode with native models, primary agents and reasoning variants", async () => {
+    const { api } = mockApi(fixture());
+    const originalCatalog = vi.mocked(api.backendOptions).getMockImplementation()!;
+    vi.mocked(api.backendOptions).mockImplementation((backend, ...args) =>
+      backend === "opencode"
+        ? Promise.resolve({ ...openCodeCatalog, defaultAgent: "plan" })
+        : originalCatalog(backend, ...args),
+    );
+    render(<WorkbenchApp api={api} />);
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
+    const dialog = screen.getByRole("dialog", { name: text.newSession });
+    expect(within(dialog).getAllByRole("radio")).toHaveLength(BACKEND_IDS.length);
+    fireEvent.click(within(dialog).getByRole("radio", { name: /OpenCode/ }));
+    expect(dialog.querySelector(".wb-agent-icon-opencode svg")).toBeTruthy();
+    const agent = await within(dialog).findByRole("combobox", { name: text.agentMode });
+    expect(within(dialog).queryByRole("combobox", { name: text.permission })).toBeNull();
+    expect(within(dialog).getByText(text.delegationAgentRestricted)).toBeTruthy();
+    await choose(agent, "build");
+    expect(within(dialog).queryByText(text.delegationAgentRestricted)).toBeNull();
+    await choose(agent, "plan");
+    expect(within(dialog).getByText(text.delegationAgentRestricted)).toBeTruthy();
+    await choose(
+      within(dialog).getByRole("combobox", { name: text.model }),
+      "anthropic/claude-sonnet-4-5",
+    );
+    await choose(agent, "team-review");
+    expect(agent.textContent).toContain("Team Review");
+    expect(within(dialog).queryByText(text.delegationAgentRestricted)).toBeNull();
+    await choose(within(dialog).getByRole("combobox", { name: text.reasoningEffort }), "high");
+    fireEvent.click(within(dialog).getByRole("button", { name: text.create }));
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith({
+        projectId: "project",
+        backend: "opencode",
+        model: "anthropic/claude-sonnet-4-5",
+        permissionMode: "",
+        agent: "team-review",
+        reasoningEffort: "high",
+      }),
+    );
+    await screen.findByRole("region", { name: "New task" });
+    expect(screen.queryByRole("combobox", { name: text.permission })).toBeNull();
+    const configurationAgent = screen.getByRole("combobox", { name: text.agentMode });
+    expect(configurationAgent.textContent).toContain("Team Review");
+    const effort = screen.getByRole("combobox", { name: text.reasoningEffort });
+    expect(effort.dataset.value).toBe("high");
+    const efforts = await openChoice(effort);
+    expect(within(efforts).getByRole("option", { name: "review-deep" })).toBeTruthy();
+    await closeChoice(effort);
+    await choose(effort, "review-deep");
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("created", {
+        model: "anthropic/claude-sonnet-4-5",
+        permissionMode: "",
+        agent: "team-review",
+        reasoningEffort: "review-deep",
+      }),
+    );
+    await choose(configurationAgent, "plan");
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("created", {
+        model: "anthropic/claude-sonnet-4-5",
+        permissionMode: "",
+        agent: "plan",
+        reasoningEffort: "review-deep",
+      }),
+    );
+    await choose(screen.getByRole("combobox", { name: text.model }), "openai/gpt-5");
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("created", {
+        model: "openai/gpt-5",
+        permissionMode: "",
+        agent: "plan",
+        reasoningEffort: "",
+      }),
+    );
+    expect(screen.queryByRole("combobox", { name: text.reasoningEffort })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(screen.getByRole("combobox", { name: text.agentMode }).dataset.value).toBe("plan");
+    expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
+  });
+
+  it("offers OpenCode settings with an executable, native model and agent defaults", async () => {
+    const { api } = mockApi(fixture());
+    const originalCatalog = vi.mocked(api.backendOptions).getMockImplementation()!;
+    vi.mocked(api.backendOptions).mockImplementation((backend, ...args) =>
+      backend === "opencode" ? Promise.resolve(openCodeCatalog) : originalCatalog(backend, ...args),
+    );
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: text.settings }));
+    const dialog = screen.getByRole("dialog", { name: text.settings });
+    fireEvent.click(within(dialog).getByRole("tab", { name: text.agentCli }));
+    expect(within(dialog).getAllByRole("region")).toHaveLength(BACKEND_IDS.length);
+    const card = within(dialog).getByRole("region", { name: "OpenCode" });
+    expect(card.querySelector(".wb-agent-icon-opencode svg")).toBeTruthy();
+    expect(
+      within(card).getByRole("textbox", { name: text.executable }).getAttribute("placeholder"),
+    ).toContain("opencode");
+    expect(
+      within(card).getByRole("link", { name: text.installationGuide }).getAttribute("href"),
+    ).toBe("https://opencode.ai/docs/");
+    expect(within(card).queryByRole("combobox", { name: text.permission })).toBeNull();
+    const agent = await within(card).findByRole("combobox", { name: text.agentMode });
+    expect(agent.textContent).toContain("Build");
+    await choose(
+      within(card).getByRole("combobox", { name: text.model }),
+      "anthropic/claude-sonnet-4-5",
+    );
+    await choose(agent, "team-review");
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          backends: expect.objectContaining({
+            opencode: {
+              executable: "",
+              model: "anthropic/claude-sonnet-4-5",
+              permissionMode: "",
+              agent: "team-review",
+            },
+          }),
+        }),
+      ),
+    );
+    fireEvent.change(within(card).getByRole("textbox", { name: text.executable }), {
+      target: { value: "D:\\tools\\opencode.exe" },
+    });
+    fireEvent.click(within(card).getByRole("button", { name: text.saveAndDetect }));
+    await waitFor(() =>
+      expect(api.backendOptions).toHaveBeenLastCalledWith("opencode", "project", true),
+    );
+    expect((await api.snapshot()).settings.backends.opencode).toEqual({
+      executable: "D:\\tools\\opencode.exe",
+      model: "anthropic/claude-sonnet-4-5",
+      permissionMode: "",
+      agent: "team-review",
+    });
+    expect(api.configureSession).not.toHaveBeenCalled();
+  });
+
+  it("clears the OpenCode reasoning variant when switching to a project whose default model has none", async () => {
+    const initial = fixture();
+    initial.projects.push({ id: "other", name: "Other", path: "D:\\other", createdAt });
+    const { api } = mockApi(initial);
+    const originalCatalog = vi.mocked(api.backendOptions).getMockImplementation()!;
+    vi.mocked(api.backendOptions).mockImplementation((backend, projectId, refresh) =>
+      backend === "opencode"
+        ? Promise.resolve({
+            ...openCodeCatalog,
+            defaultModel: projectId === "other" ? "openai/gpt-5" : openCodeCatalog.defaultModel,
+          })
+        : originalCatalog(backend, projectId, refresh),
+    );
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
+    const dialog = screen.getByRole("dialog", { name: text.newSession });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /OpenCode/ }));
+    await choose(
+      await within(dialog).findByRole("combobox", { name: text.reasoningEffort }),
+      "high",
+    );
+    await choose(within(dialog).getByRole("combobox", { name: text.project }), "other");
+    const create = within(dialog).getByRole("button", { name: text.create });
+    await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
+    expect(within(dialog).queryByRole("combobox", { name: text.reasoningEffort })).toBeNull();
+    expect(within(dialog).queryByText(text.selectAvailableOptions)).toBeNull();
+    fireEvent.click(create);
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith({
+        projectId: "other",
+        backend: "opencode",
+        model: "",
+        permissionMode: "",
+        agent: "",
+      }),
+    );
+  });
+
+  it("lets an existing OpenCode session clear a reasoning variant removed by a native catalog refresh", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [
+          session({
+            backend: "opencode",
+            model: openCodeCatalog.defaultModel,
+            agent: "team-review",
+            permissionMode: "",
+            reasoningEffort: "high",
+          }),
+        ],
+      }),
+    );
+    const originalCatalog = vi.mocked(api.backendOptions).getMockImplementation()!;
+    vi.mocked(api.backendOptions).mockImplementation((backend, projectId, refresh) =>
+      backend === "opencode"
+        ? Promise.resolve({
+            ...openCodeCatalog,
+            models: openCodeCatalog.models.map((model) => ({
+              ...model,
+              reasoningEfforts: refresh ? [] : model.reasoningEfforts,
+            })),
+          })
+        : originalCatalog(backend, projectId, refresh),
+    );
+    render(<WorkbenchApp api={api} />);
+    const effort = await screen.findByRole("combobox", { name: text.reasoningEffort });
+    await waitFor(() => expect(effort.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: text.settings }));
+    const dialog = screen.getByRole("dialog", { name: text.settings });
+    fireEvent.click(within(dialog).getByRole("tab", { name: text.agentCli }));
+    fireEvent.click(
+      within(within(dialog).getByRole("region", { name: "OpenCode" })).getByRole("button", {
+        name: text.detect,
+      }),
+    );
+    await waitFor(() =>
+      expect(api.backendOptions).toHaveBeenLastCalledWith("opencode", "project", true),
+    );
+    await waitFor(() => expect(effort.textContent).toContain(text.unavailable));
+    fireEvent.click(within(dialog).getByRole("button", { name: text.close }));
+    const list = await openChoice(effort);
+    expect(
+      within(list)
+        .getByRole("option", { name: `${text.effortHigh} (${text.unavailable})` })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    const nativeDefault = within(list).getByRole("option", { name: text.defaultOption });
+    fireEvent.pointerDown(nativeDefault, { pointerType: "mouse", button: 0 });
+    fireEvent.click(nativeDefault);
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenLastCalledWith("parent", {
+        model: openCodeCatalog.defaultModel,
+        agent: "team-review",
+        permissionMode: "",
+        reasoningEffort: "",
+      }),
+    );
+    expect(screen.queryByRole("combobox", { name: text.reasoningEffort })).toBeNull();
   });
 
   it("sends text and picked attachments to the selected native session", async () => {

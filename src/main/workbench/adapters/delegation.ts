@@ -5,7 +5,7 @@ import { type OwnedProcess, object, string } from "./process";
 export function delegationInput(value: unknown, requestId: string): DelegationInput {
   const input = object(value);
   if (!BACKEND_IDS.includes(input.backend as BackendId))
-    throw new Error("请选择 claude、codex、pi 或 antigravity 子代理。");
+    throw new Error(`请选择 ${BACKEND_IDS.join("、")} 子代理。`);
   if (!string(input.task).trim()) throw new Error("子代理 task 不能为空。");
   if (
     input.files !== undefined &&

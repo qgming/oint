@@ -157,7 +157,7 @@ describe("WorkbenchHost", () => {
     });
   });
 
-  it("adds Antigravity settings to an existing version 1 store without changing saved conversations", async () => {
+  it("adds new backends to an existing version 1 store without changing saved conversations", async () => {
     const { host, session, directory } = await fixture(async () => ({
       text: "Saved answer",
       nativeSessionId: "saved-native",
@@ -174,6 +174,7 @@ describe("WorkbenchHost", () => {
     const statePath = path.join(directory, "state", "workbench-v1.json");
     const legacy = JSON.parse(await readFile(statePath, "utf8"));
     delete legacy.settings.backends.antigravity;
+    delete legacy.settings.backends.opencode;
     legacy.settings.backends.codex.model = "custom-default";
     const source = JSON.stringify(legacy);
     await writeFile(statePath, source, "utf8");
@@ -188,6 +189,12 @@ describe("WorkbenchHost", () => {
       model: "",
       permissionMode: "",
     });
+    expect(loaded.settings.backends.opencode).toEqual({
+      executable: "",
+      model: "",
+      permissionMode: "",
+      agent: "",
+    });
     expect(await readFile(statePath, "utf8")).toBe(source);
     await store.save(loaded);
     expect((await store.load()).sessions[0]).toMatchObject({
@@ -197,6 +204,75 @@ describe("WorkbenchHost", () => {
       reasoningEffort: "high",
       nativeSessionId: "saved-native",
     });
+  });
+
+  it("persists OpenCode native agent selection, effort and transport independently of permission settings", async () => {
+    const { host, project, calls, directory } = await fixture(async () => ({
+      text: "Native response",
+      nativeSessionId: "ses_opencode",
+    }));
+    const settings = structuredClone(host.snapshot().settings);
+    settings.backends.opencode.agent = "reviewer";
+    settings.backends.opencode.model = "provider/model";
+    await host.saveSettings(settings);
+    const current = await host.createSession({
+      projectId: project.id,
+      backend: "opencode",
+      reasoningEffort: "high",
+    });
+    expect(current).toMatchObject({
+      agent: "reviewer",
+      model: "provider/model",
+      permissionMode: "",
+    });
+    await host.send({ sessionId: current.id, text: "Review this" });
+    await host.waitForIdle();
+    expect(calls[0]).toMatchObject({
+      agent: "reviewer",
+      reasoningEffort: "high",
+      permissionMode: "",
+    });
+    await host.configureSession(current.id, {
+      model: "",
+      permissionMode: "",
+      reasoningEffort: "",
+      agent: "",
+    });
+    await host.send({ sessionId: current.id, text: "Continue using CLI defaults" });
+    await host.waitForIdle();
+    expect(calls[1]).toMatchObject({
+      agent: "",
+      reasoningEffort: "",
+      nativeSessionId: "ses_opencode",
+    });
+    const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0];
+    expect(saved).toMatchObject({
+      agent: "",
+      nativeSessionId: "ses_opencode",
+      nativeConnection: { backend: "opencode", transport: "opencode-acp" },
+    });
+  });
+
+  it("prevents OpenCode's plan agent from gaining write access through delegation", async () => {
+    const { host, project, calls } = await fixture(async (input, hooks) => {
+      expect(input.agent).toBe("plan");
+      expect(input.permissionMode).toBe("");
+      expect(input.allowDelegation).toBe(false);
+      await expect(hooks.delegate({ backend: "codex", task: "edit files" })).rejects.toThrow(
+        "计划或只读模式",
+      );
+      return { text: "Plan remains read-only" };
+    });
+    const current = await host.createSession({
+      projectId: project.id,
+      backend: "opencode",
+      agent: "plan",
+    });
+    await host.send({ sessionId: current.id, text: "Plan a change" });
+    await host.waitForIdle();
+    expect(calls).toHaveLength(1);
+    expect(host.snapshot().tasks).toHaveLength(0);
+    expect(host.snapshot().sessions[0]?.messages.at(-1)?.text).toBe("Plan remains read-only");
   });
 
   it("persists actual native titles without creating messages and keeps manual names", async () => {
@@ -855,51 +931,39 @@ describe("WorkbenchHost", () => {
     );
   });
 
-  it.each([
-    ["claude", "codex"],
-    ["claude", "pi"],
-    ["codex", "claude"],
-    ["codex", "pi"],
-    ["pi", "claude"],
-    ["pi", "codex"],
-    ["antigravity", "claude"],
-    ["antigravity", "codex"],
-    ["antigravity", "pi"],
-    ["claude", "antigravity"],
-    ["codex", "antigravity"],
-    ["pi", "antigravity"],
-  ] as const)(
-    "delegates %s → %s and returns results through the parent hook",
-    async (parent, target) => {
-      const { host, session, calls } = await fixture(async (input, hooks) => {
-        if (input.allowDelegation) {
-          const result = await hooks.delegate({
-            backend: target,
-            task: "Review file",
-            context: "Only the relevant context",
-            requestId: "tool-1",
-          });
-          return { text: `Parent received: ${result.text}` };
-        }
-        expect(input.prompt).toContain("Only the relevant context");
-        return { text: "Child result", nativeSessionId: `native-${target}` };
-      });
-      const current = await session(parent);
-      await host.send({ sessionId: current.id, text: "Delegate review" });
-      await host.waitForIdle();
-      expect(calls).toHaveLength(2);
-      expect(calls[1]?.allowDelegation).toBe(false);
-      expect(calls[0]?.cwd).toBe(calls[1]?.cwd);
-      const state = host.snapshot();
-      expect(state.tasks[0]?.status).toBe("completed");
-      expect(state.sessions.find((item) => item.id === current.id)?.messages.at(-1)?.text).toBe(
-        "Parent received: Child result",
-      );
-      expect(
-        state.sessions.find((item) => item.parentSessionId === current.id)?.nativeSessionId,
-      ).toBe(`native-${target}`);
-    },
-  );
+  it.each(
+    BACKEND_IDS.flatMap((parent) =>
+      BACKEND_IDS.filter((child) => child !== parent).map((child) => [parent, child] as const),
+    ),
+  )("delegates %s → %s and returns results through the parent hook", async (parent, target) => {
+    const { host, session, calls } = await fixture(async (input, hooks) => {
+      if (input.allowDelegation) {
+        const result = await hooks.delegate({
+          backend: target,
+          task: "Review file",
+          context: "Only the relevant context",
+          requestId: "tool-1",
+        });
+        return { text: `Parent received: ${result.text}` };
+      }
+      expect(input.prompt).toContain("Only the relevant context");
+      return { text: "Child result", nativeSessionId: `native-${target}` };
+    });
+    const current = await session(parent);
+    await host.send({ sessionId: current.id, text: "Delegate review" });
+    await host.waitForIdle();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.allowDelegation).toBe(false);
+    expect(calls[0]?.cwd).toBe(calls[1]?.cwd);
+    const state = host.snapshot();
+    expect(state.tasks[0]?.status).toBe("completed");
+    expect(state.sessions.find((item) => item.id === current.id)?.messages.at(-1)?.text).toBe(
+      "Parent received: Child result",
+    );
+    expect(
+      state.sessions.find((item) => item.parentSessionId === current.id)?.nativeSessionId,
+    ).toBe(`native-${target}`);
+  });
 
   it("deduplicates concurrent delivery of one native tool call", async () => {
     const { host, session, calls } = await fixture(async (input, hooks) => {

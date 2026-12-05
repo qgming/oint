@@ -1,19 +1,20 @@
 import { readClaudeSessionTitle } from "./adapters/claude";
 import { readCodexSessionTitles } from "./adapters/codex";
+import { readOpenCodeSessionTitles } from "./adapters/opencode-titles";
 import { readPiSessionTitle } from "./adapters/pi";
 import type { NativeTitleReader, NativeTitleTarget } from "./backend";
 
 /** Query only names belonging to Oint's known native sessions, without model requests. */
 export const readNativeSessionTitles: NativeTitleReader = async (targets) => {
   const titles = new Map<string, string>();
-  const codexGroups = new Map<string, NativeTitleTarget[]>();
+  const nativeGroups = new Map<string, NativeTitleTarget[]>();
   const reads: Promise<void>[] = [];
   for (const target of targets) {
-    if (target.backend === "codex") {
-      const key = JSON.stringify([target.executable, target.cwd]);
-      const group = codexGroups.get(key) ?? [];
+    if (target.backend === "codex" || target.backend === "opencode") {
+      const key = JSON.stringify([target.backend, target.executable, target.cwd]);
+      const group = nativeGroups.get(key) ?? [];
       group.push(target);
-      codexGroups.set(key, group);
+      nativeGroups.set(key, group);
     } else {
       reads.push(
         (async () => {
@@ -28,12 +29,14 @@ export const readNativeSessionTitles: NativeTitleReader = async (targets) => {
       );
     }
   }
-  for (const group of codexGroups.values()) {
+  for (const group of nativeGroups.values()) {
     const first = group[0];
     if (!first) continue;
     reads.push(
       (async () => {
-        const names = await readCodexSessionTitles(
+        const read =
+          first.backend === "opencode" ? readOpenCodeSessionTitles : readCodexSessionTitles;
+        const names = await read(
           first.executable,
           first.cwd,
           group.map((target) => target.nativeSessionId),

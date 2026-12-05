@@ -11,7 +11,13 @@ import {
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
-import { ChoiceSelect, PermissionSelect, useBackendOptions } from "./BackendOptions";
+import {
+  AgentSelect,
+  ChoiceSelect,
+  PermissionSelect,
+  reasoningEffortLabel,
+  useBackendOptions,
+} from "./BackendOptions";
 import { Modal } from "./Modal";
 import { permissionAfterModelChange, permissionChoices, permissionValue } from "./permissions";
 import type { UIStrings } from "./strings";
@@ -41,6 +47,8 @@ export function NewSessionDialog({
   const [permission, setPermission] = useState(
     snapshot.settings.backends[initialBackend].permissionMode,
   );
+  const [agent, setAgent] = useState(snapshot.settings.backends[initialBackend].agent ?? "");
+  const [reasoningEffort, setReasoningEffort] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const info = snapshot.backends.find((item) => item.id === backend);
@@ -56,11 +64,24 @@ export function NewSessionDialog({
       ? ""
       : permissionValue(backend, permission);
   const availablePermissions = permissionChoices(backend, catalog.options, model);
+  const agentDelegationRestricted =
+    backend === "opencode" && (agent || catalog.options?.defaultAgent) === "plan";
+  const selectedModel = model || catalog.options?.defaultModel;
+  const efforts =
+    backend === "opencode"
+      ? (catalog.options?.models.find(
+          (item) => item.id === selectedModel || item.aliases?.includes(selectedModel ?? ""),
+        )?.reasoningEfforts ?? [])
+      : [];
   const unavailableSelection =
     (!catalog.loading || Boolean(catalog.options)) &&
     ((model !== "" && !catalog.options?.models.some((choice) => choice.id === model)) ||
       (effectivePermission !== "" &&
-        !availablePermissions.some((choice) => choice.id === effectivePermission)));
+        !availablePermissions.some((choice) => choice.id === effectivePermission)) ||
+      (backend === "opencode" &&
+        agent !== "" &&
+        !catalog.options?.agentModes?.some((choice) => choice.id === agent)) ||
+      (reasoningEffort !== "" && !efforts.includes(reasoningEffort)));
 
   async function create() {
     if (
@@ -79,6 +100,8 @@ export function NewSessionDialog({
         backend,
         model: model.trim(),
         permissionMode: effectivePermission,
+        ...(backend === "opencode" ? { agent } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
       });
       onCreated(session.id, session.projectId);
     } catch (reason) {
@@ -103,7 +126,10 @@ export function NewSessionDialog({
               label={text.project}
               value={projectId}
               disabled={busy}
-              onChange={setProjectId}
+              onChange={(next) => {
+                setProjectId(next);
+                setReasoningEffort("");
+              }}
               placeholder={text.chooseProject}
               defaultLabel={text.chooseProject}
               choices={snapshot.projects.map((project) => ({
@@ -126,6 +152,8 @@ export function NewSessionDialog({
                 setBackend(next);
                 setModel(snapshot.settings.backends[next].model);
                 setPermission(snapshot.settings.backends[next].permissionMode);
+                setAgent(snapshot.settings.backends[next].agent ?? "");
+                setReasoningEffort("");
               }}
             >
               {BACKEND_IDS.map((id) => {
@@ -180,6 +208,7 @@ export function NewSessionDialog({
                 value={model}
                 onChange={(next) => {
                   setModel(next);
+                  setReasoningEffort("");
                   setPermission(
                     permissionAfterModelChange(backend, catalog.options, next, permission),
                   );
@@ -207,7 +236,38 @@ export function NewSessionDialog({
                 />
               </label>
             )}
+            {Boolean(catalog.options?.agentModes?.length) && (
+              <label className="wb-field" htmlFor={`${id}-agent`}>
+                <span>{text.agentMode}</span>
+                <AgentSelect
+                  id={`${id}-agent`}
+                  value={agent}
+                  onChange={setAgent}
+                  options={catalog.options}
+                  disabled={busy || (catalog.loading && !catalog.options)}
+                  text={text}
+                  loading={catalog.loading}
+                />
+              </label>
+            )}
           </div>
+          {(efforts.length > 0 || reasoningEffort !== "") && (
+            <label className="wb-field mt-4" htmlFor={`${id}-effort`}>
+              <span>{text.reasoningEffort}</span>
+              <ChoiceSelect
+                id={`${id}-effort`}
+                value={reasoningEffort}
+                onChange={setReasoningEffort}
+                choices={efforts.map((value) => ({
+                  id: value,
+                  label: reasoningEffortLabel(value, text),
+                }))}
+                disabled={busy || (catalog.loading && !catalog.options)}
+                text={text}
+                loading={catalog.loading}
+              />
+            </label>
+          )}
           {catalog.loading && (
             <p className="wb-muted" role="status">
               {text.readingCliOptions}
@@ -235,8 +295,13 @@ export function NewSessionDialog({
             </p>
           )}
           {((["claude", "antigravity"].includes(backend) && effectivePermission === "plan") ||
-            (backend === "codex" && ["read-only", ":read-only"].includes(effectivePermission))) && (
-            <p className="wb-permission-note">{text.delegationRestricted}</p>
+            (backend === "codex" && ["read-only", ":read-only"].includes(effectivePermission)) ||
+            agentDelegationRestricted) && (
+            <p className="wb-permission-note">
+              {agentDelegationRestricted
+                ? text.delegationAgentRestricted
+                : text.delegationRestricted}
+            </p>
           )}
           {error && (
             <p role="alert" className="wb-error-text">

@@ -1,4 +1,4 @@
-export const BACKEND_IDS = ["claude", "codex", "pi", "antigravity"] as const;
+export const BACKEND_IDS = ["claude", "codex", "pi", "antigravity", "opencode"] as const;
 export type BackendId = (typeof BACKEND_IDS)[number];
 
 export const BACKEND_LABELS: Record<BackendId, string> = {
@@ -6,6 +6,7 @@ export const BACKEND_LABELS: Record<BackendId, string> = {
   codex: "Codex",
   pi: "Pi",
   antigravity: "Antigravity CLI",
+  opencode: "OpenCode",
 };
 
 export interface Choice {
@@ -36,6 +37,9 @@ export function backendCatalogIdentity(info?: BackendInfo): string {
 export interface BackendOptions {
   models: ModelChoice[];
   permissionModes: Choice[];
+  /** Native primary agents (for example OpenCode build/plan), distinct from access policies. */
+  agentModes?: Choice[];
+  defaultAgent?: string;
   defaultModel: string;
   defaultPermission: string;
   defaultReasoningEffort?: string;
@@ -52,6 +56,7 @@ export interface SessionConfiguration {
   model: string;
   permissionMode: string;
   reasoningEffort: string;
+  agent?: string;
 }
 
 /** Latest native request/context reading, never a sum of historical context windows. */
@@ -89,6 +94,7 @@ export interface BackendPreference extends BackendLaunchConfiguration {
   executable: string;
   model: string;
   permissionMode: string;
+  agent?: string;
 }
 
 export interface WorkbenchSettings {
@@ -161,6 +167,7 @@ export interface WorkbenchSession {
   model: string;
   permissionMode: string;
   reasoningEffort?: string;
+  agent?: string;
   contextUsage?: ContextUsage;
   processStatus?: SessionProcessStatus;
   activeTurnId?: string;
@@ -281,6 +288,8 @@ export interface WorkbenchApi {
     backend: BackendId;
     model?: string;
     permissionMode?: string;
+    reasoningEffort?: string;
+    agent?: string;
   }): Promise<WorkbenchSession>;
   renameSession(id: string, title: string): Promise<void>;
   configureSession(id: string, configuration: SessionConfiguration): Promise<WorkbenchSession>;

@@ -17,6 +17,7 @@ import {
   configureAntigravity,
   initializeAntigravity,
 } from "./adapters/antigravity-protocol";
+import { readOpenCodeOptions } from "./adapters/opencode-options";
 import {
   array,
   deferred,
@@ -362,7 +363,9 @@ export async function readBackendOptions(
         ? codexOptions(executable, cwd)
         : id === "antigravity"
           ? readAntigravityOptions(executable, cwd, launch)
-          : piOptions(executable, cwd)
+          : id === "opencode"
+            ? readOpenCodeOptions(executable, cwd)
+            : piOptions(executable, cwd)
   ).then(
     (options) => {
       entry.options = options;

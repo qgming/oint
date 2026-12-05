@@ -26,7 +26,12 @@ export interface StoredDelegationTask extends DelegationTask {
 export interface NativeConnection {
   backend: BackendId;
   executable: string;
-  transport: "claude-agent-sdk" | "codex-app-server" | "pi-rpc" | "antigravity-acp";
+  transport:
+    | "claude-agent-sdk"
+    | "codex-app-server"
+    | "pi-rpc"
+    | "antigravity-acp"
+    | "opencode-acp";
   createdVersion: string | null;
   lastVersion: string | null;
   createdAt: number;
@@ -46,6 +51,7 @@ export function defaultWorkbenchSettings(): WorkbenchSettings {
       codex: { executable: "", model: "", permissionMode: "" },
       pi: { executable: "", model: "", permissionMode: "" },
       antigravity: { executable: "", model: "", permissionMode: "" },
+      opencode: { executable: "", model: "", permissionMode: "", agent: "" },
     },
   };
 }
@@ -110,9 +116,13 @@ function nativeConnection(value: unknown): boolean {
     (record(value) &&
       BACKEND_IDS.includes(value.backend as BackendId) &&
       typeof value.executable === "string" &&
-      ["claude-agent-sdk", "codex-app-server", "pi-rpc", "antigravity-acp"].includes(
-        String(value.transport),
-      ) &&
+      [
+        "claude-agent-sdk",
+        "codex-app-server",
+        "pi-rpc",
+        "antigravity-acp",
+        "opencode-acp",
+      ].includes(String(value.transport)) &&
       (value.createdVersion === null || typeof value.createdVersion === "string") &&
       (value.lastVersion === null || typeof value.lastVersion === "string") &&
       Number.isFinite(value.createdAt))
@@ -135,6 +145,7 @@ export function validateSettings(value: unknown): asserts value is WorkbenchSett
       typeof item.executable !== "string" ||
       typeof item.model !== "string" ||
       typeof item.permissionMode !== "string" ||
+      (item.agent !== undefined && (backend !== "opencode" || typeof item.agent !== "string")) ||
       (item.launchMode !== undefined &&
         (backend !== "antigravity" || !["direct", "magpie"].includes(String(item.launchMode)))) ||
       (item.magpieExecutable !== undefined &&
@@ -194,6 +205,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       typeof session.model !== "string" ||
       typeof session.permissionMode !== "string" ||
       !optionalString(session.reasoningEffort) ||
+      !optionalString(session.agent) ||
       !(
         session.contextUsage === undefined ||
         (record(session.contextUsage) &&
@@ -352,15 +364,18 @@ export class WorkbenchStore {
     }
     try {
       const data: unknown = JSON.parse(source);
-      // Version 1 stores created before this backend retain every existing preference/session.
+      // Older version 1 stores retain every preference/session when backends are added.
       if (
         record(data) &&
         data.version === 1 &&
         record(data.settings) &&
-        record(data.settings.backends) &&
-        data.settings.backends.antigravity === undefined
-      )
-        data.settings.backends.antigravity = defaultWorkbenchSettings().backends.antigravity;
+        record(data.settings.backends)
+      ) {
+        const defaults = defaultWorkbenchSettings();
+        for (const id of ["antigravity", "opencode"] as const)
+          if (data.settings.backends[id] === undefined)
+            data.settings.backends[id] = defaults.backends[id];
+      }
       validateData(data);
       return data;
     } catch (error) {

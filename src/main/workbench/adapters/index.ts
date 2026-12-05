@@ -3,6 +3,7 @@ import type { BackendAdapter } from "../backend";
 import { AntigravityAdapter } from "./antigravity";
 import { ClaudeAdapter } from "./claude";
 import { CodexAdapter } from "./codex";
+import { OpenCodeAdapter } from "./opencode";
 import { PiAdapter } from "./pi";
 
 export function createBackend(id: BackendId, info: BackendInfo): BackendAdapter {
@@ -15,5 +16,7 @@ export function createBackend(id: BackendId, info: BackendInfo): BackendAdapter 
       return new PiAdapter(info);
     case "antigravity":
       return new AntigravityAdapter(info);
+    case "opencode":
+      return new OpenCodeAdapter(info);
   }
 }

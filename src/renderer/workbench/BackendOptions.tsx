@@ -353,3 +353,38 @@ export function PermissionSelect({
     />
   );
 }
+
+export function AgentSelect({
+  options,
+  ...props
+}: Omit<Parameters<typeof ChoiceSelect>[0], "choices"> & { options?: BackendOptions }) {
+  const choices = options?.agentModes ?? [];
+  if (!choices.length) return null;
+  const nativeDefault = choices.find((choice) => choice.id === options?.defaultAgent);
+  return (
+    <ChoiceSelect
+      {...props}
+      choices={choices}
+      defaultLabel={
+        options?.defaultAgent
+          ? `${props.text.defaultOption} (${nativeDefault?.label ?? options.defaultAgent})`
+          : props.text.nativeDefault
+      }
+    />
+  );
+}
+
+export function reasoningEffortLabel(value: string, text: UIStrings): string {
+  const labels: Record<string, string> = {
+    off: text.effortOff,
+    none: text.effortOff,
+    minimal: text.effortMinimal,
+    low: text.effortLow,
+    medium: text.effortMedium,
+    high: text.effortHigh,
+    xhigh: text.effortXhigh,
+    max: text.effortMax,
+    ultra: text.effortUltra,
+  };
+  return labels[value] ?? value;
+}

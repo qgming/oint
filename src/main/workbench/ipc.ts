@@ -101,6 +101,10 @@ export function registerWorkbenchIpc(
           ...(typeof input.permissionMode === "string"
             ? { permissionMode: input.permissionMode }
             : {}),
+          ...(typeof input.reasoningEffort === "string"
+            ? { reasoningEffort: input.reasoningEffort }
+            : {}),
+          ...(typeof input.agent === "string" ? { agent: input.agent } : {}),
         });
       }
       case "renameSession":
@@ -111,6 +115,7 @@ export function registerWorkbenchIpc(
           model: text(input.model),
           permissionMode: text(input.permissionMode),
           reasoningEffort: text(input.reasoningEffort),
+          ...(typeof input.agent === "string" ? { agent: input.agent } : {}),
         });
       }
       case "deleteSession":

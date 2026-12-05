@@ -6,19 +6,80 @@ import { afterEach, expect, it } from "vitest";
 import { executableCommand, findExecutable } from "../discovery";
 import { readBackendOptions } from "../options";
 import { initializeAntigravity } from "./antigravity-protocol";
+import { readOpenCodeOptions } from "./opencode-options";
+import { configureOpenCode, initializeOpenCode, opencodeOptions } from "./opencode-protocol";
 import { piBridgeSource } from "./pi";
 import { JsonTransport, OwnedProcess, object, spawnOwned, string, timeout } from "./process";
 
 const enabled = process.env.OINT_NATIVE_SMOKE === "1";
 const magpieEnabled = process.env.OINT_MAGPIE_SMOKE === "1";
+const opencodeEnabled = enabled || process.env.OINT_OPENCODE_SMOKE === "1";
 const processes: OwnedProcess[] = [];
 const directories: string[] = [];
 
 afterEach(async () => {
   for (const process of processes.splice(0)) await process.stop();
-  for (const directory of directories.splice(0))
+  for (const directory of directories.splice(0)) {
+    if (
+      path.dirname(path.resolve(directory)) !== path.resolve(os.tmpdir()) ||
+      !/^oint-(magpie|pi|opencode)-smoke-/.test(path.basename(directory))
+    )
+      throw new Error("Unexpected native smoke cleanup target");
     await rm(directory, { recursive: true, force: true });
+  }
 });
+
+it.skipIf(!opencodeEnabled)(
+  "installed OpenCode opens, configures, resumes and deletes an empty ACP session without a model request",
+  async () => {
+    const target = await findExecutable("opencode");
+    expect(target).toBeTruthy();
+    const directory = await mkdtemp(path.join(os.tmpdir(), "oint-opencode-smoke-"));
+    directories.push(directory);
+    const process = await OwnedProcess.start(target!, ["acp"], directory);
+    processes.push(process);
+    const rpc = new JsonTransport(process, "acp");
+    const capabilities = await initializeOpenCode(rpc);
+    expect(object(capabilities.promptCapabilities).image).toBe(true);
+    expect(object(capabilities.sessionCapabilities).delete).toBeDefined();
+    const session = await rpc.request("session/new", { cwd: directory, mcpServers: [] });
+    const sessionId = string(session.sessionId);
+    expect(sessionId).toBeTruthy();
+    let cleanupRpc = rpc;
+    try {
+      const options = opencodeOptions(session);
+      expect(options.models.length).toBeGreaterThan(0);
+      expect(options.permissionModes).toEqual([]);
+      expect(options.agentModes?.some((mode) => mode.id === options.defaultAgent)).toBe(true);
+      // Persist native config before detaching. OpenCode 2.4.5 can discard a
+      // completely untouched empty session, so that is not a resume guarantee.
+      await configureOpenCode(rpc, sessionId, session, {
+        model: options.defaultModel,
+        permissionMode: "",
+        agent: options.defaultAgent,
+      });
+      await rpc.request("session/close", { sessionId });
+      await process.stop();
+      const reconnected = await OwnedProcess.start(target!, ["acp"], directory);
+      processes.push(reconnected);
+      cleanupRpc = new JsonTransport(reconnected, "acp");
+      await initializeOpenCode(cleanupRpc);
+      const resumed = await cleanupRpc.request("session/resume", {
+        sessionId,
+        cwd: directory,
+        mcpServers: [],
+      });
+      expect(opencodeOptions(resumed).defaultModel).toBe(options.defaultModel);
+    } finally {
+      if (sessionId) await cleanupRpc.request("session/delete", { sessionId });
+    }
+    const catalog = await readOpenCodeOptions(target!, directory);
+    expect(catalog.models.length).toBeGreaterThan(0);
+    expect(catalog.models.some((model) => model.id === catalog.defaultModel)).toBe(true);
+    expect(catalog.permissionModes).toEqual([]);
+  },
+  40_000,
+);
 
 it.skipIf(!magpieEnabled)(
   "installed Antigravity reads Magpie configuration, authenticates and opens an empty ACP session without a model request",

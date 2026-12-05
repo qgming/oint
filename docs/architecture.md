@@ -1,6 +1,6 @@
 # Oint 工作台架构
 
-Oint 为 Windows 本机 Claude Code、Codex、Pi、Antigravity CLI 提供统一对话页面。Agent 的模型循环、上下文、工具、Skills、MCP 和原生子代理由 CLI 管理；Oint 管理项目、会话、审批展示、受管进程和跨 CLI 派遣。产品术语见 [术语表](../GLOSSARY.md)，选型取舍见 [架构决策](adr/0001-local-cli-workbench.md)。
+Oint 为 Windows 本机 Claude Code、Codex、Pi、Antigravity CLI、OpenCode 提供统一对话页面。Agent 的模型循环、上下文、工具、Skills、MCP 和原生子代理由 CLI 管理；Oint 管理项目、会话、审批展示、受管进程和跨 CLI 派遣。产品术语见 [术语表](../GLOSSARY.md)，选型取舍见 [架构决策](adr/0001-local-cli-workbench.md)。
 
 ## 代码入口
 
@@ -16,7 +16,7 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi、Antigravity CLI 提供统一�
 | `src/main/workbench/adapters/` | 原生协议、派遣工具与受管进程 |
 | `src/main/workbench/discovery.ts` | CLI 路径、npm shim、版本基线与可用性 |
 | `src/main/workbench/options.ts` | 按项目读取 CLI 原生模型、权限选项和配置默认值 |
-| `src/main/workbench/native-titles.ts` | 只读查询 Oint 已知原生会话的标题，按 CLI 可执行文件和目录合并 Codex 查询 |
+| `src/main/workbench/native-titles.ts` | 只读查询 Oint 已知原生会话的标题，按后端、CLI 可执行文件和目录合并 Codex/OpenCode 查询 |
 | `src/main/workbench/io.ts`、`ipc.ts` | 附件导入与 IPC 请求校验 |
 | `src/renderer/workbench/` | 项目导航、聊天、审批、子代理与设置界面 |
 | `src/renderer/workbench/ResizableSidebar.tsx`、`lib/motion.tsx` | 侧栏占位与滑动、拖动宽度、共享过渡与实时减少动态效果偏好 |
@@ -35,8 +35,9 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi、Antigravity CLI 提供统一�
 | Codex | `codex app-server --listen stdio://` | 动态工具 | 0.174.0 |
 | Pi | `pi --mode rpc` | 按会话生成的轻量扩展 | 1.8.0 |
 | Antigravity CLI | `agy acp`，ACP v1 stdio | 按会话生成的 stdio MCP 工具 | 1.5.24 |
+| OpenCode | `opencode acp`，ACP v1 stdio | 按会话生成的 stdio MCP 工具 | 2.4.5 |
 
-四家共用 `BackendAdapter` 与 `BackendHooks` 契约，将原生事件映射为文本、工具、审批和原生会话引用。工具名为 `oint_delegate`，结果通过原生工具响应进入父 Agent 上下文。Antigravity 使用 CLI 官方 ACP 服务；Oint 不自建模型循环。
+五个后端共用 `BackendAdapter` 与 `BackendHooks` 契约，将原生事件映射为文本、工具、审批和原生会话引用。工具名为 `oint_delegate`，结果通过原生工具响应进入父 Agent 上下文。Antigravity 和 OpenCode 使用 CLI 官方 ACP 服务；Oint 不自建模型循环。
 
 CLI 登录、模型和工具配置由用户已安装的 CLI 管理。Oint 不安装或升级 CLI，不复制凭据，不使用 SDK 附带的备用 Claude CLI。版本低于基线、预发布版或无法解析的版本会标记为不可用；新版本的协议兼容性仍需验证。
 
@@ -52,6 +53,14 @@ Antigravity 的可选启动配置为 `launchMode: direct | magpie` 和 `magpieEx
 
 Antigravity 新会话使用 `session/new`；继续已知会话优先 `session/resume`，必要时回退 `session/load`，加载期间的历史重放不进入本轮消息。每轮发送前重新应用已保存配置；空值使用共享目录中对应模型的原生默认值，以清除旧覆盖。流式正文、思考、tool_call/update、diff、plan、session_info_update 和原生 usage 映射至共享事件。工具权限卡展示 CLI 的真实 optionId/name 并原样回传；停止时取消待审批项、发送 session/cancel 并确认受管进程树停止。仅 end_turn 作为完成，其他停止原因保留为失败或取消。
 
+OpenCode 通过独立受管 `opencode acp` 进程连接，复用 CLI 的原生提供商认证、工具及配置。初始化声明 Oint 身份与已实现的 `elicitation.form`，不声明客户端文件系统或终端；认证缺失时提示 `opencode auth login`。Windows npm shim 解析到实际入口执行，不经 shell 传递用户输入。
+
+`opencode-protocol.ts` 将原生 `model`、`thought_level` 与 `mode` 映射为模型、思考档位和主代理。主代理通过共享契约 `agentModes/defaultAgent` 与会话/偏好 `agent` 独立传递，`build`、`plan` 和自定义代理不充当权限模式；OpenCode 的权限列表为空，工具审批仍完全使用其原生规则。模型目录查询创建空会话，再串行切换模型获取该模型的真实思考档位，最多查询 128 个模型或 10 秒；超出预算保留全部模型，未确认的思考档位不补造。查询结束仅删除本次创建的空会话，不支持删除时关闭，并停止自有进程；过程不发送 prompt。成功结果复用项目级选项缓存。
+
+OpenCode 每轮新建或恢复会话，优先 `session/resume`，不支持该能力时使用 `session/load` 并忽略历史重放。恢复失败保留错误，不替换原生会话；新 ID 在配置和附件准备完成、即将发送 prompt 时才保存。恢复时重新应用模型、Agent 和思考强度，空覆盖恢复 CLI 默认值。成功后 `session/close` 保留原生会话，退出受管进程；停止时发送 `session/cancel`，取消待处理权限/表单并停止进程树。2.4.5 可能丢弃完全未配置且未发送消息的空会话，这种空 ID 不构成跨进程恢复保证。
+
+OpenCode 工具增量合并原始输入、输出、diff 与图片；计划、重试、压缩、用量和标题来自原生事件。`_meta["opencode/child-session"]` 标记的子会话工具与审批继续展示，其正文、思考、标题、配置和用量不进入父会话结果。权限原样回传 `once`、`always`、`reject` 等实际 optionId；`elicitation/create` 表单复用共享 schema 解析与双端验证。跨 CLI 派遣复用 ACP MCP 桥，执行子会话前暂停父进程；显式或原生默认 `plan` Agent 禁止派遣。
+
 Codex 的三个常用批准选项是 Oint 的本地组合标识，执行时转换为原生三参数：`:ask-for-approval` 为 `:workspace / on-request / user`，`:approve-for-me` 为 `:workspace / on-request / auto_review`，`:full-access` 为 `:danger-full-access / never / user`。普通菜单不再将裸访问档位当作批准方式；保留原生自定义档位和旧访问档位的读取与执行语义。目录按档位 allowed、组织批准策略/批准方/档位约束过滤，自动批准额外要求原生 guardian 功能可用。配置默认值缺少任一参数时只描述已知值，不猜测批准方；选择空值不添加覆盖。恢复会话仍使用临时 thread 实际解析的完整配置。
 
 Codex 默认访问选择按启用配置层中 `default_permissions` 与 `sandbox_mode` 的原始优先级解析，同层 named 优先，并遵循显式 session profile 与 managed profile 约束。自动批准需要原生目录包含 guardian 功能；优先读取 `config/read(cwd)` 中可信项目的明确 `guardian_approval` 值，缺省时使用完整分页的全局 feature effective enabled。可选权限发现接口不可用时隐藏受影响选项，模型目录仍可读取；配置层仅在宿主内部解析，不传到界面。
@@ -60,7 +69,7 @@ Claude 的 default/manual、auto、bypassPermissions 分别使用 Oint 统一文
 
 模型、思考强度和权限的空值表示跟随 CLI。新会话省略覆盖参数；恢复会话时需要清除原生保存的旧覆盖：Claude 在释放用户消息前应用会话级配置控制；Codex 用无任务的 ephemeral thread 解析当前配置，再用于 `thread/resume`；Pi 用 `--no-session` 查询所选模型的默认思考强度，再传入恢复进程。不会写入 CLI 的用户设置。读取到只读模式后仍禁止跨 CLI 派遣，Claude 也检查原生工具事件中的计划模式。Codex 在根线程建立时注册派遣工具，由每轮实际权限控制是否允许执行，以支持后续权限切换。界面翻译已知权限与思考档位名称，Codex 本地组合标识在适配器中转换为原生参数，Claude manual 归一为 default；已有原生档位保留原有执行语义，自定义名称原样显示。
 
-界面采用黑白灰主题。品牌图标使用 `@lobehub/icons` 的 `ClaudeCode.Color`、`Codex.Color`、`Pi` 与 `Antigravity.Color`；Pi 通过 `currentColor` 随浅色和深色主题切换。新建会话的四个后端以两列展示。主题、语言、模型、权限与 Antigravity 启动方式立即保存，CLI 路径单独保存并检测。应用根部挂载一个官方 shadcn/ui Sonner Toaster，沿用工作台主题、颜色与通知语言；设置保存使用同一 Toast ID 将进度替换为成功或失败，关闭设置窗口后提示仍可见。
+界面采用黑白灰主题。品牌图标使用 `@lobehub/icons` 的 `ClaudeCode.Color`、`Codex.Color`、`Pi`、`Antigravity.Color` 与 `OpenCode`；Pi 和 OpenCode 通过 `currentColor` 随浅色和深色主题切换。新建会话的五个后端以两列展示。主题、语言、模型、权限、OpenCode Agent 与 Antigravity 启动方式立即保存，CLI 路径单独保存并检测。应用根部挂载一个官方 shadcn/ui Sonner Toaster，沿用工作台主题、颜色与通知语言；设置保存使用同一 Toast ID 将进度替换为成功或失败，关闭设置窗口后提示仍可见。
 
 侧栏顶部依次为收起按钮、软件名、搜索和添加项目的文件夹加号图标，添加图标复用打开项目流程，侧栏不显示 Logo。移除全局“新建会话”按钮、Ctrl+N 绑定和“项目”标题行，新会话通过各项目旁的 Square Pen 编辑图标创建。项目名称使用 13px、500 字重；项目标题高 30px，组间距 2px，展开列表底部内边距 4px 随高度一起折叠；会话行高 30px、间距 2px。项目标题在悬停、键盘聚焦和菜单打开时整行显示与会话相同的背景，左右按钮保持透明。侧栏顶部、底部和会话顶部不显示横向分隔线。会话直接显示对应 CLI 图标，重命名和删除菜单位于行内右侧，在悬停、键盘聚焦及菜单打开时显示；运行中的会话禁止删除。聊天顶部不重复提供会话菜单或运行状态，过程状态保留在对话中。
 
@@ -104,18 +113,18 @@ CLI 配置控件采用 shadcn Combobox 和 Select；模型不提供思考档位�
 
 ## 原生界面接口与接入边界
 
-以下是当前适配器和界面实际连接的接口，不代表对四家 CLI 的全部命令、插件或交互组件提供兼容。
+以下是当前适配器和界面实际连接的接口，不代表对五个 CLI 的全部命令、插件或交互组件提供兼容。
 
 | 内容 | 已连接的原生接口 | 界面行为与边界 |
 | --- | --- | --- |
-| 消息与思考 | Claude SDK 流式内容和完整消息；Codex agentMessage/reasoning；Pi message/thinking 事件 | 保留事件顺序、消息 sourceId 与原生正文。思考与工具使用官方 Trace 模式；单工具直接显示，仅连续两个及以上工具成组。确定最终回答后，此前内容归入外层过程。 |
-| 计划 | Codex `turn/plan/updated`；Claude `TodoWrite` 输入和可关联的 `tool_use_result.newTodos` | Codex 同轮快照更新同一计划，Claude 使用本次工具的真实列表；支持非连续完成状态与清空列表，不用活动索引推导其他步骤已完成。 |
+| 消息与思考 | Claude SDK 流式内容和完整消息；Codex agentMessage/reasoning；Pi message/thinking；Antigravity/OpenCode ACP 消息与思考 chunk | 保留事件顺序、消息 sourceId 与原生正文。思考与工具使用官方 Trace 模式；单工具直接显示，仅连续两个及以上工具成组。确定最终回答后，此前内容归入外层过程。 |
+| 计划 | Codex `turn/plan/updated`；Claude `TodoWrite` 输入和可关联的 `tool_use_result.newTodos`；Antigravity/OpenCode ACP `plan` | 同轮快照更新同一计划，Claude 使用本次工具的真实列表；支持非连续完成状态与清空列表，不用活动索引推导其他步骤已完成。 |
 | 网络搜索 | Claude `WebSearch` 原生结果；Codex `webSearch` 项的 search/openPage/findInPage | 展示真实查询、页面、查找词和可解析来源；不从普通文本抽取链接，不补造搜索结果。 |
-| 工具、终端、编辑与图片 | 三家已映射的工具事件；Claude/Pi 内联图片；Pi edit diff；Codex commandExecution/fileChange/imageView/imageGeneration | 展示实际命令、输出、退出码、补丁、替换和可安全预览的图片；未知结构回到原文，任意插件工具不自动获得专用呈现。 |
-| 原生子代理与任务 | Claude `Agent`/`Task`、`task_started`/`task_progress`/`task_notification`；Codex `collabAgentToolCall` | 展示原生描述、摘要、最近工具和已提供的状态。Claude task/run ID 用于关联和排除旧轮次事件；没有独立任务导航、恢复或停止控件，也不推测进度。 |
-| 生命周期 | Claude status/api_retry；Codex contextCompaction 与 error.willRetry；Pi compaction、auto_retry 与 summarization_retry 事件 | 与正文分开保存为会话运行状态，结束和恢复时清除；相互重叠的压缩/重试信号分别收束，不靠普通输出文本判断。 |
-| 权限与普通问答 | Claude canUseTool/AskUserQuestion；Codex 原生命令、文件和额外权限审批及 requestUserInput；Pi select/confirm/input/editor/notify | 以原生可用决策和输入返回结果；按各接口提供的字段保留选项、多选、保密输入和补充文本。Pi editor 当前只是文本问答入口，不等同完整原生编辑器。 |
-| MCP 输入表单 | Claude onElicitation；Codex mcpServer/elicitation/request | 共享严格 schema 解析与类型校验，详情见下文。Pi 的扩展 UI 请求不经过这一 MCP 表单通道。 |
+| 工具、终端、编辑与图片 | 各后端已映射的工具事件；Claude/Pi 内联图片；Pi edit diff；Codex commandExecution/fileChange/imageView/imageGeneration；ACP tool_call/update、diff 与图片内容 | 展示实际命令、输出、退出码、补丁、替换和可安全预览的图片；未知结构回到原文，任意插件工具不自动获得专用呈现。 |
+| 原生子代理与任务 | Claude `Agent`/`Task`、`task_started`/`task_progress`/`task_notification`；Codex `collabAgentToolCall`；OpenCode 子会话工具 | 展示原生描述、摘要、最近工具和已提供的状态。Claude task/run ID 用于关联和排除旧轮次事件，OpenCode 子会话元数据用于隔离父结果；没有独立任务导航、恢复或停止控件，也不推测进度。 |
+| 生命周期 | Claude status/api_retry；Codex contextCompaction 与 error.willRetry；Pi compaction、auto_retry 与 summarization_retry；OpenCode retry/compaction 元数据 | 与正文分开保存为会话运行状态，结束和恢复时清除；相互重叠的压缩/重试信号分别收束，不靠普通输出文本判断。 |
+| 权限与普通问答 | Claude canUseTool/AskUserQuestion；Codex 原生命令、文件和额外权限审批及 requestUserInput；Pi select/confirm/input/editor/notify；Antigravity/OpenCode session/request_permission | 以原生可用决策和输入返回结果；按各接口提供的字段保留选项、多选、保密输入和补充文本。Pi editor 当前只是文本问答入口，不等同完整原生编辑器。 |
+| MCP 输入表单 | Claude onElicitation；Codex mcpServer/elicitation/request；OpenCode elicitation/create（form） | 共享严格 schema 解析与类型校验，详情见下文。Pi 的扩展 UI 请求不经过这一 MCP 表单通道。 |
 
 `elicitation.ts` 按当前 SDK 的 MCP primitive form schema 支持 string、number、integer、boolean、单选 enum、带 const/title 的 oneOf、多选字符串枚举，以及 description、required、default、长度/数值/选项数限制与 email/uri/date/date-time 格式。默认值进入初始表单；可选项清除后保持缺省，空值不自动变成 `0` 或 `false`。接受时由界面和适配器边界分别验证，返回真实数字、布尔和数组，不统一转成字符串；无法准确表示的整数与不支持的 schema 字段/约束会明确报错并阻止接受，拒绝仍可用。任意嵌套对象、通用 JSON Schema 和 Codex OpenAI 扩展表单没有自动兼容：只有符合已支持 schema 的表单可以提交。URL 模式显示原生请求说明与授权链接并返回决定；链接在系统浏览器打开，不实现内嵌登录、设备认证或完整 URL elicitation 流程。
 
@@ -123,11 +132,13 @@ CLI 配置控件采用 shadcn Combobox 和 Select；模型不提供思考档位�
 
 Antigravity ACP 的 elicitation 表单、slash-command 列表、额外 workspace、fork/list 会话和 steer 尚未连接。初始化不宣告表单支持，官方 CLI 可回退为普通聊天问答；遇到未知客户端交互请求明确返回错误，避免无响应。Antigravity 原生标题只同步执行中的 session_info_update，启动时保留已保存标题，不额外恢复会话查询。
 
+OpenCode 尚未连接 slash-command 列表、会话分支/回滚、执行中追加指令或 URL elicitation。`session/list` 仅用于刷新 Oint 已知 ID 的标题，不导入外部会话；按项目目录过滤和分页，最多 100 页，不创建或恢复对话。
+
 ## 会话与存储
 
 数据位于 `~/.oint/cli-workbench/workbench-v1.json`，也可由绝对路径环境变量 `OINT_HOME` 指定父目录。附件与 Pi 原生会话/派遣扩展位于同一数据目录。
 
-已有 version 1 数据缺少 Antigravity 设置时，只在加载结果中补充空的后端偏好；保留其他设置、项目、会话、消息和任务。Antigravity 连接记录使用 antigravity-acp，派遣 MCP helper 位于 native/antigravity/会话 ID 目录；该 helper 是 Oint 生成的适配文件，原生会话仍由 CLI 管理。
+已有 version 1 数据缺少 Antigravity 或 OpenCode 设置时，只在加载结果中补充空的后端偏好；保留其他设置、项目、会话、消息和任务。连接记录分别使用 `antigravity-acp` 和 `opencode-acp`，派遣 MCP helper 位于 `native/后端/会话 ID` 目录；该 helper 是 Oint 生成的适配文件，原生会话仍由 CLI 管理。
 
 会话名称以 `titleSource` 区分初始占位、首条消息摘要、CLI 原生标题和手动改名；手动改名优先。Claude 通过 SDK `getSessionInfo.customTitle` 读取原生自定义或 AI 标题；Codex 读取 `thread.name` 并监听 `thread/name/updated`；Pi 读取 RPC `get_state.sessionName`、`session_info_changed` 与已记录会话文件中的 `session_info.name`。Codex app-server 和 Pi 默认不会自动生成标题，缺少原生名称时保留应用现有摘要，不发起隐藏模型任务。Pi 文件读取校验原生会话 ID，最多读取 64KiB 文件头与 4MiB 文件尾，过早且超出范围的名称可能无法读取。
 
@@ -147,14 +158,14 @@ Oint 会话 ID 与 CLI session/thread ID 分开保存。原生连接记录后端
 - 同一 realpath 规范目录的执行链排队，Windows 路径忽略大小写。子任务继承父执行链的目录占用，不重新排队获取同一个锁；不同目录独立执行。
 - Windows Job Object 归属本次启动的 CLI 及其后代，包括脱离父 shell 的后台进程。派遣前暂停父 Job 的所有执行成员，子任务确认结束后再恢复。
 - 原生轮次结束不代表后台进程已经结束。退出清理确认 Job 的活跃进程数为零；停止未确认则封锁目录并中断父链，不交回执行权。
-- Antigravity 将 stdio MCP helper 交给 CLI 启动，helper 用随机 token 认证的本机 HTTP 请求进入宿主；token 只通过环境传入。宿主暂停包括 MCP helper 在内的整个父进程树，再运行子任务并返回原生 MCP 工具结果。原生配置变为 plan 后立即拒绝后续派遣；子会话不注入该工具。
+- Antigravity 和 OpenCode 将 stdio MCP helper 交给 CLI 启动，helper 用随机 token 认证的本机 HTTP 请求进入宿主；token 只通过环境传入。宿主暂停包括 MCP helper 在内的整个父进程树，再运行子任务并返回原生 MCP 工具结果。原生配置变为 plan 后立即拒绝后续派遣；子会话不注入该工具。
 - 停止父会话级联停止子任务；单独停止子任务将取消结果交回父方。迟到结果不会自动唤醒已取消的父轮次。
 
 这是 Oint 受管进程的执行顺序约束，不是系统沙箱。外部终端、其他编辑器和远端服务不在控制范围内；不自动创建 worktree、回滚文件或合并修改。
 
 ## 权限与生命周期
 
-各 CLI 使用自己的权限与原生审批。子会话使用目标后端的权限配置；Claude/Antigravity plan、Codex read-only 禁用派遣，避免借子代理绕过限制。Pi 按当前用户权限执行，没有默认逐工具审批或系统沙箱。
+各 CLI 使用自己的权限与原生审批。子会话使用目标后端的权限配置；Claude/Antigravity plan、OpenCode plan Agent、Codex read-only 禁用派遣，避免借子代理绕过限制。Pi 按当前用户权限执行，没有默认逐工具审批或系统沙箱。
 
 关窗隐藏到托盘，任务继续运行。明确退出时若有任务，提示用户后停止受管执行。退出阶段不再接收新任务；清理失败时可查看记录并重试退出。主进程崩溃由进程所属关系触发后代清理。
 

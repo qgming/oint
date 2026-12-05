@@ -1,4 +1,4 @@
-import { Brain, RefreshCw, Shield } from "lucide-react";
+import { Bot, Brain, RefreshCw, Shield } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
@@ -9,7 +9,13 @@ import {
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
-import { ChoiceSelect, PermissionSelect, useBackendOptions } from "./BackendOptions";
+import {
+  AgentSelect,
+  ChoiceSelect,
+  PermissionSelect,
+  reasoningEffortLabel,
+  useBackendOptions,
+} from "./BackendOptions";
 import { permissionAfterModelChange, permissionChoices } from "./permissions";
 import type { UIStrings } from "./strings";
 
@@ -43,6 +49,7 @@ export function ComposerConfiguration({
     model: session.model,
     permissionMode: session.permissionMode,
     reasoningEffort: session.reasoningEffort ?? "",
+    ...(session.backend === "opencode" ? { agent: session.agent ?? "" } : {}),
   });
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
@@ -52,8 +59,15 @@ export function ComposerConfiguration({
         model: session.model,
         permissionMode: session.permissionMode,
         reasoningEffort: session.reasoningEffort ?? "",
+        ...(session.backend === "opencode" ? { agent: session.agent ?? "" } : {}),
       });
-  }, [session.model, session.permissionMode, session.reasoningEffort]);
+  }, [
+    session.model,
+    session.permissionMode,
+    session.reasoningEffort,
+    session.agent,
+    session.backend,
+  ]);
   const selectedModel = configuration.model || catalog.options?.defaultModel;
   const model = catalog.options?.models.find(
     (item) => item.id === selectedModel || item.aliases?.includes(selectedModel ?? ""),
@@ -74,6 +88,7 @@ export function ComposerConfiguration({
         model: saved.model,
         permissionMode: saved.permissionMode,
         reasoningEffort: saved.reasoningEffort ?? "",
+        ...(session.backend === "opencode" ? { agent: saved.agent ?? "" } : {}),
       });
     } catch (error) {
       setConfiguration(previous);
@@ -85,20 +100,25 @@ export function ComposerConfiguration({
     }
   }
   const blocked = disabled || saving || !catalog.options;
-  const effortLabels: Record<string, string> = {
-    off: text.effortOff,
-    none: text.effortOff,
-    minimal: text.effortMinimal,
-    low: text.effortLow,
-    medium: text.effortMedium,
-    high: text.effortHigh,
-    xhigh: text.effortXhigh,
-    max: text.effortMax,
-    ultra: text.effortUltra,
-  };
   return (
     <fieldset className="wb-composer-configuration" aria-label={text.sessionConfiguration}>
       <div className="wb-composer-options flex min-w-0 items-center gap-1">
+        {Boolean(catalog.options?.agentModes?.length) && (
+          <div className="wb-config-select wb-agent-select">
+            <AgentSelect
+              id={`${id}-agent`}
+              label={text.agentMode}
+              options={catalog.options}
+              value={configuration.agent ?? ""}
+              text={text}
+              disabled={blocked}
+              loading={catalog.loading}
+              compact
+              icon={<Bot size={13} />}
+              onChange={(agent) => void change({ agent })}
+            />
+          </div>
+        )}
         {permissions.length > 0 && (
           <div className="wb-config-select wb-permission-select">
             <PermissionSelect
@@ -146,20 +166,20 @@ export function ComposerConfiguration({
             }
           />
         </div>
-        {efforts.length > 0 && (
+        {(efforts.length > 0 || configuration.reasoningEffort !== "") && (
           <div className="wb-config-select wb-effort-select">
             <ChoiceSelect
               id={`${id}-effort`}
               label={text.reasoningEffort}
               value={configuration.reasoningEffort}
-              choices={efforts.map((id) => ({ id, label: effortLabels[id] ?? id }))}
+              choices={efforts.map((id) => ({ id, label: reasoningEffortLabel(id, text) }))}
               text={text}
               defaultLabel={text.defaultOption}
-              disabled={blocked || !efforts.length}
+              disabled={blocked}
               loading={catalog.loading}
               compact
               icon={<Brain size={13} />}
-              unavailableLabel={effortLabels[configuration.reasoningEffort]}
+              unavailableLabel={reasoningEffortLabel(configuration.reasoningEffort, text)}
               onChange={(reasoningEffort) => void change({ reasoningEffort })}
             />
           </div>

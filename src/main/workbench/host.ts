@@ -98,6 +98,7 @@ function backendId(value: unknown): asserts value is BackendId {
 function restrictedDelegation(session: WorkbenchSession): boolean {
   return (
     (["claude", "antigravity"].includes(session.backend) && session.permissionMode === "plan") ||
+    (session.backend === "opencode" && session.agent === "plan") ||
     (session.backend === "codex" && ["read-only", ":read-only"].includes(session.permissionMode))
   );
 }
@@ -167,6 +168,7 @@ const nativeTransports: Record<BackendId, NativeConnection["transport"]> = {
   codex: "codex-app-server",
   pi: "pi-rpc",
   antigravity: "antigravity-acp",
+  opencode: "opencode-acp",
 };
 
 export async function createWorkbenchHost(options: WorkbenchHostOptions): Promise<WorkbenchHost> {
@@ -373,6 +375,8 @@ export class WorkbenchHost {
     backend: BackendId;
     model?: string;
     permissionMode?: string;
+    reasoningEffort?: string;
+    agent?: string;
   }): Promise<WorkbenchSession> {
     this.assertWritable();
     this.project(input.projectId);
@@ -405,6 +409,13 @@ export class WorkbenchHost {
       if (typeof configuration[key] !== "string" || configuration[key].length > 500)
         throw new Error("会话配置无效。");
     }
+    if (
+      configuration.agent !== undefined &&
+      (session.backend !== "opencode" ||
+        typeof configuration.agent !== "string" ||
+        configuration.agent.length > 500)
+    )
+      throw new Error("会话 Agent 设置无效。");
     if (session.model !== configuration.model) delete session.contextUsage;
     Object.assign(session, configuration, { updatedAt: Date.now() });
     await this.commit();
@@ -585,12 +596,17 @@ export class WorkbenchHost {
     backend: BackendId;
     model?: string;
     permissionMode?: string;
+    reasoningEffort?: string;
+    agent?: string;
     parentSessionId?: string;
   }): WorkbenchSession {
     const preference = this.data.settings.backends[input.backend];
     if (
       (input.model !== undefined && typeof input.model !== "string") ||
-      (input.permissionMode !== undefined && typeof input.permissionMode !== "string")
+      (input.permissionMode !== undefined && typeof input.permissionMode !== "string") ||
+      (input.reasoningEffort !== undefined && typeof input.reasoningEffort !== "string") ||
+      (input.agent !== undefined &&
+        (input.backend !== "opencode" || typeof input.agent !== "string"))
     ) {
       throw new Error("会话模型或权限设置无效。");
     }
@@ -606,6 +622,8 @@ export class WorkbenchHost {
       status: "idle",
       model: input.model ?? preference.model,
       permissionMode: input.permissionMode ?? preference.permissionMode,
+      ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
+      ...(input.backend === "opencode" ? { agent: input.agent ?? preference.agent ?? "" } : {}),
       messages: [],
       ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
     };
@@ -701,6 +719,7 @@ export class WorkbenchHost {
           model: session.model,
           permissionMode: session.permissionMode,
           reasoningEffort: session.reasoningEffort,
+          agent: session.agent,
           nativeSessionId: session.nativeSessionId,
           nativeSessionFile: session.nativeSessionFile,
           attachments: run.attachments.filter((attachment) =>

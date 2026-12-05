@@ -25,13 +25,13 @@ interface Options {
   detectOnly: boolean;
 }
 
-const backendIds: BackendId[] = ["claude", "codex", "pi", "antigravity"];
+const backendIds: BackendId[] = ["claude", "codex", "pi", "antigravity", "opencode"];
 const help = `Real Oint CLI workbench probe (may consume the configured account's model quota).
 
 Usage: node scripts/probe-workbench.ts [options]
-  --backend claude|codex|pi|antigravity[,..]  Smoke + native resume; default all four.
+  --backend claude|codex|pi|antigravity|opencode[,..]  Smoke + native resume; default all five.
   --delegation [claude:codex,...]  Verify child tool result reaches the parent.
-                                  Omit the value for all twelve directions.
+                                  Omit the value for all twenty directions.
   --timeout SECONDS               Per turn, default 180, range 10–1800.
   --settings PATH                 Read only settings from a workbench JSON file.
                                   Defaults to OINT_HOME/cli-workbench/workbench-v1.json,
@@ -164,7 +164,7 @@ async function completeTurn(
       // This probe needs only a read within its isolated project. It does not
       // silently approve shell execution, network escalation or configuration edits.
       const deny = request.choices.find((choice) =>
-        ["deny", "decline", "cancel", "no"].includes(choice.id),
+        ["deny", "decline", "reject", "cancel", "no"].includes(choice.id),
       );
       if (!deny) {
         await deadline(
@@ -236,9 +236,13 @@ async function main(): Promise<void> {
         typeof existing === "object" && existing !== null && "settings" in existing
           ? existing.settings
           : existing;
-      const normalized = typeof configured === "object" && configured !== null && "backends" in configured
-        ? { ...configured, backends: { ...settings.backends, ...configured.backends as object } }
-        : configured;
+      const normalized =
+        typeof configured === "object" && configured !== null && "backends" in configured
+          ? {
+              ...configured,
+              backends: { ...settings.backends, ...(configured.backends as object) },
+            }
+          : configured;
       validateSettings(normalized);
       settings = structuredClone(normalized);
       console.log("Using backend preferences from the current workbench settings (read only).");
@@ -279,6 +283,9 @@ async function main(): Promise<void> {
         if (
           entry.child &&
           ((entry.backend === "claude" && settings.backends.claude.permissionMode === "plan") ||
+            (entry.backend === "antigravity" &&
+              settings.backends.antigravity.permissionMode === "plan") ||
+            (entry.backend === "opencode" && settings.backends.opencode.agent === "plan") ||
             (entry.backend === "codex" && settings.backends.codex.permissionMode === "read-only"))
         ) {
           fail(

@@ -1,6 +1,20 @@
 # CLI 工作台验证记录
 
-日期：2026-12-04 至 2026-12-05。范围：Windows 本机 Claude Code、Codex、Pi 工作台重构、界面与原生设置优化、shadcn/ui 通用控件统一、对话迁移到 shadcn/ui AI Elements、最终回答前过程折叠、侧栏与原生会话名称同步、CLI 选项缓存、Antigravity CLI 与 Magpie 适配、全局保存通知、侧栏精简、运行提示和关于页，以及侧栏动画与拖动调宽。以下按阶段记录，当前结果以第一节为准；assistant-ui 相关内容仅描述已被替代的历史实现。
+日期：2026-12-04 至 2026-12-05。范围：Windows 本机 Claude Code、Codex、Pi 工作台重构、界面与原生设置优化、shadcn/ui 通用控件统一、对话迁移到 shadcn/ui AI Elements、最终回答前过程折叠、侧栏与原生会话名称同步、CLI 选项缓存、Antigravity CLI 与 Magpie 适配、全局保存通知、侧栏精简、运行提示和关于页、侧栏动画与拖动调宽，以及 OpenCode CLI 适配。以下按阶段记录，当前结果以第一节为准；assistant-ui 相关内容仅描述已被替代的历史实现。
+
+## OpenCode CLI 适配验证
+
+2026-12-05，OpenCode 作为第五个后端接入。保留已确认的侧栏动画。完整 TypeScript、Biome（126 个文件）、Vite 生产构建及 `git diff --check` 通过；Vitest **555 项通过、6 项需显式启用的原生检查默认跳过**，31 个测试文件通过、1 个跳过，失败为 0。最终完整回归使用 `--maxWorkers=4` 限制 Windows 子进程并发，报告为 `.vitest/opencode-final-results.json`。首次默认并发运行的一个旧选项缓存测试超时，单文件复核和本次完整回归均通过，未放宽断言或超时。Vite 主 JavaScript chunk 大于 500 kB 的既有提示仍存在；本轮未构建安装包。
+
+- 本机只读检测确认 `opencode v2.4.5` 可用，兼容其版本号中的 `v` 前缀及 Windows npm shim。真实 ACP 初始化返回图片、恢复、列表和删除能力；空会话配置查询取得 **62 个原生模型**，逐模型读取实际思考档位，未发送 prompt。`OINT_OPENCODE_SMOKE=1` 检查新建、配置、关闭进程、重新启动、恢复和删除本次空会话全部通过；完全未配置的空会话可能被 CLI 丢弃，因此不将其作为恢复保证。
+- 本地真实 Node 子进程协议夹具覆盖流式正文/思考、工具 diff/图片/计划、重试/压缩/用量、原生标题、模型和独立 Agent 配置、默认值恢复、原生权限 ID、typed elicitation 表单、停止审批和进程清理。原生子会话正文、标题、配置及用量与父会话隔离，子工具和合法审批仍可见。恢复失败不静默创建新会话，配置失败不保存未发送消息的新原生 ID。
+- OpenCode 可作为跨 CLI 派遣的父方或子方。宿主测试覆盖五个后端间 **20 个方向**；ACP 桥通过真实 Windows 暂停/恢复和取消测试，原生默认或显式 plan Agent 均禁止派遣。通用 MCP 桥的 Antigravity 回归通过。
+- 模型配置验证包含含 `/` 的真实 ID、精确模型优先、最长已知模型前缀及原生 `/variant` 后缀；以切换目标模型后返回的实际档位校验。思考强度仍可独立设置，空值清除恢复会话保留的覆盖。模型目录查询有 128 次/10 秒预算，超出后保留模型且不补造档位。
+- 旧 version 1 数据补充 OpenCode 偏好，保留已有项目、会话、消息、任务和原生连接。新建、配置、设置和 IPC 独立传递 Agent；权限仍使用 CLI 原生配置。新增回归覆盖切项目清空失效思考档位，以及刷新目录后保留“默认”清除入口。
+
+另以**本机 OpenCode 2.4.5 + 产品 `OpenCodeAdapter` + 本地模拟模型服务**完成两轮实际 ACP 对话。两轮均收到真实 CLI 流式正文、思考、原生消息 ID 及用量；第二轮启动不同 CLI 进程恢复同一原生会话，本地 HTTP 请求确认历史包含第一轮用户提示和助手回复。环境及原生目录隔离到 `.vitest/opencode-native-turn`，预检确认唯一模型指向 `127.0.0.1`，标题代理与自动压缩停用；两次模型请求均留在本机，CLI 的外部模型目录刷新被本地代理拒绝，未调用真实提供商或使用账户额度。创建的会话已删除，所有测试进程及本地 HTTP 服务已关闭。脚本和报告分别为 `verify.mjs`、`latest-report.json` 与 `cleanup-all-attempts.json`。此结果验证真实 CLI 收发和上下文恢复，不代表外部模型提供商已逐一测试。
+
+最终生产渲染器在隔离、隐藏的 Electron 夹具中通过 **14 项检查，12 张截图，渲染器异常和 console 错误均为 0**。覆盖第五后端、原生/自定义 Agent 和思考档位、Plan 提示、创建与保存、设置路径检测、目录刷新、重载与默认值继承，以及中英文、深浅色、1320×900 和 860×760 布局。截图已检查，无横向溢出。夹具使用独立 profile 和假 API，结束后自有 Electron/Vite 进程已退出，1422/9342 无监听，未修改用户真实项目或会话。记录位于忽略目录 `.vitest/opencode-desktop/REPORT.md`、`report-production.json` 和 `screenshots/production-*.png`。
 
 ## Animate UI 官方侧栏与折叠组件验证
 

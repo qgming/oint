@@ -4,7 +4,7 @@
 
 # Oint
 
-**Claude Code、Codex、Pi、Antigravity CLI 的统一桌面工作台**
+**Claude Code、Codex、Pi、Antigravity CLI、OpenCode 的统一桌面工作台**
 
 Windows · Electron · React · TypeScript
 
@@ -12,7 +12,7 @@ Windows · Electron · React · TypeScript
 
 Oint 连接本机已安装的 Agent CLI，提供统一的项目、对话、工具和审批页面。各 CLI 保留自己的模型、登录、工具和配置；Oint 负责会话管理、进程管理和跨 CLI 子代理通信。
 
-你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，查看子代理的执行过程和审批，再由 Claude Code 读取子代理的真实结果继续工作。四种后端都可作为父会话或子会话。
+你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，查看子代理的执行过程和审批，再由 Claude Code 读取子代理的真实结果继续工作。五种后端都可作为父会话或子会话。
 
 ## 使用
 
@@ -24,8 +24,11 @@ Oint 连接本机已安装的 Agent CLI，提供统一的项目、对话、工�
 | Codex | `codex app-server` | ≥ 0.174.0 稳定版 |
 | Pi | `pi --mode rpc`，临时加载派遣桥接工具 | ≥ 1.8.0 稳定版 |
 | Antigravity CLI | `agy acp`，官方 ACP stdio 接口 | ≥ 1.5.24 稳定版 |
+| OpenCode | `opencode acp`，官方 ACP stdio 接口 | ≥ 2.4.5 稳定版 |
 
-在 Oint 中添加项目文件夹，选择一个已检测到的 CLI，创建会话并发送消息。设置中的 **Agent CLI** 统一管理四个后端：启动后在后台读取当前项目的模型和权限，本次运行中共享缓存，创建会话、进入设置和打开旧会话直接复用；首次进入其他项目时读取该项目的选项。更换 CLI 路径或点击“重新检测”可刷新，刷新失败保留上次可用列表。旧会话沿用已保存的模型、权限和思考强度；选择“默认”时跟随该 CLI 的配置。Oint 不负责安装 CLI、登录或保存模型服务凭据。
+在 Oint 中添加项目文件夹，选择一个已检测到的 CLI，创建会话并发送消息。设置中的 **Agent CLI** 统一管理五个后端：启动后在后台读取当前项目的模型和原生选项，本次运行中共享缓存，创建会话、进入设置和打开旧会话直接复用；首次进入其他项目时读取该项目的选项。更换 CLI 路径或点击“重新检测”可刷新，刷新失败保留上次可用列表。旧会话沿用已保存的模型、权限、Agent 和思考强度；选择“默认”时跟随该 CLI 的配置。Oint 不负责安装 CLI、登录或保存模型服务凭据。
+
+OpenCode 使用命令 `opencode`。先在终端运行 `opencode auth login` 完成所需提供商的认证，再在 Oint 的新建会话中选择 **OpenCode**；若自动检测失败，可在设置中填写实际可执行文件或 npm 启动脚本的绝对路径。模型、思考档位及 **Agent**（如 `build`、`plan` 或自定义主代理）来自原生配置。Agent 单独保存，工具权限仍由 OpenCode 自身配置和审批控制。模型查询建立一个空原生会话，读取后删除，不发送模型任务；作为父会话派遣时需要本机 Node.js 运行 stdio MCP 工具。安装和配置见 [OpenCode 官方文档](https://opencode.ai/docs/cli/)。
 
 Antigravity 的命令名为 `agy`。直接启动时，先在终端运行 `agy` 或 `agy acp --login` 完成登录，Oint 启动 `agy acp` 复用原生认证。若自动检测失败，可在设置中填写 `agy.exe` 的绝对路径。模型和每模型思考档位来自 ACP 原生配置；没有原生权限模式时隐藏权限选择，工具审批仍按 CLI 规则显示。首次读取选项会建立并关闭一个空原生会话，不发送模型任务。Antigravity 作为父会话派遣时需要本机 Node.js 来运行 stdio MCP 工具。
 
@@ -38,7 +41,7 @@ ACP 对不同客户端提供的模型可能不同，Oint 只显示实际返回�
 - **输入配置**：按官方 Prompt Input 模式组合 Input Group、多行输入、Attachment、添加文件与发送/停止按钮，接入 CLI 的权限、模型和思考强度选项；不显示框外说明或上下文控件。模型不支持思考强度或 CLI 不提供权限模式时隐藏相应控件。修改自动保存、下一轮生效，执行中锁定；“默认”使用 CLI 当前默认设置。
 - **子代理**：使用 `oint_delegate` 工具，明确传递任务、背景、文件和预期结果；结果返回父 Agent 上下文。按官方 Subagent 模式展示真实状态与结果，支持跳转子会话和停止执行。可继续派遣给已有子会话，每个父会话同一时间只运行一个子代理，子代理不能继续派遣。
 - **执行顺序**：同一规范项目目录中的 Oint 任务按序执行，父会话派遣时暂停其受管进程，再运行子会话。不同项目目录可以独立执行。Oint 不管理外部终端或远端服务的写入。
-- **权限**：各 CLI 使用自己的权限与审批。Claude/Antigravity plan 和 Codex read-only 会话禁用派遣，防止借子代理绕过限制。Pi 按当前用户权限执行，没有默认逐工具审批或系统沙箱。
+- **权限**：各 CLI 使用自己的权限与审批。Claude/Antigravity plan、OpenCode plan Agent 和 Codex read-only 会话禁用派遣，防止借子代理绕过限制。Pi 按当前用户权限执行，没有默认逐工具审批或系统沙箱。
 - **设置**：主题、语言、默认模型、权限模式及 Antigravity 启动方式选择后立即保存，通过全局 shadcn/ui Sonner Toast 显示保存进度、成功或失败；可执行文件路径编辑后点击“保存并检测”。Codex 的“请求批准 / 帮我批准 / 完全访问”均通过原生访问档位、批准策略和批准方的完整组合实现；Claude Code 中对应行为使用相同文案，并保留“接受编辑 / 计划 / 不询问”。按 CLI、策略和模型能力隐藏不可用模式，切换至不支持自动批准的 Claude 模型时同步回到“请求批准”。自定义 Codex 档位保留原名；“默认”继续跟随 CLI。Pi 没有内建权限模式，输入区、设置和新建会话均隐藏权限控件。
 - **统一控件**：通用界面采用 shadcn/ui Base UI 组件。模型和项目支持搜索，权限和思考强度使用 Select；菜单、弹窗、设置页签、审批选项及折叠内容统一支持键盘操作，沿用黑白灰深浅主题。
 - **项目侧栏**：顶部从左到右为收起侧栏、软件名、搜索与添加项目图标，文件夹加号用于打开本地项目。移除全局“新建会话”按钮、Ctrl+N 快捷键及“项目”标题行，通过项目名称旁的 Square Pen 编辑图标创建会话。文件夹箭头与名称共用一个展开/收起按钮，保留当前会话和草稿；取消新建或添加项目也不离开当前会话。移除项目概览空白页，启动时恢复上次有效会话；原会话不存在时，优先打开原项目最近的会话，再回退到其他项目最近的会话。已有项目但没有会话时主区域留空，使用项目旁的编辑按钮新建。项目标题与会话统一使用整行悬停背景，左右图标不单独着色；键盘聚焦或菜单打开时保留背景。项目与会话采用紧凑间距，项目收起后只保留标题行。侧栏使用 Animate UI 官方 Sidebar primitive 的 Provider、Gap 和 Container，以 200ms 同步过渡移动占位与固定面板；文件夹与会话折叠使用官方 Base UI Collapsible primitive 的 Panel，以 160ms 高度、透明度、模糊和边缘遮罩过渡展开收起。项目、会话行与会话历史独立缓存，减少切换时的重复计算和渲染；支持快速反向切换并遵循系统减少动态效果设置。移除侧栏顶部、底部和会话顶部的横向分隔线；两栏之间可拖动调宽并记住宽度，双击恢复默认，也支持方向键调整。会话以 CLI 品牌图标开头，运行期间行尾持续显示加载图标；悬停、键盘聚焦或打开菜单时切换为“更多”，提供重命名和删除操作。名称同步 CLI 实际提供的会话标题，手动重命名优先；CLI 没有提供标题时保留首条消息摘要，不额外调用模型生成名称。
@@ -72,16 +75,24 @@ npm run pack
 ```powershell
 npm run probe:workbench -- --detect-only
 npm run probe:workbench -- --backend antigravity
+npm run probe:workbench -- --backend opencode
 npm run probe:workbench
 npm run probe:workbench -- --delegation claude:codex
 npm run probe:workbench -- --delegation
 ```
 
-默认测试使用协议夹具和真实本地进程，不调用模型。若只验证本机四种协议初始化（Antigravity 仅握手，不要求登录）：
+默认测试使用协议夹具和真实本地进程，不调用模型。若只验证本机五种协议初始化（Antigravity 仅握手，不要求登录；OpenCode 还读取原生选项）：
 
 ```powershell
 $env:OINT_NATIVE_SMOKE = "1"
 npx vitest run src/main/workbench/adapters/native-smoke.test.ts
+```
+
+仅检查 OpenCode 原生选项和已配置空会话的跨进程恢复，不发送模型任务：
+
+```powershell
+$env:OINT_OPENCODE_SMOKE = "1"
+npx vitest run src/main/workbench/adapters/native-smoke.test.ts -t "installed OpenCode"
 ```
 
 只验证 Magpie 配置读取、API Key 认证及完整 ACP 选项查询，不发送模型任务：
@@ -103,20 +114,22 @@ flowchart LR
   Host <--> Codex[Codex App Server]
   Host <--> Pi[Pi RPC]
   Host <--> Antigravity[Antigravity ACP]
+  Host <--> OpenCode[OpenCode ACP]
   Claude --> Process[Windows 受管进程]
   Codex --> Process
   Pi --> Process
   Antigravity --> Process
+  OpenCode --> Process
 ```
 
 - `src/shared/workbench.ts`：产品数据与 IPC 契约。
 - `src/main/workbench/host.ts`：会话、审批、派遣、取消和异常恢复。
-- `src/main/workbench/adapters/`：四种原生协议及 Windows Job Object 进程管理。
+- `src/main/workbench/adapters/`：五个后端的原生协议及 Windows Job Object 进程管理。
 - `src/renderer/workbench/`：项目侧栏、聊天、子代理和设置。
 - `src/renderer/components/ui/`：shadcn/ui `base-nova` 官方源组件，包括 AI Elements 模式使用的消息、滚动、Trace、输入与附件；`components.json` 配置安装路径和主题。
 - `src/renderer/components/markdown.tsx`、`src/renderer/hooks/use-highlighted-code.ts`、`src/renderer/lib/highlighter.tsx`：官方 Streamdown Markdown 示例与 Shiki 高亮；`ui-locale.tsx` 提供中英翻译，`shadcn-styles.css` 保存官方全局样式工具。
 
-Antigravity 使用 CLI 官方提供的 ACP 接口；四种原生接口适配器封装在同一宿主契约后，可以继续增加后端。旧内置 Pi durable、Chord、codemode、插件系统和浏览器自动化已移除。
+Antigravity 和 OpenCode 使用 CLI 官方提供的 ACP 接口；各后端适配器封装在同一宿主契约后，可以继续增加后端。旧内置 Pi durable、Chord、codemode、插件系统和浏览器自动化已移除。
 
 目前聚焦统一对话、工具、审批、输入配置与跨 CLI 派遣。原生终端中的斜杠命令、分支/回滚、执行中追加指令、Antigravity ACP elicitation 表单和 Pi 完整扩展 UI 尚未接入；各后端的接口覆盖及边界见架构说明。
 

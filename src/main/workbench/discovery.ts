@@ -21,10 +21,11 @@ export const MINIMUM_CLI_VERSION: Record<BackendId, string> = {
   codex: "0.174.0",
   pi: "1.8.0",
   antigravity: "1.5.24",
+  opencode: "2.4.5",
 };
 
 export function validateCliVersion(id: BackendId, output: string): void {
-  const match = output.match(/\b(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?\b/);
+  const match = output.match(/\bv?(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?\b/i);
   const requirement = MINIMUM_CLI_VERSION[id];
   if (!match || match[4])
     throw new Error(

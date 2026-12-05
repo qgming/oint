@@ -17,6 +17,7 @@ import {
 import { author, productName, repository, version } from "../../../package.json";
 import { AgentIcon } from "./AgentIcon";
 import {
+  AgentSelect,
   ChoiceSelect,
   PermissionSelect,
   refreshBackendOptions,
@@ -178,7 +179,7 @@ function CliSettings({
       setDetecting(false);
     }
   }
-  function choose(key: "model" | "permissionMode", value: string) {
+  function choose(key: "model" | "permissionMode" | "agent", value: string) {
     void save((current) => {
       const previous = current.backends[backend];
       return {
@@ -257,13 +258,28 @@ function CliSettings({
           id={`${id}-executable`}
           className="wb-settings-input"
           value={pathDraft}
-          placeholder={text.automaticPath}
+          placeholder={
+            backend === "opencode" ? `${text.automaticPath} (opencode)` : text.automaticPath
+          }
           onChange={(event) => setPathDraft(event.target.value)}
           spellCheck={false}
           autoComplete="off"
           disabled={disabled}
         />
       </label>
+      {backend === "opencode" && (
+        <p className="wb-settings-description">
+          <a
+            href="https://opencode.ai/docs/"
+            target="_blank"
+            rel="noreferrer"
+            className="wb-text-button"
+          >
+            {text.installationGuide}
+            <ArrowUpRight size={13} aria-hidden="true" />
+          </a>
+        </p>
+      )}
       {info?.path && (
         <p className="wb-settings-detected-path">
           {text.detectedPath}: {info.path}
@@ -332,6 +348,20 @@ function CliSettings({
             text={text}
             loading={catalog.loading}
             defaultLabel={text.nativeDefault}
+          />
+        </SettingsRow>
+      )}
+      {Boolean(catalog.options?.agentModes?.length) && (
+        <SettingsRow label={text.agentMode} htmlFor={`${id}-agent`}>
+          <AgentSelect
+            id={`${id}-agent`}
+            className="wb-settings-input wb-settings-row-control"
+            value={preference.agent ?? ""}
+            options={catalog.options}
+            disabled={disabled || (catalog.loading && !catalog.options)}
+            onChange={(value) => choose("agent", value)}
+            text={text}
+            loading={catalog.loading}
           />
         </SettingsRow>
       )}

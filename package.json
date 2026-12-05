@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.2.0",
   "productName": "Oint",
-  "description": "Unified local CLI workbench for Claude Code, Codex, Pi and Antigravity CLI",
+  "description": "Unified local CLI workbench for Claude Code, Codex, Pi, Antigravity CLI and OpenCode",
   "author": {
     "name": "qgming",
     "email": "qgming@qq.com",
