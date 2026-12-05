@@ -1,10 +1,17 @@
 import { ChevronRightIcon } from "lucide-react";
+import { motion } from "motion/react";
 import type * as React from "react";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
+  useCollapsibleState,
 } from "@/renderer/components/ui/collapsible";
+import {
+  collapsibleTransition,
+  instantTransition,
+  useMotionPreference,
+} from "@/renderer/lib/motion";
 import { cn } from "@/renderer/lib/utils";
 
 function Trace({ className, ...props }: React.ComponentProps<"div">) {
@@ -99,6 +106,8 @@ function TraceCollapsibleTrigger({
   children,
   ...props
 }: React.ComponentProps<typeof CollapsibleTrigger>) {
+  const { open } = useCollapsibleState();
+  const reducedMotion = useMotionPreference();
   return (
     <CollapsibleTrigger
       data-slot="trace-collapsible-trigger"
@@ -109,8 +118,15 @@ function TraceCollapsibleTrigger({
       {...props}
     >
       {children}
-      <TraceIcon className="transition-transform group-aria-expanded/trace-collapsible-trigger:rotate-90">
-        <ChevronRightIcon />
+      <TraceIcon>
+        <motion.span
+          className="flex"
+          initial={false}
+          animate={{ rotate: open ? 90 : 0 }}
+          transition={reducedMotion ? instantTransition : collapsibleTransition}
+        >
+          <ChevronRightIcon />
+        </motion.span>
       </TraceIcon>
     </CollapsibleTrigger>
   );
@@ -124,7 +140,7 @@ function TraceCollapsibleContent({
   return (
     <CollapsibleContent
       data-slot="trace-collapsible-content"
-      className="h-(--collapsible-panel-height) min-w-0 overflow-hidden transition-[height] duration-200 data-ending-style:h-0 data-starting-style:h-0"
+      className="min-w-0 overflow-hidden"
       {...props}
     >
       <div

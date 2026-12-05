@@ -195,7 +195,7 @@ try {
     if (!initial.projects.some((item) => item.id === project.id)) addedProjectId = project.id;
     const backend = initial.backends.find((item) => item.available);
     if (!backend) throw new Error("No available CLI for the empty-conversation UI check");
-    await click(".wb-new-session");
+    await click(`[data-project-id="${project.id}"] + .wb-project-add`);
     await waitFor("Boolean(document.querySelector('.wb-agent-picker'))", "new conversation dialog");
     await choose(".wb-modal .wb-choice-trigger", project.id);
     await click(`label[for="new-session-agent-${backend.id}"]`);
@@ -243,15 +243,19 @@ try {
 
     const draft = "Desktop UI probe draft — never sent to a model.";
     await setInput('[data-slot="prompt-input"] textarea', draft, "HTMLTextAreaElement");
-    await click(`[data-project-id="${project.id}"]`);
-    await waitFor(`!document.querySelector('[data-slot="prompt-input"]')`, "project overview");
-    await click(`[data-session-id="${created.id}"]`);
+    const projectToggle = `[data-project-id="${project.id}"]`;
+    await click(`${projectToggle} .wb-project-name`);
     await waitFor(
-      `document.querySelector('[data-slot="prompt-input"] textarea')?.value === ${JSON.stringify(draft)}`,
-      "restored draft",
+      `document.querySelector(${JSON.stringify(projectToggle)})?.getAttribute('aria-expanded') === 'false' && document.querySelector('[data-slot="prompt-input"] textarea')?.value === ${JSON.stringify(draft)}`,
+      "folded folder with current conversation and draft preserved",
+    );
+    await click(`[data-project-id="${project.id}"]`);
+    await waitFor(
+      `document.querySelector(${JSON.stringify(projectToggle)})?.getAttribute('aria-expanded') === 'true' && document.querySelector('[data-slot="prompt-input"] textarea')?.value === ${JSON.stringify(draft)} && !document.querySelector('.wb-workspace-empty')`,
+      "expanded folder with current conversation and draft preserved",
     );
     await setInput('[data-slot="prompt-input"] textarea', "", "HTMLTextAreaElement");
-    report.checks.draftRestored = true;
+    report.checks.folderTogglePreservesDraft = true;
 
     await evaluate(
       `window.oint.saveSettings(${JSON.stringify({ ...initialSettings, theme: "light", language: "en-US" })})`,
@@ -296,7 +300,7 @@ try {
     );
     if (initialSelection)
       await evaluate(
-        `(() => { const selected = ${JSON.stringify(initialSelection)}; const buttons = [...document.querySelectorAll('[data-session-id], [data-project-id]')]; const button = buttons.find(item => item.dataset.sessionId === selected.session) ?? buttons.find(item => item.dataset.projectId === selected.project); button?.click(); })()`,
+        `(() => { const selected = ${JSON.stringify(initialSelection)}; const button = [...document.querySelectorAll('[data-session-id]')].find(item => item.dataset.sessionId === selected.session); button?.click(); })()`,
       ).catch(() => {});
     if (createdSessionId)
       await evaluate(`window.oint.deleteSession(${JSON.stringify(createdSessionId)})`).catch(

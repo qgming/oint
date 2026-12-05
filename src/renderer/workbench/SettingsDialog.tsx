@@ -1,4 +1,4 @@
-import { RefreshCw, Settings2, TerminalSquare } from "lucide-react";
+import { ArrowUpRight, Info, RefreshCw, Settings2, TerminalSquare } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/renderer/components/ui/button";
@@ -14,6 +14,7 @@ import {
   type WorkbenchApi,
   type WorkbenchSettings,
 } from "@/shared/workbench";
+import { author, productName, repository, version } from "../../../package.json";
 import { AgentIcon } from "./AgentIcon";
 import {
   ChoiceSelect,
@@ -25,7 +26,8 @@ import { Modal } from "./Modal";
 import { permissionAfterModelChange, permissionChoices } from "./permissions";
 import { strings, type UIStrings } from "./strings";
 
-const SETTINGS_PAGES = ["general", "cli"] as const;
+const SETTINGS_PAGES = ["general", "cli", "about"] as const;
+const sourceUrl = repository.url.replace(/\.git$/, "");
 type SettingsPage = (typeof SETTINGS_PAGES)[number];
 type SettingsPatch =
   | Partial<WorkbenchSettings>
@@ -437,11 +439,17 @@ export function SettingsDialog({
         <aside className="wb-settings-sidebar">
           <TabsList aria-label={text.settings} className="wb-settings-nav" activateOnFocus>
             {SETTINGS_PAGES.map((item) => {
-              const Icon = item === "general" ? Settings2 : TerminalSquare;
+              const Icon = item === "general" ? Settings2 : item === "cli" ? TerminalSquare : Info;
               return (
                 <TabsTrigger key={item} type="button" value={item} className="wb-settings-nav-item">
                   <Icon size={16} aria-hidden="true" />
-                  <span>{item === "general" ? text.general : text.agentCli}</span>
+                  <span>
+                    {item === "general"
+                      ? text.general
+                      : item === "cli"
+                        ? text.agentCli
+                        : text.about}
+                  </span>
                 </TabsTrigger>
               );
             })}
@@ -502,6 +510,45 @@ export function SettingsDialog({
                     busy={busy}
                   />
                 ))}
+            </TabsContent>
+            <TabsContent value="about" className="wb-settings-page">
+              <h3 className="wb-settings-page-title">{text.about}</h3>
+              <section className="wb-about" aria-label={productName}>
+                <div className="wb-about-brand">
+                  <img
+                    className="wb-about-logo"
+                    src="./oint-logo.png"
+                    alt={productName}
+                    draggable={false}
+                  />
+                  <div>
+                    <h4>{productName}</h4>
+                    <p>
+                      {text.appVersion} {version}
+                    </p>
+                  </div>
+                </div>
+                <dl className="wb-about-links">
+                  <div>
+                    <dt>{text.sourceCode}</dt>
+                    <dd>
+                      <a href={sourceUrl} target="_blank" rel="noreferrer">
+                        <span>{sourceUrl.replace(/^https:\/\//, "")}</span>
+                        <ArrowUpRight size={14} aria-hidden="true" />
+                      </a>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>{text.authorGithub}</dt>
+                    <dd>
+                      <a href={author.url} target="_blank" rel="noreferrer">
+                        <span>{author.name}</span>
+                        <ArrowUpRight size={14} aria-hidden="true" />
+                      </a>
+                    </dd>
+                  </div>
+                </dl>
+              </section>
             </TabsContent>
           </div>
         </div>

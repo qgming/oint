@@ -19,6 +19,7 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi、Antigravity CLI 提供统一�
 | `src/main/workbench/native-titles.ts` | 只读查询 Oint 已知原生会话的标题，按 CLI 可执行文件和目录合并 Codex 查询 |
 | `src/main/workbench/io.ts`、`ipc.ts` | 附件导入与 IPC 请求校验 |
 | `src/renderer/workbench/` | 项目导航、聊天、审批、子代理与设置界面 |
+| `src/renderer/workbench/ResizableSidebar.tsx`、`lib/motion.tsx` | 侧栏占位与滑动、拖动宽度、共享过渡与实时减少动态效果偏好 |
 | `src/renderer/components/ui/` | shadcn/ui 官方 Base UI 组件，以及 AI Elements 模式所用的消息、滚动、Trace、Code Block 和附件 |
 | `src/renderer/components/markdown.tsx` | 官方 Code Block Markdown 示例的 Streamdown 组合 |
 | `src/renderer/hooks/use-highlighted-code.ts`、`src/renderer/lib/highlighter.tsx` | 官方 Shiki 渐进高亮 hook 与高亮器 |
@@ -61,7 +62,19 @@ Claude 的 default/manual、auto、bypassPermissions 分别使用 Oint 统一文
 
 界面采用黑白灰主题。品牌图标使用 `@lobehub/icons` 的 `ClaudeCode.Color`、`Codex.Color`、`Pi` 与 `Antigravity.Color`；Pi 通过 `currentColor` 随浅色和深色主题切换。新建会话的四个后端以两列展示。主题、语言、模型、权限与 Antigravity 启动方式立即保存，CLI 路径单独保存并检测。应用根部挂载一个官方 shadcn/ui Sonner Toaster，沿用工作台主题、颜色与通知语言；设置保存使用同一 Toast ID 将进度替换为成功或失败，关闭设置窗口后提示仍可见。
 
-侧栏项目名称与“新建会话”使用相同字号和字重。项目标题高 30px，收起后的组间距 2px，展开后的组间距 6px；会话行高 30px、间距 2px。会话直接显示对应 CLI 图标，重命名和删除菜单位于行内右侧，在悬停、键盘聚焦及菜单打开时显示；运行中的会话禁止删除。聊天顶部不重复提供会话菜单或运行状态，过程状态保留在对话中。
+侧栏顶部依次为收起按钮、软件名、搜索和添加项目的文件夹加号图标，添加图标复用打开项目流程，侧栏不显示 Logo。移除全局“新建会话”按钮、Ctrl+N 绑定和“项目”标题行，新会话通过各项目旁的 Square Pen 编辑图标创建。项目名称使用 13px、500 字重；项目标题高 30px，组间距 2px，展开列表底部内边距 4px 随高度一起折叠；会话行高 30px、间距 2px。项目标题在悬停、键盘聚焦和菜单打开时整行显示与会话相同的背景，左右按钮保持透明。侧栏顶部、底部和会话顶部不显示横向分隔线。会话直接显示对应 CLI 图标，重命名和删除菜单位于行内右侧，在悬停、键盘聚焦及菜单打开时显示；运行中的会话禁止删除。聊天顶部不重复提供会话菜单或运行状态，过程状态保留在对话中。
+
+项目箭头、名称和名称后的空白共用一个原生按钮，统一提供 `aria-expanded` 与 `aria-controls`，只切换折叠状态，不修改当前会话或项目选择。右侧新会话和项目菜单为独立按钮，新建成功后才切换会话；添加项目也不清空原会话，取消后保留原草稿。移除项目概览页面及对应中英文提示。启动与快照删除导致原选择失效时，优先选择原项目中 `updatedAt` 最近的会话，否则选择全局最近会话；有效选择不会因后台更新时间变化而跳转。渲染直接使用有效会话并同步本地选择，避免先显示空白页再切换。已有项目但没有会话时仅保留页面框架和侧栏新建入口；没有项目时保留打开项目引导，不自动创建会话或发送任务。
+
+正式依赖 `@animate-ui/react@2.4.6` 和 `motion@14.14.0`。`ResizableSidebar.tsx` 使用 Animate UI 官方 Sidebar primitive 的 Provider、Gap 和 Container，由同一条 200ms、`cubic-bezier(0.77, 0, 0.175, 1)` CSS 过渡同步页面占位宽度和固定侧栏的 left/width；拖动调宽时临时关闭过渡，保留每帧一次的指针更新。`components/ui/collapsible.tsx` 使用 Animate UI 官方 Base UI Collapsible primitive 的 Root、Trigger 和 Panel，面板通过官方 transition/exitTransition 配置 160ms 高度、透明度、模糊和底部遮罩动画，展开完成后保持自适应高度以容纳流式内容和嵌套折叠。`lib/motion.tsx` 同时挂载官方 AnimateUIProvider 与 MotionConfig，实时响应系统减少动态效果偏好。
+
+`ProjectFolder.tsx` 缓存项目分组与会话行，`Workspace` 仅在会话数据或规范化搜索词变化时建立项目索引、父子映射并排序。切换单个文件夹不会重新构建其他项目，会话组件通过稳定回调和 `memo` 避免因侧栏、菜单或折叠状态变化重新遍历历史；新的会话快照仍正常更新正文。
+
+`ResizableSidebar.tsx` 将纵向分隔线扩为 9px 指针命中区域，保留 1px 视觉边界；支持指针捕获、方向键每次 10px（Shift 为 40px）、Home/End 和双击复位。拖动通过 requestAnimationFrame 每帧最多更新一次 Gap 宽度与 Container 的位置和宽度，不读取布局或更新 Workspace、Conversation 的 React 状态；释放后将宽度保存到 `oint.workbench.sidebarWidth`。允许 180–480px，并尽量给聊天保留 420px；窗口缩窄时临时限制实际宽度，窗口恢复后重新应用原偏好。Escape、失焦、丢失捕获、指针取消、关闭侧栏和组件卸载均取消未提交的拖动，恢复先前宽度并清理捕获及选择限制。小于 720px 时隐藏调宽入口，保留桌面偏好。
+
+设置导航包含通用、Agent CLI 和关于。关于页从 `package.json` 读取软件名、版本、仓库和作者信息，展示适配深浅主题的 Logo；外部链接复用主进程的系统浏览器打开流程，切换页面不保存或清除未提交的 CLI 路径。
+
+会话行尾在排队、执行、等待子代理、等待审批和停止期间显示持续旋转的加载图标，沿用实际生命周期判断。悬停、键盘聚焦或菜单打开时在同一个按钮内切换为“更多”，避免图标重叠和行宽变化；回合结束或失败后恢复普通会话菜单。状态通过按钮的无障碍描述提供，减少动态效果偏好下停止旋转。
 
 通用控件采用 shadcn/ui `base-nova` 官方组件，基于 `@base-ui/react`。`BackendOptions.tsx` 将 CLI 原生选项接到可搜索的 Combobox 和短列表 Select；搜索同时匹配名称与原生 ID，只在选择后保存。默认值保留空字符串语义，失效的模型仍可见且不可选，失效的权限项不加入列表；没有权限枚举时隐藏整项控件。候选变化时忽略 Base UI 没有用户事件的合成回退，避免覆盖原子配置修改，保留键盘输入匹配及明确选择默认值。内建权限按真实行为统一中英文名称，用户自定义名称原样保留。Dialog、DropdownMenu、Tabs、ToggleGroup、RadioGroup、Checkbox、Collapsible、Tooltip 统一处理相应交互；body portal 继承根节点主题变量，避免浮层与工作台颜色不同。`components.json` 与 `src/renderer/lib/utils.ts` 支持继续安装和组合 shadcn/ui 组件。
 

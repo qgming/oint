@@ -1,32 +1,29 @@
 import {
-  ArrowUpRight,
-  ChevronDown,
   ChevronRight,
   FolderOpen,
+  FolderPlus,
   LoaderCircle,
-  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
   Search,
   Settings2,
   TerminalSquare,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { motion } from "motion/react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/renderer/components/ui/dropdown-menu";
 import { Input } from "@/renderer/components/ui/input";
 import { Toaster } from "@/renderer/components/ui/sonner";
 import { TooltipProvider } from "@/renderer/components/ui/tooltip";
+import {
+  instantTransition,
+  MotionProvider,
+  sidebarOverlayTransition,
+  useMotionPreference,
+} from "@/renderer/lib/motion";
 import { UILocaleProvider } from "@/renderer/lib/ui-locale";
 import {
-  BACKEND_LABELS,
   backendCatalogIdentity,
   type WorkbenchApi,
   type WorkbenchProject,
@@ -38,10 +35,14 @@ import { preloadBackendOptions } from "./BackendOptions";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { Modal } from "./Modal";
 import { NewSessionDialog } from "./NewSessionDialog";
+import { emptyProjectSessions, indexProjectSessions, ProjectFolder } from "./ProjectFolder";
+import { ResizableSidebar } from "./ResizableSidebar";
 import { SettingsDialog } from "./SettingsDialog";
-import { isActive, strings } from "./strings";
+import { strings } from "./strings";
 import { WindowControls } from "./WindowControls";
 import "./workbench.css";
+
+const MemoizedConversation = memo(Conversation);
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -55,6 +56,18 @@ function readSelection(key: string): string | null {
   }
 }
 
+function recentSession(sessions: WorkbenchSession[], projectId: string | null) {
+  return sessions.reduce<WorkbenchSession | undefined>((latest, item) => {
+    if (!latest) return item;
+    const inProject = item.projectId === projectId;
+    const latestInProject = latest.projectId === projectId;
+    return (inProject && !latestInProject) ||
+      (inProject === latestInProject && item.updatedAt > latest.updatedAt)
+      ? item
+      : latest;
+  }, undefined);
+}
+
 type Confirmation =
   | { kind: "rename"; session: WorkbenchSession }
   | { kind: "delete"; session: WorkbenchSession }
@@ -62,6 +75,8 @@ type Confirmation =
 
 function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSnapshot }) {
   const text = strings(snapshot.settings.language);
+  const reducedMotion = useMotionPreference();
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     readSelection("oint.workbench.session"),
   );
@@ -69,7 +84,22 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     readSelection("oint.workbench.project"),
   );
   const [sidebar, setSidebar] = useState(true);
+  const showSidebarButton = useRef<HTMLButtonElement>(null);
+  const hideSidebarButton = useRef<HTMLButtonElement>(null);
+  const restoreSidebarFocus = useRef(false);
+  const setSidebarOpen = useCallback((open: boolean) => {
+    restoreSidebarFocus.current = !!document.activeElement?.closest(
+      ".wb-sidebar-shell, .wb-sidebar-frame, .wb-sidebar-toggle, .wb-sidebar-scrim, .wb-menu-content",
+    );
+    if (!open) setOpenMenu(null);
+    setSidebar(open);
+  }, []);
   const [query, setQuery] = useState("");
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const projectSessions = useMemo(
+    () => indexProjectSessions(snapshot.sessions, normalizedQuery),
+    [snapshot.sessions, normalizedQuery],
+  );
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
@@ -82,10 +112,14 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   const [confirmationError, setConfirmationError] = useState("");
   const [error, setError] = useState("");
   const [drafts, setDrafts] = useState<Record<string, ConversationDraft>>({});
-  const session = snapshot.sessions.find((item) => item.id === selectedId);
+  const session =
+    snapshot.sessions.find((item) => item.id === selectedId) ??
+    recentSession(snapshot.sessions, projectId);
+  const activeSessionId = session?.id ?? null;
   const project =
     snapshot.projects.find((item) => item.id === (session?.projectId ?? projectId)) ??
     snapshot.projects[0];
+  const activeProjectId = project?.id ?? null;
   useEffect(() => {
     for (const backend of snapshot.backends)
       if (backend.available && backend.path)
@@ -122,17 +156,23 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
 
   useEffect(() => {
     if (searchOpen && sidebar) searchInput.current?.focus();
+    else if (restoreSidebarFocus.current)
+      (sidebar ? hideSidebarButton : showSidebarButton).current?.focus();
+    restoreSidebarFocus.current = false;
   }, [searchOpen, sidebar]);
 
   useEffect(() => {
+    if (selectedId !== activeSessionId) setSelectedId(activeSessionId);
+    if (projectId !== activeProjectId) setProjectId(activeProjectId);
     try {
-      if (selectedId) localStorage.setItem("oint.workbench.session", selectedId);
+      if (activeSessionId) localStorage.setItem("oint.workbench.session", activeSessionId);
       else localStorage.removeItem("oint.workbench.session");
-      if (projectId) localStorage.setItem("oint.workbench.project", projectId);
+      if (activeProjectId) localStorage.setItem("oint.workbench.project", activeProjectId);
+      else localStorage.removeItem("oint.workbench.project");
     } catch {
       /* UI selection is optional when storage is unavailable. */
     }
-  }, [selectedId, projectId]);
+  }, [selectedId, projectId, activeSessionId, activeProjectId]);
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -153,7 +193,6 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       const added = await api.pickProject();
       if (added) {
         setProjectId(added.id);
-        setSelectedId(null);
         setNewSessionProject(added.id);
       }
     } catch (reason) {
@@ -165,37 +204,59 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     function shortcut(event: KeyboardEvent) {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       if (settings || confirmation || newSessionProject !== null) return;
-      if (event.key.toLowerCase() === "n") {
-        event.preventDefault();
-        if (project) setNewSessionProject(project.id);
-        else void openProject();
-      }
       if (event.key === ",") {
         event.preventDefault();
         setSettings(true);
       }
-      if (event.key.toLowerCase() === "b") {
-        event.preventDefault();
-        setSidebar((previous) => !previous);
-      }
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [project, openProject, settings, confirmation, newSessionProject]);
+  }, [settings, confirmation, newSessionProject]);
 
-  function select(id: string) {
-    const selected = snapshot.sessions.find((item) => item.id === id);
-    setSelectedId(id);
-    if (selected) {
-      setProjectId(selected.projectId);
-      setCollapsed((previous) => {
-        const next = new Set(previous);
-        next.delete(selected.projectId);
-        return next;
-      });
-    }
-    if (window.innerWidth < 720) setSidebar(false);
-  }
+  const select = useCallback(
+    (id: string, createdProjectId?: string) => {
+      const selected = snapshot.sessions.find((item) => item.id === id);
+      const selectedProjectId = selected?.projectId ?? createdProjectId;
+      setSelectedId(id);
+      if (selectedProjectId) {
+        setProjectId(selectedProjectId);
+        setCollapsed((previous) => {
+          if (!previous.has(selectedProjectId)) return previous;
+          const next = new Set(previous);
+          next.delete(selectedProjectId);
+          return next;
+        });
+      }
+      if (window.innerWidth < 720) setSidebarOpen(false);
+    },
+    [snapshot.sessions, setSidebarOpen],
+  );
+  const toggleProject = useCallback((id: string, open: boolean) => {
+    setCollapsed((previous) => {
+      if (previous.has(id) === !open) return previous;
+      const next = new Set(previous);
+      if (open) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+  const renameSession = useCallback((session: WorkbenchSession) => {
+    setRename(session.title);
+    setConfirmationError("");
+    setConfirmation({ kind: "rename", session });
+  }, []);
+  const deleteSession = useCallback((session: WorkbenchSession) => {
+    setConfirmationError("");
+    setConfirmation({ kind: "delete", session });
+  }, []);
+  const removeProject = useCallback((project: WorkbenchProject) => {
+    setConfirmationError("");
+    setConfirmation({ kind: "remove-project", project });
+  }, []);
+  const openFolder = useCallback(
+    (path: string) => void api.openPath(path).catch(reportError),
+    [api, reportError],
+  );
 
   async function confirm() {
     if (!confirmation) return;
@@ -214,308 +275,150 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     }
   }
 
-  function sessionButton(item: WorkbenchSession) {
-    return (
-      <div
-        key={item.id}
-        data-session-actions={item.id}
-        className={`wb-session-row ${item.parentSessionId ? "is-child" : ""} ${item.id === selectedId ? "is-selected" : ""}`}
-      >
-        <Button
-          variant="unstyled"
-          size="unstyled"
-          type="button"
-          data-session-id={item.id}
-          className={`wb-session-item ${item.id === selectedId ? "is-selected" : ""}`}
-          onClick={() => select(item.id)}
-          title={`${BACKEND_LABELS[item.backend]} · ${item.title}`}
-          aria-current={item.id === selectedId ? "page" : undefined}
-        >
-          <AgentIcon backend={item.backend} size={15} />
-          <span>{item.title}</span>
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            className="wb-icon-button wb-session-actions-trigger"
-            aria-label={`${text.sessionOptions}: ${item.title}`}
-            data-session-actions-trigger={item.id}
-          >
-            <MoreHorizontal size={15} />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="wb-menu-content">
-            <DropdownMenuItem
-              onClick={() => {
-                setRename(item.title);
-                setConfirmationError("");
-                setConfirmation({ kind: "rename", session: item });
-              }}
-            >
-              {text.rename}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              variant="destructive"
-              disabled={isActive(item.status)}
-              title={isActive(item.status) ? text.activeSession : undefined}
-              onClick={() => {
-                setConfirmationError("");
-                setConfirmation({ kind: "delete", session: item });
-              }}
-            >
-              {text.delete}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    );
-  }
-
   return (
     <TooltipProvider delay={450}>
       <div className={`wb-app ${sidebar ? "has-sidebar" : ""}`}>
         <div className="wb-layout">
-          {sidebar && (
-            <>
-              <Button
-                variant="unstyled"
-                size="unstyled"
-                type="button"
-                className="wb-sidebar-scrim"
-                aria-label={text.hideSidebar}
-                onClick={() => setSidebar(false)}
-              />
-              <aside className="wb-sidebar" aria-label={text.projects}>
-                <header className="wb-sidebar-header">
-                  <div className="wb-brand">
-                    <img src="./oint-logo.png" alt="" draggable={false} />
-                    <strong>Oint</strong>
-                  </div>
-                  <Button
-                    variant="unstyled"
-                    size="unstyled"
-                    type="button"
-                    className="wb-icon-button"
+          <motion.div
+            className="wb-sidebar-overlay"
+            initial={false}
+            animate={{ opacity: sidebar ? 1 : 0 }}
+            transition={reducedMotion ? instantTransition : sidebarOverlayTransition}
+            aria-hidden={!sidebar}
+            inert={!sidebar}
+          >
+            <Button
+              variant="unstyled"
+              size="unstyled"
+              type="button"
+              className="wb-sidebar-scrim"
+              aria-label={text.hideSidebar}
+              onClick={() => setSidebarOpen(false)}
+            />
+          </motion.div>
+          <ResizableSidebar
+            open={sidebar}
+            onOpenChange={setSidebarOpen}
+            keyboardEnabled={!settings && !confirmation && newSessionProject === null}
+            text={text}
+          >
+            <aside className="wb-sidebar" aria-label={text.projects}>
+              <header className="wb-sidebar-header">
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  type="button"
+                  className="wb-icon-button wb-sidebar-toggle"
+                  ref={hideSidebarButton}
+                  aria-label={text.hideSidebar}
+                  title={text.hideSidebar}
+                  onClick={() => setSidebarOpen(false)}
+                >
+                  <PanelLeftClose size={16} />
+                </Button>
+                <div className="wb-brand">
+                  <strong>Oint</strong>
+                </div>
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  type="button"
+                  className="wb-icon-button"
+                  aria-label={text.searchSessions}
+                  title={text.searchSessions}
+                  aria-expanded={searchOpen}
+                  onClick={() => setSearchOpen((previous) => !previous)}
+                >
+                  <Search size={16} />
+                </Button>
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  type="button"
+                  className="wb-icon-button wb-open-project"
+                  aria-label={text.openProject}
+                  title={text.openProject}
+                  onClick={() => void openProject()}
+                >
+                  <FolderPlus size={16} />
+                </Button>
+              </header>
+              {(searchOpen || query) && (
+                <label className="wb-search" htmlFor="workbench-search">
+                  <Search size={14} />
+                  <Input
+                    id="workbench-search"
+                    ref={searchInput}
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder={text.searchSessions}
                     aria-label={text.searchSessions}
-                    title={text.searchSessions}
-                    aria-expanded={searchOpen}
-                    onClick={() => setSearchOpen((previous) => !previous)}
-                  >
-                    <Search size={16} />
-                  </Button>
-                  <Button
-                    variant="unstyled"
-                    size="unstyled"
-                    type="button"
-                    className="wb-icon-button wb-sidebar-toggle"
-                    aria-label={text.hideSidebar}
-                    title={text.hideSidebar}
-                    onClick={() => setSidebar(false)}
-                  >
-                    <PanelLeftClose size={16} />
-                  </Button>
-                </header>
-                <div className="wb-sidebar-actions">
-                  <Button
-                    variant="unstyled"
-                    size="unstyled"
-                    type="button"
-                    className="wb-new-session"
-                    aria-label={text.newSession}
-                    onClick={() =>
-                      project ? setNewSessionProject(project.id) : void openProject()
-                    }
-                  >
-                    <Plus size={17} />
-                    {text.newSession}
-                    <kbd>Ctrl N</kbd>
-                  </Button>
-                  {(searchOpen || query) && (
-                    <label className="wb-search" htmlFor="workbench-search">
-                      <Search size={14} />
-                      <Input
-                        id="workbench-search"
-                        ref={searchInput}
-                        value={query}
-                        onChange={(event) => setQuery(event.target.value)}
-                        placeholder={text.searchSessions}
-                        aria-label={text.searchSessions}
-                      />
-                      {query && (
-                        <Button
-                          variant="unstyled"
-                          size="unstyled"
-                          type="button"
-                          className="wb-icon-button"
-                          aria-label={text.close}
-                          onClick={() => setQuery("")}
-                        >
-                          <X size={12} />
-                        </Button>
-                      )}
-                    </label>
-                  )}
-                </div>
-                <div className="wb-sidebar-section-title">
-                  <span>{text.projects}</span>
-                  <Button
-                    variant="unstyled"
-                    size="unstyled"
-                    type="button"
-                    className="wb-icon-button"
-                    aria-label={text.openProject}
-                    title={text.openProject}
-                    onClick={() => void openProject()}
-                  >
-                    <FolderOpen size={16} />
-                  </Button>
-                </div>
-                <nav className="wb-project-list" aria-label={text.projects}>
-                  {snapshot.projects.map((item) => {
-                    const projectSessions = snapshot.sessions.filter(
-                      (candidate) => candidate.projectId === item.id,
-                    );
-                    const matches = projectSessions.filter((candidate) =>
-                      candidate.title
-                        .toLocaleLowerCase()
-                        .includes(query.trim().toLocaleLowerCase()),
-                    );
-                    const roots = matches
-                      .filter(
-                        (candidate) =>
-                          !candidate.parentSessionId ||
-                          !matches.some((parent) => parent.id === candidate.parentSessionId),
-                      )
-                      .sort((a, b) => b.updatedAt - a.updatedAt);
-                    const projectActive = projectSessions.some((candidate) =>
-                      isActive(candidate.status),
-                    );
-                    const isCollapsed = !query && collapsed.has(item.id);
-                    return (
-                      <section
-                        className={`wb-project-group ${isCollapsed ? "is-collapsed" : ""}`}
-                        key={item.id}
-                      >
-                        <div
-                          className={`wb-project-heading ${project?.id === item.id ? "is-current" : ""}`}
-                        >
-                          <Button
-                            variant="unstyled"
-                            size="unstyled"
-                            type="button"
-                            className="wb-icon-button wb-collapse-project"
-                            aria-label={item.name}
-                            aria-expanded={!isCollapsed}
-                            onClick={() =>
-                              setCollapsed((previous) => {
-                                const next = new Set(previous);
-                                if (next.has(item.id)) next.delete(item.id);
-                                else next.add(item.id);
-                                return next;
-                              })
-                            }
-                          >
-                            {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                          </Button>
-                          <Button
-                            variant="unstyled"
-                            size="unstyled"
-                            type="button"
-                            className="wb-project-select"
-                            data-project-id={item.id}
-                            title={item.path}
-                            onClick={() => {
-                              setProjectId(item.id);
-                              setSelectedId(null);
-                            }}
-                          >
-                            <span>{item.name}</span>
-                          </Button>
-                          <Button
-                            variant="unstyled"
-                            size="unstyled"
-                            type="button"
-                            className="wb-icon-button wb-project-add"
-                            aria-label={`${text.newSession}: ${item.name}`}
-                            onClick={() => setNewSessionProject(item.id)}
-                          >
-                            <Plus size={14} />
-                          </Button>
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              className="wb-icon-button"
-                              aria-label={`${text.projectOptions}: ${item.name}`}
-                            >
-                              <MoreHorizontal size={15} />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="wb-menu-content">
-                              <DropdownMenuItem
-                                onClick={() => void api.openPath(item.path).catch(reportError)}
-                              >
-                                <FolderOpen size={14} />
-                                {text.openFolder}
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                variant="destructive"
-                                disabled={projectActive}
-                                title={projectActive ? text.stopBeforeRemove : undefined}
-                                onClick={() => {
-                                  setConfirmationError("");
-                                  setConfirmation({ kind: "remove-project", project: item });
-                                }}
-                              >
-                                <X size={14} />
-                                {text.removeProject}
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                        {!isCollapsed && (
-                          <div className="wb-project-sessions">
-                            {roots.flatMap((root) => [
-                              sessionButton(root),
-                              ...matches
-                                .filter((child) => child.parentSessionId === root.id)
-                                .sort((a, b) => a.createdAt - b.createdAt)
-                                .map(sessionButton),
-                            ])}
-                            {matches.length === 0 && (
-                              <p className="wb-sidebar-empty">
-                                {query ? text.noMatches : text.noSessions}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                      </section>
-                    );
-                  })}
-                  {snapshot.projects.length === 0 && (
+                  />
+                  {query && (
                     <Button
                       variant="unstyled"
                       size="unstyled"
                       type="button"
-                      className="wb-sidebar-open"
-                      onClick={() => void openProject()}
+                      className="wb-icon-button"
+                      aria-label={text.close}
+                      onClick={() => setQuery("")}
                     >
-                      <FolderOpen size={19} />
-                      <span>{text.openProject}</span>
+                      <X size={12} />
                     </Button>
                   )}
-                </nav>
-                <footer className="wb-sidebar-footer">
+                </label>
+              )}
+              <nav className="wb-project-list" aria-label={text.projects}>
+                {snapshot.projects.map((item) => (
+                  <ProjectFolder
+                    key={item.id}
+                    project={item}
+                    sessions={projectSessions.get(item.id) ?? emptyProjectSessions}
+                    current={project?.id === item.id}
+                    collapsed={!query && collapsed.has(item.id)}
+                    searching={Boolean(query)}
+                    selectedId={activeSessionId}
+                    menu={openMenu}
+                    text={text}
+                    language={snapshot.settings.language}
+                    onToggle={toggleProject}
+                    onSelect={select}
+                    onMenuChange={setOpenMenu}
+                    onNewSession={setNewSessionProject}
+                    onRename={renameSession}
+                    onDelete={deleteSession}
+                    onOpenFolder={openFolder}
+                    onRemove={removeProject}
+                  />
+                ))}
+                {snapshot.projects.length === 0 && (
                   <Button
                     variant="unstyled"
                     size="unstyled"
                     type="button"
-                    className="wb-icon-button wb-settings-trigger"
-                    aria-label={text.settings}
-                    title={text.settings}
-                    onClick={() => setSettings(true)}
+                    className="wb-sidebar-open"
+                    onClick={() => void openProject()}
                   >
-                    <Settings2 size={16} />
+                    <FolderOpen size={19} />
+                    <span>{text.openProject}</span>
                   </Button>
-                </footer>
-              </aside>
-            </>
-          )}
+                )}
+              </nav>
+              <footer className="wb-sidebar-footer">
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  type="button"
+                  className="wb-icon-button wb-settings-trigger"
+                  aria-label={text.settings}
+                  title={text.settings}
+                  onClick={() => setSettings(true)}
+                >
+                  <Settings2 size={16} />
+                </Button>
+              </footer>
+            </aside>
+          </ResizableSidebar>
           <main className="wb-main">
             <header className="wb-content-header">
               {!sidebar && (
@@ -524,9 +427,10 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                   size="unstyled"
                   type="button"
                   className="wb-icon-button wb-sidebar-toggle"
+                  ref={showSidebarButton}
                   aria-label={text.showSidebar}
                   title={text.showSidebar}
-                  onClick={() => setSidebar(true)}
+                  onClick={() => setSidebarOpen(true)}
                 >
                   <PanelLeftOpen size={16} />
                 </Button>
@@ -558,7 +462,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
               </div>
             )}
             {session ? (
-              <Conversation
+              <MemoizedConversation
                 key={session.id}
                 session={session}
                 snapshot={snapshot}
@@ -569,51 +473,24 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                 initialDraft={drafts[session.id]}
                 onDraftChange={saveDraft}
               />
-            ) : (
+            ) : !project ? (
               <div className="wb-workspace-empty">
                 <div className="wb-empty-symbol">
-                  {project ? <FolderOpen size={30} /> : <TerminalSquare size={30} />}
+                  <TerminalSquare size={30} />
                 </div>
-                <h1>{project?.name ?? text.emptyTitle}</h1>
-                <p>{project ? text.selectSession : text.emptyDescription}</p>
-                {project && (
-                  <Button
-                    variant="unstyled"
-                    size="unstyled"
-                    type="button"
-                    className="wb-project-path"
-                    onClick={() => void api.openPath(project.path).catch(reportError)}
-                    title={text.openFolder}
-                  >
-                    {project.path}
-                    <ArrowUpRight size={13} />
-                  </Button>
-                )}
+                <h1>{text.emptyTitle}</h1>
+                <p>{text.emptyDescription}</p>
                 <div className="wb-empty-actions">
                   <Button
                     variant="unstyled"
                     size="unstyled"
                     type="button"
                     className="wb-button wb-button-primary"
-                    onClick={() =>
-                      project ? setNewSessionProject(project.id) : void openProject()
-                    }
+                    onClick={() => void openProject()}
                   >
-                    {project ? <Plus size={16} /> : <FolderOpen size={16} />}
-                    {project ? text.newSession : text.openProject}
+                    <FolderOpen size={16} />
+                    {text.openProject}
                   </Button>
-                  {project && (
-                    <Button
-                      variant="unstyled"
-                      size="unstyled"
-                      type="button"
-                      className="wb-button"
-                      onClick={() => void openProject()}
-                    >
-                      <FolderOpen size={16} />
-                      {text.openProject}
-                    </Button>
-                  )}
                 </div>
                 <div className="wb-empty-backends">
                   {snapshot.backends.map((backend) => (
@@ -639,7 +516,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                   </div>
                 )}
               </div>
-            )}
+            ) : null}
           </main>
         </div>
         {settings && (
@@ -657,9 +534,9 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
             initialProjectId={newSessionProject}
             text={text}
             api={api}
-            onCreated={(id) => {
+            onCreated={(id, createdProjectId) => {
               setNewSessionProject(null);
-              select(id);
+              select(id, createdProjectId);
             }}
             onClose={() => setNewSessionProject(null)}
             onSettings={() => {
@@ -790,11 +667,13 @@ export function WorkbenchApp({ api = window.oint }: { api?: WorkbenchApi }) {
   if (snapshot)
     return (
       <UILocaleProvider language={snapshot.settings.language}>
-        <Workspace api={api} snapshot={snapshot} />
-        <Toaster
-          theme={snapshot.settings.theme}
-          containerAriaLabel={strings(snapshot.settings.language).notifications}
-        />
+        <MotionProvider>
+          <Workspace api={api} snapshot={snapshot} />
+          <Toaster
+            theme={snapshot.settings.theme}
+            containerAriaLabel={strings(snapshot.settings.language).notifications}
+          />
+        </MotionProvider>
       </UILocaleProvider>
     );
   const text = strings("zh-CN");

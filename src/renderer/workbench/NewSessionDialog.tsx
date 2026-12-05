@@ -29,7 +29,7 @@ export function NewSessionDialog({
   initialProjectId?: string;
   text: UIStrings;
   api: WorkbenchApi;
-  onCreated: (id: string) => void;
+  onCreated: (id: string, projectId: string) => void;
   onClose: () => void;
   onSettings: () => void;
 }) {
@@ -80,7 +80,7 @@ export function NewSessionDialog({
         model: model.trim(),
         permissionMode: effectivePermission,
       });
-      onCreated(session.id);
+      onCreated(session.id, session.projectId);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       setBusy(false);

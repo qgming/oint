@@ -207,13 +207,11 @@ summary {
   align-items: center;
   gap: 2px;
   padding: 0 8px;
-  border-bottom: 1px solid var(--wb-line);
   user-select: none;
 }
 .wb-brand {
   display: flex;
   align-items: center;
-  gap: 8px;
   min-width: 0;
   flex: 1;
   padding: 0 4px;
@@ -221,14 +219,6 @@ summary {
 .wb-brand strong {
   font-size: 14px;
   font-weight: 500;
-}
-.wb-brand img {
-  width: 24px;
-  height: 24px;
-  object-fit: contain;
-}
-:where(.dark) .wb-brand img {
-  filter: invert(1);
 }
 .wb-window-controls {
   height: 43px;
@@ -260,57 +250,85 @@ summary {
   min-height: 0;
   position: relative;
 }
-.wb-sidebar {
+.wb-sidebar-frame {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
   width: var(--wb-sidebar-width);
-  flex: 0 0 var(--wb-sidebar-width);
+}
+.wb-sidebar-provider {
+  display: contents;
+}
+.wb-sidebar-shell {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: flex;
+  width: var(--wb-sidebar-width);
+  min-width: 0;
+  overflow: clip;
+}
+.wb-sidebar {
+  width: 100%;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
   background: var(--wb-sidebar);
   border-right: 1px solid var(--wb-line);
 }
-.wb-sidebar-scrim {
+.wb-sidebar-overlay {
   display: none;
 }
-.wb-sidebar-actions {
-  padding: 8px;
+.wb-sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  z-index: 41;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  -webkit-app-region: no-drag;
 }
-.wb-new-session {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 34px;
-  justify-content: flex-start;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 10px;
+.wb-sidebar-resizer[hidden] {
+  display: none;
+}
+.wb-sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 4px;
   background: transparent;
-  font-size: 13px;
-  font-weight: 500;
 }
-.wb-new-session:hover {
-  background: var(--wb-accent-soft);
+.wb-sidebar-resizer:hover::after,
+.wb-sidebar-resizer:focus-visible::after,
+.wb-sidebar-frame[data-resizing] .wb-sidebar-resizer::after {
+  background: var(--wb-muted);
 }
-.wb-new-session kbd {
-  margin-left: auto;
-  font-family: inherit;
-  font-size: 10px;
-  font-weight: 400;
-  color: var(--wb-muted);
-  white-space: nowrap;
+.wb-sidebar-resizer:focus-visible {
+  outline: none;
 }
-@media (max-width: 1000px) {
-  .wb-new-session kbd {
-    display: none;
-  }
+.wb-sidebar-frame[data-resizing] .wb-sidebar-resizer::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  cursor: col-resize;
+}
+.wb-sidebar-frame[data-resizing],
+.wb-sidebar-provider:has(> .wb-sidebar-frame[data-resizing]) > .wb-sidebar-shell {
+  /* biome-ignore lint/complexity/noImportantStyles: Override Animate UI's inline duration only during pointer resizing. */
+  transition-duration: 0ms !important;
+}
+.wb-resizing-sidebar,
+.wb-resizing-sidebar * {
+  user-select: none;
 }
 .wb-search {
   display: flex;
   gap: 7px;
   align-items: center;
   color: var(--wb-muted);
-  margin-top: 6px;
+  margin: 8px 8px 0;
   padding: 3px 9px;
   border-radius: 10px;
   background: var(--wb-soft);
@@ -332,25 +350,14 @@ summary {
 .wb-search input::placeholder {
   color: var(--wb-muted);
 }
-.wb-sidebar-section-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 9px 4px 18px;
-  color: var(--wb-muted);
-  font-size: 11px;
-}
 .wb-project-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 0 8px 24px;
+  padding: 8px 8px 24px;
 }
 .wb-project-group {
-  margin-bottom: 6px;
-}
-.wb-project-group.is-collapsed {
   margin-bottom: 2px;
 }
 .wb-project-heading {
@@ -359,17 +366,39 @@ summary {
   gap: 1px;
   height: 30px;
   padding: 0 4px 0 0;
+  border-radius: 10px;
 }
-.wb-collapse-project {
-  width: 20px;
+.wb-project-heading:hover,
+.wb-project-heading:focus-within,
+.wb-project-heading:has([data-popup-open]) {
+  background: var(--wb-soft);
 }
-.wb-project-select {
+.wb-project-heading .wb-icon-button:hover {
+  background: transparent;
+}
+.wb-project-chevron {
+  display: inline-flex;
+  flex: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+}
+.wb-project-content {
+  overflow: hidden;
+}
+.wb-project-content[inert],
+.wb-sidebar-shell[inert],
+.wb-sidebar-overlay[inert] {
+  pointer-events: none;
+}
+.wb-project-toggle {
   min-width: 0;
   flex: 1;
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  padding: 3px 0;
+  gap: 1px;
+  padding: 0;
   border: 0;
   background: transparent;
   text-align: left;
@@ -377,12 +406,12 @@ summary {
   font-size: 13px;
   font-weight: 500;
 }
-.wb-project-select span {
+.wb-project-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.wb-project-heading.is-current .wb-project-select {
+.wb-project-heading.is-current .wb-project-toggle {
   color: var(--wb-text);
 }
 .wb-project-heading .wb-icon-button {
@@ -398,7 +427,7 @@ summary {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-top: 2px;
+  padding: 2px 0 4px;
 }
 .wb-session-row {
   position: relative;
@@ -457,11 +486,23 @@ summary {
 }
 .wb-session-row:hover .wb-session-actions-trigger,
 .wb-session-row:focus-within .wb-session-actions-trigger,
+.wb-session-actions-trigger.is-active,
 .wb-session-actions-trigger[data-popup-open] {
   opacity: 1;
 }
 .wb-session-actions-trigger:focus-visible {
   opacity: 1;
+}
+.wb-session-actions-trigger.is-active .wb-session-more {
+  display: none;
+}
+.wb-session-row:is(:hover, :focus-within) .wb-session-more,
+.wb-session-actions-trigger[data-popup-open] .wb-session-more {
+  display: block;
+}
+.wb-session-row:is(:hover, :focus-within) .wb-session-running,
+.wb-session-actions-trigger[data-popup-open] .wb-session-running {
+  display: none;
 }
 @media (hover: none) {
   .wb-session-actions-trigger {
@@ -492,7 +533,6 @@ summary {
 }
 .wb-sidebar-footer {
   padding: 8px;
-  border-top: 1px solid var(--wb-line);
 }
 .wb-main {
   display: flex;
@@ -508,7 +548,6 @@ summary {
   align-items: center;
   gap: 8px;
   padding: 0 0 0 16px;
-  border-bottom: 1px solid var(--wb-line);
   user-select: none;
   -webkit-app-region: drag;
 }
@@ -592,23 +631,6 @@ summary {
   max-width: 400px;
   font-size: 13px;
   line-height: 1.8;
-}
-.wb-project-path {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  max-width: 85%;
-  margin-top: 10px;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  color: var(--wb-muted);
-  font-family: var(--wb-mono);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-.wb-project-path:hover {
-  color: var(--wb-accent-text);
 }
 .wb-empty-actions {
   display: flex;
@@ -1202,6 +1224,64 @@ summary {
   font-size: 12px;
   line-height: 1.65;
 }
+.wb-about-brand {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin: 32px 0;
+}
+.wb-about-logo {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+:where(.dark) .wb-about-logo {
+  filter: invert(1);
+}
+.wb-about-brand h4 {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.wb-about-brand p {
+  margin-top: 4px;
+  color: var(--wb-muted);
+  font-size: 12px;
+}
+.wb-about-links > div {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px 20px;
+  padding: 18px 0;
+  border-top: 1px solid var(--wb-line);
+}
+.wb-about-links dt {
+  color: var(--wb-muted);
+  font-size: 12px;
+}
+.wb-about-links a {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--wb-text);
+  font-size: 13px;
+}
+.wb-about-links span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wb-about-links svg {
+  flex: 0 0 auto;
+  align-self: center;
+  color: var(--wb-muted);
+}
+.wb-about-links a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .wb-settings-row {
   display: flex;
   align-items: flex-start;
@@ -1397,21 +1477,31 @@ summary {
   }
 }
 @media (max-width: 719px) {
-  .wb-sidebar {
+  .wb-sidebar-frame {
     position: absolute;
     left: 0;
     top: 0;
     bottom: 0;
-    width: 240px;
     z-index: 40;
   }
-  .wb-sidebar-scrim {
+  .wb-sidebar-shell {
+    z-index: 40;
+    width: 240px;
+  }
+  .wb-sidebar-resizer {
+    display: none;
+  }
+  .wb-sidebar-overlay {
     display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 39;
+  }
+  .wb-sidebar-scrim {
     position: absolute;
     inset: 0;
     border: 0;
     background: #00000040;
-    z-index: 39;
   }
   .wb-content-header {
     gap: 7px;
@@ -1455,6 +1545,9 @@ summary {
   .wb-settings-row-control {
     width: 100%;
     flex-basis: auto;
+  }
+  .wb-about-links > div {
+    grid-template-columns: minmax(0, 1fr);
   }
   .wb-workspace-empty {
     padding-left: 20px;

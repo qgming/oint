@@ -6,7 +6,8 @@
   "description": "Unified local CLI workbench for Claude Code, Codex, Pi and Antigravity CLI",
   "author": {
     "name": "qgming",
-    "email": "qgming@qq.com"
+    "email": "qgming@qq.com",
+    "url": "https://github.com/qgming"
   },
   "repository": {
     "type": "git",
@@ -35,9 +36,11 @@
     "preview": "vite preview --config vite.renderer.config.ts"
   },
   "dependencies": {
+    "@animate-ui/react": "^2.4.6",
     "@anthropic-ai/claude-agent-sdk": "0.3.336",
     "@shadcn/react": "^0.3.1",
     "lucide-react": "^1.43.0",
+    "motion": "^14.14.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "shiki": "^4.6.0",

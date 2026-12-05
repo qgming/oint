@@ -1,0 +1,262 @@
+import { ChevronDown, FolderOpen, LoaderCircle, MoreHorizontal, SquarePen, X } from "lucide-react";
+import { motion } from "motion/react";
+import { memo } from "react";
+import { Button } from "@/renderer/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/renderer/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/renderer/components/ui/dropdown-menu";
+import {
+  collapsibleTransition,
+  instantTransition,
+  useMotionPreference,
+} from "@/renderer/lib/motion";
+import { BACKEND_LABELS, type WorkbenchProject, type WorkbenchSession } from "@/shared/workbench";
+import { AgentIcon } from "./AgentIcon";
+import { isActive, statusLabel, type UIStrings } from "./strings";
+
+type ProjectSessions = { visible: WorkbenchSession[]; active: boolean };
+export const emptyProjectSessions: ProjectSessions = { visible: [], active: false };
+
+// Build the tree only when session data or the search changes. Folder and sidebar
+// toggles reuse these arrays, so they never rescan or sort the whole workspace.
+export function indexProjectSessions(sessions: WorkbenchSession[], query: string) {
+  const projects = new Map<string, WorkbenchSession[]>();
+  for (const session of sessions) {
+    const group = projects.get(session.projectId);
+    if (group) group.push(session);
+    else projects.set(session.projectId, [session]);
+  }
+  const result = new Map<string, ProjectSessions>();
+  for (const [projectId, group] of projects) {
+    const matches = query
+      ? group.filter((session) => session.title.toLocaleLowerCase().includes(query))
+      : group;
+    const ids = new Set(matches.map((session) => session.id));
+    const children = new Map<string, WorkbenchSession[]>();
+    const roots: WorkbenchSession[] = [];
+    for (const session of matches) {
+      if (session.parentSessionId && ids.has(session.parentSessionId)) {
+        const siblings = children.get(session.parentSessionId);
+        if (siblings) siblings.push(session);
+        else children.set(session.parentSessionId, [session]);
+      } else roots.push(session);
+    }
+    roots.sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const siblings of children.values()) siblings.sort((a, b) => a.createdAt - b.createdAt);
+    result.set(projectId, {
+      visible: roots.flatMap((root) => [root, ...(children.get(root.id) ?? [])]),
+      active: group.some((session) => isActive(session.status)),
+    });
+  }
+  return result;
+}
+
+interface SessionActions {
+  text: UIStrings;
+  language: string;
+  onSelect(id: string): void;
+  onMenuChange(menu: string | null): void;
+  onRename(session: WorkbenchSession): void;
+  onDelete(session: WorkbenchSession): void;
+}
+
+const SessionRow = memo(function SessionRow({
+  session,
+  selected,
+  menuOpen,
+  text,
+  language,
+  onSelect,
+  onMenuChange,
+  onRename,
+  onDelete,
+}: SessionActions & { session: WorkbenchSession; selected: boolean; menuOpen: boolean }) {
+  const active = isActive(session.status);
+  return (
+    <div
+      data-session-actions={session.id}
+      className={`wb-session-row ${session.parentSessionId ? "is-child" : ""} ${selected ? "is-selected" : ""}`}
+    >
+      <Button
+        variant="unstyled"
+        size="unstyled"
+        type="button"
+        data-session-id={session.id}
+        className={`wb-session-item ${selected ? "is-selected" : ""}`}
+        onClick={() => onSelect(session.id)}
+        title={`${BACKEND_LABELS[session.backend]} · ${session.title}`}
+        aria-current={selected ? "page" : undefined}
+      >
+        <AgentIcon backend={session.backend} size={15} />
+        <span>{session.title}</span>
+      </Button>
+      <DropdownMenu
+        open={menuOpen}
+        onOpenChange={(open) => onMenuChange(open ? `session:${session.id}` : null)}
+      >
+        <DropdownMenuTrigger
+          className={`wb-icon-button wb-session-actions-trigger${active ? " is-active" : ""}`}
+          aria-label={`${text.sessionOptions}: ${session.title}`}
+          aria-description={active ? statusLabel(session.status, language) : undefined}
+          data-session-actions-trigger={session.id}
+        >
+          {active && (
+            <LoaderCircle size={15} className="wb-session-running wb-spinning" aria-hidden="true" />
+          )}
+          <MoreHorizontal size={15} className="wb-session-more" aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="wb-menu-content">
+          <DropdownMenuItem onClick={() => onRename(session)}>{text.rename}</DropdownMenuItem>
+          <DropdownMenuItem
+            variant="destructive"
+            disabled={active}
+            title={active ? text.activeSession : undefined}
+            onClick={() => onDelete(session)}
+          >
+            {text.delete}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+});
+
+export const ProjectFolder = memo(function ProjectFolder({
+  project,
+  sessions,
+  current,
+  collapsed,
+  searching,
+  selectedId,
+  menu,
+  text,
+  language,
+  onToggle,
+  onSelect,
+  onMenuChange,
+  onNewSession,
+  onRename,
+  onDelete,
+  onOpenFolder,
+  onRemove,
+}: SessionActions & {
+  project: WorkbenchProject;
+  sessions: ProjectSessions;
+  current: boolean;
+  collapsed: boolean;
+  searching: boolean;
+  selectedId: string | null;
+  menu: string | null;
+  onToggle(id: string, open: boolean): void;
+  onNewSession(id: string): void;
+  onOpenFolder(path: string): void;
+  onRemove(project: WorkbenchProject): void;
+}) {
+  const reducedMotion = useMotionPreference();
+  return (
+    <section className={`wb-project-group ${collapsed ? "is-collapsed" : ""}`}>
+      <Collapsible
+        open={!collapsed}
+        onOpenChange={(open) => {
+          if (!searching) onToggle(project.id, open);
+        }}
+        className="wb-project-collapsible"
+      >
+        <div className={`wb-project-heading ${current ? "is-current" : ""}`}>
+          <CollapsibleTrigger
+            className="wb-project-toggle"
+            data-project-id={project.id}
+            title={project.path}
+            aria-label={project.name}
+            aria-controls={`project-sessions-${project.id}`}
+            onClick={(event) => {
+              if (!collapsed && document.activeElement?.closest(".wb-project-content"))
+                event.currentTarget.focus();
+              onMenuChange(null);
+            }}
+          >
+            <motion.span
+              className="wb-project-chevron"
+              aria-hidden="true"
+              initial={false}
+              animate={{ rotate: collapsed ? -90 : 0 }}
+              transition={reducedMotion ? instantTransition : collapsibleTransition}
+            >
+              <ChevronDown size={13} />
+            </motion.span>
+            <span className="wb-project-name">{project.name}</span>
+          </CollapsibleTrigger>
+          <Button
+            variant="unstyled"
+            size="unstyled"
+            type="button"
+            className="wb-icon-button wb-project-add"
+            aria-label={`${text.newSession}: ${project.name}`}
+            onClick={() => onNewSession(project.id)}
+          >
+            <SquarePen size={14} />
+          </Button>
+          <DropdownMenu
+            open={menu === `project:${project.id}`}
+            onOpenChange={(open) => onMenuChange(open ? `project:${project.id}` : null)}
+          >
+            <DropdownMenuTrigger
+              className="wb-icon-button"
+              aria-label={`${text.projectOptions}: ${project.name}`}
+            >
+              <MoreHorizontal size={15} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="wb-menu-content">
+              <DropdownMenuItem onClick={() => onOpenFolder(project.path)}>
+                <FolderOpen size={14} />
+                {text.openFolder}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={sessions.active}
+                title={sessions.active ? text.stopBeforeRemove : undefined}
+                onClick={() => onRemove(project)}
+              >
+                <X size={14} />
+                {text.removeProject}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <CollapsibleContent
+          id={`project-sessions-${project.id}`}
+          className="wb-project-content"
+          keepMounted
+        >
+          <div className="wb-project-sessions">
+            {sessions.visible.map((session) => (
+              <SessionRow
+                key={session.id}
+                session={session}
+                selected={session.id === selectedId}
+                menuOpen={menu === `session:${session.id}`}
+                text={text}
+                language={language}
+                onSelect={onSelect}
+                onMenuChange={onMenuChange}
+                onRename={onRename}
+                onDelete={onDelete}
+              />
+            ))}
+            {sessions.visible.length === 0 && (
+              <p className="wb-sidebar-empty">{searching ? text.noMatches : text.noSessions}</p>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </section>
+  );
+});

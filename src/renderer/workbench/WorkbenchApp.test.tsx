@@ -226,6 +226,266 @@ function nativeTool(container: HTMLElement, name: string) {
 }
 
 describe("CLI workbench", () => {
+  it("does not revisit conversation history on sidebar and folder toggles, but renders new messages", async () => {
+    const selected = session();
+    const readMessages = vi.fn(() => []);
+    Object.defineProperty(selected, "messages", { get: readMessages, enumerable: true });
+    const initial = fixture({ sessions: [selected] });
+    const { api, publish } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("textbox", { name: text.placeholder });
+    expect(readMessages).toHaveBeenCalled();
+    readMessages.mockClear();
+
+    const folder = screen.getByRole("button", { name: "Example", expanded: true });
+    fireEvent.click(folder);
+    fireEvent.click(folder);
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    fireEvent.click(screen.getByRole("button", { name: text.showSidebar }));
+    expect(readMessages).not.toHaveBeenCalled();
+
+    act(() =>
+      publish({
+        ...initial,
+        revision: 2,
+        sessions: [
+          session({
+            messages: [{ id: "new", role: "assistant", text: "New live response", createdAt }],
+          }),
+        ],
+      }),
+    );
+    expect(await screen.findByText("New live response")).toBeTruthy();
+  });
+
+  it("keeps sidebar controls inaccessible when closed and restores keyboard focus and the filter", async () => {
+    const { api } = mockApi(fixture());
+    render(<WorkbenchApp api={api} />);
+    const sidebar = await screen.findByRole("complementary", { name: text.projects });
+    const hide = within(sidebar).getByRole("button", { name: text.hideSidebar });
+    fireEvent.click(screen.getByRole("button", { name: text.searchSessions }));
+    const search = screen.getByRole("textbox", { name: text.searchSessions });
+    fireEvent.change(search, { target: { value: "Review" } });
+    expect(document.activeElement).toBe(search);
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    const show = screen.getByRole("button", { name: text.showSidebar });
+    expect(document.activeElement).toBe(show);
+    expect(screen.queryByRole("complementary", { name: text.projects })).toBeNull();
+    expect(hide.closest("[inert]")).toBeTruthy();
+    fireEvent.click(show);
+    expect(screen.getByRole("textbox", { name: text.searchSessions })).toBe(search);
+    expect(document.activeElement).toBe(search);
+    expect((search as HTMLInputElement).value).toBe("Review");
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeTruthy();
+    expect(hide.closest("[inert]")).toBeNull();
+  });
+
+  it("opens a folded project for search and restores its fold when search is cleared", async () => {
+    const { api } = mockApi(fixture());
+    render(<WorkbenchApp api={api} />);
+    const collapse = await screen.findByRole("button", { name: "Example", expanded: true });
+    fireEvent.click(collapse);
+    expect(collapse.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+    const panel = document.getElementById("project-sessions-project");
+    expect(panel?.hasAttribute("inert")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: text.searchSessions }));
+    fireEvent.change(screen.getByRole("textbox", { name: text.searchSessions }), {
+      target: { value: "Review" },
+    });
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeTruthy();
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    expect(panel?.hasAttribute("inert")).toBe(false);
+    fireEvent.click(within(document.querySelector(".wb-search")!).getByRole("button"));
+    expect(collapse.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+  });
+
+  it("toggles a folder from its name or arrow without leaving the conversation or creating a session", async () => {
+    const initial = fixture();
+    initial.projects.push({ id: "other", name: "Other", path: "D:\\other", createdAt });
+    const { api } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    fireEvent.change(input, { target: { value: "Keep this conversation and draft" } });
+    const folder = screen.getByRole("button", { name: "Example", expanded: true });
+
+    fireEvent.click(within(folder).getByText("Example"));
+    expect(folder.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
+    fireEvent.click(folder.querySelector("svg")!);
+    expect(screen.getByRole("button", { name: "Other", expanded: true })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Review changes" }).getAttribute("aria-current"),
+    ).toBe("page");
+
+    const other = screen.getByRole("button", { name: "Other", expanded: true });
+    fireEvent.click(within(other).getByText("Other"));
+    expect(other.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
+    expect((input as HTMLTextAreaElement).value).toBe("Keep this conversation and draft");
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+    expect(localStorage.getItem("oint.workbench.project")).toBe("project");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelector(".wb-workspace-empty")).toBeNull();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("opens a new conversation only from the folder action and keeps the fold and current draft on cancel", async () => {
+    const initial = fixture();
+    initial.projects.push({ id: "other", name: "Other", path: "D:\\other", createdAt });
+    const { api } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    fireEvent.change(input, { target: { value: "Continue here after cancel" } });
+    const folder = screen.getByRole("button", { name: "Other", expanded: true });
+    fireEvent.click(folder);
+    fireEvent.click(screen.getByRole("button", { name: "New conversation: Other" }));
+    const dialog = screen.getByRole("dialog", { name: text.newSession });
+    expect(within(dialog).getByRole("combobox", { name: text.project }).dataset.value).toBe(
+      "other",
+    );
+    expect(folder.getAttribute("aria-expanded")).toBe("false");
+    expect(api.createSession).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: text.cancel }));
+    expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
+    expect((input as HTMLTextAreaElement).value).toBe("Continue here after cancel");
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+
+    fireEvent.click(screen.getByRole("button", { name: "New conversation: Other" }));
+    const create = within(screen.getByRole("dialog", { name: text.newSession })).getByRole(
+      "button",
+      { name: text.create },
+    );
+    await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(create);
+    await waitFor(() => expect(localStorage.getItem("oint.workbench.session")).toBe("created"));
+    expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ projectId: "other" }));
+    expect(folder.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "New task" }).getAttribute("aria-current")).toBe(
+      "page",
+    );
+  });
+
+  it.each([null, "deleted-session"])(
+    "opens the latest conversation in the remembered project when saved selection is %j",
+    async (saved) => {
+      if (saved) localStorage.setItem("oint.workbench.session", saved);
+      else localStorage.removeItem("oint.workbench.session");
+      localStorage.setItem("oint.workbench.project", "project");
+      const { api } = mockApi(
+        fixture({
+          sessions: [
+            session(),
+            session({ id: "recent", title: "Recent task", updatedAt: createdAt + 10 }),
+            session({ id: "other", projectId: "other", updatedAt: createdAt + 20 }),
+          ],
+        }),
+      );
+      render(<WorkbenchApp api={api} />);
+      await screen.findByRole("textbox", { name: text.placeholder });
+      expect(screen.getByRole("button", { name: "Recent task" }).getAttribute("aria-current")).toBe(
+        "page",
+      );
+      expect(localStorage.getItem("oint.workbench.session")).toBe("recent");
+      expect(document.querySelector(".wb-workspace-empty")).toBeNull();
+      expect(api.createSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it("falls back to the most recent conversation across projects and keeps a valid selection on updates", async () => {
+    localStorage.setItem("oint.workbench.session", "deleted-session");
+    localStorage.setItem("oint.workbench.project", "deleted-project");
+    const initial = fixture({
+      sessions: [
+        session(),
+        session({ id: "recent", title: "Recent task", updatedAt: createdAt + 10 }),
+      ],
+    });
+    const { api, publish } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    expect(localStorage.getItem("oint.workbench.session")).toBe("recent");
+    expect(localStorage.getItem("oint.workbench.project")).toBe("project");
+    fireEvent.change(input, { target: { value: "Do not change my active conversation" } });
+    act(() =>
+      publish({
+        ...initial,
+        revision: 2,
+        sessions: initial.sessions.map((item) =>
+          item.id === "parent" ? { ...item, updatedAt: createdAt + 100 } : item,
+        ),
+      }),
+    );
+    expect(localStorage.getItem("oint.workbench.session")).toBe("recent");
+    expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
+    expect((input as HTMLTextAreaElement).value).toBe("Do not change my active conversation");
+  });
+
+  it("selects an existing conversation after deletion and leaves no project overview after the last one is removed", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [session(), session({ id: "next", title: "Next task" })],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("textbox", { name: text.placeholder });
+    for (const title of ["Review changes", "Next task"]) {
+      fireEvent.click(screen.getByRole("button", { name: `${text.sessionOptions}: ${title}` }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: text.delete }));
+      const dialog = screen.getByRole("dialog", { name: text.delete });
+      fireEvent.click(within(dialog).getByRole("button", { name: text.confirmDelete }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      if (title === "Review changes") {
+        expect(localStorage.getItem("oint.workbench.session")).toBe("next");
+        expect(screen.getByRole("textbox", { name: text.placeholder })).toBeTruthy();
+      }
+    }
+    expect(localStorage.getItem("oint.workbench.session")).toBeNull();
+    expect(document.querySelector(".wb-workspace-empty")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: text.placeholder })).toBeNull();
+    expect(screen.getByRole("button", { name: "New conversation: Example" })).toBeTruthy();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps the current conversation when adding a project and cancelling creation", async () => {
+    const initial = fixture();
+    const { api, publish } = mockApi(initial);
+    const added = { id: "added", name: "Added", path: "D:\\added", createdAt };
+    vi.mocked(api.pickProject).mockImplementation(async () => {
+      publish({ ...initial, projects: [...initial.projects, added], revision: 2 });
+      return added;
+    });
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    fireEvent.change(input, { target: { value: "Keep working" } });
+    fireEvent.click(screen.getByRole("button", { name: text.openProject }));
+    const dialog = await screen.findByRole("dialog", { name: text.newSession });
+    expect(within(dialog).getByRole("combobox", { name: text.project }).dataset.value).toBe(
+      "added",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: text.cancel }));
+    expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
+    expect((input as HTMLTextAreaElement).value).toBe("Keep working");
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps project onboarding available before any project has been added", async () => {
+    const { api } = mockApi(fixture({ projects: [], sessions: [] }));
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("heading", { name: text.emptyTitle });
+    expect(screen.getByText(text.emptyDescription)).toBeTruthy();
+    fireEvent.click(
+      within(document.querySelector<HTMLElement>(".wb-workspace-empty")!).getByRole("button", {
+        name: text.openProject,
+      }),
+    );
+    expect(api.pickProject).toHaveBeenCalledOnce();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
   it("preloads once and shares catalogs across settings, new conversations and saved sessions", async () => {
     const { api } = mockApi(
       fixture({
@@ -253,7 +513,7 @@ describe("CLI workbench", () => {
       expect(within(settings).queryByText(text.readingCliOptions)).toBeNull();
       fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
 
-      fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+      fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
       const dialog = screen.getByRole("dialog", { name: "New conversation" });
       expect(
         within(dialog)
@@ -344,7 +604,7 @@ describe("CLI workbench", () => {
   it("creates a conversation with the chosen CLI, model and permission mode", async () => {
     const { api } = mockApi(fixture());
     render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
     fireEvent.click(within(dialog).getByRole("radio", { name: /Codex/ }));
     await choose(within(dialog).getByRole("combobox", { name: "Model" }), "codex-test-model");
@@ -373,7 +633,7 @@ describe("CLI workbench", () => {
     }));
     render(<WorkbenchApp api={api} />);
     await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
-    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
     fireEvent.click(within(dialog).getByRole("radio", { name: /Antigravity CLI/ }));
     await choose(within(dialog).getByRole("combobox", { name: "Model" }), "antigravity-model");
@@ -992,9 +1252,7 @@ describe("CLI workbench", () => {
     const conversation = await screen.findByRole("region", { name: "Review changes" });
     await waitFor(() => expect(api.backendOptions).toHaveResolved());
     await waitFor(() =>
-      expect(
-        within(conversation).queryByLabelText("Reading CLI models and permissions…"),
-      ).toBeNull(),
+      expect(within(conversation).queryByLabelText(text.readingCliOptions)).toBeNull(),
     );
     const status = liveStatuses(conversation)[0]!;
     expect(status.textContent).toContain("Thinking…");
@@ -1138,9 +1396,7 @@ describe("CLI workbench", () => {
       const conversation = await screen.findByRole("region", { name: "Review changes" });
       await waitFor(() => expect(api.backendOptions).toHaveResolved());
       await waitFor(() =>
-        expect(
-          within(conversation).queryByLabelText("Reading CLI models and permissions…"),
-        ).toBeNull(),
+        expect(within(conversation).queryByLabelText(text.readingCliOptions)).toBeNull(),
       );
       const expected =
         phase === "compacting"
@@ -1205,9 +1461,7 @@ describe("CLI workbench", () => {
     const conversation = await screen.findByRole("region", { name: "Review changes" });
     await waitFor(() => expect(api.backendOptions).toHaveResolved());
     await waitFor(() =>
-      expect(
-        within(conversation).queryByLabelText("Reading CLI models and permissions…"),
-      ).toBeNull(),
+      expect(within(conversation).queryByLabelText(text.readingCliOptions)).toBeNull(),
     );
     expect(liveStatuses(conversation)).toHaveLength(1);
     expect(liveStatuses(conversation)[0]!.textContent).toBe(text.thinking);
@@ -1257,9 +1511,7 @@ describe("CLI workbench", () => {
     const conversation = await screen.findByRole("region", { name: "Review changes" });
     await waitFor(() => expect(api.backendOptions).toHaveResolved());
     await waitFor(() =>
-      expect(
-        within(conversation).queryByLabelText("Reading CLI models and permissions…"),
-      ).toBeNull(),
+      expect(within(conversation).queryByLabelText(text.readingCliOptions)).toBeNull(),
     );
     const group = conversation.querySelector("[data-tool-group]")!;
     expect(group).toBeTruthy();
@@ -1778,7 +2030,7 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    expect(within(dialog).getAllByRole("tab")).toHaveLength(2);
+    expect(within(dialog).getAllByRole("tab")).toHaveLength(3);
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
     const claude = within(dialog).getByRole("region", { name: "Claude Code" });
     const permission = await within(claude).findByRole("combobox", { name: "Permission mode" });
@@ -2044,7 +2296,7 @@ describe("CLI workbench", () => {
     expect(api.saveSettings).not.toHaveBeenCalled();
     expect(api.configureSession).not.toHaveBeenCalled();
     fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
-    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
     fireEvent.click(within(dialog).getByRole("radio", { name: /Pi/ }));
     const create = within(dialog).getByRole("button", { name: "Create conversation" });
@@ -2120,7 +2372,7 @@ describe("CLI workbench", () => {
       defaultPermission: "default",
     });
     render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
     const permission = await within(dialog).findByRole("combobox", { name: "Permission mode" });
     await waitFor(() => expect(permission.getAttribute("data-value")).toBe("default"));
@@ -2205,6 +2457,9 @@ describe("CLI workbench", () => {
     fireEvent.change(within(codex).getByRole("textbox", { name: "Executable path" }), {
       target: { value: "D:\\tools\\codex.cmd" },
     });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "About" }));
+    expect(within(dialog).getByRole("tabpanel", { name: "About" })).toBeTruthy();
+    expect(api.saveSettings).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("tab", { name: "General" }));
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
     expect(
@@ -2227,7 +2482,7 @@ describe("CLI workbench", () => {
     const { api } = mockApi(fixture());
     vi.mocked(api.backendOptions).mockRejectedValueOnce(new Error("Catalog unavailable"));
     render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
     await within(dialog).findByText(/Catalog unavailable/);
     const model = within(dialog).getByRole("combobox", { name: "Model" });
@@ -2253,7 +2508,7 @@ describe("CLI workbench", () => {
       defaultPermission: "",
     }));
     render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
     const model = within(dialog).getByRole("combobox", { name: "Model" });
     await openChoice(model);
@@ -2411,28 +2666,49 @@ describe("CLI workbench", () => {
   });
 
   it.each(["queued", "running", "waiting-child", "waiting-approval", "stopping"] as const)(
-    "disables delete for an unselected %s session while leaving the selected idle session usable",
+    "shows activity and disables delete for an unselected %s session until it finishes",
     async (status) => {
-      const { api } = mockApi(
-        fixture({
-          sessions: [
-            session(),
-            session({ id: "second", title: "Active other", backend: "pi", status }),
-          ],
-        }),
-      );
+      const initial = fixture({
+        sessions: [
+          session(),
+          session({ id: "second", title: "Active other", backend: "pi", status }),
+        ],
+      });
+      const { api, publish } = mockApi(initial);
       render(<WorkbenchApp api={api} />);
       await screen.findByRole("button", { name: "Review changes" });
       const actions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
       const trigger = within(actions as HTMLElement).getByRole("button", {
         name: "Conversation actions: Active other",
       });
+      expect(trigger.querySelector(".wb-session-running")).toBeTruthy();
+      expect(trigger.getAttribute("aria-description")).toBeTruthy();
+      expect(
+        document.querySelector('[data-session-actions="parent"] .wb-session-running'),
+      ).toBeNull();
       fireEvent.click(trigger);
       const remove = await screen.findByRole("menuitem", { name: "Delete conversation" });
       expect(remove.getAttribute("aria-disabled")).toBe("true");
       fireEvent.click(remove);
       expect(api.deleteSession).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog", { name: "Delete conversation" })).toBeNull();
+      fireEvent.keyDown(remove, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      act(() =>
+        publish({
+          ...initial,
+          revision: 2,
+          sessions: initial.sessions.map((item) => ({ ...item, status: "idle" })),
+        }),
+      );
+      expect(trigger.querySelector(".wb-session-running")).toBeNull();
+      expect(trigger.getAttribute("aria-description")).toBeNull();
+      fireEvent.click(trigger);
+      expect(
+        (await screen.findByRole("menuitem", { name: "Delete conversation" })).getAttribute(
+          "aria-disabled",
+        ),
+      ).not.toBe("true");
     },
   );
 
