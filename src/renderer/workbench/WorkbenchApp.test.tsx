@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type Attachment,
@@ -45,6 +46,7 @@ function fixture(overrides: Partial<WorkbenchSnapshot> = {}): WorkbenchSnapshot 
         claude: { executable: "", model: "", permissionMode: "" },
         codex: { executable: "", model: "", permissionMode: "" },
         pi: { executable: "", model: "", permissionMode: "" },
+        antigravity: { executable: "", model: "", permissionMode: "" },
       },
     },
     backends: BACKEND_IDS.map((id) => ({
@@ -151,6 +153,9 @@ beforeEach(() => {
   localStorage.setItem("oint.workbench.session", "parent");
 });
 afterEach(() => {
+  act(() => {
+    toast.dismiss();
+  });
   cleanup();
   vi.restoreAllMocks();
   document.documentElement.classList.remove("dark");
@@ -221,6 +226,121 @@ function nativeTool(container: HTMLElement, name: string) {
 }
 
 describe("CLI workbench", () => {
+  it("preloads once and shares catalogs across settings, new conversations and saved sessions", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [
+          session({ model: "saved-model", permissionMode: "plan", reasoningEffort: "high" }),
+          session({ id: "other", title: "Another task", model: "claude-test-model" }),
+        ],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    const model = await screen.findByRole("combobox", { name: "Model" });
+    await waitFor(() => expect(model.hasAttribute("disabled")).toBe(false));
+    expect(model.dataset.value).toBe("saved-model");
+    expect(screen.getByRole("combobox", { name: "Permission mode" }).dataset.value).toBe("plan");
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+      const settings = screen.getByRole("dialog", { name: "Settings" });
+      fireEvent.click(within(settings).getByRole("tab", { name: "Agent CLI" }));
+      const claude = within(settings).getByRole("region", { name: "Claude Code" });
+      expect(within(claude).getByRole("combobox", { name: "Model" }).hasAttribute("disabled")).toBe(
+        false,
+      );
+      expect(within(settings).queryByText(text.readingCliOptions)).toBeNull();
+      fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+      const dialog = screen.getByRole("dialog", { name: "New conversation" });
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Create conversation" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      expect(within(dialog).queryByText(text.readingCliOptions)).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Another task" }));
+      expect(screen.getByRole("combobox", { name: "Model" }).dataset.value).toBe(
+        "claude-test-model",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+      expect(screen.getByRole("combobox", { name: "Model" }).dataset.value).toBe("saved-model");
+    }
+    expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
+    expect(api.configureSession).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    const input = screen.getByRole("textbox", { name: text.placeholder });
+    fireEvent.change(input, { target: { value: "Continue the saved conversation" } });
+    fireEvent.click(screen.getByRole("button", { name: text.send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledWith({
+        sessionId: "parent",
+        text: "Continue the saved conversation",
+        attachments: [],
+      }),
+    );
+    expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
+  });
+
+  it("shares explicit refreshes with the composer and retains usable choices after refresh failure", async () => {
+    const { api } = mockApi(fixture());
+    render(<WorkbenchApp api={api} />);
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    const composer = await screen.findByRole("combobox", { name: "Model" });
+    await waitFor(() => expect(composer.hasAttribute("disabled")).toBe(false));
+    let resolveRefresh:
+      | ((options: Awaited<ReturnType<WorkbenchApi["backendOptions"]>>) => void)
+      | undefined;
+    vi.mocked(api.backendOptions).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const settings = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(settings).getByRole("tab", { name: "Agent CLI" }));
+    const claude = within(settings).getByRole("region", { name: "Claude Code" });
+    fireEvent.click(within(claude).getByRole("button", { name: "Detect again" }));
+    await waitFor(() =>
+      expect(api.backendOptions).toHaveBeenLastCalledWith("claude", "project", true),
+    );
+    expect(composer.hasAttribute("disabled")).toBe(false);
+    await act(async () =>
+      resolveRefresh?.({
+        models: [{ id: "refreshed-model", label: "Refreshed model" }],
+        permissionModes: [],
+        defaultModel: "refreshed-model",
+        defaultPermission: "",
+      }),
+    );
+    fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
+    let list = await openChoice(composer);
+    expect(within(list).getByRole("option", { name: "Refreshed model" })).toBeTruthy();
+    await closeChoice(composer);
+
+    vi.mocked(api.backendOptions).mockRejectedValueOnce(new Error("Refresh failed"));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const reopened = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(reopened).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(
+      within(within(reopened).getByRole("region", { name: "Claude Code" })).getByRole("button", {
+        name: "Detect again",
+      }),
+    );
+    await within(reopened).findByText(/Refresh failed/);
+    fireEvent.click(within(reopened).getByRole("button", { name: "Close" }));
+    expect(composer.hasAttribute("disabled")).toBe(false);
+    list = await openChoice(composer);
+    expect(within(list).getByRole("option", { name: "Refreshed model" })).toBeTruthy();
+    await closeChoice(composer);
+    expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length + 2);
+  });
+
   it("creates a conversation with the chosen CLI, model and permission mode", async () => {
     const { api } = mockApi(fixture());
     render(<WorkbenchApp api={api} />);
@@ -238,6 +358,49 @@ describe("CLI workbench", () => {
       }),
     );
     await screen.findByRole("region", { name: "New task" });
+  });
+
+  it("creates and configures an Antigravity conversation using the preloaded native catalog", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.backendOptions).mockImplementation(async (backend) => ({
+      models: [
+        { id: `${backend}-model`, label: `${backend} model`, reasoningEfforts: ["low", "high"] },
+      ],
+      permissionModes: backend === "antigravity" ? [] : [{ id: "plan", label: "Plan" }],
+      defaultModel: `${backend}-model`,
+      defaultPermission: "",
+      defaultReasoningEffort: "high",
+    }));
+    render(<WorkbenchApp api={api} />);
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    const dialog = screen.getByRole("dialog", { name: "New conversation" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Antigravity CLI/ }));
+    await choose(within(dialog).getByRole("combobox", { name: "Model" }), "antigravity-model");
+    expect(within(dialog).queryByRole("combobox", { name: "Permission mode" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create conversation" }));
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith({
+        projectId: "project",
+        backend: "antigravity",
+        model: "antigravity-model",
+        permissionMode: "",
+      }),
+    );
+    await screen.findByRole("region", { name: "New task" });
+    const reasoning = screen.getByRole("combobox", { name: text.reasoningEffort });
+    await choose(reasoning, "low");
+    await waitFor(() =>
+      expect(api.configureSession).toHaveBeenCalledWith("created", {
+        model: "antigravity-model",
+        permissionMode: "",
+        reasoningEffort: "low",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(screen.getByRole("combobox", { name: text.reasoningEffort }).dataset.value).toBe("low");
+    expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
   });
 
   it("sends text and picked attachments to the selected native session", async () => {
@@ -1553,7 +1716,11 @@ describe("CLI workbench", () => {
         .value,
     ).toBe("D:\\tools\\claude.cmd");
     fireEvent.click(within(dialog).getByRole("button", { name: "保存并检测" }));
-    await within(dialog).findByText("设置已保存");
+    const notification = await screen.findByText("设置已保存");
+    expect(notification.closest("[data-sonner-toast]")).toBeTruthy();
+    expect(dialog.contains(notification)).toBe(false);
+    expect(document.querySelectorAll("[data-sonner-toaster]")).toHaveLength(1);
+    expect(document.querySelector(".wb-settings-feedback-bar")).toBeNull();
     expect(api.saveSettings).toHaveBeenLastCalledWith(
       expect.objectContaining({
         theme: "dark",
@@ -1587,13 +1754,15 @@ describe("CLI workbench", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Dark" }));
-    expect(within(dialog).getByText("Saving…")).toBeTruthy();
+    expect((await screen.findByText("Saving…")).closest("[data-sonner-toast]")).toBeTruthy();
     for (const button of within(within(dialog).getByRole("group", { name: "Theme" })).getAllByRole(
       "button",
     ))
       expect(button.hasAttribute("disabled")).toBe(true);
     await act(async () => fail?.(new Error("Could not save appearance")));
-    expect(within(dialog).getByRole("alert").textContent).toBe("Could not save appearance");
+    const notification = await screen.findByText("Could not save appearance");
+    expect(notification.closest("[data-sonner-toast]")?.getAttribute("data-type")).toBe("error");
+    expect(dialog.contains(notification)).toBe(false);
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(within(dialog).getByRole("button", { name: "Light" }).getAttribute("aria-pressed")).toBe(
       "true",
@@ -1623,7 +1792,7 @@ describe("CLI workbench", () => {
       target: { value: "unfinished-path" },
     });
     await choose(within(claude).getByRole("combobox", { name: "Model" }), "claude-test-model");
-    await within(dialog).findByText("Settings saved");
+    await screen.findByText("Settings saved");
     await choose(permission, "plan");
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
@@ -1657,6 +1826,132 @@ describe("CLI workbench", () => {
     const pi = within(dialog).getByRole("region", { name: "Pi" });
     expect(within(pi).queryByRole("combobox", { name: "Permission mode" })).toBeNull();
     expect(within(pi).queryByText("Permission mode")).toBeNull();
+  });
+
+  it("switches Antigravity through Magpie, separates launch catalogs and preserves saved session configuration", async () => {
+    const initial = fixture({
+      sessions: [
+        session({
+          backend: "antigravity",
+          model: "saved-model",
+          permissionMode: "plan",
+          reasoningEffort: "high",
+        }),
+      ],
+    });
+    const { api, publish } = mockApi(initial);
+    vi.mocked(api.saveSettings).mockImplementation(async (settings) => {
+      const current = await api.snapshot();
+      publish({
+        ...current,
+        revision: current.revision + 1,
+        settings,
+        backends: current.backends.map((info) =>
+          info.id === "antigravity"
+            ? {
+                ...info,
+                launchMode: settings.backends.antigravity.launchMode ?? "direct",
+                magpieExecutable:
+                  settings.backends.antigravity.magpieExecutable || "C:\\Magpie\\magpie.exe",
+              }
+            : info,
+        ),
+      });
+    });
+    const catalogCalls = () =>
+      vi.mocked(api.backendOptions).mock.calls.filter(([id]) => id === "antigravity");
+    render(<WorkbenchApp api={api} />);
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    const card = within(dialog).getByRole("region", { name: "Antigravity CLI" });
+    expect(within(card).getByRole("button", { name: "Direct" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(within(card).queryByRole("textbox", { name: "Magpie executable path" })).toBeNull();
+    fireEvent.change(within(card).getByRole("textbox", { name: "Executable path" }), {
+      target: { value: "unfinished-agy-path" },
+    });
+    fireEvent.click(within(card).getByRole("button", { name: "Via Magpie" }));
+    const magpiePath = await within(card).findByRole("textbox", { name: "Magpie executable path" });
+    await waitFor(() => expect(catalogCalls()).toHaveLength(2));
+    expect((await api.snapshot()).settings.backends.antigravity).toMatchObject({
+      executable: "",
+      launchMode: "magpie",
+    });
+    expect(
+      within(card).getByRole("textbox", { name: "Executable path" }).getAttribute("value"),
+    ).toBe("unfinished-agy-path");
+    fireEvent.change(within(card).getByRole("textbox", { name: "Executable path" }), {
+      target: { value: "" },
+    });
+    fireEvent.change(magpiePath, { target: { value: "D:\\Magpie Apps\\magpie.exe" } });
+    fireEvent.click(within(card).getByRole("button", { name: "Save and detect" }));
+    await waitFor(() =>
+      expect(api.backendOptions).toHaveBeenLastCalledWith("antigravity", "project", true),
+    );
+    await waitFor(() =>
+      expect(within(card).getByRole("button", { name: text.detect }).hasAttribute("disabled")).toBe(
+        false,
+      ),
+    );
+    expect((await api.snapshot()).settings.backends.antigravity).toMatchObject({
+      launchMode: "magpie",
+      magpieExecutable: "D:\\Magpie Apps\\magpie.exe",
+    });
+    expect(
+      vi.mocked(api.backendOptions).mock.calls.filter(([id]) => id !== "antigravity"),
+    ).toHaveLength(BACKEND_IDS.length - 1);
+    expect(api.configureSession).not.toHaveBeenCalled();
+    expect((await api.snapshot()).sessions[0]).toMatchObject({
+      model: "saved-model",
+      permissionMode: "plan",
+      reasoningEffort: "high",
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("combobox", { name: "Model" }).dataset.value).toBe("saved-model");
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const reopened = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(reopened).getByRole("tab", { name: "Agent CLI" }));
+    const reopenedCard = within(reopened).getByRole("region", { name: "Antigravity CLI" });
+    expect(
+      within(reopenedCard).getByRole("button", { name: "Via Magpie" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      within(reopenedCard)
+        .getByRole("textbox", { name: "Magpie executable path" })
+        .getAttribute("value"),
+    ).toBe("D:\\Magpie Apps\\magpie.exe");
+    const callsBeforeDirect = catalogCalls().length;
+    fireEvent.click(within(reopenedCard).getByRole("button", { name: "Direct" }));
+    await waitFor(() =>
+      expect(
+        within(reopenedCard).queryByRole("textbox", { name: "Magpie executable path" }),
+      ).toBeNull(),
+    );
+    expect(catalogCalls()).toHaveLength(callsBeforeDirect);
+    expect(api.configureSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps the previous Antigravity launch mode when saving the Magpie switch fails", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.saveSettings).mockRejectedValueOnce(new Error("Cannot save launch preference"));
+    render(<WorkbenchApp api={api} />);
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    const card = within(dialog).getByRole("region", { name: "Antigravity CLI" });
+    fireEvent.click(within(card).getByRole("button", { name: "Via Magpie" }));
+    await screen.findByText("Cannot save launch preference");
+    expect(within(card).getByRole("button", { name: "Direct" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(within(card).queryByRole("textbox", { name: "Magpie executable path" })).toBeNull();
+    expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
+    expect(api.configureSession).not.toHaveBeenCalled();
   });
 
   it("uses the same approval names in English and Chinese while preserving native behaviors", async () => {
@@ -1916,9 +2211,9 @@ describe("CLI workbench", () => {
       (within(codex).getByRole("textbox", { name: "Executable path" }) as HTMLInputElement).value,
     ).toBe("D:\\tools\\codex.cmd");
     fireEvent.click(within(codex).getByRole("button", { name: "Save and detect" }));
-    await within(dialog).findByText("Could not save preferences");
+    await screen.findByText("Could not save preferences");
     fireEvent.click(within(codex).getByRole("button", { name: "Save and detect" }));
-    await within(dialog).findByText("Settings saved");
+    await screen.findByText("Settings saved");
     expect(api.saveSettings).toHaveBeenLastCalledWith(
       expect.objectContaining({
         backends: expect.objectContaining({
@@ -1930,9 +2225,7 @@ describe("CLI workbench", () => {
 
   it("offers defaults and a retry when a native catalog cannot be read", async () => {
     const { api } = mockApi(fixture());
-    vi.mocked(api.backendOptions)
-      .mockRejectedValueOnce(new Error("Catalog unavailable"))
-      .mockRejectedValueOnce(new Error("Catalog unavailable"));
+    vi.mocked(api.backendOptions).mockRejectedValueOnce(new Error("Catalog unavailable"));
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
     const dialog = screen.getByRole("dialog", { name: "New conversation" });
@@ -2240,10 +2533,10 @@ describe("CLI workbench", () => {
     const claude = within(dialog).getByRole("region", { name: "Claude Code" });
     const codex = within(dialog).getByRole("region", { name: "Codex" });
     await choose(within(claude).getByRole("combobox", { name: "Model" }), "claude-test-model");
-    await within(dialog).findByText("Settings saved");
+    await screen.findByText("Settings saved");
     const first = vi.mocked(api.saveSettings).mock.calls[0]![0];
     await choose(within(codex).getByRole("combobox", { name: "Model" }), "codex-test-model");
-    await within(dialog).findByText("Settings saved");
+    await screen.findByText("Settings saved");
     act(() => publish({ ...initial, settings: first, revision: 2 }));
     await choose(within(claude).getByRole("combobox", { name: "Permission mode" }), "plan");
     await waitFor(() =>

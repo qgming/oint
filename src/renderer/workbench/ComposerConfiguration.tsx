@@ -1,11 +1,12 @@
 import { Brain, RefreshCw, Shield } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
-import type {
-  SessionConfiguration,
-  WorkbenchApi,
-  WorkbenchSession,
-  WorkbenchSnapshot,
+import {
+  backendCatalogIdentity,
+  type SessionConfiguration,
+  type WorkbenchApi,
+  type WorkbenchSession,
+  type WorkbenchSnapshot,
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
 import { ChoiceSelect, PermissionSelect, useBackendOptions } from "./BackendOptions";
@@ -35,7 +36,7 @@ export function ComposerConfiguration({
     api,
     session.backend,
     session.projectId,
-    snapshot.settings.backends[session.backend].executable,
+    backendCatalogIdentity(backend),
     Boolean(backend?.available),
   );
   const [configuration, setConfiguration] = useState<SessionConfiguration>({
@@ -83,7 +84,7 @@ export function ComposerConfiguration({
       onBusy(false);
     }
   }
-  const blocked = disabled || saving || catalog.loading || !catalog.options;
+  const blocked = disabled || saving || !catalog.options;
   const effortLabels: Record<string, string> = {
     off: text.effortOff,
     none: text.effortOff,

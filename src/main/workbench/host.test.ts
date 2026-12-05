@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackendId, BackendInfo, WorkbenchSession } from "@/shared/workbench";
+import {
+  BACKEND_IDS,
+  type BackendId,
+  type BackendInfo,
+  type WorkbenchSession,
+} from "@/shared/workbench";
 import type { BackendAdapter, BackendHooks, BackendRunInput, BackendRunResult } from "./backend";
 import { createWorkbenchHost, type WorkbenchHost } from "./host";
 import { WorkbenchStore } from "./store";
@@ -31,7 +36,7 @@ function until(check: () => boolean): Promise<void> {
   });
 }
 
-const infos: BackendInfo[] = (["claude", "codex", "pi"] as const).map((id) => ({
+const infos: BackendInfo[] = BACKEND_IDS.map((id) => ({
   id,
   label: id,
   path: `${id}.exe`,
@@ -48,6 +53,7 @@ async function fixture(
   lifecycle: {
     abort?: (input: BackendRunInput | undefined) => Promise<void>;
     dispose?: (input: BackendRunInput | undefined) => Promise<void>;
+    created?: (backend: BackendId, info: BackendInfo) => void;
   } = {},
 ) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "oint-host-"));
@@ -56,7 +62,8 @@ async function fixture(
   const aborted: string[] = [];
   const host = await createWorkbenchHost({
     dataDir: path.join(directory, "state"),
-    factory: (): BackendAdapter => {
+    factory: (backend, info): BackendAdapter => {
+      lifecycle.created?.(backend, info);
       let activeSession = "";
       let activeInput: BackendRunInput | undefined;
       return {
@@ -96,6 +103,102 @@ afterEach(async () => {
 });
 
 describe("WorkbenchHost", () => {
+  it("uses current Magpie preferences for Antigravity launches and persists them without changing a saved session", async () => {
+    const created = vi.fn();
+    const { host, session, directory } = await fixture(
+      async () => ({ text: "Done", nativeSessionId: "saved-agy" }),
+      { created },
+    );
+    const current = await session("antigravity");
+    await host.configureSession(current.id, {
+      model: "saved-model",
+      permissionMode: "plan",
+      reasoningEffort: "high",
+    });
+    const settings = structuredClone(host.snapshot().settings);
+    settings.backends.antigravity.launchMode = "magpie";
+    settings.backends.antigravity.magpieExecutable = "D:\\Magpie Apps\\magpie.exe";
+    await host.saveSettings(settings);
+    await host.send({ sessionId: current.id, text: "First turn" });
+    await until(() => host.snapshot().sessions[0]?.status === "idle");
+    expect(created).toHaveBeenLastCalledWith(
+      "antigravity",
+      expect.objectContaining({
+        path: "antigravity.exe",
+        launchMode: "magpie",
+        magpieExecutable: "D:\\Magpie Apps\\magpie.exe",
+      }),
+    );
+    expect(host.snapshot().sessions[0]).toMatchObject({
+      model: "saved-model",
+      permissionMode: "plan",
+      reasoningEffort: "high",
+      nativeSessionId: "saved-agy",
+    });
+    const loaded = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(loaded.settings.backends.antigravity).toMatchObject({
+      launchMode: "magpie",
+      magpieExecutable: "D:\\Magpie Apps\\magpie.exe",
+    });
+    const direct = structuredClone(settings);
+    direct.backends.antigravity.launchMode = "direct";
+    await host.saveSettings(direct);
+    await host.send({ sessionId: current.id, text: "Continue saved session" });
+    await until(() => host.snapshot().sessions[0]?.status === "idle");
+    expect(created).toHaveBeenLastCalledWith(
+      "antigravity",
+      expect.objectContaining({ launchMode: "direct" }),
+    );
+    expect(host.snapshot().sessions[0]).toMatchObject({
+      model: "saved-model",
+      permissionMode: "plan",
+      reasoningEffort: "high",
+      nativeSessionId: "saved-agy",
+    });
+  });
+
+  it("adds Antigravity settings to an existing version 1 store without changing saved conversations", async () => {
+    const { host, session, directory } = await fixture(async () => ({
+      text: "Saved answer",
+      nativeSessionId: "saved-native",
+    }));
+    const current = await session();
+    await host.configureSession(current.id, {
+      model: "saved-model",
+      permissionMode: "plan",
+      reasoningEffort: "high",
+    });
+    await host.send({ sessionId: current.id, text: "Saved prompt" });
+    await host.waitForIdle();
+    await host.dispose();
+    const statePath = path.join(directory, "state", "workbench-v1.json");
+    const legacy = JSON.parse(await readFile(statePath, "utf8"));
+    delete legacy.settings.backends.antigravity;
+    legacy.settings.backends.codex.model = "custom-default";
+    const source = JSON.stringify(legacy);
+    await writeFile(statePath, source, "utf8");
+    const store = new WorkbenchStore(path.dirname(statePath));
+    const loaded = await store.load();
+    expect(loaded.sessions).toEqual(legacy.sessions);
+    expect(loaded.projects).toEqual(legacy.projects);
+    expect(loaded.tasks).toEqual(legacy.tasks);
+    expect(loaded.settings.backends.codex).toEqual(legacy.settings.backends.codex);
+    expect(loaded.settings.backends.antigravity).toEqual({
+      executable: "",
+      model: "",
+      permissionMode: "",
+    });
+    expect(await readFile(statePath, "utf8")).toBe(source);
+    await store.save(loaded);
+    expect((await store.load()).sessions[0]).toMatchObject({
+      id: current.id,
+      model: "saved-model",
+      permissionMode: "plan",
+      reasoningEffort: "high",
+      nativeSessionId: "saved-native",
+    });
+  });
+
   it("persists actual native titles without creating messages and keeps manual names", async () => {
     let currentHooks: BackendHooks | undefined;
     const done = deferred<BackendRunResult>();
@@ -759,6 +862,12 @@ describe("WorkbenchHost", () => {
     ["codex", "pi"],
     ["pi", "claude"],
     ["pi", "codex"],
+    ["antigravity", "claude"],
+    ["antigravity", "codex"],
+    ["antigravity", "pi"],
+    ["claude", "antigravity"],
+    ["codex", "antigravity"],
+    ["pi", "antigravity"],
   ] as const)(
     "delegates %s → %s and returns results through the parent hook",
     async (parent, target) => {
@@ -918,6 +1027,7 @@ describe("WorkbenchHost", () => {
   it.each([
     ["claude", "plan"],
     ["codex", "read-only"],
+    ["antigravity", "plan"],
   ] as const)(
     "prevents %s %s mode from gaining write access through delegation",
     async (backend, permissionMode) => {

@@ -1,5 +1,5 @@
 import { Search } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
   Combobox,
@@ -24,6 +24,97 @@ import type { BackendId, BackendOptions, Choice, WorkbenchApi } from "@/shared/w
 import { permissionChoices, permissionLabel, permissionValue } from "./permissions";
 import type { UIStrings } from "./strings";
 
+interface CatalogState {
+  options?: BackendOptions;
+  loading: boolean;
+  error: string;
+}
+
+const disabledCatalog: CatalogState = { loading: false, error: "" };
+const catalogs = new WeakMap<WorkbenchApi, Map<string, ReturnType<typeof createCatalog>>>();
+
+function createCatalog(api: WorkbenchApi, backend: BackendId, projectId: string | undefined) {
+  let state: CatalogState = { loading: true, error: "" };
+  let requested = false;
+  let generation = 0;
+  let pending: Promise<void> | undefined;
+  const listeners = new Set<() => void>();
+  function publish(next: CatalogState) {
+    state = next;
+    for (const listener of listeners) listener();
+  }
+  return {
+    getSnapshot: () => state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    load(refresh = false): Promise<void> {
+      if (requested && !refresh) return pending ?? Promise.resolve();
+      requested = true;
+      const current = ++generation;
+      publish({ ...state, loading: true, error: "" });
+      const request = refresh
+        ? api.backendOptions(backend, projectId, true)
+        : api.backendOptions(backend, projectId);
+      pending = request.then(
+        (options) => {
+          if (generation === current) publish({ options, loading: false, error: "" });
+        },
+        (reason) => {
+          if (generation === current)
+            publish({
+              ...state,
+              loading: false,
+              error: reason instanceof Error ? reason.message : String(reason),
+            });
+        },
+      );
+      return pending;
+    },
+  };
+}
+
+function getCatalog(
+  api: WorkbenchApi,
+  backend: BackendId,
+  projectId: string | undefined,
+  executable: string,
+) {
+  let cache = catalogs.get(api);
+  if (!cache) {
+    cache = new Map();
+    catalogs.set(api, cache);
+  }
+  const key = JSON.stringify([backend, projectId, executable]);
+  let catalog = cache.get(key);
+  if (!catalog) {
+    catalog = createCatalog(api, backend, projectId);
+    cache.set(key, catalog);
+  }
+  return catalog;
+}
+
+export function preloadBackendOptions(
+  api: WorkbenchApi,
+  backend: BackendId,
+  projectId: string | undefined,
+  executable: string,
+) {
+  return getCatalog(api, backend, projectId, executable).load();
+}
+
+export function refreshBackendOptions(
+  api: WorkbenchApi,
+  backend: BackendId,
+  projectId: string | undefined,
+  executable: string,
+) {
+  return getCatalog(api, backend, projectId, executable).load(true);
+}
+
 export function useBackendOptions(
   api: WorkbenchApi,
   backend: BackendId,
@@ -31,33 +122,18 @@ export function useBackendOptions(
   executable: string,
   enabled = true,
 ) {
-  const [revision, setRevision] = useState(0);
-  const [state, setState] = useState<{ options?: BackendOptions; loading: boolean; error: string }>(
-    { loading: enabled, error: "" },
+  const catalog = useMemo(
+    () => (enabled ? getCatalog(api, backend, projectId, executable) : undefined),
+    [api, backend, projectId, executable, enabled],
   );
-  // A path change or explicit refresh requires a new native query even for the same backend.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: executable/revision invalidate the current CLI catalog.
+  const state = useSyncExternalStore(
+    catalog?.subscribe ?? (() => () => {}),
+    catalog?.getSnapshot ?? (() => disabledCatalog),
+  );
   useEffect(() => {
-    let active = true;
-    setState({ loading: enabled, error: "" });
-    if (enabled)
-      void api.backendOptions(backend, projectId).then(
-        (options) => {
-          if (active) setState({ options, loading: false, error: "" });
-        },
-        (reason) => {
-          if (active)
-            setState({
-              loading: false,
-              error: reason instanceof Error ? reason.message : String(reason),
-            });
-        },
-      );
-    return () => {
-      active = false;
-    };
-  }, [api, backend, projectId, executable, enabled, revision]);
-  return { ...state, refresh: () => setRevision((value) => value + 1) };
+    void catalog?.load();
+  }, [catalog]);
+  return { ...state, refresh: () => void catalog?.load(true) };
 }
 
 export function ChoiceSelect({

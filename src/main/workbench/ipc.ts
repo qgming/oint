@@ -55,7 +55,13 @@ export function registerWorkbenchIpc(
             ? undefined
             : snapshot.projects.find((item) => item.id === text(args[1]));
         if (args[1] !== undefined && !project) throw new Error("项目不存在。");
-        return readBackendOptions(backend.id, backend.path, project?.path ?? homedir());
+        return readBackendOptions(
+          backend.id,
+          backend.path,
+          project?.path ?? homedir(),
+          args[2] === true,
+          backend,
+        );
       }
       case "saveSettings": {
         const previous = host.snapshot().settings;
@@ -63,7 +69,10 @@ export function registerWorkbenchIpc(
         const current = host.snapshot().settings;
         if (
           BACKEND_IDS.some(
-            (id) => previous.backends[id].executable !== current.backends[id].executable,
+            (id) =>
+              previous.backends[id].executable !== current.backends[id].executable ||
+              previous.backends[id].launchMode !== current.backends[id].launchMode ||
+              previous.backends[id].magpieExecutable !== current.backends[id].magpieExecutable,
           )
         ) {
           host.setBackends(await detectBackends(current));

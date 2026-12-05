@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import {
   BACKEND_IDS,
@@ -19,6 +20,7 @@ export const MINIMUM_CLI_VERSION: Record<BackendId, string> = {
   claude: "2.1.336",
   codex: "0.174.0",
   pi: "1.8.0",
+  antigravity: "1.5.24",
 };
 
 export function validateCliVersion(id: BackendId, output: string): void {
@@ -93,6 +95,18 @@ export async function findExecutable(name: string): Promise<string | null> {
   return null;
 }
 
+export async function findMagpieExecutable(configured = ""): Promise<string | null> {
+  if (configured.trim()) return findExecutable(configured.trim());
+  const onPath = await findExecutable("magpie");
+  if (onPath) return onPath;
+  if (process.platform === "win32") {
+    const local = process.env.LOCALAPPDATA || path.join(homedir(), "AppData", "Local");
+    const installed = path.join(local, "Programs", "magpie", "magpie.exe");
+    if (await exists(installed)) return installed;
+  }
+  return null;
+}
+
 export async function runLocalCommand(
   executable: string,
   args: string[],
@@ -140,8 +154,20 @@ export async function detectBackends(settings: WorkbenchSettings): Promise<Backe
     BACKEND_IDS.map(async (id) => {
       const info = backendInfo(id);
       try {
-        const configured = settings.backends[id].executable.trim();
-        const target = await findExecutable(configured || id);
+        const preference = settings.backends[id];
+        const configured = preference.executable.trim();
+        if (id === "antigravity") {
+          info.launchMode = preference.launchMode ?? "direct";
+          if (info.launchMode === "magpie") {
+            const magpie = await findMagpieExecutable(preference.magpieExecutable);
+            if (!magpie)
+              throw new Error(
+                "找不到 Magpie。请安装 Magpie，或在 Antigravity 设置中指定 Magpie 路径。 / Magpie not found. Set its executable path in Antigravity settings.",
+              );
+            info.magpieExecutable = magpie;
+          }
+        }
+        const target = await findExecutable(configured || (id === "antigravity" ? "agy" : id));
         if (!target)
           return {
             ...info,

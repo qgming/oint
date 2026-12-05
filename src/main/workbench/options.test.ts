@@ -43,6 +43,61 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 `;
 
 describe("native model and permission discovery", () => {
+  it("reuses pending and completed discoveries, scopes projects and explicitly refreshes", async () => {
+    const { executable, directory } = await fixture(
+      protocol.replace(
+        "HANDLE",
+        `
+      if(m.type==='get_available_models') send({id:m.id,type:'response',success:true,data:{models:[{provider:'native',id:'model',name:'Native model'}]}});
+      if(m.type==='get_state') send({id:m.id,type:'response',success:true,data:{model:{provider:'native',id:'model'}}});
+    `,
+      ),
+    );
+    const [first, concurrent] = await Promise.all([
+      readBackendOptions("pi", executable, directory),
+      readBackendOptions("pi", executable, directory),
+    ]);
+    expect(concurrent).toEqual(first);
+    expect(await readBackendOptions("pi", executable, directory)).toEqual(first);
+    const countDiscoveries = async () =>
+      (await readFile(path.join(directory, "requests.jsonl"), "utf8"))
+        .split("\n")
+        .filter((line) => line.includes('"get_available_models"')).length;
+    expect(await countDiscoveries()).toBe(1);
+
+    await readBackendOptions("pi", executable, os.tmpdir());
+    expect(await countDiscoveries()).toBe(2);
+    await readBackendOptions("pi", executable, directory, true);
+    expect(await countDiscoveries()).toBe(3);
+  }, 20_000);
+
+  it("retries failed discovery and keeps the last successful catalog after a failed refresh", async () => {
+    const { executable, directory } = await fixture(
+      protocol.replace(
+        "HANDLE",
+        `
+      const failed=fs.existsSync(path.join(__dirname,'fail'));
+      if(m.type==='get_available_models') send({id:m.id,type:'response',success:!failed,...(failed?{error:'Catalog unavailable'}:{}),data:{models:[{provider:'native',id:'model'}]}});
+      if(m.type==='get_state') send({id:m.id,type:'response',success:true,data:{}});
+    `,
+      ),
+    );
+    const failure = path.join(directory, "fail");
+    await writeFile(failure, "");
+    await expect(readBackendOptions("pi", executable, directory)).rejects.toThrow(
+      "Catalog unavailable",
+    );
+    await rm(failure);
+    const successful = await readBackendOptions("pi", executable, directory);
+    expect(successful.models[0]?.id).toBe("native/model");
+
+    await writeFile(failure, "");
+    await expect(readBackendOptions("pi", executable, directory, true)).rejects.toThrow(
+      "Catalog unavailable",
+    );
+    expect(await readBackendOptions("pi", executable, directory)).toEqual(successful);
+  }, 20_000);
+
   it("derives Pi thinking levels only from native model capabilities", () => {
     expect(piReasoningEfforts({ reasoning: false })).toEqual([]);
     expect(piReasoningEfforts({ reasoning: true })).toEqual([

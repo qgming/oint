@@ -330,14 +330,15 @@ export function toolShell(toolName: string, args: unknown, result: unknown) {
     ].includes(toolName.toLowerCase())
   )
     return null;
-  const command = typeof args === "string" ? args : stringField(args, "command", "cmd");
+  const command =
+    typeof args === "string" ? args : stringField(args, "command", "cmd", "CommandLine");
   if (!command) return null;
   const fields = record(result);
   const stdout = stringField(fields, "stdout");
   const stderr = stringField(fields, "stderr");
   return {
     command,
-    cwd: stringField(args, "cwd", "workdir"),
+    cwd: stringField(args, "cwd", "workdir", "Cwd"),
     output:
       typeof fields?.aggregatedOutput === "string"
         ? fields.aggregatedOutput

@@ -1,5 +1,6 @@
 import type { BackendId, BackendInfo } from "@/shared/workbench";
 import type { BackendAdapter } from "../backend";
+import { AntigravityAdapter } from "./antigravity";
 import { ClaudeAdapter } from "./claude";
 import { CodexAdapter } from "./codex";
 import { PiAdapter } from "./pi";
@@ -12,5 +13,7 @@ export function createBackend(id: BackendId, info: BackendInfo): BackendAdapter 
       return new CodexAdapter(info);
     case "pi":
       return new PiAdapter(info);
+    case "antigravity":
+      return new AntigravityAdapter(info);
   }
 }

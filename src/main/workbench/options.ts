@@ -3,7 +3,20 @@ import {
   query,
   resolveSettings,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { BackendId, BackendOptions, Choice, ModelChoice } from "@/shared/workbench";
+import type {
+  BackendId,
+  BackendLaunchConfiguration,
+  BackendOptions,
+  Choice,
+  ModelChoice,
+} from "@/shared/workbench";
+import { startAntigravity } from "./adapters/antigravity-launch";
+import {
+  antigravityError,
+  antigravityOptions,
+  configureAntigravity,
+  initializeAntigravity,
+} from "./adapters/antigravity-protocol";
 import {
   array,
   deferred,
@@ -17,6 +30,7 @@ import {
 } from "./adapters/process";
 import { codexDefaultPermission, codexPermissionModes } from "./codex-permissions";
 import { executableCommand, runLocalCommand } from "./discovery";
+import { directoryKey } from "./scheduler";
 
 function choices<T extends Choice>(items: T[]): T[] {
   return [...new Map(items.filter((item) => item.id).map((item) => [item.id, item])).values()];
@@ -270,23 +284,99 @@ export function piReasoningEfforts(model: JsonObject): string[] {
   );
 }
 
-const pending = new Map<string, Promise<BackendOptions>>();
+async function readAntigravityOptions(
+  executable: string,
+  cwd: string,
+  launch: BackendLaunchConfiguration,
+): Promise<BackendOptions> {
+  const process = await startAntigravity(executable, cwd, launch);
+  const rpc = new JsonTransport(process, "acp");
+  try {
+    const capabilities = await initializeAntigravity(rpc, launch);
+    const session = await rpc.request("session/new", { cwd, mcpServers: [] });
+    if (!string(session.sessionId)) throw new Error("Antigravity CLI 未返回配置会话 ID。");
+    const options = antigravityOptions(session);
+    let current = session;
+    // Model changes can alter thought-level choices. Read each model's actual
+    // config in this empty session; the shared catalog caches the result.
+    if (Array.isArray(session.configOptions)) {
+      for (const model of options.models) {
+        if (model.id !== options.defaultModel) {
+          current = await configureAntigravity(rpc, string(session.sessionId), current, {
+            model: model.id,
+            permissionMode: "",
+          });
+        }
+        const native = antigravityOptions(model.id === options.defaultModel ? session : current);
+        model.reasoningEfforts =
+          native.models.find((item) => item.id === model.id)?.reasoningEfforts ?? [];
+        model.defaultReasoningEffort = native.defaultReasoningEffort;
+      }
+    }
+    if (object(capabilities.sessionCapabilities).close !== undefined)
+      await rpc.request("session/close", { sessionId: session.sessionId });
+    return options;
+  } catch (error) {
+    throw antigravityError(error, launch);
+  } finally {
+    await process.stop();
+  }
+}
+
+// Catalogs are stable for this app run until explicitly refreshed, including
+// across renderer reloads. Retain the last good result if a refresh fails.
+interface CatalogEntry {
+  options?: BackendOptions;
+  request?: Promise<BackendOptions>;
+}
+const catalogs = new Map<string, CatalogEntry>();
 
 export async function readBackendOptions(
   id: BackendId,
   executable: string,
   cwd: string,
+  refresh = false,
+  launch: BackendLaunchConfiguration = {},
 ): Promise<BackendOptions> {
-  const key = JSON.stringify([id, executable, cwd]);
-  const existing = pending.get(key);
-  if (existing) return existing;
+  const key = JSON.stringify([
+    id,
+    directoryKey(executable),
+    directoryKey(cwd),
+    ...(id === "antigravity"
+      ? [
+          launch.launchMode ?? "direct",
+          launch.launchMode === "magpie" ? (launch.magpieExecutable ?? "") : "",
+        ]
+      : []),
+  ]);
+  const existing = catalogs.get(key);
+  if (!refresh) {
+    if (existing?.request) return existing.request;
+    if (existing?.options) return existing.options;
+  }
+  const entry: CatalogEntry = { options: existing?.options };
   const request = (
     id === "claude"
       ? claudeOptions(executable, cwd)
       : id === "codex"
         ? codexOptions(executable, cwd)
-        : piOptions(executable, cwd)
-  ).finally(() => pending.delete(key));
-  pending.set(key, request);
+        : id === "antigravity"
+          ? readAntigravityOptions(executable, cwd, launch)
+          : piOptions(executable, cwd)
+  ).then(
+    (options) => {
+      entry.options = options;
+      entry.request = undefined;
+      return options;
+    },
+    (error) => {
+      entry.request = undefined;
+      // A late failure from a superseded request must not evict its replacement.
+      if (!entry.options && catalogs.get(key) === entry) catalogs.delete(key);
+      throw error;
+    },
+  );
+  entry.request = request;
+  catalogs.set(key, entry);
   return request;
 }

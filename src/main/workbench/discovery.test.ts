@@ -6,6 +6,7 @@ import {
   detectBackends,
   executableCommand,
   findExecutable,
+  findMagpieExecutable,
   runLocalCommand,
   validateCliVersion,
 } from "./discovery";
@@ -34,6 +35,40 @@ afterEach(async () => {
 });
 
 describe("CLI discovery and executable resolution", () => {
+  it("discovers Magpie independently and does not fall back from an invalid explicit path", async () => {
+    const directory = await fixture();
+    const magpie = path.join(directory, process.platform === "win32" ? "magpie.exe" : "magpie");
+    await writeFile(magpie, "fixture");
+    vi.stubEnv("PATH", directory);
+    expect(await findMagpieExecutable()).toBe(magpie);
+    expect(await findMagpieExecutable(path.join(directory, "missing.exe"))).toBeNull();
+  });
+
+  it("records Magpie launch mode and resolves its executable without reading credentials", async () => {
+    const directory = await fixture();
+    const agy = path.join(directory, "agy.cjs");
+    const magpie = path.join(directory, "magpie.cjs");
+    await writeFile(agy, "process.stdout.write('1.5.24');");
+    await writeFile(magpie, "throw new Error('Discovery must not query Magpie environment');");
+    const settings = defaultWorkbenchSettings();
+    for (const id of ["claude", "codex", "pi"] as const)
+      settings.backends[id].executable = path.join(directory, `missing-${id}`);
+    settings.backends.antigravity = {
+      executable: agy,
+      model: "",
+      permissionMode: "",
+      launchMode: "magpie",
+      magpieExecutable: magpie,
+    };
+    expect(
+      (await detectBackends(settings)).find((info) => info.id === "antigravity"),
+    ).toMatchObject({ path: agy, available: true, launchMode: "magpie", magpieExecutable: magpie });
+    settings.backends.antigravity.magpieExecutable = path.join(directory, "missing-magpie");
+    expect(
+      (await detectBackends(settings)).find((info) => info.id === "antigravity"),
+    ).toMatchObject({ available: false, error: expect.stringContaining("找不到 Magpie") });
+  });
+
   it.skipIf(process.platform !== "win32").each(["cmd", "ps1"])(
     "resolves an npm .%s shim to its package entry and passes literal arguments without a shell",
     async (extension) => {
@@ -104,6 +139,7 @@ describe("CLI discovery and executable resolution", () => {
     settings.backends.claude.executable = entry;
     settings.backends.codex.executable = path.join(directory, "missing-codex.exe");
     settings.backends.pi.executable = path.join(directory, "missing-pi.exe");
+    settings.backends.antigravity.executable = path.join(directory, "missing-agy.exe");
     const infos = await detectBackends(settings);
     expect(infos.find((info) => info.id === "claude")).toMatchObject({
       available: true,
@@ -125,8 +161,9 @@ describe("CLI discovery and executable resolution", () => {
       claude: "2.1.335 (Claude Code)",
       codex: "codex-cli version unknown",
       pi: "1.9.0-rc.1",
+      antigravity: "1.5.23",
     } as const;
-    for (const backend of ["claude", "codex", "pi"] as const) {
+    for (const backend of ["claude", "codex", "pi", "antigravity"] as const) {
       const entry = path.join(directory, `${backend}.cjs`);
       await writeFile(entry, `process.stdout.write(${JSON.stringify(versions[backend])});`, "utf8");
       settings.backends[backend].executable = entry;
@@ -165,6 +202,7 @@ describe("native CLI version requirements", () => {
     ["claude", "2.1.336 (Claude Code)"],
     ["codex", "codex-cli 0.174.0"],
     ["pi", "Pi 1.8.0"],
+    ["antigravity", "1.5.24"],
   ] as const)(
     "accepts the minimum supported %s version from native version output",
     (backend, output) => {
@@ -176,6 +214,7 @@ describe("native CLI version requirements", () => {
     ["claude", "2.1.335", "2.1.336"],
     ["codex", "0.173.99", "0.174.0"],
     ["pi", "1.7.99", "1.8.0"],
+    ["antigravity", "1.5.23", "1.5.24"],
   ] as const)(
     "rejects an older %s version with its required version",
     (backend, output, minimum) => {

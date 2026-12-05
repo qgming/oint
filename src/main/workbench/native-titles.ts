@@ -20,7 +20,7 @@ export const readNativeSessionTitles: NativeTitleReader = async (targets) => {
           const title =
             target.backend === "claude"
               ? await readClaudeSessionTitle(target.nativeSessionId, target.cwd)
-              : target.nativeSessionFile
+              : target.backend === "pi" && target.nativeSessionFile
                 ? await readPiSessionTitle(target.nativeSessionFile, target.nativeSessionId)
                 : undefined;
           if (title) titles.set(target.sessionId, title);

@@ -63,6 +63,7 @@ function fixture() {
         claude: { executable: "", model: "", permissionMode: "" },
         codex: { executable: "", model: "", permissionMode: "" },
         pi: { executable: "", model: "", permissionMode: "" },
+        antigravity: { executable: "", model: "", permissionMode: "" },
       },
     },
     backends: BACKEND_IDS.map((id) => ({

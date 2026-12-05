@@ -26,7 +26,7 @@ export interface StoredDelegationTask extends DelegationTask {
 export interface NativeConnection {
   backend: BackendId;
   executable: string;
-  transport: "claude-agent-sdk" | "codex-app-server" | "pi-rpc";
+  transport: "claude-agent-sdk" | "codex-app-server" | "pi-rpc" | "antigravity-acp";
   createdVersion: string | null;
   lastVersion: string | null;
   createdAt: number;
@@ -45,6 +45,7 @@ export function defaultWorkbenchSettings(): WorkbenchSettings {
       claude: { executable: "", model: "", permissionMode: "" },
       codex: { executable: "", model: "", permissionMode: "" },
       pi: { executable: "", model: "", permissionMode: "" },
+      antigravity: { executable: "", model: "", permissionMode: "" },
     },
   };
 }
@@ -109,7 +110,9 @@ function nativeConnection(value: unknown): boolean {
     (record(value) &&
       BACKEND_IDS.includes(value.backend as BackendId) &&
       typeof value.executable === "string" &&
-      ["claude-agent-sdk", "codex-app-server", "pi-rpc"].includes(String(value.transport)) &&
+      ["claude-agent-sdk", "codex-app-server", "pi-rpc", "antigravity-acp"].includes(
+        String(value.transport),
+      ) &&
       (value.createdVersion === null || typeof value.createdVersion === "string") &&
       (value.lastVersion === null || typeof value.lastVersion === "string") &&
       Number.isFinite(value.createdAt))
@@ -131,7 +134,11 @@ export function validateSettings(value: unknown): asserts value is WorkbenchSett
       !record(item) ||
       typeof item.executable !== "string" ||
       typeof item.model !== "string" ||
-      typeof item.permissionMode !== "string"
+      typeof item.permissionMode !== "string" ||
+      (item.launchMode !== undefined &&
+        (backend !== "antigravity" || !["direct", "magpie"].includes(String(item.launchMode)))) ||
+      (item.magpieExecutable !== undefined &&
+        (backend !== "antigravity" || typeof item.magpieExecutable !== "string"))
     ) {
       throw new Error(`后端 ${backend} 的设置格式无效。`);
     }
@@ -345,6 +352,15 @@ export class WorkbenchStore {
     }
     try {
       const data: unknown = JSON.parse(source);
+      // Version 1 stores created before this backend retain every existing preference/session.
+      if (
+        record(data) &&
+        data.version === 1 &&
+        record(data.settings) &&
+        record(data.settings.backends) &&
+        data.settings.backends.antigravity === undefined
+      )
+        data.settings.backends.antigravity = defaultWorkbenchSettings().backends.antigravity;
       validateData(data);
       return data;
     } catch (error) {

@@ -1,5 +1,6 @@
-import { Check, RefreshCw, Settings2, TerminalSquare } from "lucide-react";
+import { RefreshCw, Settings2, TerminalSquare } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/renderer/components/ui/button";
 import { Input } from "@/renderer/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/renderer/components/ui/tabs";
@@ -9,11 +10,17 @@ import {
   BACKEND_LABELS,
   type BackendId,
   type BackendInfo,
+  backendCatalogIdentity,
   type WorkbenchApi,
   type WorkbenchSettings,
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
-import { ChoiceSelect, PermissionSelect, useBackendOptions } from "./BackendOptions";
+import {
+  ChoiceSelect,
+  PermissionSelect,
+  refreshBackendOptions,
+  useBackendOptions,
+} from "./BackendOptions";
 import { Modal } from "./Modal";
 import { permissionAfterModelChange, permissionChoices } from "./permissions";
 import { strings, type UIStrings } from "./strings";
@@ -99,18 +106,26 @@ function CliSettings({
 }) {
   const preference = settings.backends[backend];
   const [pathDraft, setPathDraft] = useState(preference.executable);
+  const [magpiePathDraft, setMagpiePathDraft] = useState(preference.magpieExecutable ?? "");
   const [detecting, setDetecting] = useState(false);
   const [detectError, setDetectError] = useState("");
   const catalog = useBackendOptions(
     api,
     backend,
     projectId,
-    info?.path ?? "",
+    backendCatalogIdentity(info),
     info?.available === true,
   );
   const id = useId();
-  const dirty = pathDraft !== preference.executable;
+  const magpieMode = backend === "antigravity" && preference.launchMode === "magpie";
+  const dirty =
+    pathDraft !== preference.executable ||
+    (magpieMode && magpiePathDraft !== (preference.magpieExecutable ?? ""));
   useEffect(() => setPathDraft(preference.executable), [preference.executable]);
+  useEffect(
+    () => setMagpiePathDraft(preference.magpieExecutable ?? ""),
+    [preference.magpieExecutable],
+  );
 
   async function detect() {
     setDetecting(true);
@@ -122,13 +137,39 @@ function CliSettings({
             ...current,
             backends: {
               ...current.backends,
-              [backend]: { ...current.backends[backend], executable: pathDraft },
+              [backend]: {
+                ...current.backends[backend],
+                executable: pathDraft,
+                ...(magpieMode ? { magpieExecutable: magpiePathDraft } : {}),
+              },
             },
           })))
         )
           return;
       } else await api.detectBackends();
-      catalog.refresh();
+      // Detection may resolve a new path before the batched host notification
+      // reaches this component. Refresh the catalog for the acknowledged path.
+      const current = (await api.snapshot()).backends.find((item) => item.id === backend);
+      if (current?.available && current.path)
+        await refreshBackendOptions(api, backend, projectId, backendCatalogIdentity(current));
+    } catch (reason) {
+      setDetectError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDetecting(false);
+    }
+  }
+  async function changeLaunchMode(launchMode: "direct" | "magpie") {
+    if ((preference.launchMode ?? "direct") === launchMode) return;
+    setDetecting(true);
+    setDetectError("");
+    try {
+      await save((current) => ({
+        ...current,
+        backends: {
+          ...current.backends,
+          [backend]: { ...current.backends[backend], launchMode },
+        },
+      }));
     } catch (reason) {
       setDetectError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -191,6 +232,23 @@ function CliSettings({
           {detecting ? text.detecting : dirty ? text.saveAndDetect : text.detect}
         </Button>
       </div>
+      {backend === "antigravity" && (
+        <SettingsRow
+          label={text.cliLaunchMode}
+          description={magpieMode ? text.magpieLaunchDescription : text.directLaunchDescription}
+        >
+          <Segmented
+            label={text.cliLaunchMode}
+            value={magpieMode ? "magpie" : "direct"}
+            options={[
+              { value: "direct", label: text.directLaunch },
+              { value: "magpie", label: text.magpieLaunch },
+            ]}
+            disabled={disabled}
+            onChange={(mode) => void changeLaunchMode(mode)}
+          />
+        </SettingsRow>
+      )}
       <label className="wb-settings-path-field" htmlFor={`${id}-executable`}>
         <span>{text.executable}</span>
         <Input
@@ -208,6 +266,28 @@ function CliSettings({
         <p className="wb-settings-detected-path">
           {text.detectedPath}: {info.path}
         </p>
+      )}
+      {magpieMode && (
+        <>
+          <label className="wb-settings-path-field" htmlFor={`${id}-magpie-executable`}>
+            <span>{text.magpieExecutable}</span>
+            <Input
+              id={`${id}-magpie-executable`}
+              className="wb-settings-input"
+              value={magpiePathDraft}
+              placeholder={text.magpieAutomaticPath}
+              onChange={(event) => setMagpiePathDraft(event.target.value)}
+              spellCheck={false}
+              autoComplete="off"
+              disabled={disabled}
+            />
+          </label>
+          {info?.magpieExecutable && (
+            <p className="wb-settings-detected-path">
+              {text.detectedPath}: {info.magpieExecutable}
+            </p>
+          )}
+        </>
       )}
       {dirty && <p className="wb-settings-description">{text.preferencesUnsaved}</p>}
       {(detectError || info?.error) && (
@@ -229,7 +309,7 @@ function CliSettings({
           className="wb-settings-input wb-settings-row-control"
           value={preference.model}
           choices={catalog.options?.models ?? []}
-          disabled={disabled || catalog.loading}
+          disabled={disabled || (catalog.loading && !catalog.options)}
           onChange={(value) => choose("model", value)}
           text={text}
           searchable
@@ -245,7 +325,7 @@ function CliSettings({
             backend={backend}
             options={catalog.options}
             model={preference.model}
-            disabled={disabled || catalog.loading}
+            disabled={disabled || (catalog.loading && !catalog.options)}
             onChange={(value) => choose("permissionMode", value)}
             text={text}
             loading={catalog.loading}
@@ -294,8 +374,6 @@ export function SettingsDialog({
   const [page, setPage] = useState<SettingsPage>("general");
   const [visitedCli, setVisitedCli] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
   const committed = useRef(settings);
   const awaitingSnapshot = useRef<WorkbenchSettings | undefined>(undefined);
   const saving = useRef(false);
@@ -322,18 +400,20 @@ export function SettingsDialog({
     if (saving.current) return false;
     saving.current = true;
     setBusy(true);
-    setError("");
-    setSaved(false);
+    const notification = toast.loading(text.saving, { id: "workbench-settings" });
     try {
       const next =
         typeof patch === "function" ? patch(committed.current) : { ...committed.current, ...patch };
       await api.saveSettings(next);
       committed.current = next;
       awaitingSnapshot.current = next;
-      setSaved(true);
+      toast.success(strings(next.language).preferencesSaved, { id: notification, duration: 2000 });
       return true;
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      toast.error(reason instanceof Error ? reason.message : String(reason), {
+        id: notification,
+        duration: 6000,
+      });
       return false;
     } finally {
       saving.current = false;
@@ -424,26 +504,6 @@ export function SettingsDialog({
                 ))}
             </TabsContent>
           </div>
-          {(error || busy || saved) && (
-            <div
-              className="wb-settings-feedback wb-settings-feedback-bar"
-              role="status"
-              aria-live="polite"
-            >
-              {error ? (
-                <span role="alert" className="wb-error-text">
-                  {error}
-                </span>
-              ) : busy ? (
-                text.saving
-              ) : (
-                <span className="wb-success-text">
-                  <Check size={14} aria-hidden="true" />
-                  {text.preferencesSaved}
-                </span>
-              )}
-            </div>
-          )}
         </div>
       </Tabs>
     </Modal>

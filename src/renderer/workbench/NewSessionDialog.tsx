@@ -6,6 +6,7 @@ import {
   BACKEND_IDS,
   BACKEND_LABELS,
   type BackendId,
+  backendCatalogIdentity,
   type WorkbenchApi,
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
@@ -47,7 +48,7 @@ export function NewSessionDialog({
     api,
     backend,
     projectId || undefined,
-    info?.path ?? "",
+    backendCatalogIdentity(info),
     info?.available === true,
   );
   const effectivePermission =
@@ -56,13 +57,20 @@ export function NewSessionDialog({
       : permissionValue(backend, permission);
   const availablePermissions = permissionChoices(backend, catalog.options, model);
   const unavailableSelection =
-    !catalog.loading &&
+    (!catalog.loading || Boolean(catalog.options)) &&
     ((model !== "" && !catalog.options?.models.some((choice) => choice.id === model)) ||
       (effectivePermission !== "" &&
         !availablePermissions.some((choice) => choice.id === effectivePermission)));
 
   async function create() {
-    if (busy || catalog.loading || unavailableSelection || !projectId || !info?.available) return;
+    if (
+      busy ||
+      (catalog.loading && !catalog.options) ||
+      unavailableSelection ||
+      !projectId ||
+      !info?.available
+    )
+      return;
     setBusy(true);
     setError("");
     try {
@@ -177,7 +185,7 @@ export function NewSessionDialog({
                   );
                 }}
                 choices={catalog.options?.models ?? []}
-                disabled={busy || catalog.loading}
+                disabled={busy || (catalog.loading && !catalog.options)}
                 text={text}
                 searchable
                 loading={catalog.loading}
@@ -193,7 +201,7 @@ export function NewSessionDialog({
                   backend={backend}
                   options={catalog.options}
                   model={model}
-                  disabled={busy || catalog.loading}
+                  disabled={busy || (catalog.loading && !catalog.options)}
                   text={text}
                   loading={catalog.loading}
                 />
@@ -226,7 +234,7 @@ export function NewSessionDialog({
               {text.selectAvailableOptions}
             </p>
           )}
-          {((backend === "claude" && effectivePermission === "plan") ||
+          {((["claude", "antigravity"].includes(backend) && effectivePermission === "plan") ||
             (backend === "codex" && ["read-only", ":read-only"].includes(effectivePermission))) && (
             <p className="wb-permission-note">{text.delegationRestricted}</p>
           )}
@@ -252,7 +260,11 @@ export function NewSessionDialog({
             type="submit"
             className="wb-button wb-button-primary"
             disabled={
-              busy || catalog.loading || unavailableSelection || !projectId || !info?.available
+              busy ||
+              (catalog.loading && !catalog.options) ||
+              unavailableSelection ||
+              !projectId ||
+              !info?.available
             }
           >
             {busy ? text.loading : text.create}

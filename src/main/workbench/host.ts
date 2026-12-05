@@ -97,7 +97,7 @@ function backendId(value: unknown): asserts value is BackendId {
 
 function restrictedDelegation(session: WorkbenchSession): boolean {
   return (
-    (session.backend === "claude" && session.permissionMode === "plan") ||
+    (["claude", "antigravity"].includes(session.backend) && session.permissionMode === "plan") ||
     (session.backend === "codex" && ["read-only", ":read-only"].includes(session.permissionMode))
   );
 }
@@ -166,6 +166,7 @@ const nativeTransports: Record<BackendId, NativeConnection["transport"]> = {
   claude: "claude-agent-sdk",
   codex: "codex-app-server",
   pi: "pi-rpc",
+  antigravity: "antigravity-acp",
 };
 
 export async function createWorkbenchHost(options: WorkbenchHostOptions): Promise<WorkbenchHost> {
@@ -672,7 +673,17 @@ export class WorkbenchHost {
     let outcome: RunOutcome;
     try {
       if (run.controller.signal.aborted) throw cancelledError();
-      const info = this.backend(session.backend);
+      const info = {
+        ...this.backend(session.backend),
+        ...(session.backend === "antigravity"
+          ? {
+              launchMode: this.data.settings.backends.antigravity.launchMode ?? "direct",
+              ...(this.data.settings.backends.antigravity.magpieExecutable
+                ? { magpieExecutable: this.data.settings.backends.antigravity.magpieExecutable }
+                : {}),
+            }
+          : {}),
+      };
       this.validateAttachments(run.attachments, info);
       this.bindNativeConnection(session, info);
       if (session.nativeSessionId && !info.capabilities.resume)

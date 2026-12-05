@@ -1,7 +1,17 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ChoiceSelect } from "./BackendOptions";
+import type { BackendOptions, WorkbenchApi } from "@/shared/workbench";
+import { ChoiceSelect, preloadBackendOptions, useBackendOptions } from "./BackendOptions";
 import { strings } from "./strings";
 
 const text = strings("en-US");
@@ -60,6 +70,72 @@ async function selectOption(name: string) {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+describe("shared backend catalogs", () => {
+  const options = (id: string): BackendOptions => ({
+    models: [{ id, label: id }],
+    permissionModes: [],
+    defaultModel: id,
+    defaultPermission: "",
+  });
+
+  it("isolates project and executable changes even when the previous query returns late", async () => {
+    let resolvePrevious: ((value: BackendOptions) => void) | undefined;
+    const backendOptions = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<BackendOptions>((resolve) => {
+            resolvePrevious = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(options("other-project"))
+      .mockResolvedValueOnce(options("other-cli"));
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const view = renderHook(
+      ({ project, executable }) => useBackendOptions(api, "codex", project, executable),
+      { initialProps: { project: "first", executable: "first-cli" } },
+    );
+    view.rerender({ project: "other", executable: "first-cli" });
+    expect(view.result.current.options).toBeUndefined();
+    await waitFor(() => expect(view.result.current.options?.defaultModel).toBe("other-project"));
+    await act(async () => resolvePrevious?.(options("first-project")));
+    expect(view.result.current.options?.defaultModel).toBe("other-project");
+    view.rerender({ project: "other", executable: "other-cli" });
+    expect(view.result.current.options).toBeUndefined();
+    await waitFor(() => expect(view.result.current.options?.defaultModel).toBe("other-cli"));
+    view.rerender({ project: "first", executable: "first-cli" });
+    expect(view.result.current.options?.defaultModel).toBe("first-project");
+    expect(view.result.current.loading).toBe(false);
+    expect(backendOptions).toHaveBeenCalledTimes(3);
+  });
+
+  it("shares an in-flight preload and ignores its stale result after explicit refresh", async () => {
+    let resolvePrevious: ((value: BackendOptions) => void) | undefined;
+    const backendOptions = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<BackendOptions>((resolve) => {
+            resolvePrevious = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(options("refreshed"));
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const preload = preloadBackendOptions(api, "codex", "project", "cli");
+    const view = renderHook(() => useBackendOptions(api, "codex", "project", "cli"));
+    expect(backendOptions).toHaveBeenCalledTimes(1);
+    act(() => view.result.current.refresh());
+    await waitFor(() => expect(view.result.current.options?.defaultModel).toBe("refreshed"));
+    expect(backendOptions).toHaveBeenLastCalledWith("codex", "project", true);
+    await act(async () => {
+      resolvePrevious?.(options("stale"));
+      await preload;
+    });
+    expect(view.result.current.options?.defaultModel).toBe("refreshed");
+    expect(backendOptions).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("ChoiceSelect", () => {

@@ -1,10 +1,11 @@
-export const BACKEND_IDS = ["claude", "codex", "pi"] as const;
+export const BACKEND_IDS = ["claude", "codex", "pi", "antigravity"] as const;
 export type BackendId = (typeof BACKEND_IDS)[number];
 
 export const BACKEND_LABELS: Record<BackendId, string> = {
   claude: "Claude Code",
   codex: "Codex",
   pi: "Pi",
+  antigravity: "Antigravity CLI",
 };
 
 export interface Choice {
@@ -20,7 +21,16 @@ export interface BackendInfo {
   version: string | null;
   available: boolean;
   error?: string;
+  launchMode?: "direct" | "magpie";
+  magpieExecutable?: string;
   capabilities: { images: boolean; resume: boolean; delegation: boolean };
+}
+
+/** Public cache identity includes launch configuration, never authentication material. */
+export function backendCatalogIdentity(info?: BackendInfo): string {
+  return info?.launchMode === "magpie"
+    ? JSON.stringify([info.path, "magpie", info.magpieExecutable ?? ""])
+    : (info?.path ?? "");
 }
 
 export interface BackendOptions {
@@ -69,7 +79,13 @@ export type MessagePart =
   | { type: "reasoning"; text: string }
   | { type: "tool"; toolId: string };
 
-export interface BackendPreference {
+export interface BackendLaunchConfiguration {
+  /** Antigravity only; missing values retain native CLI startup for existing stores. */
+  launchMode?: "direct" | "magpie";
+  magpieExecutable?: string;
+}
+
+export interface BackendPreference extends BackendLaunchConfiguration {
   executable: string;
   model: string;
   permissionMode: string;
@@ -251,7 +267,11 @@ export interface WorkbenchApi {
   snapshot(): Promise<WorkbenchSnapshot>;
   subscribe(callback: (snapshot: WorkbenchSnapshot) => void): () => void;
   detectBackends(): Promise<BackendInfo[]>;
-  backendOptions(backend: BackendId, projectId?: string): Promise<BackendOptions>;
+  backendOptions(
+    backend: BackendId,
+    projectId?: string,
+    refresh?: boolean,
+  ): Promise<BackendOptions>;
   saveSettings(settings: WorkbenchSettings): Promise<void>;
   pickProject(): Promise<WorkbenchProject | null>;
   addProject(path: string): Promise<WorkbenchProject>;

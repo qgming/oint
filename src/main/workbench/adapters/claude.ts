@@ -14,7 +14,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { elicitationContent, elicitationForm } from "@/shared/elicitation";
-import type { BackendInfo } from "@/shared/workbench";
+import { BACKEND_IDS, type BackendInfo } from "@/shared/workbench";
 import {
   type BackendAdapter,
   type BackendHooks,
@@ -271,7 +271,7 @@ export class ClaudeAdapter implements BackendAdapter {
                 DELEGATION_TOOL_NAME,
                 DELEGATION_DESCRIPTION,
                 {
-                  backend: z.enum(["claude", "codex", "pi"]),
+                  backend: z.enum(BACKEND_IDS),
                   task: z.string().min(1),
                   context: z.string().optional(),
                   files: z.array(z.string()).optional(),

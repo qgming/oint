@@ -4,10 +4,13 @@ import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, expect, it } from "vitest";
 import { executableCommand, findExecutable } from "../discovery";
+import { readBackendOptions } from "../options";
+import { initializeAntigravity } from "./antigravity-protocol";
 import { piBridgeSource } from "./pi";
 import { JsonTransport, OwnedProcess, object, spawnOwned, string, timeout } from "./process";
 
 const enabled = process.env.OINT_NATIVE_SMOKE === "1";
+const magpieEnabled = process.env.OINT_MAGPIE_SMOKE === "1";
 const processes: OwnedProcess[] = [];
 const directories: string[] = [];
 
@@ -16,6 +19,38 @@ afterEach(async () => {
   for (const directory of directories.splice(0))
     await rm(directory, { recursive: true, force: true });
 });
+
+it.skipIf(!magpieEnabled)(
+  "installed Antigravity reads Magpie configuration, authenticates and opens an empty ACP session without a model request",
+  async () => {
+    const target = await findExecutable("agy");
+    expect(target).toBeTruthy();
+    const directory = await mkdtemp(path.join(os.tmpdir(), "oint-magpie-smoke-"));
+    directories.push(directory);
+    const launch = { launchMode: "magpie" as const };
+    const options = await readBackendOptions("antigravity", target!, directory, true, launch);
+    expect(options.models.length).toBeGreaterThan(0);
+    expect(options.models.some((model) => model.id === options.defaultModel)).toBe(true);
+  },
+  40_000,
+);
+
+it.skipIf(!enabled)(
+  "installed Antigravity initializes official ACP without authentication or a model request",
+  async () => {
+    const target = await findExecutable("agy");
+    expect(target).toBeTruthy();
+    const process = await OwnedProcess.start(target!, ["acp"], os.tmpdir());
+    processes.push(process);
+    const capabilities = await initializeAntigravity(new JsonTransport(process, "acp"));
+    expect(object(capabilities.promptCapabilities).image).toBe(true);
+    expect(
+      capabilities.loadSession === true ||
+        object(capabilities.sessionCapabilities).resume !== undefined,
+    ).toBe(true);
+  },
+  40_000,
+);
 
 it.skipIf(!enabled)(
   "installed Codex initializes app-server and starts a dynamic-tool thread",

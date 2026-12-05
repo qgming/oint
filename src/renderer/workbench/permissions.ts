@@ -33,6 +33,12 @@ const labels: Record<BackendId, Record<string, keyof UIStrings>> = {
     guardian_subagent: "permissionAuto",
   },
   pi: { native: "permissionNative", default: "permissionNative" },
+  antigravity: {
+    default: "permissionStandard",
+    "accept-edits": "permissionAcceptEdits",
+    auto: "permissionAuto",
+    plan: "permissionPlan",
+  },
 };
 
 export function permissionValue(backend: BackendId, value: string): string {

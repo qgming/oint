@@ -1,6 +1,38 @@
 # CLI 工作台验证记录
 
-日期：2026-12-04 至 2026-12-05。范围：Windows 本机 Claude Code、Codex、Pi 工作台重构、界面与原生设置优化、shadcn/ui 通用控件统一、对话迁移到 shadcn/ui AI Elements、最终回答前过程折叠，以及侧栏与原生会话名称同步。以下按阶段记录，当前结果以第一节为准；assistant-ui 相关内容仅描述已被替代的历史实现。
+日期：2026-12-04 至 2026-12-05。范围：Windows 本机 Claude Code、Codex、Pi 工作台重构、界面与原生设置优化、shadcn/ui 通用控件统一、对话迁移到 shadcn/ui AI Elements、最终回答前过程折叠、侧栏与原生会话名称同步、CLI 选项缓存、Antigravity CLI 与 Magpie 适配，以及全局保存通知。以下按阶段记录，当前结果以第一节为准；assistant-ui 相关内容仅描述已被替代的历史实现。
+
+## Magpie 启动方式与全局 Toast 验证
+
+2026-12-05 完整 TypeScript、Biome、Vite 生产构建及 `git diff --check` 通过；Vitest **473 项通过、5 项原生检查默认跳过**，25 个测试文件通过、1 个跳过，失败为 0。报告位于忽略目录 `.vitest/magpie-results.json`。单独设置 `OINT_MAGPIE_SMOKE=1` 后，真实 Magpie 配置读取、Antigravity API Key 认证、完整原生模型与逐模型思考选项查询通过；未发送模型任务，未验证实际模型回复。本轮未构建安装包，Vite 主 JavaScript chunk 大于 500 kB 的既有提示仍存在。
+
+- 确认终端中的 `agy` 是 Magpie 包装函数，桌面直接执行 `agy.exe` 不会读取 PowerShell profile，因此之前没有继承网关与模型配置。Magpie 模式逐次调用 `magpie agy env`，解析网关环境及 `--settings` / `--model` 参数，再显式调用 ACP `authenticate(gemini-api-key)`；只传环境变量仍会返回 Authentication required。
+- 本地真实进程夹具覆盖 Magpie 路径检测、逐次读取配置、包含空格及 shell 字符的参数原样传递、未知环境字段过滤、无效配置和命令失败脱敏、认证能力缺失或被拒绝时停止，以及直连/Magpie 两套选项缓存。宿主与界面覆盖启动方式切换、路径保存、保存失败保留原设置，以及旧会话模型、权限与思考强度保持不变。
+- 应用仅挂载一个官方 shadcn/ui Sonner Toaster；设置保存进度、成功和失败使用同一条全局通知，替换原设置窗口底部提示条。通知随主题与语言变化，关闭设置后仍可显示。Magpie 小字简化为“通过 Magpie 网关启动，请保持网关运行。”
+
+隔离 Electron **纯 UI 夹具实例**加载最终生产构建，**6 组检查全部通过，渲染器错误为 0**。检查中文浅色 1320×860 与英文深色 860×600 的模式开关、简化文案、路径保存与重开、切回直接启动、全局 Toast 位置及主题、关闭设置后提示保留、模拟保存失败时的错误 Toast 和旧设置保留；所有已有会话配置未改变。三张截图已逐张检查，无横向溢出，报告和截图位于忽略目录 `.vitest/antigravity-desktop/report-magpie.json` 与 `screenshots/magpie-*`。该实例无真实宿主或模型，使用独立数据目录，检查后已退出，未修改用户桌面配置。
+
+本机 Antigravity **1.5.24** 通过 Magpie 认证后仍只返回 8 个 Gemini 模型，没有通过 ACP 暴露 Magpie 当前选择的 DeepSeek。已传入 Magpie 原生启动参数并保留真实 Oint 客户端身份，未伪装编辑器或补造模型；当前支持范围以 [Antigravity 官方第三方模型文档](https://antigravity.google/docs/ide/extensions/acp) 和 CLI 实际返回值为准。此结果不代表所有 Magpie 模型均已通过端到端验证。
+
+## Antigravity CLI 适配验证
+
+2026-12-05 完整 TypeScript、Biome 与 Vite 生产构建通过；Vitest **458 项通过、4 项原生初始化测试默认跳过**，24 个测试文件通过、1 个跳过，测试失败为 0。报告位于忽略目录 `.vitest/antigravity-results.json`。单独启用已安装 Antigravity 的原生初始化探针后 **1 项通过**，其余三家未重复运行。本轮未构建安装包；Vite 主 JavaScript chunk 大于 500 kB 的既有提示仍存在。
+
+- 使用本地真实 ACP 子进程夹具验证初始化、原生会话创建/恢复/加载、逐轮配置应用、历史回放过滤、文本与思考流、工具与差异、图片输入、计划、原生标题和用量。模型切换后按实际返回值选择思考档位，“默认”可清除旧原生覆盖；非成功停止原因不会显示为完成。
+- 协议回归覆盖原生审批选项原样返回、认证错误、取消、未完成子任务取消，以及 MCP 派遣期间暂停和恢复父进程、真实子结果回传、原生计划模式阻止派遣。宿主覆盖四家之间全部十二个派遣方向；版本 1 数据补齐 Antigravity 设置时保留既有项目、会话与偏好。
+- 模型目录读取使用一个空原生会话查询真实模型及每个模型的思考档位，随后关闭，不发送提示词。继续沿用启动预加载与主进程/渲染器共享缓存，设置、新建会话与输入区复用结果；显式刷新和配置路径变化时重新查询。旧会话保留保存的模型、权限和思考配置。
+
+真实 CLI 检测通过：Claude Code 2.1.337、Codex 0.174.0、Pi 1.8.0、**Antigravity 1.5.24**。Antigravity 可执行文件为 `C:\Users\31645\AppData\Local\agy\bin\agy.exe`；`agy acp` 的 ACP v1 初始化、图片输入和会话能力协商通过。当前该可执行文件未登录，`session/new` 返回 **Authentication required（-32000）**，因此真实模型对话、真实会话续聊及包含 Antigravity 的模型派遣端到端尚未验证。可先在终端运行 `agy acp --login`，再刷新工作台选项。本轮未修改凭据或 CLI 登录状态，Oint 使用真实客户端身份；官方 CLI 对第三方模型的客户端限制仍适用。
+
+隔离 Electron **纯 UI 夹具实例**加载最终生产构建后，**4 组检查全部通过，渲染器错误为 0**。覆盖中文浅色 1320×860、英文深色 860×600 的四后端双列选择、Antigravity 模型选择、保存模型与思考强度、隐藏未提供的权限控件，以及第四个设置卡片和品牌图标。四张截图均经人工检查，无横向溢出；报告与截图保留在忽略目录 `.vitest/antigravity-desktop`，分别为 `report-antigravity.json` 和 `screenshots/antigravity-*`。该实例不连接真实宿主或模型，使用独立数据目录，检查后已退出，用户原有桌面未被测试修改。
+
+## CLI 模型与权限选项缓存验证
+
+2026-12-05 完整 TypeScript、Biome 与 Vite 生产构建通过；Vitest **430 项通过、3 项原生初始化测试默认跳过**，测试失败为 0。`git diff --check` 通过。报告位于忽略目录 `.vitest/backend-options-results.json`。本轮未调用真实模型、运行原生初始化或安装包构建，未新增桌面截图；Vite 主 JavaScript chunk 大于 500 kB 的既有提示仍存在。
+
+- 启动后后台读取当前项目各可用 CLI 的选项；输入区、设置和新建会话共享进行中的请求与已完成结果。集成回归反复打开两个弹窗并切换旧会话，查询次数保持为启动时的三次；旧会话保存的选择不变，继续发送不追加选项查询。
+- 主进程使用本地协议夹具核对真实子进程请求次数，覆盖进行中合并、完成后复用、按项目区分、显式刷新、首次失败重试及刷新失败保留最近成功结果。
+- 共享选项回归覆盖预加载未完成时打开控件、切换项目或 CLI 路径、旧请求迟到及刷新后新结果优先。手动刷新同步输入区与设置，已有可用列表时保持控件可用，刷新失败不清空列表。路径保存后使用检测已确认的路径刷新，避免依赖尚未送达的宿主快照。
 
 ## 侧栏紧凑布局与原生会话名称验证
 
@@ -179,9 +211,9 @@ Git 变更功能及其 IPC/代码/测试已移除，侧栏底部仅保留设置�
 
 ## 已知边界
 
-- 最低支持版本为 Claude Code 2.1.336、Codex 0.174.0、Pi 1.8.0 的稳定版。更新版本仍可能改变原生协议。
+- 最低支持版本为 Claude Code 2.1.336、Codex 0.174.0、Pi 1.8.0、Antigravity 1.5.24 的稳定版。更新版本仍可能改变原生协议。
 - 默认模型和网络连接由 CLI 配置决定，连接重试与服务拒绝会影响任务完成；Oint 显示原生错误。
-- Pi 没有默认工具审批或系统沙箱。Claude plan、Codex read-only 不允许跨 CLI 派遣。
+- Pi 没有默认工具审批或系统沙箱。Claude/Antigravity plan、Codex read-only 不允许跨 CLI 派遣。Antigravity 作为派遣方时需要本机 Node.js 运行 stdio MCP 桥接。
 - 文件写入的执行顺序只约束 Oint 受管进程，同一目录以 realpath 规范化；外部终端及远端服务不在控制范围。
 - 普通文件以导入后的本地路径交给 CLI，由其原生工具和权限读取；图片作为原生图片输入。
 - 明确退出进入停止阶段后，不再接收新任务；若停止未确认，可查看记录并重试退出。

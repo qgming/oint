@@ -1,4 +1,4 @@
-import { ClaudeCode, Codex, Pi } from "@lobehub/icons";
+import { Antigravity, ClaudeCode, Codex, Pi } from "@lobehub/icons";
 import type { BackendId } from "@/shared/workbench";
 
 export function AgentIcon({ backend, size = 18 }: { backend: BackendId; size?: number }) {
@@ -8,6 +8,8 @@ export function AgentIcon({ backend, size = 18 }: { backend: BackendId; size?: n
         <ClaudeCode.Color size={size} />
       ) : backend === "codex" ? (
         <Codex.Color size={size} />
+      ) : backend === "antigravity" ? (
+        <Antigravity.Color size={size} />
       ) : (
         <Pi size={size} />
       )}

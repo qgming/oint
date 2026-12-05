@@ -495,7 +495,7 @@ export class JsonTransport {
 
   constructor(
     readonly process: OwnedProcess,
-    private readonly mode: "jsonrpc" | "pi",
+    private readonly mode: "jsonrpc" | "pi" | "acp",
   ) {
     const lines = new JsonLines(
       (message) => this.receive(message),
@@ -526,7 +526,9 @@ export class JsonTransport {
 
   send(message: JsonObject): void {
     if (this.process.child.stdin.destroyed) throw new Error("CLI 输入通道已关闭。");
-    this.process.child.stdin.write(`${JSON.stringify(message)}\n`);
+    this.process.child.stdin.write(
+      `${JSON.stringify(this.mode === "acp" ? { ...message, jsonrpc: "2.0" } : message)}\n`,
+    );
   }
 
   async request(method: string, params: JsonObject = {}, waitMs = 30_000): Promise<JsonObject> {
@@ -554,8 +556,11 @@ export class JsonTransport {
     if (pending && response) {
       if (message.error || message.success === false)
         pending.reject(
-          new Error(
-            string(object(message.error).message) || string(message.error) || "CLI 请求失败。",
+          Object.assign(
+            new Error(
+              string(object(message.error).message) || string(message.error) || "CLI 请求失败。",
+            ),
+            { code: object(message.error).code },
           ),
         );
       else pending.resolve(this.mode === "pi" ? object(message.data) : object(message.result));

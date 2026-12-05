@@ -1,11 +1,11 @@
-import type { DelegationInput } from "@/shared/workbench";
+import { BACKEND_IDS, type BackendId, type DelegationInput } from "@/shared/workbench";
 import type { BackendHooks } from "../backend";
 import { type OwnedProcess, object, string } from "./process";
 
 export function delegationInput(value: unknown, requestId: string): DelegationInput {
   const input = object(value);
-  if (input.backend !== "claude" && input.backend !== "codex" && input.backend !== "pi")
-    throw new Error("请选择 claude、codex 或 pi 子代理。");
+  if (!BACKEND_IDS.includes(input.backend as BackendId))
+    throw new Error("请选择 claude、codex、pi 或 antigravity 子代理。");
   if (!string(input.task).trim()) throw new Error("子代理 task 不能为空。");
   if (
     input.files !== undefined &&
@@ -13,7 +13,7 @@ export function delegationInput(value: unknown, requestId: string): DelegationIn
   )
     throw new Error("files 必须是路径数组。");
   return {
-    backend: input.backend,
+    backend: input.backend as BackendId,
     task: string(input.task),
     requestId,
     context: string(input.context) || undefined,

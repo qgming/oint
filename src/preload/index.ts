@@ -13,7 +13,8 @@ const api: WorkbenchApi = {
     return () => ipcRenderer.removeListener(WORKBENCH_IPC.snapshot, listener);
   },
   detectBackends: () => invoke("detectBackends"),
-  backendOptions: (backend, projectId) => invoke("backendOptions", backend, projectId),
+  backendOptions: (backend, projectId, refresh) =>
+    invoke("backendOptions", backend, projectId, refresh),
   saveSettings: (settings) => invoke("saveSettings", settings),
   pickProject: () => invoke("pickProject"),
   addProject: (target) => invoke("addProject", target),

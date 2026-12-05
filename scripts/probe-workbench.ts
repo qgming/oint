@@ -25,13 +25,13 @@ interface Options {
   detectOnly: boolean;
 }
 
-const backendIds: BackendId[] = ["claude", "codex", "pi"];
+const backendIds: BackendId[] = ["claude", "codex", "pi", "antigravity"];
 const help = `Real Oint CLI workbench probe (may consume the configured account's model quota).
 
 Usage: node scripts/probe-workbench.ts [options]
-  --backend claude|codex|pi[,..]    Smoke + native resume; default all three.
+  --backend claude|codex|pi|antigravity[,..]  Smoke + native resume; default all four.
   --delegation [claude:codex,...]  Verify child tool result reaches the parent.
-                                  Omit the value for all six directions.
+                                  Omit the value for all twelve directions.
   --timeout SECONDS               Per turn, default 180, range 10–1800.
   --settings PATH                 Read only settings from a workbench JSON file.
                                   Defaults to OINT_HOME/cli-workbench/workbench-v1.json,
@@ -236,8 +236,11 @@ async function main(): Promise<void> {
         typeof existing === "object" && existing !== null && "settings" in existing
           ? existing.settings
           : existing;
-      validateSettings(configured);
-      settings = structuredClone(configured);
+      const normalized = typeof configured === "object" && configured !== null && "backends" in configured
+        ? { ...configured, backends: { ...settings.backends, ...configured.backends as object } }
+        : configured;
+      validateSettings(normalized);
+      settings = structuredClone(normalized);
       console.log("Using backend preferences from the current workbench settings (read only).");
     } catch (error) {
       if (options.settings || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

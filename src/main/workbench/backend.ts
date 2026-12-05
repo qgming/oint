@@ -99,7 +99,7 @@ export type BackendFactory = (id: BackendId, info: BackendInfo) => BackendAdapte
 
 export const DELEGATION_TOOL_NAME = "oint_delegate";
 export const DELEGATION_DESCRIPTION =
-  "Delegate a bounded task to another local coding agent (claude, codex, or pi). " +
+  "Delegate a bounded task to another local coding agent (claude, codex, pi, or antigravity). " +
   "The child works in this same project and can edit files. This call waits for the child's result. " +
   "Provide the task, necessary context, file paths and expected result. " +
   "Only one child may run at once; children cannot delegate further. " +
@@ -109,7 +109,7 @@ export const DELEGATION_DESCRIPTION =
 export const DELEGATION_SCHEMA = {
   type: "object",
   properties: {
-    backend: { type: "string", enum: ["claude", "codex", "pi"] },
+    backend: { type: "string", enum: ["claude", "codex", "pi", "antigravity"] },
     task: { type: "string", description: "The exact work to perform." },
     context: { type: "string", description: "Necessary background, not the entire conversation." },
     files: { type: "array", items: { type: "string" } },

@@ -1,6 +1,6 @@
 # Oint 工作台架构
 
-Oint 为 Windows 本机 Claude Code、Codex、Pi 提供统一对话页面。Agent 的模型循环、上下文、工具、Skills、MCP 和原生子代理由 CLI 管理；Oint 管理项目、会话、审批展示、受管进程和跨 CLI 派遣。产品术语见 [术语表](../GLOSSARY.md)，选型取舍见 [架构决策](adr/0001-local-cli-workbench.md)。
+Oint 为 Windows 本机 Claude Code、Codex、Pi、Antigravity CLI 提供统一对话页面。Agent 的模型循环、上下文、工具、Skills、MCP 和原生子代理由 CLI 管理；Oint 管理项目、会话、审批展示、受管进程和跨 CLI 派遣。产品术语见 [术语表](../GLOSSARY.md)，选型取舍见 [架构决策](adr/0001-local-cli-workbench.md)。
 
 ## 代码入口
 
@@ -33,12 +33,23 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi 提供统一对话页面。Agen
 | Claude Code | Claude Agent SDK，指定用户安装的可执行文件 | 会话内 MCP 工具 | 2.1.336 |
 | Codex | `codex app-server --listen stdio://` | 动态工具 | 0.174.0 |
 | Pi | `pi --mode rpc` | 按会话生成的轻量扩展 | 1.8.0 |
+| Antigravity CLI | `agy acp`，ACP v1 stdio | 按会话生成的 stdio MCP 工具 | 1.5.24 |
 
-三家共用 `BackendAdapter` 与 `BackendHooks` 契约，将原生事件映射为文本、工具、审批和原生会话引用。工具名为 `oint_delegate`，结果通过原生工具响应进入父 Agent 上下文。当前没有 ACP 桥接或 Oint 自建模型循环。
+四家共用 `BackendAdapter` 与 `BackendHooks` 契约，将原生事件映射为文本、工具、审批和原生会话引用。工具名为 `oint_delegate`，结果通过原生工具响应进入父 Agent 上下文。Antigravity 使用 CLI 官方 ACP 服务；Oint 不自建模型循环。
 
 CLI 登录、模型和工具配置由用户已安装的 CLI 管理。Oint 不安装或升级 CLI，不复制凭据，不使用 SDK 附带的备用 Claude CLI。版本低于基线、预发布版或无法解析的版本会标记为不可用；新版本的协议兼容性仍需验证。
 
-设置与新建会话按需读取选项：Claude 使用 SDK 初始化模型列表、配置解析和已安装 CLI 的权限参数；Codex 使用 `model/list`、`permissionProfile/list`、`configRequirements/read`、`experimentalFeature/list` 与 `config/read`，列表均完整分页；Pi 使用 RPC 的 `get_available_models` 和 `get_state`，保留提供方标识以区分同名模型。读取过程不发送任务，也不将凭据返回界面。Pi 未提供原生权限模式枚举，不人为添加权限档位。
+启动后在后台预加载当前项目各可用 CLI 的选项；首次进入其他项目时读取该项目的选项。主进程按 CLI、实际可执行文件路径和规范项目目录缓存成功结果与进行中的请求，渲染进程按同一 CLI、项目与路径共享选项及加载状态，组件卸载不丢失缓存。创建会话、进入设置和打开旧会话不重复查询；更换 CLI 路径使用独立缓存，显式重新检测或重试通过 IPC 的 refresh 参数更新共享列表，迟到结果不覆盖较新的刷新。刷新失败保留上次可用选项；旧会话始终沿用已保存的模型、权限和思考强度，选项读取不修改会话。缓存仅在本次应用运行有效。
+
+Claude 使用 SDK 初始化模型列表、配置解析和已安装 CLI 的权限参数；Codex 使用 `model/list`、`permissionProfile/list`、`configRequirements/read`、`experimentalFeature/list` 与 `config/read`，列表均完整分页；Pi 使用 RPC 的 `get_available_models` 和 `get_state`，保留提供方标识以区分同名模型。读取过程不发送任务，也不将凭据返回界面。Pi 未提供原生权限模式枚举，不人为添加权限档位。
+
+Antigravity 默认发现命令 `agy`，使用带 `jsonrpc: "2.0"` 的 ACP v1 消息。初始化如实声明 Oint 客户端身份，不宣告未实现的客户端文件系统、终端或表单能力；CLI 自己执行原生工具。选项查询用 `session/new` 建立空原生会话，解析 grouped/flat `configOptions`，逐模型通过 `session/set_config_option` 读取实际思考档位及默认值，再 `session/close`；没有发送 prompt。优先使用 `model`、`thought_level` 与实际暴露的 `mode`，兼容 legacy models/modes，不补造终端权限模式。直接启动时，登录由交互式 `agy` 或 `agy acp --login` 完成，认证错误提示用户登录或选择 Magpie。
+
+Antigravity 的可选启动配置为 `launchMode: direct | magpie` 和 `magpieExecutable`；旧数据缺少字段时继续直接启动。Magpie 模式通过 PATH 或 Windows 常见安装路径发现 `magpie.exe`，每次启动前执行 `magpie agy env`，只按字面解析 `GEMINI_API_KEY`、`GOOGLE_GEMINI_BASE_URL`、`settings` 与 `model`。前两项仅注入受管 CLI 的进程环境，后两项转换成 `--settings` / `--model` 原生参数，放在 `acp` 前；不执行 shell profile 或返回内容，不持久化、不向渲染器传递凭据，命令失败时不转发可能包含凭据的原始输出。ACP 初始化后验证 `gemini-api-key` 认证方法并调用 `authenticate`，随后创建或恢复会话。只设置环境变量而不发送认证请求，1.5.24 仍返回 Authentication required。
+
+主进程与渲染器选项缓存增加启动模式和 Magpie 路径作为维度；切换模式可读取对应目录，其他后端仍复用缓存，旧会话配置不会被目录查询覆盖。显式重新检测刷新当前模式配置。官方按客户端身份限制第三方模型，Oint 不伪装为受支持编辑器；本机 Magpie 配置中的 DeepSeek 虽已通过原生参数传入，1.5.24 的 ACP 仍只暴露 Gemini 模型，不能声称所有 Magpie 模型均可用。
+
+Antigravity 新会话使用 `session/new`；继续已知会话优先 `session/resume`，必要时回退 `session/load`，加载期间的历史重放不进入本轮消息。每轮发送前重新应用已保存配置；空值使用共享目录中对应模型的原生默认值，以清除旧覆盖。流式正文、思考、tool_call/update、diff、plan、session_info_update 和原生 usage 映射至共享事件。工具权限卡展示 CLI 的真实 optionId/name 并原样回传；停止时取消待审批项、发送 session/cancel 并确认受管进程树停止。仅 end_turn 作为完成，其他停止原因保留为失败或取消。
 
 Codex 的三个常用批准选项是 Oint 的本地组合标识，执行时转换为原生三参数：`:ask-for-approval` 为 `:workspace / on-request / user`，`:approve-for-me` 为 `:workspace / on-request / auto_review`，`:full-access` 为 `:danger-full-access / never / user`。普通菜单不再将裸访问档位当作批准方式；保留原生自定义档位和旧访问档位的读取与执行语义。目录按档位 allowed、组织批准策略/批准方/档位约束过滤，自动批准额外要求原生 guardian 功能可用。配置默认值缺少任一参数时只描述已知值，不猜测批准方；选择空值不添加覆盖。恢复会话仍使用临时 thread 实际解析的完整配置。
 
@@ -48,7 +59,7 @@ Claude 的 default/manual、auto、bypassPermissions 分别使用 Oint 统一文
 
 模型、思考强度和权限的空值表示跟随 CLI。新会话省略覆盖参数；恢复会话时需要清除原生保存的旧覆盖：Claude 在释放用户消息前应用会话级配置控制；Codex 用无任务的 ephemeral thread 解析当前配置，再用于 `thread/resume`；Pi 用 `--no-session` 查询所选模型的默认思考强度，再传入恢复进程。不会写入 CLI 的用户设置。读取到只读模式后仍禁止跨 CLI 派遣，Claude 也检查原生工具事件中的计划模式。Codex 在根线程建立时注册派遣工具，由每轮实际权限控制是否允许执行，以支持后续权限切换。界面翻译已知权限与思考档位名称，Codex 本地组合标识在适配器中转换为原生参数，Claude manual 归一为 default；已有原生档位保留原有执行语义，自定义名称原样显示。
 
-界面采用黑白灰主题。品牌图标使用 `@lobehub/icons` 的 `ClaudeCode.Color`、`Codex.Color` 与 `Pi`；Pi 通过 `currentColor` 随浅色和深色主题切换。主题、语言、模型与权限立即保存，CLI 路径单独保存并检测。
+界面采用黑白灰主题。品牌图标使用 `@lobehub/icons` 的 `ClaudeCode.Color`、`Codex.Color`、`Pi` 与 `Antigravity.Color`；Pi 通过 `currentColor` 随浅色和深色主题切换。新建会话的四个后端以两列展示。主题、语言、模型、权限与 Antigravity 启动方式立即保存，CLI 路径单独保存并检测。应用根部挂载一个官方 shadcn/ui Sonner Toaster，沿用工作台主题、颜色与通知语言；设置保存使用同一 Toast ID 将进度替换为成功或失败，关闭设置窗口后提示仍可见。
 
 侧栏项目名称与“新建会话”使用相同字号和字重。项目标题高 30px，收起后的组间距 2px，展开后的组间距 6px；会话行高 30px、间距 2px。会话直接显示对应 CLI 图标，重命名和删除菜单位于行内右侧，在悬停、键盘聚焦及菜单打开时显示；运行中的会话禁止删除。聊天顶部不重复提供会话菜单或运行状态，过程状态保留在对话中。
 
@@ -56,7 +67,7 @@ Claude 的 default/manual、auto、bypassPermissions 分别使用 Oint 统一文
 
 ## 对话组件
 
-界面采用 [shadcn/ui AI Elements](https://ui.shadcn.com/docs/ai-elements) 官方模式。Chat、Prompt Input、Reasoning、Tool、Chain of Thought、Plan、Subagent、Terminal 和 Sources 是官方基础组件的组合示例；它们不是单独的执行运行时，也不要求更换三家 CLI 协议或连接模型服务。`Conversation.tsx` 直接读取宿主快照，以 Message Scroller 管理流式滚动，以 Message、Bubble 和 Attachment 展示会话。执行、审批、派遣和消息持久化仍由宿主和工作台适配层管理。
+界面采用 [shadcn/ui AI Elements](https://ui.shadcn.com/docs/ai-elements) 官方模式。Chat、Prompt Input、Reasoning、Tool、Chain of Thought、Plan、Subagent、Terminal 和 Sources 是官方基础组件的组合示例；它们不是单独的执行运行时，也不要求更换各 CLI 协议或连接模型服务。`Conversation.tsx` 直接读取宿主快照，以 Message Scroller 管理流式滚动，以 Message、Bubble 和 Attachment 展示会话。执行、审批、派遣和消息持久化仍由宿主和工作台适配层管理。
 
 `src/renderer/components/ui/` 保存从 `https://ui.shadcn.com/r/styles/base-nova/{name}.json` 安装的官方组件。源组件保留官方 DOM、className、公开 API 和交互，只调整项目导入路径、Lucide 图标映射及中英文案；业务状态不写入基础组件。`lib/ui-locale.tsx` 仅翻译默认文案，CLI 返回的正文、结果、自定义标签和原生标识保留原文。`lib/shadcn-styles.css` 复制官方 `shadcn@4.24.1/dist/tailwind.css`，提供滚动渐隐、滚动条、shimmer 和状态变体，避免重写这些样式。
 
@@ -80,7 +91,7 @@ CLI 配置控件采用 shadcn Combobox 和 Select；模型不提供思考档位�
 
 ## 原生界面接口与接入边界
 
-以下是当前适配器和界面实际连接的接口，不代表对三家 CLI 的全部命令、插件或交互组件提供兼容。
+以下是当前适配器和界面实际连接的接口，不代表对四家 CLI 的全部命令、插件或交互组件提供兼容。
 
 | 内容 | 已连接的原生接口 | 界面行为与边界 |
 | --- | --- | --- |
@@ -97,9 +108,13 @@ CLI 配置控件采用 shadcn Combobox 和 Select；模型不提供思考档位�
 
 输入区尚未连接原生 slash-command 发现、自动补全或专用执行入口；文本中的 `/...` 仍作为普通消息交给 CLI，不能据此认为所有原生命令可用。会话树分支、fork/rollback/checkpoint、运行中 steer/follow-up/队列编辑也没有统一界面；运行中提交与配置切换保持当前宿主约束。Pi 只接上述基本扩展 UI 方法，未实现任意 widgets、自定义 React/TUI 视图、原生页眉页脚或扩展编辑器。CLI 的完整插件管理、账号登录、所有交互控制、远程资源查看与原生后台任务控制均不在当前统一外壳的功能承诺内。
 
+Antigravity ACP 的 elicitation 表单、slash-command 列表、额外 workspace、fork/list 会话和 steer 尚未连接。初始化不宣告表单支持，官方 CLI 可回退为普通聊天问答；遇到未知客户端交互请求明确返回错误，避免无响应。Antigravity 原生标题只同步执行中的 session_info_update，启动时保留已保存标题，不额外恢复会话查询。
+
 ## 会话与存储
 
 数据位于 `~/.oint/cli-workbench/workbench-v1.json`，也可由绝对路径环境变量 `OINT_HOME` 指定父目录。附件与 Pi 原生会话/派遣扩展位于同一数据目录。
+
+已有 version 1 数据缺少 Antigravity 设置时，只在加载结果中补充空的后端偏好；保留其他设置、项目、会话、消息和任务。Antigravity 连接记录使用 antigravity-acp，派遣 MCP helper 位于 native/antigravity/会话 ID 目录；该 helper 是 Oint 生成的适配文件，原生会话仍由 CLI 管理。
 
 会话名称以 `titleSource` 区分初始占位、首条消息摘要、CLI 原生标题和手动改名；手动改名优先。Claude 通过 SDK `getSessionInfo.customTitle` 读取原生自定义或 AI 标题；Codex 读取 `thread.name` 并监听 `thread/name/updated`；Pi 读取 RPC `get_state.sessionName`、`session_info_changed` 与已记录会话文件中的 `session_info.name`。Codex app-server 和 Pi 默认不会自动生成标题，缺少原生名称时保留应用现有摘要，不发起隐藏模型任务。Pi 文件读取校验原生会话 ID，最多读取 64KiB 文件头与 4MiB 文件尾，过早且超出范围的名称可能无法读取。
 
@@ -119,13 +134,14 @@ Oint 会话 ID 与 CLI session/thread ID 分开保存。原生连接记录后端
 - 同一 realpath 规范目录的执行链排队，Windows 路径忽略大小写。子任务继承父执行链的目录占用，不重新排队获取同一个锁；不同目录独立执行。
 - Windows Job Object 归属本次启动的 CLI 及其后代，包括脱离父 shell 的后台进程。派遣前暂停父 Job 的所有执行成员，子任务确认结束后再恢复。
 - 原生轮次结束不代表后台进程已经结束。退出清理确认 Job 的活跃进程数为零；停止未确认则封锁目录并中断父链，不交回执行权。
+- Antigravity 将 stdio MCP helper 交给 CLI 启动，helper 用随机 token 认证的本机 HTTP 请求进入宿主；token 只通过环境传入。宿主暂停包括 MCP helper 在内的整个父进程树，再运行子任务并返回原生 MCP 工具结果。原生配置变为 plan 后立即拒绝后续派遣；子会话不注入该工具。
 - 停止父会话级联停止子任务；单独停止子任务将取消结果交回父方。迟到结果不会自动唤醒已取消的父轮次。
 
 这是 Oint 受管进程的执行顺序约束，不是系统沙箱。外部终端、其他编辑器和远端服务不在控制范围内；不自动创建 worktree、回滚文件或合并修改。
 
 ## 权限与生命周期
 
-各 CLI 使用自己的权限与原生审批。子会话使用目标后端的权限配置；Claude plan、Codex read-only 禁用派遣，避免借子代理绕过限制。Pi 按当前用户权限执行，没有默认逐工具审批或系统沙箱。
+各 CLI 使用自己的权限与原生审批。子会话使用目标后端的权限配置；Claude/Antigravity plan、Codex read-only 禁用派遣，避免借子代理绕过限制。Pi 按当前用户权限执行，没有默认逐工具审批或系统沙箱。
 
 关窗隐藏到托盘，任务继续运行。明确退出时若有任务，提示用户后停止受管执行。退出阶段不再接收新任务；清理失败时可查看记录并重试退出。主进程崩溃由进程所属关系触发后代清理。
 
@@ -142,6 +158,7 @@ Oint 会话 ID 与 CLI session/thread ID 分开保存。原生连接记录后端
 - [Orca](https://github.com/stablyai/orca)：结构化会话、进程与恢复边界。
 - [Herdr Core](https://github.com/herdrdev/herdr-core) 与 [Herdr App](https://github.com/herdrdev/herdr-app)：本机派遣、父子关系及窗口与执行生命周期分离。
 - [Codex App Server](https://developers.openai.com/codex/app-server)、[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview)、[Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)：原生接入协议。
+- [Antigravity ACP](https://antigravity.google/docs/cli/acp/)、[编辑器接入与限制](https://antigravity.google/docs/ide/extensions/acp)、[ACP 会话配置](https://agentclientprotocol.com/protocol/session-config-options)：第四后端的官方接口、认证和选项语义。
 - [shadcn/ui AI Elements](https://ui.shadcn.com/docs/ai-elements)：直接使用官方 [Chat](https://ui.shadcn.com/docs/ai-elements/base/chat)、[Message](https://ui.shadcn.com/docs/ai-elements/base/message)、[Prompt Input](https://ui.shadcn.com/docs/ai-elements/base/prompt-input)、[Reasoning](https://ui.shadcn.com/docs/ai-elements/base/reasoning)、[Tool](https://ui.shadcn.com/docs/ai-elements/base/tool)、[Chain of Thought](https://ui.shadcn.com/docs/ai-elements/base/chain-of-thought)、[Plan](https://ui.shadcn.com/docs/ai-elements/base/plan)、[Subagent](https://ui.shadcn.com/docs/ai-elements/base/subagent)、[Terminal](https://ui.shadcn.com/docs/ai-elements/base/terminal) 与 [Sources](https://ui.shadcn.com/docs/ai-elements/base/sources) 的组合模式。Markdown 使用 [Code Block](https://ui.shadcn.com/docs/components/base/code-block#markdown) 中的 Streamdown 示例。源码来源和许可证见 [第三方声明](../THIRD_PARTY_NOTICES.md)。
 - [shadcn/ui Base UI](https://ui.shadcn.com/docs/components/base/combobox)：通用组件采用 `base-nova` 源码，模型/项目使用 Combobox，短选项使用 Select。
 

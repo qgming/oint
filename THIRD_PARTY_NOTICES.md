@@ -21,6 +21,7 @@ official registry sources into `src/renderer/components/ui`.
 | `components/ui/attachment.tsx` | [attachment](https://ui.shadcn.com/r/styles/base-nova/attachment.json): input and message attachments |
 | `components/ui/code-block.tsx` | [code-block](https://ui.shadcn.com/r/styles/base-nova/code-block.json): code, diff lines, terminal output and copy interaction |
 | `components/ui/badge.tsx` | [badge](https://ui.shadcn.com/r/styles/base-nova/badge.json): native task and source labels |
+| `components/ui/sonner.tsx` | [sonner](https://ui.shadcn.com/r/styles/base-nova/sonner.json): global notifications using Sonner; reads the workbench theme and color variables |
 | `hooks/use-highlighted-code.ts`, `lib/highlighter.tsx` | [use-highlighted-code](https://ui.shadcn.com/r/styles/base-nova/use-highlighted-code.json): official incremental Shiki highlighter |
 | `components/markdown.tsx` | [Code Block Markdown pattern](https://ui.shadcn.com/docs/components/base/code-block#markdown): Streamdown code rendering composed with Code Block |
 | `lib/shadcn-styles.css` | `shadcn` 4.24.1 `dist/tailwind.css`: official scroll-fade, scrollbar, shimmer and state utilities, copied without modifications |
@@ -48,6 +49,36 @@ and matches the shadcn/ui upstream license.
 MIT License
 
 Copyright (c) 2023 shadcn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Sonner 2.0.8
+
+Source: [emilkowalski/sonner](https://github.com/emilkowalski/sonner).
+Oint uses Sonner through the official shadcn/ui Sonner component for global
+save notifications. The installed Sonner license is reproduced below.
+
+```text
+MIT License
+
+Copyright (c) 2023 Emil Kowalski
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

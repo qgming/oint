@@ -22,16 +22,19 @@ import {
   DropdownMenuTrigger,
 } from "@/renderer/components/ui/dropdown-menu";
 import { Input } from "@/renderer/components/ui/input";
+import { Toaster } from "@/renderer/components/ui/sonner";
 import { TooltipProvider } from "@/renderer/components/ui/tooltip";
 import { UILocaleProvider } from "@/renderer/lib/ui-locale";
 import {
   BACKEND_LABELS,
+  backendCatalogIdentity,
   type WorkbenchApi,
   type WorkbenchProject,
   type WorkbenchSession,
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
+import { preloadBackendOptions } from "./BackendOptions";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { Modal } from "./Modal";
 import { NewSessionDialog } from "./NewSessionDialog";
@@ -83,6 +86,11 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   const project =
     snapshot.projects.find((item) => item.id === (session?.projectId ?? projectId)) ??
     snapshot.projects[0];
+  useEffect(() => {
+    for (const backend of snapshot.backends)
+      if (backend.available && backend.path)
+        void preloadBackendOptions(api, backend.id, project?.id, backendCatalogIdentity(backend));
+  }, [api, project?.id, snapshot.backends]);
   const reportError = useCallback((reason: unknown) => setError(errorMessage(reason)), []);
   const saveDraft = useCallback((id: string, draft: ConversationDraft, recover = false) => {
     setDrafts((previous) => {
@@ -783,6 +791,10 @@ export function WorkbenchApp({ api = window.oint }: { api?: WorkbenchApi }) {
     return (
       <UILocaleProvider language={snapshot.settings.language}>
         <Workspace api={api} snapshot={snapshot} />
+        <Toaster
+          theme={snapshot.settings.theme}
+          containerAriaLabel={strings(snapshot.settings.language).notifications}
+        />
       </UILocaleProvider>
     );
   const text = strings("zh-CN");
