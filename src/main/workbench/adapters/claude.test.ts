@@ -16,7 +16,9 @@ const sdk = vi.hoisted(() => ({
   options: undefined as Options | undefined,
   prompt: undefined as AsyncIterable<SDKUserMessage> | undefined,
   submitted: undefined as SDKUserMessage | undefined,
-  tool: undefined as ((args: unknown) => Promise<{ content: { text: string }[] }>) | undefined,
+  tool: undefined as
+    | ((args: unknown, extra?: unknown) => Promise<{ content: { text: string }[] }>)
+    | undefined,
   close: vi.fn(),
   nativePermission: undefined as string | undefined,
   setModel: vi.fn(async () => undefined),
@@ -34,6 +36,7 @@ const sdk = vi.hoisted(() => ({
     }),
   ),
   filterEscalatingDefaultMode: vi.fn((resolved: ResolvedSettings) => resolved.effective),
+  parallelCalls: false,
   messages: [] as unknown[],
 }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -43,7 +46,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
     _name: string,
     _description: string,
     _schema: unknown,
-    handler: (args: unknown) => Promise<{ content: { text: string }[] }>,
+    handler: (args: unknown, extra?: unknown) => Promise<{ content: { text: string }[] }>,
   ) => {
     sdk.tool = handler;
     return handler;
@@ -83,8 +86,19 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
       const denied = JSON.stringify(hookResult).includes('"deny"');
       const result =
         !denied && options.mcpServers
-          ? await sdk.tool!({ backend: "codex", task: "child" })
+          ? await sdk.tool!({ backend: "codex", task: "child" }, { requestId: "claude-call" })
           : { content: [{ text: "delegation-disabled" }] };
+      if (sdk.parallelCalls)
+        await Promise.all([
+          sdk.tool!(
+            { action: "delegate", backend: "codex", task: "parallel one" },
+            { requestId: "parallel-one" },
+          ),
+          sdk.tool!(
+            { action: "delegate", backend: "claude", task: "parallel two" },
+            { requestId: "parallel-two" },
+          ),
+        ]);
       yield* sdk.messages;
       yield {
         type: "stream_event",
@@ -136,6 +150,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   sdk.nativePermission = undefined;
   sdk.messages = [];
+  sdk.parallelCalls = false;
 });
 
 async function fixture() {
@@ -176,6 +191,160 @@ async function fixture() {
 }
 
 describe("Claude SDK bridge", () => {
+  it("handles concurrent MCP calls independently with stable request identities", async () => {
+    const test = await fixture();
+    sdk.parallelCalls = true;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let count = 0;
+    test.hooks.delegate = vi.fn<BackendHooks["delegate"]>(async (input) => {
+      if (input.requestId?.startsWith("parallel-")) {
+        if (++count === 2) release();
+        await gate;
+      }
+      return {
+        taskId: input.requestId!,
+        childSessionId: input.requestId!,
+        status: "completed",
+        text: input.task!,
+      };
+    });
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(count).toBe(2);
+    expect(test.hooks.delegate).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: "parallel-one", task: "parallel one" }),
+    );
+    expect(test.hooks.delegate).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: "parallel-two", task: "parallel two" }),
+    );
+  }, 20_000);
+
+  it("keeps native child streams, fallback blocks and tool ownership out of the parent answer", async () => {
+    const test = await fixture();
+    test.input.allowDelegation = false;
+    const child = { parent_tool_use_id: "agent-call", session_id: "child-native" };
+    sdk.messages = [
+      {
+        ...child,
+        type: "stream_event",
+        event: { type: "message_start", message: { id: "child-msg" } },
+      },
+      ...["Child ", "answer"].map((text) => ({
+        ...child,
+        type: "stream_event",
+        event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text } },
+      })),
+      {
+        ...child,
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "thinking_delta", thinking: "Child reasoning" },
+        },
+      },
+      // Partial envelopes can carry index zero despite having streamed block index one.
+      {
+        ...child,
+        type: "assistant",
+        message: {
+          id: "child-msg",
+          content: [{ type: "text", text: "Child answer" }],
+          usage: { input_tokens: 999 },
+        },
+      },
+      {
+        ...child,
+        type: "assistant",
+        message: { id: "child-msg", content: [{ type: "thinking", thinking: "Child reasoning" }] },
+      },
+      {
+        ...child,
+        type: "assistant",
+        uuid: "fallback-a",
+        message: { id: "fallback", content: [{ type: "text", text: "First fallback" }] },
+      },
+      {
+        ...child,
+        type: "assistant",
+        uuid: "fallback-b",
+        message: { id: "fallback", content: [{ type: "text", text: "Second fallback" }] },
+      },
+      {
+        ...child,
+        type: "stream_event",
+        event: {
+          type: "content_block_start",
+          index: 2,
+          content_block: { type: "tool_use", id: "child-read", name: "Read" },
+        },
+      },
+      {
+        ...child,
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: 2,
+          delta: { type: "input_json_delta", partial_json: '{"file_path":"README.md"}' },
+        },
+      },
+      {
+        ...child,
+        type: "assistant",
+        message: {
+          id: "child-msg",
+          content: [
+            { type: "tool_use", id: "child-read", name: "Read", input: { file_path: "README.md" } },
+          ],
+        },
+      },
+      {
+        ...child,
+        type: "user",
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "child-read", content: "File contents" }],
+        },
+      },
+    ];
+    const result = await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(result.text).toBe("delegation-disabled");
+    expect(result.nativeSessionId).toBe("claude-native");
+    const native = test.events.filter((event) => event.type === "native-message");
+    expect(native.map((event) => event.text)).toEqual([
+      "Child ",
+      "answer",
+      "Child reasoning",
+      "First fallback",
+      "Second fallback",
+    ]);
+    expect(native[0]?.id).toBe(native[1]?.id);
+    expect(native[3]?.id).not.toBe(native[4]?.id);
+    expect(native.every((event) => event.parentToolId === "agent-call")).toBe(true);
+    expect(test.events.some((event) => event.type === "reasoning")).toBe(false);
+    expect(
+      test.events.some((event) => event.type === "usage" && event.usage.inputTokens === 999),
+    ).toBe(false);
+    expect(test.events).toContainEqual(
+      expect.objectContaining({
+        type: "tool",
+        id: "child-read",
+        status: "running",
+        input: '{"file_path":"README.md"}',
+        nativeAgent: { id: "agent-call", parentToolId: "agent-call" },
+      }),
+    );
+    expect(test.events).toContainEqual(
+      expect.objectContaining({
+        type: "tool",
+        id: "child-read",
+        status: "completed",
+        output: "File contents",
+      }),
+    );
+  }, 25_000);
+
   it("preserves native message boundaries for adjacent streamed and fallback text", async () => {
     const test = await fixture();
     test.input.allowDelegation = false;
@@ -796,12 +965,12 @@ describe("Claude SDK bridge", () => {
     expect(results.slice(-2).map((event) => event.output)).toEqual(["Plain search", "Plain todo"]);
   }, 25_000);
 
-  it("asks native questions and denies delegation in plan mode", async () => {
+  it("asks native questions and lets the host enforce child plan permissions", async () => {
     const test = await fixture();
     test.input.permissionMode = "plan";
     const result = await new ClaudeAdapter(test.info).run(test.input, test.hooks);
-    expect(test.hooks.delegate).not.toHaveBeenCalled();
-    expect(result.text).toBe("delegation-disabled");
+    expect(test.hooks.delegate).toHaveBeenCalled();
+    expect(result.text).toContain("child-result");
     const answer = await sdk.options!.canUseTool!(
       "AskUserQuestion",
       { questions: [{ question: "Choice?", options: [{ label: "first" }] }] },
@@ -816,7 +985,7 @@ describe("Claude SDK bridge", () => {
     });
   }, 25_000);
 
-  it("inherits native model and permission defaults and enforces the CLI's plan mode", async () => {
+  it("reports native plan permissions to the host while inheriting defaults", async () => {
     const test = await fixture();
     test.input.model = "";
     test.input.permissionMode = "";
@@ -825,8 +994,8 @@ describe("Claude SDK bridge", () => {
     expect(sdk.options?.model).toBeUndefined();
     expect(sdk.options?.permissionMode).toBeUndefined();
     expect(sdk.options?.allowDangerouslySkipPermissions).toBeUndefined();
-    expect(test.hooks.delegate).not.toHaveBeenCalled();
-    expect(result.text).toBe("delegation-disabled");
+    expect(test.hooks.delegate).toHaveBeenCalled();
+    expect(result.text).toContain("child-result");
   }, 25_000);
 
   it("resets resumed overrides to resolved CLI defaults before releasing the prompt", async () => {

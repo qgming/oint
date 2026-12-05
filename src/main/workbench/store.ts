@@ -12,7 +12,7 @@ import {
 import { isProjectIcon } from "./project-appearance";
 
 export interface WorkbenchData {
-  version: 1;
+  version: 2;
   revision: number;
   settings: WorkbenchSettings;
   projects: WorkbenchProject[];
@@ -59,7 +59,7 @@ export function defaultWorkbenchSettings(): WorkbenchSettings {
 
 export function emptyWorkbenchData(): WorkbenchData {
   return {
-    version: 1,
+    version: 2,
     revision: 0,
     settings: defaultWorkbenchSettings(),
     projects: [],
@@ -106,7 +106,12 @@ function tools(value: unknown): boolean {
           typeof item.name === "string" &&
           typeof item.input === "string" &&
           typeof item.output === "string" &&
-          ["running", "completed", "error"].includes(String(item.status)),
+          ["running", "completed", "error"].includes(String(item.status)) &&
+          (item.nativeAgent === undefined ||
+            (record(item.nativeAgent) &&
+              typeof item.nativeAgent.id === "string" &&
+              optionalString(item.nativeAgent.title) &&
+              optionalString(item.nativeAgent.parentToolId))),
       ))
   );
 }
@@ -160,7 +165,7 @@ export function validateSettings(value: unknown): asserts value is WorkbenchSett
 function validateData(value: unknown): asserts value is WorkbenchData {
   if (
     !record(value) ||
-    value.version !== 1 ||
+    value.version !== 2 ||
     !Number.isSafeInteger(value.revision) ||
     Number(value.revision) < 0 ||
     !Array.isArray(value.projects) ||
@@ -206,6 +211,10 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       ].includes(String(session.status)) ||
       typeof session.model !== "string" ||
       typeof session.permissionMode !== "string" ||
+      !(
+        session.permissionCeiling === undefined ||
+        [0, 1, 2].includes(session.permissionCeiling as number)
+      ) ||
       !optionalString(session.reasoningEffort) ||
       !optionalString(session.agent) ||
       !(
@@ -222,6 +231,53 @@ function validateData(value: unknown): asserts value is WorkbenchData {
         (record(session.processStatus) &&
           ["compacting", "retrying", "requesting"].includes(String(session.processStatus.phase)) &&
           optionalString(session.processStatus.label))
+      ) ||
+      !(
+        session.cwd === undefined ||
+        (typeof session.cwd === "string" && path.isAbsolute(session.cwd))
+      ) ||
+      !(
+        session.orchestrationPaused === undefined ||
+        typeof session.orchestrationPaused === "boolean"
+      ) ||
+      !(
+        session.workspace === undefined ||
+        (record(session.workspace) &&
+          ["shared", "worktree"].includes(String(session.workspace.mode)) &&
+          optionalString(session.workspace.branch) &&
+          optionalString(session.workspace.baseCommit))
+      ) ||
+      !(
+        session.pendingMessages === undefined ||
+        (Array.isArray(session.pendingMessages) &&
+          session.pendingMessages.every(
+            (item) =>
+              record(item) &&
+              typeof item.id === "string" &&
+              typeof item.text === "string" &&
+              Number.isFinite(item.createdAt) &&
+              attachments(item.attachments) &&
+              optionalString(item.taskId) &&
+              optionalString(item.approvalId) &&
+              (item.freshContext === undefined || typeof item.freshContext === "boolean") &&
+              (item.receiptTaskIds === undefined ||
+                (Array.isArray(item.receiptTaskIds) &&
+                  item.receiptTaskIds.every((id) => typeof id === "string"))),
+          ))
+      ) ||
+      !(
+        session.turns === undefined ||
+        (Array.isArray(session.turns) &&
+          session.turns.every(
+            (turn) =>
+              record(turn) &&
+              typeof turn.id === "string" &&
+              optionalString(turn.taskId) &&
+              ["queued", "running", "completed", "failed", "cancelled", "interrupted"].includes(
+                String(turn.status),
+              ) &&
+              Number.isFinite(turn.createdAt),
+          ))
       ) ||
       !optionalString(session.parentSessionId) ||
       !optionalString(session.nativeSessionId) ||
@@ -249,6 +305,21 @@ function validateData(value: unknown): asserts value is WorkbenchData {
         ) ||
         !attachments(message.attachments) ||
         !tools(message.tools) ||
+        !(
+          message.nativeMessages === undefined ||
+          (Array.isArray(message.nativeMessages) &&
+            message.nativeMessages.every(
+              (item) =>
+                record(item) &&
+                typeof item.id === "string" &&
+                typeof item.agentId === "string" &&
+                optionalString(item.parentToolId) &&
+                optionalString(item.title) &&
+                ["text", "reasoning"].includes(String(item.kind)) &&
+                typeof item.text === "string" &&
+                Number.isFinite(item.createdAt),
+            ))
+        ) ||
         !(
           message.parts === undefined ||
           (Array.isArray(message.parts) &&
@@ -293,6 +364,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       ![
         "queued",
         "running",
+        "waiting-child",
         "waiting-approval",
         "stopping",
         "completed",
@@ -300,6 +372,15 @@ function validateData(value: unknown): asserts value is WorkbenchData {
         "cancelled",
         "interrupted",
       ].includes(String(task.status)) ||
+      !optionalString(task.childTurnId) ||
+      !optionalString(task.notificationTurnId) ||
+      !(task.notifyParent === undefined || typeof task.notifyParent === "boolean") ||
+      !(
+        task.notification === undefined ||
+        ["none", "pending", "claimed", "delivered", "acknowledged", "disposed"].includes(
+          String(task.notification),
+        )
+      ) ||
       !optionalString(task.result) ||
       !optionalString(task.inputFingerprint) ||
       !Number.isFinite(task.createdAt) ||
@@ -323,24 +404,25 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       throw new Error("原生会话的后端标识无效。");
     if (!projects.some((project) => project.id === session.projectId))
       throw new Error("会话关联的项目不存在。");
+    const lineage = new Set([session.id]);
+    let ancestor = session.parentSessionId;
+    while (ancestor) {
+      if (lineage.has(ancestor)) throw new Error("会话父子关系存在循环。");
+      lineage.add(ancestor);
+      ancestor = sessions.find((item) => item.id === ancestor)?.parentSessionId;
+    }
     if (!session.parentSessionId) continue;
     const parent = sessions.find((candidate) => candidate.id === session.parentSessionId);
-    if (
-      !parent ||
-      parent.parentSessionId ||
-      parent.id === session.id ||
-      parent.projectId !== session.projectId
-    ) {
+    if (!parent || parent.id === session.id || parent.projectId !== session.projectId) {
       throw new Error("会话的父子关系损坏。");
     }
   }
   for (const task of tasks) {
     const child = sessions.find((session) => session.id === task.childSessionId);
-    if (
-      !child ||
-      child.parentSessionId !== task.parentSessionId ||
-      child.backend !== task.backend
-    ) {
+    let ancestor = child?.parentSessionId;
+    while (ancestor && ancestor !== task.parentSessionId)
+      ancestor = sessions.find((session) => session.id === ancestor)?.parentSessionId;
+    if (!child || !ancestor || child.backend !== task.backend) {
       throw new Error("派遣任务关联的子会话无效。");
     }
   }
@@ -352,7 +434,7 @@ export class WorkbenchStore {
   private writes: Promise<void> = Promise.resolve();
 
   constructor(readonly directory: string) {
-    this.filePath = path.join(directory, "workbench-v1.json");
+    this.filePath = path.join(directory, "workbench-v2.json");
   }
 
   async load(): Promise<WorkbenchData> {
@@ -366,18 +448,6 @@ export class WorkbenchStore {
     }
     try {
       const data: unknown = JSON.parse(source);
-      // Older version 1 stores retain every preference/session when backends are added.
-      if (
-        record(data) &&
-        data.version === 1 &&
-        record(data.settings) &&
-        record(data.settings.backends)
-      ) {
-        const defaults = defaultWorkbenchSettings();
-        for (const id of ["antigravity", "opencode"] as const)
-          if (data.settings.backends[id] === undefined)
-            data.settings.backends[id] = defaults.backends[id];
-      }
       validateData(data);
       return data;
     } catch (error) {

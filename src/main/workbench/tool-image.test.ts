@@ -75,6 +75,24 @@ describe("recorded tool image preview", () => {
     );
   });
 
+  it("resolves child images inside its worktree and rejects the parent checkout", async () => {
+    const test = await fixture();
+    const worktree = path.join(test.directory, "worktree");
+    await mkdir(worktree);
+    const childBytes = Buffer.concat([test.bytes, Buffer.from("child-image")]);
+    await writeFile(path.join(worktree, "picture.png"), childBytes);
+    test.snapshot.sessions[0]!.cwd = worktree;
+    expect(await toolImagePreview(test.snapshot, test.dataDir, "session", "tool")).toBe(
+      `data:image/png;base64,${childBytes.toString("base64")}`,
+    );
+    test.snapshot.sessions[0]!.messages[0]!.tools![0]!.input = JSON.stringify({
+      path: path.join(test.project, "picture.png"),
+    });
+    await expect(toolImagePreview(test.snapshot, test.dataDir, "session", "tool")).rejects.toThrow(
+      "outside this project",
+    );
+  });
+
   it("rejects paths outside the session project, including directory link escapes", async () => {
     const test = await fixture("../outside.png");
     await writeFile(path.join(test.directory, "outside.png"), test.bytes);

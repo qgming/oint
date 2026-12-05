@@ -38,11 +38,13 @@ export function ComposerConfiguration({
 }) {
   const id = useId();
   const backend = snapshot.backends.find((item) => item.id === session.backend);
+  const project = snapshot.projects.find((item) => item.id === session.projectId);
+  const ownDirectory = Boolean(session.cwd && session.cwd !== project?.path);
   const catalog = useBackendOptions(
     api,
     session.backend,
-    session.projectId,
-    backendCatalogIdentity(backend),
+    ownDirectory ? session.id : session.projectId,
+    `${backendCatalogIdentity(backend)}${ownDirectory ? `:${session.cwd}` : ""}`,
     Boolean(backend?.available),
   );
   const [configuration, setConfiguration] = useState<SessionConfiguration>({

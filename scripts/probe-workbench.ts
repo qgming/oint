@@ -34,8 +34,8 @@ Usage: node scripts/probe-workbench.ts [options]
                                   Omit the value for all twenty directions.
   --timeout SECONDS               Per turn, default 180, range 10–1800.
   --settings PATH                 Read only settings from a workbench JSON file.
-                                  Defaults to OINT_HOME/cli-workbench/workbench-v1.json,
-                                  then ~/.oint/cli-workbench/workbench-v1.json.
+                                  Defaults to OINT_HOME/cli-workbench/workbench-v2.json,
+                                  then ~/.oint/cli-workbench/workbench-v2.json.
   --detect-only                  Detect paths/versions without model requests.
   --help                         Show this message.
 
@@ -227,7 +227,7 @@ async function main(): Promise<void> {
       path.join(
         process.env.OINT_HOME || path.join(os.homedir(), ".oint"),
         "cli-workbench",
-        "workbench-v1.json",
+        "workbench-v2.json",
       );
     try {
       await access(settingsPath);
@@ -280,18 +280,6 @@ async function main(): Promise<void> {
           if (!infos.find((info) => info.id === id)?.available)
             fail(`Probe: ${id} is unavailable.`);
         }
-        if (
-          entry.child &&
-          ((entry.backend === "claude" && settings.backends.claude.permissionMode === "plan") ||
-            (entry.backend === "antigravity" &&
-              settings.backends.antigravity.permissionMode === "plan") ||
-            (entry.backend === "opencode" && settings.backends.opencode.agent === "plan") ||
-            (entry.backend === "codex" && settings.backends.codex.permissionMode === "read-only"))
-        ) {
-          fail(
-            "Probe: the configured plan/read-only parent cannot delegate; its permissions were preserved.",
-          );
-        }
         const directory = path.join(root, entry.name);
         const projectPath = path.join(directory, "project");
         const dataDir = path.join(directory, "state");
@@ -318,8 +306,8 @@ async function main(): Promise<void> {
             session.id,
             `Use the Oint delegation tool exactly once to delegate to backend "${entry.child}". The tool is named oint_delegate (Claude may expose it as mcp__oint__oint_delegate). ` +
               "Give the child this task: Read proof.txt in the current project with a native file tool or a read-only local command, and reply with only the complete value it contains. Do not modify files, use network tools, or delegate. " +
-              'Pass files: ["proof.txt"] and expectedResult: "The exact value in proof.txt". ' +
-              "Wait for the child's tool result, then reply RESULT followed by that value. Do not read proof.txt yourself or guess its contents. Do not ask the user a question.",
+              'Pass mode: "wait", files: ["proof.txt"] and expectedResult: "The exact value in proof.txt". ' +
+              "If the wait expires, end this turn and wait for the automatic child-result receipt; do not create another child. Once the child result arrives, reply RESULT followed by that value. Do not read proof.txt yourself or guess its contents. Do not ask the user a question.",
             options.timeout,
           );
           const state = host.snapshot();

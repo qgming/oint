@@ -1,5 +1,5 @@
 import { ChevronRight, Square } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/renderer/components/markdown";
 import { Button } from "@/renderer/components/ui/button";
 import {
@@ -15,6 +15,7 @@ import {
 import { BACKEND_LABELS, type DelegationTask } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
 import { isActive, statusLabel, type UIStrings } from "./strings";
+import { SubagentNavigationContext } from "./subagents";
 
 function taskTraceStatus(status: DelegationTask["status"]) {
   if (status === "failed") return "error";
@@ -38,6 +39,7 @@ export function DelegationCard({
   onSelect: (id: string) => void;
   onStop: (id: string) => void;
 }) {
+  const inspect = useContext(SubagentNavigationContext);
   const [open, setOpen] = useState(!finalHistory && task.status === "failed");
   const previousTask = useRef({ id: task.id, status: task.status, finalHistory });
   useEffect(() => {
@@ -69,8 +71,16 @@ export function DelegationCard({
             </TraceLine>
           </TraceCollapsibleTrigger>
           <div className="flex flex-wrap gap-1">
-            <Button variant="ghost" size="xs" onClick={() => onSelect(task.childSessionId)}>
-              {text.openChild}
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() =>
+                inspect
+                  ? inspect({ kind: "child", sessionId: task.childSessionId })
+                  : onSelect(task.childSessionId)
+              }
+            >
+              {inspect ? text.viewExecution : text.openChild}
               <ChevronRight aria-hidden />
             </Button>
             {active && (

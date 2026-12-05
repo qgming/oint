@@ -1,5 +1,21 @@
 # CLI 工作台验证记录
 
+## 当前多子代理编排与右侧栏结果
+
+2026-12-05，针对统一 CLI 外壳和多 Agent 编排完成开发阶段重写。当前以 `workbench-v2.json` 保存会话、任务、工作目录、执行尝试和结果投递；不读取或迁移旧的 `workbench-v1.json`。五个后端均接入统一 `oint_delegate`，支持多个同 CLI/跨 CLI 子会话、嵌套委派、异步结果、有限等待、继续已有子会话、排队/原生 steer/restart/fresh context、取消与父级级联停止。应用子会话可在右侧直接交互，原生 CLI 子代理独立展示为只读执行详情。
+
+- 顶部最小化按钮旁增加右侧栏切换；文件页默认查看当前会话实际 `cwd`，Agents 页按会话和原生子代理聚合。多个详情标签保持挂载，关闭标签不停止执行；窄窗口使用覆盖层，Esc 关闭并恢复切换按钮焦点。
+- 文件树采用 shadcn/ui AI Elements File Tree 的组合方式。目录按需读取；文本、图片、二进制和超限状态有边界；真实 worktree 会话的目录、模型选项和工具图片预览均使用子会话 cwd。路径经过 realpath containment 校验。
+- 结果投递区分 pending、claimed、acknowledged、delivered、disposed；父轮次结束后子代理仍可继续，等待子代理和等待审批状态保留。请求使用 parent turn/request ID 与输入摘要去重，重复请求复用接受结果，变更内容拒绝。
+- 权限上限持久化在子会话；空配置不能绕过父限制。Pi 使用委派扩展守卫，OpenCode 使用本进程 `OPENCODE_CONFIG_CONTENT`，Claude/Codex/Antigravity 依据原生实际模式收窄。它们不是统一的操作系统沙箱，原生插件和托管策略仍由 CLI 决定。
+- 固定版本调研记录见 [T3 Code](t3code-orchestration-research.md)、[Orca](orca-orchestration-research.md)、[Herdr](herdr-orchestration-research.md)，实现协议与边界见 [编排说明](orchestration.md)。参考产品只阅读文档、源码和测试，没有启动其服务。
+
+验证结果：Biome 检查 **142 个文件通过**，Vite renderer/main/preload 生产构建通过（保留既有主 chunk 大于 500 kB 的提示），`git diff --check` 通过。Windows 限制并发的完整 Vitest 为 **37 个测试文件通过、1 个跳过；607 项通过、6 项显式跳过，失败为 0**，报告为 `.vitest/orchestration-final-results.json`。覆盖 Host **84** 项、五家协议和权限、worktree/目录与图片安全、右栏和子代理 UI；原生 smoke 的 6 项仍按环境默认跳过。
+
+隔离 Electron 生产夹具再次完成 **11 项检查，渲染器异常与 console 错误均为 0**：默认文件页、懒加载和预览、父会话保留、多个子代理详情草稿、实际子目录文件、子会话独立发送、关闭标签后任务继续、无页面溢出、窄窗口遮罩和 Esc 焦点恢复。夹具使用独立 profile、`OINT_HOME` 和无原生 host 的假 API，报告与截图在 `.vitest/inspector-desktop/report.json` 及其 `screenshots/`；未发送真实模型任务。
+
+本轮没有向 Claude、Codex、Pi、Antigravity 或 OpenCode 的外部模型提供商发送模型任务，也没有验证五家 CLI 的全部真实插件/权限组合。已验证的协议夹具和本机 Electron UI 只能证明 Oint 的状态、边界与渲染行为；不能推导参考项目完整功能或跨机器远程代理已支持。当前明确未接入 T3 的远程 environment、任意已有根会话互发、side chat/fork、完整 terminal/editor surfaces、标签排序/恢复和外部编排服务；Orca 的 DAG/gate/mailbox 及 Herdr 的持久 PTY/OSC 输入也未移植。
+
 日期：2026-12-04 至 2026-12-05。范围：Windows 本机 Claude Code、Codex、Pi 工作台重构、界面与原生设置优化、shadcn/ui 通用控件统一、对话迁移到 shadcn/ui AI Elements、最终回答前过程折叠、侧栏与原生会话名称同步、CLI 选项缓存、Antigravity CLI 与 Magpie 适配、全局保存通知、侧栏精简、运行提示和关于页、侧栏动画与拖动调宽、OpenCode CLI 适配，以及项目外观编辑、侧栏层级与中断提示修复。以下按阶段记录，当前结果以第一节为准；assistant-ui 相关内容仅描述已被替代的历史实现。
 
 ## 项目外观、侧栏层级与中断提示验证

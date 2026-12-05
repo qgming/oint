@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   type ApprovalAnswer,
   type ApprovalQuestion,
@@ -10,10 +11,14 @@ import {
   type ContextUsage,
   type DelegationInput,
   type DelegationResult,
+  type NativeAgentMessage,
   type SessionProcessStatus,
+  type ToolActivity,
 } from "@/shared/workbench";
 
 export type BackendEvent =
+  | { type: "effective-permission"; permissionMode: string; agent?: string }
+  | ({ type: "native-message"; replace?: boolean } & Omit<NativeAgentMessage, "createdAt">)
   | { type: "usage"; usage: ContextUsage }
   | { type: "process-status"; status: SessionProcessStatus | null }
   | {
@@ -32,6 +37,7 @@ export type BackendEvent =
       input?: string;
       output?: string;
       status: "running" | "completed" | "error";
+      nativeAgent?: ToolActivity["nativeAgent"];
     }
   | { type: "native-session"; id: string; file?: string }
   | { type: "session-title"; title: string }
@@ -65,6 +71,7 @@ export interface BackendRunInput {
   prompt: string;
   model: string;
   permissionMode: string;
+  permissionCeiling?: 0 | 1 | 2;
   reasoningEffort?: string;
   agent?: string;
   nativeSessionId?: string;
@@ -80,7 +87,7 @@ export interface BackendHooks {
   signal: AbortSignal;
   event(event: BackendEvent): void;
   approve(request: BackendApproval): Promise<ApprovalAnswer>;
-  /** Adapter must quiesce other native execution before entering this callback. */
+  /** Orchestration is host-owned; independent sessions may execute concurrently. */
   delegate(input: DelegationInput): Promise<DelegationResult>;
 }
 
@@ -95,29 +102,43 @@ export interface BackendAdapter {
   /** Resolves only when this adapter's active execution has actually stopped. */
   abort(): Promise<void>;
   dispose(): Promise<void>;
+  /** False means live steering is unavailable; auto mode queues instead. */
+  steer?(text: string): Promise<boolean>;
 }
 
 export type BackendFactory = (id: BackendId, info: BackendInfo) => BackendAdapter;
 
 export const DELEGATION_TOOL_NAME = "oint_delegate";
 export const DELEGATION_DESCRIPTION =
-  `Delegate a bounded task to another local coding agent (${BACKEND_IDS.join(", ")}). ` +
-  "The child works in this same project and can edit files. This call waits for the child's result. " +
-  "Provide the task, necessary context, file paths and expected result. " +
-  "Only one child may run at once; children cannot delegate further. " +
-  "Use childSessionId from a previous result to continue that child conversation. " +
-  "Do not run background jobs or other tools concurrently with delegation.";
+  `Orchestrate local agents (${BACKEND_IDS.join(", ")}). action=delegate creates an independent child conversation; ` +
+  "many children, the same backend and nested delegation are supported. Default mode=async returns IDs immediately; " +
+  "completion is durably delivered after this conversation's current turn. mode=wait waits up to timeoutMs (default 30000, max 45000), " +
+  "then returns live status without cancelling. Use action=send with childSessionId and task to continue an existing child; " +
+  "sendMode=auto steers when supported, otherwise queues; queue waits, steer requires native support, restart cancels then resumes. " +
+  "freshContext resets native context. action=list/read/status/wait/cancel inspect or cancel owned descendants; capabilities discovers installed providers and model/options. " +
+  "Use taskId for one execution attempt, childSessionId for a conversation. Shared workspace permits concurrent changes: coordinate disjoint files. " +
+  "workspace=worktree creates an isolated Git worktree from HEAD, excluding uncommitted changes. Child permissions cannot exceed the parent's. " +
+  "Return concise results and verification evidence. Never poll in a tight loop; asynchronous completion wakes the parent.";
 
-export const DELEGATION_SCHEMA = {
-  type: "object",
-  properties: {
-    backend: { type: "string", enum: BACKEND_IDS },
-    task: { type: "string", description: "The exact work to perform." },
-    context: { type: "string", description: "Necessary background, not the entire conversation." },
-    files: { type: "array", items: { type: "string" } },
-    expectedResult: { type: "string" },
-    childSessionId: { type: "string", description: "Optional child from an earlier delegation." },
-  },
-  required: ["backend", "task"],
-  additionalProperties: false,
-} as const;
+export const ORCHESTRATION_INPUT = z.object({
+  action: z
+    .enum(["delegate", "send", "list", "read", "status", "wait", "cancel", "capabilities"])
+    .optional(),
+  backend: z.enum(BACKEND_IDS).optional(),
+  task: z.string().max(1_000_000).optional(),
+  context: z.string().optional(),
+  files: z.array(z.string()).optional(),
+  expectedResult: z.string().optional(),
+  childSessionId: z.string().optional(),
+  taskId: z.string().optional(),
+  mode: z.enum(["async", "wait"]).optional(),
+  sendMode: z.enum(["auto", "queue", "steer", "restart"]).optional(),
+  timeoutMs: z.number().int().min(0).max(45_000).optional(),
+  freshContext: z.boolean().optional(),
+  workspace: z.enum(["shared", "worktree"]).optional(),
+  model: z.string().optional(),
+  permissionMode: z.string().optional(),
+  reasoningEffort: z.string().optional(),
+  agent: z.string().optional(),
+});
+export const DELEGATION_SCHEMA = z.toJSONSchema(ORCHESTRATION_INPUT);

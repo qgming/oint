@@ -83,6 +83,35 @@ async function promptBlocks(input: BackendRunInput, capabilities: JsonObject) {
   return prompt;
 }
 
+/** Session-local config; never writes the user's OpenCode configuration. */
+export function delegatedOpenCodeEnvironment(
+  input: BackendRunInput,
+): NodeJS.ProcessEnv | undefined {
+  if (input.permissionCeiling === undefined || input.permissionCeiling === 2) return undefined;
+  const existing = process.env.OPENCODE_CONFIG_CONTENT;
+  const config = existing ? (JSON.parse(existing) as JsonObject) : {};
+  if (!config || typeof config !== "object" || Array.isArray(config))
+    throw new Error("OpenCode inline configuration is invalid.");
+  const rule = (action: string, effect: string) => ({ action, resource: "*", effect });
+  const rules =
+    input.permissionCeiling === 0
+      ? [
+          rule("*", "deny"),
+          ...["read", "glob", "grep", "list", "oint_*"].map((action) => rule(action, "allow")),
+        ]
+      : [rule("*", "ask")];
+  const agent = input.agent || "build";
+  const agents = object(config.agents);
+  // Agent rules follow global rules in OpenCode. Override both for the selected agent.
+  return {
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      ...config,
+      permissions: rules,
+      agents: { ...agents, [agent]: { ...object(agents[agent]), permissions: rules } },
+    }),
+  };
+}
+
 type PendingInteraction = "permission" | "question";
 
 export class OpenCodeAdapter implements BackendAdapter {
@@ -110,7 +139,7 @@ export class OpenCodeAdapter implements BackendAdapter {
     };
     hooks.signal.addEventListener("abort", abort, { once: true });
     try {
-      if (input.allowDelegation && input.agent !== "plan")
+      if (input.allowDelegation)
         bridge = await acpDelegationBridge(
           "opencode",
           path.join(input.dataDir, "native", "opencode", input.sessionId),
@@ -119,7 +148,12 @@ export class OpenCodeAdapter implements BackendAdapter {
           () => delegationAllowed,
         );
       hooks.signal.throwIfAborted();
-      this.process = await OwnedProcess.start(this.info.path, ["acp"], input.cwd);
+      this.process = await OwnedProcess.start(
+        this.info.path,
+        ["acp"],
+        input.cwd,
+        delegatedOpenCodeEnvironment(input),
+      );
       hooks.signal.throwIfAborted();
       if (this.stopped) throw cancelled();
       const rpc = new JsonTransport(this.process, "acp");
@@ -146,6 +180,7 @@ export class OpenCodeAdapter implements BackendAdapter {
         if (id) knownChildren.add(id);
         return id;
       };
+      const childSegments = new Map<string, { index: number; kind: "text" | "reasoning" }>();
       const publishTool = (update: JsonObject) => {
         const child = rememberChild(update);
         const rawId = string(update.toolCallId);
@@ -163,6 +198,15 @@ export class OpenCodeAdapter implements BackendAdapter {
           name: toolName(tool),
           input: toolInputs.get(id),
           output: outputOf(tool),
+          ...(child
+            ? {
+                nativeAgent: {
+                  id: child,
+                  title:
+                    string(object(object(tool._meta)["opencode/child-session"]).title) || undefined,
+                },
+              }
+            : {}),
           status:
             tool.status === "completed"
               ? "completed"
@@ -278,8 +322,28 @@ export class OpenCodeAdapter implements BackendAdapter {
           child &&
           update.sessionUpdate !== "tool_call" &&
           update.sessionUpdate !== "tool_call_update"
-        )
+        ) {
+          if (
+            ["agent_message_chunk", "agent_thought_chunk"].includes(string(update.sessionUpdate))
+          ) {
+            const kind = update.sessionUpdate === "agent_message_chunk" ? "text" : "reasoning";
+            const previous = childSegments.get(child);
+            const index = previous ? previous.index + Number(previous.kind !== kind) : 0;
+            childSegments.set(child, { index, kind });
+            const chunk = string(object(update.content).text);
+            if (chunk)
+              hooks.event({
+                type: "native-message",
+                id: `${input.turnId}:${child}:${string(update.messageId) || index}:${kind}`,
+                agentId: child,
+                title:
+                  string(object(object(update._meta)["opencode/child-session"]).title) || undefined,
+                kind,
+                text: chunk,
+              });
+          }
           return;
+        }
         switch (update.sessionUpdate) {
           case "agent_message_chunk": {
             const chunk = string(object(update.content).text);
@@ -329,11 +393,19 @@ export class OpenCodeAdapter implements BackendAdapter {
           }
           case "config_option_update": {
             const mode = opencodeOptions(update).defaultAgent;
-            if (mode) delegationAllowed = input.allowDelegation && mode !== "plan";
+            if (mode) {
+              delegationAllowed = input.allowDelegation;
+              hooks.event({ type: "effective-permission", permissionMode: "", agent: mode });
+            }
             break;
           }
           case "current_mode_update":
-            delegationAllowed = input.allowDelegation && update.currentModeId !== "plan";
+            delegationAllowed = input.allowDelegation;
+            hooks.event({
+              type: "effective-permission",
+              permissionMode: "",
+              agent: string(update.currentModeId),
+            });
             break;
           case "plan":
             lastWasText = false;
@@ -402,8 +474,12 @@ export class OpenCodeAdapter implements BackendAdapter {
         },
         defaults,
       );
-      delegationAllowed =
-        input.allowDelegation && opencodeOptions(configured).defaultAgent !== "plan";
+      delegationAllowed = input.allowDelegation;
+      hooks.event({
+        type: "effective-permission",
+        permissionMode: "",
+        agent: opencodeOptions(configured).defaultAgent,
+      });
       hooks.signal.throwIfAborted();
       if (this.stopped) throw cancelled();
       const prompt = await promptBlocks(input, capabilities);

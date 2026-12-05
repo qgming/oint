@@ -57,6 +57,7 @@ async function fixture(
     abort?: (input: BackendRunInput | undefined) => Promise<void>;
     dispose?: (input: BackendRunInput | undefined) => Promise<void>;
     created?: (backend: BackendId, info: BackendInfo) => void;
+    steer?: (text: string, input: BackendRunInput | undefined) => Promise<boolean>;
   } = {},
 ) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "oint-host-"));
@@ -83,6 +84,9 @@ async function fixture(
         async dispose() {
           await lifecycle.dispose?.(activeInput);
         },
+        ...(lifecycle.steer
+          ? { steer: (text: string) => lifecycle.steer!(text, activeInput) }
+          : {}),
       };
     },
   });
@@ -264,55 +268,6 @@ describe("WorkbenchHost", () => {
     });
   });
 
-  it("adds new backends to an existing version 1 store without changing saved conversations", async () => {
-    const { host, session, directory } = await fixture(async () => ({
-      text: "Saved answer",
-      nativeSessionId: "saved-native",
-    }));
-    const current = await session();
-    await host.configureSession(current.id, {
-      model: "saved-model",
-      permissionMode: "plan",
-      reasoningEffort: "high",
-    });
-    await host.send({ sessionId: current.id, text: "Saved prompt" });
-    await host.waitForIdle();
-    await host.dispose();
-    const statePath = path.join(directory, "state", "workbench-v1.json");
-    const legacy = JSON.parse(await readFile(statePath, "utf8"));
-    delete legacy.settings.backends.antigravity;
-    delete legacy.settings.backends.opencode;
-    legacy.settings.backends.codex.model = "custom-default";
-    const source = JSON.stringify(legacy);
-    await writeFile(statePath, source, "utf8");
-    const store = new WorkbenchStore(path.dirname(statePath));
-    const loaded = await store.load();
-    expect(loaded.sessions).toEqual(legacy.sessions);
-    expect(loaded.projects).toEqual(legacy.projects);
-    expect(loaded.tasks).toEqual(legacy.tasks);
-    expect(loaded.settings.backends.codex).toEqual(legacy.settings.backends.codex);
-    expect(loaded.settings.backends.antigravity).toEqual({
-      executable: "",
-      model: "",
-      permissionMode: "",
-    });
-    expect(loaded.settings.backends.opencode).toEqual({
-      executable: "",
-      model: "",
-      permissionMode: "",
-      agent: "",
-    });
-    expect(await readFile(statePath, "utf8")).toBe(source);
-    await store.save(loaded);
-    expect((await store.load()).sessions[0]).toMatchObject({
-      id: current.id,
-      model: "saved-model",
-      permissionMode: "plan",
-      reasoningEffort: "high",
-      nativeSessionId: "saved-native",
-    });
-  });
-
   it("persists OpenCode native agent selection, effort and transport independently of permission settings", async () => {
     const { host, project, calls, directory } = await fixture(async () => ({
       text: "Native response",
@@ -364,10 +319,10 @@ describe("WorkbenchHost", () => {
     const { host, project, calls } = await fixture(async (input, hooks) => {
       expect(input.agent).toBe("plan");
       expect(input.permissionMode).toBe("");
-      expect(input.allowDelegation).toBe(false);
-      await expect(hooks.delegate({ backend: "codex", task: "edit files" })).rejects.toThrow(
-        "计划或只读模式",
-      );
+      expect(input.allowDelegation).toBe(true);
+      await expect(
+        hooks.delegate({ backend: "codex", task: "edit files", permissionMode: ":full-access" }),
+      ).rejects.toThrow("不能高于父会话");
       return { text: "Plan remains read-only" };
     });
     const current = await host.createSession({
@@ -863,7 +818,7 @@ describe("WorkbenchHost", () => {
       { id: "t1", name: "read", input: "file.ts", output: "data", status: "completed" },
     ]);
     const disk = JSON.parse(
-      await readFile(path.join(directory, "state/workbench-v1.json"), "utf8"),
+      await readFile(path.join(directory, "state/workbench-v2.json"), "utf8"),
     );
     expect(disk.sessions[0].nativeSessionId).toBe("native-a");
     expect(disk.sessions[0].nativeConnection).toMatchObject({
@@ -872,6 +827,87 @@ describe("WorkbenchHost", () => {
       transport: "claude-agent-sdk",
       createdVersion: "test",
       lastVersion: "test",
+    });
+  });
+
+  it("persists separate native child streams and tool ownership without changing the parent output", async () => {
+    const { host, session, directory } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "text", text: "Parent answer" });
+      hooks.event({
+        type: "native-message",
+        id: "a:message",
+        agentId: "a",
+        parentToolId: "agent-a",
+        kind: "text",
+        text: "Child ",
+      });
+      hooks.event({
+        type: "native-message",
+        id: "b:message",
+        agentId: "b",
+        title: "Reviewer",
+        kind: "reasoning",
+        text: "Check details",
+      });
+      hooks.event({
+        type: "native-message",
+        id: "a:message",
+        agentId: "a",
+        parentToolId: "agent-a",
+        kind: "text",
+        text: "result",
+      });
+      hooks.event({
+        type: "native-message",
+        id: "b:message",
+        agentId: "b",
+        kind: "reasoning",
+        text: "Checked details",
+        replace: true,
+      });
+      hooks.event({
+        type: "tool",
+        id: "child-read",
+        name: "Read",
+        status: "running",
+        nativeAgent: { id: "a", parentToolId: "agent-a" },
+      });
+      hooks.event({
+        type: "tool",
+        id: "child-read",
+        name: "Read",
+        status: "completed",
+        output: "Contents",
+      });
+      return { text: "Parent answer" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Inspect" });
+    await host.waitForIdle();
+    const stored = await new WorkbenchStore(path.join(directory, "state")).load();
+    const assistant = stored.sessions[0]?.messages[1];
+    expect(assistant?.text).toBe("Parent answer");
+    expect(assistant?.reasoning).toBeUndefined();
+    expect(assistant?.nativeMessages).toEqual([
+      expect.objectContaining({
+        id: "a:message",
+        agentId: "a",
+        parentToolId: "agent-a",
+        kind: "text",
+        text: "Child result",
+      }),
+      expect.objectContaining({
+        id: "b:message",
+        agentId: "b",
+        title: "Reviewer",
+        kind: "reasoning",
+        text: "Checked details",
+      }),
+    ]);
+    expect(assistant?.tools?.[0]).toMatchObject({
+      nativeAgent: { id: "a", parentToolId: "agent-a" },
+      status: "completed",
+      output: "Contents",
     });
   });
 
@@ -911,7 +947,7 @@ describe("WorkbenchHost", () => {
     await host.waitForIdle();
     expect(calls).toHaveLength(2);
     const disk = JSON.parse(
-      await readFile(path.join(directory, "state/workbench-v1.json"), "utf8"),
+      await readFile(path.join(directory, "state/workbench-v2.json"), "utf8"),
     );
     expect(disk.sessions[0].nativeConnection).toMatchObject({
       createdVersion: "test",
@@ -919,24 +955,20 @@ describe("WorkbenchHost", () => {
     });
   });
 
-  it("serializes independent sessions sharing a directory", async () => {
-    const first = deferred<void>();
-    let entered = 0;
-    const { host, session } = await fixture(async () => {
-      entered++;
-      if (entered === 1) await first.promise;
+  it("runs independent sessions in a shared directory concurrently", async () => {
+    const gate = deferred<void>();
+    const { host, session, calls } = await fixture(async () => {
+      await gate.promise;
       return { text: "done" };
     });
     const a = await session();
     const b = await session("codex");
     await host.send({ sessionId: a.id, text: "first" });
-    await until(() => entered === 1);
     await host.send({ sessionId: b.id, text: "second" });
-    expect(host.snapshot().sessions.find((item) => item.id === b.id)?.status).toBe("queued");
-    expect(entered).toBe(1);
-    first.resolve();
+    await until(() => calls.length === 2);
+    expect(host.snapshot().sessions.every((item) => item.status === "running")).toBe(true);
+    gate.resolve();
     await host.waitForIdle();
-    expect(entered).toBe(2);
   });
 
   it("executes sessions in different project directories independently", async () => {
@@ -958,22 +990,58 @@ describe("WorkbenchHost", () => {
     await host.waitForIdle();
   });
 
-  it("cancels a queued turn without starting its backend", async () => {
-    const gate = deferred<void>();
-    const { host, session, calls } = await fixture(async () => {
-      await gate.promise;
-      return { text: "done" };
+  it.each(["accepted", "unavailable", "uncertain"] as const)(
+    "handles live steering %s without duplicating or losing a follow-up",
+    async (delivery) => {
+      const gate = deferred<void>();
+      const steer = vi.fn(async () => {
+        if (delivery === "uncertain") throw new Error("Steer timed out after write");
+        return delivery === "accepted";
+      });
+      const { host, session, calls } = await fixture(
+        async (input) => {
+          if (input.prompt === "first") await gate.promise;
+          return { text: input.prompt, nativeSessionId: "native-session" };
+        },
+        { steer },
+      );
+      const current = await session("codex");
+      await host.send({ sessionId: current.id, text: "first" });
+      await until(() => calls.length === 1);
+      const followup = host.send({ sessionId: current.id, text: "follow-up", mode: "auto" });
+      if (delivery === "uncertain") await expect(followup).rejects.toThrow("Steer timed out");
+      else await followup;
+      expect(steer).toHaveBeenCalledOnce();
+      expect(host.snapshot().sessions[0]?.pendingMessages).toHaveLength(
+        delivery === "unavailable" ? 1 : 0,
+      );
+      gate.resolve();
+      await host.waitForIdle();
+      expect(calls).toHaveLength(delivery === "unavailable" ? 2 : 1);
+      if (delivery === "unavailable") expect(calls[1]?.nativeSessionId).toBe("native-session");
+      const messages = host.snapshot().sessions[0]!.messages;
+      expect(
+        messages.filter((message) => message.role === "user" && message.text === "follow-up"),
+      ).toHaveLength(delivery === "uncertain" ? 0 : 1);
+    },
+  );
+
+  it("cancels queued messages and the active turn without replay", async () => {
+    const { host, session, calls } = await fixture(async (_input, hooks) => {
+      await new Promise<void>((resolve) =>
+        hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      return { text: "cancelled" };
     });
     const a = await session();
-    const b = await session("codex");
     await host.send({ sessionId: a.id, text: "first" });
     await until(() => calls.length === 1);
-    await host.send({ sessionId: b.id, text: "second" });
-    await host.stop(b.id);
-    expect(calls).toHaveLength(1);
-    expect(host.snapshot().sessions.find((item) => item.id === b.id)?.status).toBe("idle");
-    gate.resolve();
+    await host.send({ sessionId: a.id, text: "queued", mode: "queue" });
+    expect(host.snapshot().sessions[0]?.pendingMessages).toHaveLength(1);
+    await host.stop(a.id);
     await host.waitForIdle();
+    expect(calls).toHaveLength(1);
+    expect(host.snapshot().sessions[0]?.pendingMessages).toHaveLength(0);
   });
 
   it("preserves the last native tool status and output when its turn is cancelled", async () => {
@@ -1038,48 +1106,51 @@ describe("WorkbenchHost", () => {
     );
   });
 
-  it.each(
-    BACKEND_IDS.flatMap((parent) =>
-      BACKEND_IDS.filter((child) => child !== parent).map((child) => [parent, child] as const),
-    ),
-  )("delegates %s → %s and returns results through the parent hook", async (parent, target) => {
-    const { host, session, calls } = await fixture(async (input, hooks) => {
-      if (input.allowDelegation) {
+  it.each(BACKEND_IDS.flatMap((parent) => BACKEND_IDS.map((child) => [parent, child] as const)))(
+    "delegates %s → %s including the same backend",
+    async (parent, target) => {
+      const { host, session, calls } = await fixture(async (input, hooks) => {
+        if (input.prompt.startsWith("任务："))
+          return { text: "Child result", nativeSessionId: `native-${target}` };
         const result = await hooks.delegate({
           backend: target,
           task: "Review file",
-          context: "Only the relevant context",
+          context: "Context",
+          mode: "wait",
           requestId: "tool-1",
         });
         return { text: `Parent received: ${result.text}` };
-      }
-      expect(input.prompt).toContain("Only the relevant context");
-      return { text: "Child result", nativeSessionId: `native-${target}` };
-    });
-    const current = await session(parent);
-    await host.send({ sessionId: current.id, text: "Delegate review" });
-    await host.waitForIdle();
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.allowDelegation).toBe(false);
-    expect(calls[0]?.cwd).toBe(calls[1]?.cwd);
-    const state = host.snapshot();
-    expect(state.tasks[0]?.status).toBe("completed");
-    expect(state.sessions.find((item) => item.id === current.id)?.messages.at(-1)?.text).toBe(
-      "Parent received: Child result",
-    );
-    expect(
-      state.sessions.find((item) => item.parentSessionId === current.id)?.nativeSessionId,
-    ).toBe(`native-${target}`);
-  });
+      });
+      const current = await session(parent);
+      await host.send({ sessionId: current.id, text: "Delegate" });
+      await host.waitForIdle();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.allowDelegation).toBe(true);
+      expect(host.snapshot().tasks[0]?.status).toBe("completed");
+      expect(host.snapshot().sessions[0]?.messages.at(-1)?.text).toBe(
+        "Parent received: Child result",
+      );
+    },
+  );
 
-  it("deduplicates concurrent delivery of one native tool call", async () => {
+  it("deduplicates concurrent tool retries and rejects changed input", async () => {
     const { host, session, calls } = await fixture(async (input, hooks) => {
-      if (!input.allowDelegation) return { text: "once" };
-      const task = { backend: "codex" as const, task: "Review", requestId: "native-call-1" };
-      const [one, two] = await Promise.all([hooks.delegate(task), hooks.delegate(task)]);
+      if (input.prompt.startsWith("任务：")) return { text: "once" };
+      const request = {
+        backend: "codex" as const,
+        task: "Review",
+        mode: "wait" as const,
+        requestId: "native-call",
+      };
+      const [one, two] = await Promise.all([hooks.delegate(request), hooks.delegate(request)]);
       expect(one.taskId).toBe(two.taskId);
-      const afterCompletion = await hooks.delegate(task);
-      expect(afterCompletion.taskId).toBe(one.taskId);
+      await expect(hooks.delegate({ ...request, task: "changed" })).rejects.toThrow(
+        "不能改变任务内容",
+      );
+      expect((await hooks.delegate(request)).taskId).toBe(one.taskId);
+      await expect(
+        hooks.delegate({ action: "send", taskId: one.taskId, task: "Unscoped follow-up" }),
+      ).rejects.toThrow("续接需要 childSessionId");
       return { text: "done" };
     });
     const current = await session();
@@ -1087,251 +1158,327 @@ describe("WorkbenchHost", () => {
     await host.waitForIdle();
     expect(calls).toHaveLength(2);
     expect(host.snapshot().tasks).toHaveLength(1);
+    expect(host.snapshot().sessions[0]?.error).toBeUndefined();
   });
 
-  it("retains a completed child's deduplication record until the parent turn ends", async () => {
-    const parentGate = deferred<void>();
-    let childId = "";
-    const { host, session, calls } = await fixture(async (input, hooks) => {
-      if (!input.allowDelegation) return { text: "once" };
-      const task = { backend: "codex" as const, task: "review", requestId: "native-call" };
-      childId = (await hooks.delegate(task)).childSessionId;
-      await parentGate.promise;
-      await hooks.delegate(task);
-      return { text: "done" };
-    });
-    const current = await session();
-    await host.send({ sessionId: current.id, text: "delegate" });
-    await until(() => !!childId);
-    await expect(host.deleteSession(childId)).rejects.toThrow("父会话仍在执行");
-    parentGate.resolve();
-    await host.waitForIdle();
-    expect(calls).toHaveLength(2);
-    await host.deleteSession(childId);
-    expect(host.snapshot().sessions).toHaveLength(1);
-  });
-
-  it("rejects overlapping child tasks and mutation of an existing native request", async () => {
-    const childGate = deferred<void>();
-    const { host, session } = await fixture(async (input, hooks) => {
-      if (!input.allowDelegation) {
-        await childGate.promise;
-        return { text: "done" };
+  it("keeps multiple children running after their parent turn and batches durable results", async () => {
+    const gate = deferred<void>();
+    let root = "";
+    const { host, session, calls, directory } = await fixture(async (input, hooks) => {
+      if (input.sessionId !== root) {
+        await gate.promise;
+        return { text: `result:${input.sessionId}` };
       }
-      const first = hooks.delegate({ backend: "codex", task: "review", requestId: "same" });
-      await expect(
-        hooks.delegate({ backend: "pi", task: "second", requestId: "other" }),
-      ).rejects.toThrow("已有子任务");
-      await expect(
-        hooks.delegate({ backend: "codex", task: "changed", requestId: "same" }),
-      ).rejects.toThrow("不能改变任务内容");
-      childGate.resolve();
-      await first;
-      return { text: "done" };
+      if (input.prompt.startsWith("[Oint")) return { text: "synthesized" };
+      const results = await Promise.all([
+        hooks.delegate({ backend: "claude", task: "one" }),
+        hooks.delegate({ backend: "codex", task: "two" }),
+      ]);
+      expect(results.every((result) => ["queued", "running"].includes(result.status))).toBe(true);
+      return { text: "delegated" };
     });
     const current = await session();
-    await host.send({ sessionId: current.id, text: "delegate" });
+    root = current.id;
+    await host.send({ sessionId: root, text: "start" });
+    await until(
+      () => calls.length === 3 && host.snapshot().sessions[0]?.status === "waiting-child",
+    );
+    expect(host.snapshot().tasks.every((task) => task.status === "running")).toBe(true);
+    gate.resolve();
     await host.waitForIdle();
-    expect(host.snapshot().tasks).toHaveLength(1);
-    expect(host.snapshot().sessions[0]?.status).toBe("idle");
+    const state = host.snapshot();
+    expect(
+      state.tasks.every(
+        (task) => task.status === "completed" && task.notification === "acknowledged",
+      ),
+    ).toBe(true);
+    expect(state.sessions[0]?.messages.at(-1)?.text).toBe("synthesized");
+    expect(calls.filter((call) => call.sessionId === root).length).toBeLessThanOrEqual(3);
+    const saved = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(saved.tasks).toEqual(state.tasks);
   });
 
-  it("returns a child failure to its live parent", async () => {
-    const { host, session } = await fixture(async (input, hooks) => {
-      if (!input.allowDelegation) throw new Error("child unavailable");
-      const result = await hooks.delegate({ backend: "codex", task: "review" });
-      return { text: `${result.status}: ${result.text}` };
-    });
-    const current = await session();
-    await host.send({ sessionId: current.id, text: "delegate" });
-    await host.waitForIdle();
-    expect(host.snapshot().tasks[0]?.status).toBe("failed");
-    expect(host.snapshot().sessions[0]?.messages.at(-1)?.text).toBe("failed: child unavailable");
-    expect(host.snapshot().sessions[0]?.status).toBe("idle");
-  });
-
-  it("reuses a child conversation with a new task and its native identity", async () => {
-    let childId = "";
+  it("continues a child from UI or tool with a new task and preserves native context", async () => {
+    let root = "";
+    let child = "";
     const { host, session, calls } = await fixture(async (input, hooks) => {
-      if (!input.allowDelegation)
+      if (input.sessionId !== root)
         return {
           text: input.nativeSessionId ? "continued" : "first",
           nativeSessionId: "native-child",
         };
+      if (input.prompt.startsWith("[Oint")) return { text: "received" };
       const result = await hooks.delegate({
         backend: "codex",
         task: "Review",
-        childSessionId: childId || undefined,
-        requestId: "tool-1",
+        childSessionId: child || undefined,
+        mode: "wait",
       });
-      childId = result.childSessionId;
+      child = result.childSessionId;
       return { text: result.text };
     });
-    const current = await session();
-    await host.send({ sessionId: current.id, text: "first" });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
     await host.waitForIdle();
-    await host.send({ sessionId: current.id, text: "continue" });
+    await host.send({ sessionId: root, text: "continue" });
+    await host.waitForIdle();
+    await host.send({ sessionId: child, text: "direct user follow-up" });
     await host.waitForIdle();
     expect(host.snapshot().sessions).toHaveLength(2);
-    expect(host.snapshot().tasks).toHaveLength(2);
-    expect(calls[3]?.nativeSessionId).toBe("native-child");
+    expect(host.snapshot().tasks).toHaveLength(3);
+    const children = calls.filter((call) => call.sessionId === child);
+    expect(children.map((call) => call.nativeSessionId)).toEqual([
+      undefined,
+      "native-child",
+      "native-child",
+    ]);
+    expect(new Set(host.snapshot().tasks.map((task) => task.attemptId)).size).toBe(3);
   });
 
-  it("rejects grandchildren in the host even when the adapter exposes a hook", async () => {
-    const { host, session } = await fixture(async (input, hooks) => {
-      if (input.allowDelegation) {
-        const result = await hooks.delegate({ backend: "codex", task: "review" });
-        expect(result.status).toBe("completed");
-        return { text: result.text };
-      }
-      await expect(hooks.delegate({ backend: "pi", task: "grandchild" })).rejects.toThrow(
-        "子代理不能再次派遣",
-      );
-      return { text: "rejected" };
+  it("waits for nested children before completing the ancestor task", async () => {
+    let root = "";
+    const { host, session, directory } = await fixture(async (input, hooks) => {
+      if (input.prompt.startsWith("[Oint")) return { text: "final aggregation" };
+      if (input.prompt.includes("leaf")) return { text: "leaf result" };
+      await hooks.delegate({
+        backend: "codex",
+        task: input.sessionId === root ? "middle" : "leaf",
+      });
+      return { text: "work dispatched" };
     });
-    const current = await session();
-    await host.send({ sessionId: current.id, text: "delegate" });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
     await host.waitForIdle();
+    expect(host.snapshot().sessions).toHaveLength(3);
+    expect(host.snapshot().tasks.every((task) => task.status === "completed")).toBe(true);
+    expect(host.snapshot().tasks[0]?.result).toBe("final aggregation");
+    expect((await new WorkbenchStore(path.join(directory, "state")).load()).sessions).toHaveLength(
+      3,
+    );
+    await host.deleteSession(root);
+    expect(host.snapshot().sessions).toHaveLength(0);
+  });
+
+  it("queues messages serially in one child and can request fresh context", async () => {
+    const gate = deferred<void>();
+    let root = "";
+    let child = "";
+    const { host, session, calls } = await fixture(async (input, hooks) => {
+      if (input.sessionId !== root) {
+        if (input.prompt.startsWith("任务：")) await gate.promise;
+        return {
+          text: input.prompt.startsWith("任务：") ? "first result" : input.prompt,
+          nativeSessionId: "native-child",
+        };
+      }
+      if (input.prompt.startsWith("[Oint")) return { text: "received" };
+      child = (await hooks.delegate({ task: "first" })).childSessionId;
+      return { text: "started" };
+    });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
+    await until(() => calls.some((call) => call.sessionId === child));
+    await host.send({ sessionId: child, text: "second", mode: "queue" });
+    await host.send({ sessionId: child, text: "fresh", freshContext: true, mode: "queue" });
+    expect(calls.filter((call) => call.sessionId === child)).toHaveLength(1);
+    gate.resolve();
+    await host.waitForIdle();
+    expect(
+      calls.filter((call) => call.sessionId === child).map((call) => call.nativeSessionId),
+    ).toEqual([undefined, "native-child", undefined]);
+    expect(host.snapshot().tasks.every((task) => task.status === "completed")).toBe(true);
+    expect(host.snapshot().tasks.map((task) => task.result)).toEqual([
+      "first result",
+      "second",
+      "fresh",
+    ]);
+  });
+
+  it("a wait timeout leaves the child alive and enables later completion delivery", async () => {
+    const gate = deferred<void>();
+    let root = "";
+    const { host, session } = await fixture(async (input, hooks) => {
+      if (input.sessionId !== root) {
+        await gate.promise;
+        return { text: "late result" };
+      }
+      if (input.prompt.startsWith("[Oint")) return { text: "received late" };
+      const result = await hooks.delegate({ task: "wait", mode: "wait", timeoutMs: 5 });
+      expect(["queued", "running"]).toContain(result.status);
+      return { text: "timeout" };
+    });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
+    await until(() => host.snapshot().sessions[0]?.status === "waiting-child");
+    gate.resolve();
+    await host.waitForIdle();
+    expect(host.snapshot().sessions[0]?.messages.at(-1)?.text).toBe("received late");
+    expect(host.snapshot().tasks[0]?.notification).toBe("acknowledged");
+  });
+
+  it("cancels one child without cancelling siblings, then stops the entire descendant tree", async () => {
+    let root = "";
+    const { host, session, calls } = await fixture(async (input, hooks) => {
+      if (input.sessionId === root) {
+        if (!input.prompt.startsWith("[Oint"))
+          await Promise.all([hooks.delegate({ task: "one" }), hooks.delegate({ task: "two" })]);
+        return { text: "waiting" };
+      }
+      await new Promise<void>((resolve) =>
+        hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      return { text: "stopped" };
+    });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
+    await until(
+      () =>
+        host.snapshot().tasks.length === 2 &&
+        host.snapshot().tasks.every((task) => task.status === "running"),
+    );
+    await host.stop(host.snapshot().tasks[0]!.childSessionId);
+    expect(host.snapshot().tasks[1]?.status).toBe("running");
+    await host.stop(root);
+    await host.waitForIdle();
+    expect(host.snapshot().tasks.every((task) => task.status === "cancelled")).toBe(true);
+    const count = calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(calls).toHaveLength(count);
+    expect(host.snapshot().sessions.every((item) => !item.activeTurnId)).toBe(true);
+  });
+
+  it("rejects permission escalation but allows inherited read-only children", async () => {
+    let root = "";
+    const { host, project, calls } = await fixture(async (input, hooks) => {
+      if (input.sessionId !== root) return { text: "read only" };
+      await expect(
+        hooks.delegate({ backend: "codex", task: "write", permissionMode: ":full-access" }),
+      ).rejects.toThrow("不能高于父会话");
+      return {
+        text: (await hooks.delegate({ backend: "codex", task: "read", mode: "wait" })).text,
+      };
+    });
+    root = (
+      await host.createSession({ projectId: project.id, backend: "claude", permissionMode: "plan" })
+    ).id;
+    await host.send({ sessionId: root, text: "start" });
+    await host.waitForIdle();
+    expect(calls[1]?.permissionMode).toBe(":read-only");
     expect(host.snapshot().tasks).toHaveLength(1);
   });
 
-  it.each([
-    ["claude", "plan"],
-    ["codex", "read-only"],
-    ["antigravity", "plan"],
-  ] as const)(
-    "prevents %s %s mode from gaining write access through delegation",
-    async (backend, permissionMode) => {
-      const { host, project, calls } = await fixture(async (input, hooks) => {
-        expect(input.allowDelegation).toBe(false);
-        await expect(hooks.delegate({ backend: "pi", task: "modify files" })).rejects.toThrow(
-          "计划或只读模式",
-        );
-        return { text: "restricted" };
-      });
-      const current = await host.createSession({ projectId: project.id, backend, permissionMode });
-      await host.send({ sessionId: current.id, text: "delegate" });
-      await host.waitForIdle();
-      expect(calls).toHaveLength(1);
-      expect(host.snapshot().tasks).toHaveLength(0);
-      expect(host.snapshot().sessions[0]?.messages.at(-1)?.text).toBe("restricted");
-    },
-  );
-
-  it("cancels a child independently and lets its parent handle the result", async () => {
-    const { host, session } = await fixture(async (input, hooks) => {
-      if (input.allowDelegation) {
-        const result = await hooks.delegate({ backend: "codex", task: "wait" });
-        return { text: `Child ${result.status}` };
+  it("keeps the delegated permission ceiling across live mode changes and rejects unknown profiles", async () => {
+    let root = "";
+    const { host, project } = await fixture(async (input, hooks) => {
+      if (input.sessionId === root) {
+        if (input.prompt === "start") await hooks.delegate({ backend: "claude", task: "read" });
+      } else {
+        hooks.event({ type: "effective-permission", permissionMode: "bypassPermissions" });
+        await expect(
+          hooks.delegate({ backend: "codex", task: "escape", permissionMode: ":full-access" }),
+        ).rejects.toThrow("不能高于父会话");
+        await expect(
+          hooks.delegate({
+            backend: "codex",
+            task: "escape",
+            permissionMode: "custom-full-access",
+          }),
+        ).rejects.toThrow("不能高于父会话");
       }
-      await new Promise<void>((_resolve, reject) =>
-        hooks.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
-      );
-      return { text: "unreachable" };
+      return { text: "done" };
     });
-    const current = await session();
-    await host.send({ sessionId: current.id, text: "delegate" });
-    await until(() => host.snapshot().tasks[0]?.status === "running");
-    await host.stop(host.snapshot().tasks[0]!.childSessionId);
+    root = (
+      await host.createSession({ projectId: project.id, backend: "claude", permissionMode: "plan" })
+    ).id;
+    await host.send({ sessionId: root, text: "start" });
     await host.waitForIdle();
-    const state = host.snapshot();
-    expect(state.tasks[0]?.status).toBe("cancelled");
-    expect(state.sessions.find((item) => item.id === current.id)?.messages.at(-1)?.text).toBe(
-      "Child cancelled",
+    const child = host.snapshot().sessions.find((item) => item.parentSessionId)!;
+    expect(child.permissionCeiling).toBe(0);
+    await host.configureSession(child.id, { model: "", permissionMode: "", reasoningEffort: "" });
+    expect(host.snapshot().sessions.find((item) => item.id === child.id)?.permissionMode).toBe(
+      "plan",
     );
+    await expect(
+      host.configureSession(child.id, {
+        model: "",
+        permissionMode: "bypassPermissions",
+        reasoningEffort: "",
+      }),
+    ).rejects.toThrow("不能高于父会话");
+    expect(host.snapshot().tasks).toHaveLength(1);
+    expect(host.snapshot().sessions.every((item) => !item.error)).toBe(true);
   });
 
-  it("cancels the whole chain and ignores events after a parent has been cancelled", async () => {
-    let parentHooks: BackendHooks | undefined;
-    const { host, session, aborted } = await fixture(async (input, hooks) => {
-      if (input.allowDelegation) {
-        parentHooks = hooks;
-        await hooks.delegate({ backend: "codex", task: "wait" });
-        hooks.event({ type: "text", text: "late text" });
-        return { text: "late final text" };
+  it("returns a descendant continuation to the ancestor that requested it and persists that relationship", async () => {
+    let root = "",
+      leaf = "";
+    const { host, session, directory, calls } = await fixture(async (input, hooks) => {
+      if (input.prompt.startsWith("[Oint")) return { text: "received" };
+      if (input.sessionId === root) {
+        if (input.prompt === "start") await hooks.delegate({ task: "middle", mode: "wait" });
+        else
+          await hooks.delegate({
+            action: "send",
+            childSessionId: leaf,
+            task: "ancestor followup",
+            sendMode: "queue",
+          });
+      } else if (input.prompt.includes("middle")) {
+        leaf = (await hooks.delegate({ task: "leaf", mode: "wait" })).childSessionId;
       }
-      await new Promise<void>((_resolve, reject) =>
-        hooks.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
-      );
-      return { text: "" };
+      return { text: input.prompt === "ancestor followup" ? "for ancestor" : "done" };
     });
-    const current = await session();
-    await host.send({ sessionId: current.id, text: "delegate" });
-    await until(() => host.snapshot().tasks[0]?.status === "running");
-    await host.stop(current.id);
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
     await host.waitForIdle();
-    parentHooks?.event({ type: "text", text: "later still" });
-    expect(aborted).toHaveLength(2);
-    expect(host.snapshot().tasks[0]?.status).toBe("cancelled");
+    await host.send({ sessionId: root, text: "continue" });
+    await host.waitForIdle();
+    const last = host.snapshot().tasks.at(-1)!;
+    expect(last).toMatchObject({
+      parentSessionId: root,
+      childSessionId: leaf,
+      result: "for ancestor",
+      notification: "acknowledged",
+    });
     expect(
-      host
-        .snapshot()
-        .sessions.find((item) => item.id === current.id)
-        ?.messages.some((message) => message.text.includes("late")),
-    ).toBe(false);
+      calls.some((call) => call.sessionId === root && call.prompt.includes("for ancestor")),
+    ).toBe(true);
+    expect(
+      (await new WorkbenchStore(path.join(directory, "state")).load()).tasks.at(-1)
+        ?.parentSessionId,
+    ).toBe(root);
   });
 
-  it("holds the directory until both turn completion and abort confirmation", async () => {
+  it("does not release execution until abort confirmation, and blocks a directory after unconfirmed cleanup", async () => {
     const stopGate = deferred<void>();
-    const { host, session, calls, aborted } = await fixture(
-      async (input, hooks) => {
-        if (input.prompt === "first") {
-          await new Promise<void>((resolve) =>
-            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
-          );
-        }
-        return { text: "done" };
+    let unconfirmed = true;
+    const { host, session, calls } = await fixture(
+      async (_input, hooks) => {
+        await new Promise<void>((resolve) =>
+          hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        return { text: "stopped" };
       },
       {
         abort: async () => {
           await stopGate.promise;
         },
-      },
-    );
-    const first = await session();
-    const second = await session("codex");
-    await host.send({ sessionId: first.id, text: "first" });
-    await until(() => calls.length === 1);
-    await host.send({ sessionId: second.id, text: "second" });
-    const stopping = host.stop(first.id);
-    await until(() => aborted.length === 1);
-    expect(host.snapshot().sessions.find((item) => item.id === first.id)?.status).toBe("stopping");
-    expect(host.snapshot().sessions.find((item) => item.id === second.id)?.status).toBe("queued");
-    expect(calls).toHaveLength(1);
-    stopGate.resolve();
-    await stopping;
-    await host.waitForIdle();
-    expect(calls).toHaveLength(2);
-  });
-
-  it("blocks queued and future execution when process cleanup is unconfirmed", async () => {
-    const gate = deferred<void>();
-    let unconfirmed = true;
-    const { host, session, calls } = await fixture(
-      async () => {
-        await gate.promise;
-        return { text: "done" };
-      },
-      {
-        dispose: async (input) => {
-          if (unconfirmed && input?.prompt === "first") throw new Error("process still alive");
+        dispose: async () => {
+          if (unconfirmed) throw new Error("process still alive");
         },
       },
     );
-    const first = await session();
-    const second = await session("codex");
-    await host.send({ sessionId: first.id, text: "first" });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "first" });
     await until(() => calls.length === 1);
-    await host.send({ sessionId: second.id, text: "second" });
-    gate.resolve();
+    const stopping = host.stop(current.id);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(host.snapshot().sessions[0]?.status).toBe("stopping");
+    stopGate.resolve();
+    await stopping;
     await host.waitForIdle();
-    expect(host.snapshot().sessions.find((item) => item.id === first.id)?.status).toBe(
-      "interrupted",
-    );
-    expect(host.snapshot().sessions.find((item) => item.id === second.id)?.error).toContain(
-      "停止尚未确认",
-    );
-    await host.send({ sessionId: second.id, text: "try again" });
+    expect(host.snapshot().sessions[0]?.status).toBe("interrupted");
+    await host.send({ sessionId: current.id, text: "next" });
     await host.waitForIdle();
     expect(calls).toHaveLength(1);
     await expect(host.dispose()).rejects.toThrow("process still alive");
@@ -1339,66 +1486,99 @@ describe("WorkbenchHost", () => {
     await host.dispose();
   });
 
-  it("retains an interrupted outcome after a failed abort confirmation", async () => {
-    const { host, session, calls } = await fixture(
-      async (input, hooks) => {
-        if (input.prompt === "first") {
-          await new Promise<void>((resolve) =>
-            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
-          );
-        }
-        return { text: "done" };
-      },
-      {
-        abort: async () => {
-          throw new Error("no exit confirmation");
-        },
-      },
-    );
-    const first = await session();
-    const second = await session("codex");
-    await host.send({ sessionId: first.id, text: "first" });
-    await until(() => calls.length === 1);
-    await host.send({ sessionId: second.id, text: "second" });
-    await expect(host.stop(first.id)).rejects.toThrow("停止尚未确认");
+  it("notifies a parent about child approval, exposes its real owner and invalidates it on cancellation", async () => {
+    let root = "";
+    const { host, session, calls } = await fixture(async (input, hooks) => {
+      if (input.sessionId === root) {
+        if (input.prompt === "start") await hooks.delegate({ task: "needs approval" });
+        return { text: "parent informed" };
+      }
+      await hooks.approve({
+        title: "Edit permission",
+        description: "write proof",
+        kind: "permission",
+        choices: [
+          { id: "allow", label: "Allow" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+      return { text: "approved child" };
+    });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
+    await until(() => calls.some((call) => call.prompt.includes("user attention required")));
+    const approval = host.snapshot().approvals[0]!;
+    expect(approval.sessionId).not.toBe(root);
+    expect(host.snapshot().tasks[0]?.status).toBe("waiting-approval");
+    await host.respondApproval(approval.id, { choice: "allow" });
     await host.waitForIdle();
-    expect(host.snapshot().sessions.find((item) => item.id === first.id)?.status).toBe(
-      "interrupted",
-    );
-    expect(calls).toHaveLength(1);
+    expect(host.snapshot().tasks[0]?.result).toBe("approved child");
+    await expect(host.respondApproval(approval.id, { choice: "allow" })).rejects.toThrow("失效");
   });
 
-  it("interrupts the parent when its child's process cleanup is unconfirmed", async () => {
-    let parentSignal: AbortSignal | undefined;
-    let unconfirmed = true;
-    const { host, session } = await fixture(
-      async (input, hooks) => {
-        if (!input.allowDelegation) return { text: "child result" };
-        parentSignal = hooks.signal;
-        await hooks.delegate({ backend: "codex", task: "review" });
-        return { text: "parent must not continue" };
-      },
-      {
-        dispose: async (input) => {
-          if (unconfirmed && input && !input.allowDelegation) throw new Error("child alive");
-        },
-      },
-    );
-    const current = await session();
-    await host.send({ sessionId: current.id, text: "delegate" });
+  it("cancels only a queued task ID and can inspect and wait on owned child tasks", async () => {
+    let root = "";
+    const gate = deferred<void>();
+    const { host, session } = await fixture(async (input, hooks) => {
+      if (input.sessionId !== root) {
+        await gate.promise;
+        return { text: "child result" };
+      }
+      if (input.prompt.startsWith("[Oint")) return { text: "received" };
+      const first = await hooks.delegate({ task: "first" });
+      const second = await hooks.delegate({
+        action: "send",
+        childSessionId: first.childSessionId,
+        task: "second",
+        sendMode: "queue",
+      });
+      const cancelled = await hooks.delegate({ action: "cancel", taskId: second.taskId });
+      expect(cancelled.status).toBe("cancelled");
+      const live = await hooks.delegate({ action: "status", taskId: first.taskId });
+      expect(["queued", "running"]).toContain(live.status);
+      expect((await hooks.delegate({ action: "list" })).text).toContain(first.childSessionId);
+      expect(
+        (await hooks.delegate({ action: "read", childSessionId: first.childSessionId })).text,
+      ).toContain("first");
+      gate.resolve();
+      expect((await hooks.delegate({ action: "wait", taskId: first.taskId })).status).toBe(
+        "completed",
+      );
+      return { text: "done" };
+    });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
     await host.waitForIdle();
-    expect(parentSignal?.aborted).toBe(true);
-    expect(host.snapshot().tasks[0]?.status).toBe("interrupted");
-    expect(host.snapshot().sessions.find((item) => item.id === current.id)?.status).toBe(
-      "interrupted",
+    expect(host.snapshot().tasks.map((task) => task.status)).toEqual(["completed", "cancelled"]);
+    expect(host.snapshot().sessions[0]?.error).toBeUndefined();
+  });
+
+  it("restarts an active child after confirmed stop and preserves the previous attempt", async () => {
+    let root = "";
+    let child = "";
+    const { host, session, calls } = await fixture(async (input, hooks) => {
+      if (input.sessionId === root) {
+        if (input.prompt === "start")
+          child = (await hooks.delegate({ task: "first" })).childSessionId;
+        return { text: "parent" };
+      }
+      if (input.prompt.startsWith("任务：")) {
+        hooks.event({ type: "native-session", id: "saved-child" });
+        await new Promise<void>((resolve) =>
+          hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      }
+      return { text: "child" };
+    });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
+    await until(() => calls.some((call) => call.sessionId === child));
+    await host.send({ sessionId: child, text: "restart", mode: "restart" });
+    await host.waitForIdle();
+    expect(host.snapshot().tasks.map((task) => task.status)).toEqual(["cancelled", "completed"]);
+    expect(calls.filter((call) => call.sessionId === child)[1]?.nativeSessionId).toBe(
+      "saved-child",
     );
-    expect(
-      host
-        .snapshot()
-        .sessions.find((item) => item.id === current.id)
-        ?.messages.some((message) => message.text === "parent must not continue"),
-    ).toBe(false);
-    unconfirmed = false;
   });
 
   it("routes approval to the correct turn and invalidates it on cancellation", async () => {
@@ -1503,7 +1683,7 @@ describe("WorkbenchHost", () => {
     const { host, session, directory, calls } = await fixture(async () => ({ text: "unused" }));
     const current = await session();
     await host.dispose();
-    const statePath = path.join(directory, "state/workbench-v1.json");
+    const statePath = path.join(directory, "state/workbench-v2.json");
     const state = JSON.parse(await readFile(statePath, "utf8"));
     state.sessions[0].status = "running";
     state.sessions[0].activeTurnId = "old-turn";
@@ -1573,7 +1753,7 @@ describe("WorkbenchHost", () => {
       await host.send({ sessionId: current.id, text: "Go" });
       await host.waitForIdle();
       await host.dispose();
-      const statePath = path.join(directory, "state/workbench-v1.json");
+      const statePath = path.join(directory, "state/workbench-v2.json");
       const state = JSON.parse(await readFile(statePath, "utf8"));
       state.sessions[0].messages.find(
         (item: { role: string }) => item.role === "assistant",
@@ -1590,7 +1770,7 @@ describe("WorkbenchHost", () => {
   it("preserves and rejects a corrupt state file instead of silently resetting", async () => {
     const { host, directory } = await fixture(async () => ({ text: "unused" }));
     await host.dispose();
-    const statePath = path.join(directory, "state/workbench-v1.json");
+    const statePath = path.join(directory, "state/workbench-v2.json");
     const corrupt = '{"version":1,"sessions":broken}';
     await writeFile(statePath, corrupt, "utf8");
     await expect(
@@ -1608,12 +1788,14 @@ describe("WorkbenchHost", () => {
     let child: WorkbenchSession | undefined;
     let firstParent = "";
     const { host, session } = await fixture(async (input, hooks) => {
-      if (!input.allowDelegation) return { text: "done" };
+      if (input.prompt.startsWith("任务：")) return { text: "done" };
       if (input.sessionId === firstParent)
-        return { text: (await hooks.delegate({ backend: "codex", task: "first" })).text };
+        return {
+          text: (await hooks.delegate({ backend: "codex", task: "first", mode: "wait" })).text,
+        };
       await expect(
         hooks.delegate({ backend: "codex", task: "steal", childSessionId: child!.id }),
-      ).rejects.toThrow("只能继续当前父会话");
+      ).rejects.toThrow("只能操作当前会话");
       return { text: "rejected" };
     });
     const first = await session();

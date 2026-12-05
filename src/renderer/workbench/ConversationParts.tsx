@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { Markdown } from "@/renderer/components/markdown";
+import { Button } from "@/renderer/components/ui/button";
 import {
   Trace,
   TraceCollapsible,
@@ -27,6 +28,7 @@ import {
   runtimeMessageContent,
 } from "./conversation-runtime";
 import { isActive, statusLabel, strings, type UIStrings } from "./strings";
+import { isSubagentTool, SubagentNavigationContext } from "./subagents";
 import { ToolDetails } from "./ToolDetails";
 import { toolNativeStopped } from "./tool-details";
 
@@ -49,6 +51,7 @@ function NativeTool({
   finalHistory: boolean;
 }) {
   const preview = useContext(ToolImagePreviewContext);
+  const inspect = useContext(SubagentNavigationContext);
   const tool = message.tools?.find((item) => item.id === part.toolCallId);
   const current = !session || currentAssistant(session)?.id === message.id;
   const stopped =
@@ -120,6 +123,15 @@ function NativeTool({
           </TraceTitle>
         </TraceLine>
       </TraceCollapsibleTrigger>
+      {tool && session && inspect && isSubagentTool(tool) && (
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={() => inspect({ kind: "native", sessionId: session.id, toolId: tool.id })}
+        >
+          {text.viewExecution}
+        </Button>
+      )}
       <TraceCollapsibleContent>
         <ToolDetails
           toolName={part.toolName}

@@ -9,7 +9,7 @@ import {
   DELEGATION_TOOL_NAME,
 } from "../backend";
 import { findExecutable } from "../discovery";
-import { delegatePaused, delegationInput } from "./delegation";
+import { delegationInput, dispatchOrchestration } from "./delegation";
 import { type JsonObject, messageOf, type OwnedProcess, object } from "./process";
 
 /** The native CLI owns this stdio MCP helper; only its authenticated loopback request reaches Oint. */
@@ -68,8 +68,7 @@ export async function acpDelegationBridge(
   const entry = path.join(directory, "oint-delegate.cjs");
   await writeFile(entry, acpBridgeSource(backend), "utf8");
   const token = randomUUID();
-  const requests = new Map<string, Promise<JsonObject>>();
-  let active = false;
+  const requests = new Map<string, { fingerprint: string; result: Promise<JsonObject> }>();
   const server = createServer(async (request, response) => {
     if (
       request.method !== "POST" ||
@@ -88,26 +87,26 @@ export async function acpDelegationBridge(
       const input = object(JSON.parse(body));
       if (typeof input.requestId !== "string" || !input.requestId)
         throw new Error("缺少原生派遣请求 ID。");
-      let result = requests.get(input.requestId);
-      if (!result) {
-        const process = owned();
-        hooks.signal.throwIfAborted();
-        if (!allowed()) throw new Error(`当前 ${label} 会话为计划模式或没有派遣权限。`);
-        if (!process || active) throw new Error("已有子代理正在执行，或父会话已停止。");
-        const task = delegationInput(input.arguments, input.requestId);
-        active = true;
-        result = delegatePaused(process, hooks, task)
-          .then((text) => ({
+      hooks.signal.throwIfAborted();
+      if (!allowed()) throw new Error(`当前 ${label} 会话没有派遣权限。`);
+      if (!owned()) throw new Error("父会话已停止。");
+      const task = delegationInput(input.arguments, input.requestId);
+      const fingerprint = JSON.stringify(task);
+      let accepted = requests.get(input.requestId);
+      if (accepted && accepted.fingerprint !== fingerprint)
+        throw new Error("同一派遣请求不能改变任务内容。");
+      if (!accepted) {
+        accepted = {
+          fingerprint,
+          result: dispatchOrchestration(hooks, task).then((text) => ({
             content: [{ type: "text", text }],
             isError: object(JSON.parse(text)).status === "failed",
-          }))
-          .finally(() => {
-            active = false;
-          });
-        requests.set(input.requestId, result);
+          })),
+        };
+        requests.set(input.requestId, accepted);
       }
       response.setHeader("Content-Type", "application/json");
-      response.end(JSON.stringify(await result));
+      response.end(JSON.stringify(await accepted.result));
     } catch (error) {
       response.setHeader("Content-Type", "application/json");
       response.end(

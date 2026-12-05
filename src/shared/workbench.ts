@@ -140,6 +140,18 @@ export interface ToolActivity {
   input: string;
   output: string;
   status: "running" | "completed" | "error";
+  /** Explicit native child ownership, when reported by the CLI. */
+  nativeAgent?: { id: string; title?: string; parentToolId?: string };
+}
+
+export interface NativeAgentMessage {
+  id: string;
+  agentId: string;
+  parentToolId?: string;
+  title?: string;
+  kind: "text" | "reasoning";
+  text: string;
+  createdAt: number;
 }
 
 export interface WorkbenchMessage {
@@ -153,6 +165,7 @@ export interface WorkbenchMessage {
   turnId?: string;
   attachments?: Attachment[];
   tools?: ToolActivity[];
+  nativeMessages?: NativeAgentMessage[];
   parts?: MessagePart[];
   outcome?: "completed" | "cancelled" | "error";
 }
@@ -168,6 +181,15 @@ export interface WorkbenchSession {
   updatedAt: number;
   status: SessionStatus;
   parentSessionId?: string;
+  /** Actual execution directory; worktrees keep their own root. */
+  cwd?: string;
+  workspace?: { mode: "shared" | "worktree"; branch?: string; baseCommit?: string };
+  pendingMessages?: QueuedMessage[];
+  turns?: ExecutionTurn[];
+  /** Explicit stop disables automatic child-result wakeups until a user sends again. */
+  orchestrationPaused?: boolean;
+  /** Ceiling fixed at delegation time, even if a provider changes its live mode. */
+  permissionCeiling?: 0 | 1 | 2;
   nativeSessionId?: string;
   nativeSessionFile?: string;
   model: string;
@@ -184,6 +206,7 @@ export interface WorkbenchSession {
 export type TaskStatus =
   | "queued"
   | "running"
+  | "waiting-child"
   | "waiting-approval"
   | "stopping"
   | "completed"
@@ -191,21 +214,64 @@ export type TaskStatus =
   | "cancelled"
   | "interrupted";
 
+export type SendMode = "auto" | "queue" | "steer" | "restart";
+
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  attachments: Attachment[];
+  createdAt: number;
+  taskId?: string;
+  freshContext?: boolean;
+  receiptTaskIds?: string[];
+  approvalId?: string;
+}
+
+export interface ExecutionTurn {
+  id: string;
+  taskId?: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  createdAt: number;
+  completedAt?: number;
+}
+
+export interface SessionSendInput {
+  sessionId: string;
+  text: string;
+  attachments?: Attachment[];
+  mode?: SendMode;
+  freshContext?: boolean;
+}
+
+/** One consistent tool protocol across SDK, app-server, RPC and ACP backends. */
 export interface DelegationInput {
-  backend: BackendId;
-  task: string;
+  action?: "delegate" | "send" | "list" | "read" | "status" | "wait" | "cancel" | "capabilities";
+  backend?: BackendId;
+  task?: string;
   context?: string;
   files?: string[];
   expectedResult?: string;
   childSessionId?: string;
   requestId?: string;
+  taskId?: string;
+  mode?: "async" | "wait";
+  sendMode?: SendMode;
+  timeoutMs?: number;
+  freshContext?: boolean;
+  workspace?: "shared" | "worktree";
+  model?: string;
+  permissionMode?: string;
+  reasoningEffort?: string;
+  agent?: string;
 }
 
 export interface DelegationResult {
   taskId: string;
   childSessionId: string;
-  status: "completed" | "failed" | "cancelled" | "interrupted";
+  status: TaskStatus;
   text: string;
+  data?: unknown;
+  delivery?: "started" | "queued" | "steered" | "restarted";
 }
 
 export interface DelegationTask {
@@ -221,6 +287,11 @@ export interface DelegationTask {
   createdAt: number;
   updatedAt: number;
   result?: string;
+  childTurnId?: string;
+  /** Durable completion receipt, claimed by one parent turn before execution. */
+  notification?: "none" | "pending" | "claimed" | "delivered" | "acknowledged" | "disposed";
+  notificationTurnId?: string;
+  notifyParent?: boolean;
 }
 
 export interface ApprovalQuestion {
@@ -276,13 +347,32 @@ export interface WorkbenchSnapshot {
   settings: WorkbenchSettings;
 }
 
+export interface ProjectFileEntry {
+  name: string;
+  /** Project-relative path, using forward slashes. */
+  path: string;
+  kind: "directory" | "file" | "symlink";
+}
+
+export interface ProjectDirectory {
+  entries: ProjectFileEntry[];
+  truncated: boolean;
+}
+
+export interface ProjectFilePreview {
+  path: string;
+  size: number;
+  kind: "text" | "image" | "binary" | "too-large";
+  content?: string;
+}
+
 export interface WorkbenchApi {
   snapshot(): Promise<WorkbenchSnapshot>;
   subscribe(callback: (snapshot: WorkbenchSnapshot) => void): () => void;
   detectBackends(): Promise<BackendInfo[]>;
   backendOptions(
     backend: BackendId,
-    projectId?: string,
+    projectOrSessionId?: string,
     refresh?: boolean,
   ): Promise<BackendOptions>;
   saveSettings(settings: WorkbenchSettings): Promise<void>;
@@ -303,7 +393,7 @@ export interface WorkbenchApi {
   renameSession(id: string, title: string): Promise<void>;
   configureSession(id: string, configuration: SessionConfiguration): Promise<WorkbenchSession>;
   deleteSession(id: string): Promise<void>;
-  send(input: { sessionId: string; text: string; attachments?: Attachment[] }): Promise<void>;
+  send(input: SessionSendInput): Promise<void>;
   stop(sessionId: string): Promise<void>;
   respondApproval(id: string, answer: ApprovalAnswer): Promise<void>;
   pickAttachments(): Promise<Attachment[]>;
@@ -311,6 +401,8 @@ export interface WorkbenchApi {
   importAttachmentData(name: string, data: Uint8Array): Promise<Attachment>;
   attachmentPreview(path: string): Promise<string>;
   toolImagePreview(sessionId: string, toolId: string): Promise<string>;
+  listProjectFiles(projectId: string, directory?: string): Promise<ProjectDirectory>;
+  readProjectFile(projectId: string, path: string): Promise<ProjectFilePreview>;
   filePath(file: File): string;
   openPath(path: string): Promise<void>;
   window(action: "minimize" | "maximize" | "close" | "quit"): Promise<void>;

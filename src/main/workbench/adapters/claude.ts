@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   createSdkMcpServer,
@@ -12,9 +13,8 @@ import {
   type SDKUserMessage,
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
-import { z } from "zod";
 import { elicitationContent, elicitationForm } from "@/shared/elicitation";
-import { BACKEND_IDS, type BackendInfo } from "@/shared/workbench";
+import type { BackendInfo } from "@/shared/workbench";
 import {
   type BackendAdapter,
   type BackendHooks,
@@ -22,9 +22,10 @@ import {
   type BackendRunResult,
   DELEGATION_DESCRIPTION,
   DELEGATION_TOOL_NAME,
+  ORCHESTRATION_INPUT,
 } from "../backend";
 import { executableCommand } from "../discovery";
-import { delegatePaused, delegationInput } from "./delegation";
+import { delegationInput, dispatchOrchestration } from "./delegation";
 import {
   array,
   deferred,
@@ -100,9 +101,6 @@ export class ClaudeAdapter implements BackendAdapter {
     };
     let text = "";
     let resultSeen = false;
-    let delegationId = "";
-    let delegationActive = false;
-    const delegated = new Map<string, Promise<string>>();
     const toolNames = new Map<string, string>();
     const toolInputs = new Map<string, string>();
     const toolResults = new Map<string, string>();
@@ -220,108 +218,38 @@ export class ClaudeAdapter implements BackendAdapter {
     };
 
     const preTool: HookCallback = async (event) => {
-      if (event.hook_event_name !== "PreToolUse") return {};
-      if (
-        event.tool_name === mcpToolName &&
-        (input.permissionMode === "plan" || event.permission_mode === "plan")
-      )
-        return {
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: "计划模式不能派遣有写入能力的子代理。",
-          },
-        };
-      // Host callbacks can still arrive while the native process is being
-      // frozen. Reject another delegation rather than overwrite its call ID.
-      if (
-        delegationActive ||
-        (event.tool_name === mcpToolName && delegationId && delegationId !== event.tool_use_id)
-      ) {
-        return {
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: "等待当前子代理完成后再调用工具。",
-          },
-        };
-      }
-      if (event.tool_name === mcpToolName) delegationId = event.tool_use_id;
+      if (event.hook_event_name === "PreToolUse" && typeof event.permission_mode === "string")
+        hooks.event({ type: "effective-permission", permissionMode: event.permission_mode });
       return {};
     };
-    const afterTool: HookCallback = async (event) => {
-      if (
-        (event.hook_event_name === "PostToolUse" ||
-          event.hook_event_name === "PostToolUseFailure") &&
-        event.tool_use_id === delegationId
-      )
-        delegationId = "";
-      return {};
-    };
-    const server =
-      input.allowDelegation && input.permissionMode !== "plan"
-        ? createSdkMcpServer({
-            name: "oint",
-            version: "1.0.0",
-            alwaysLoad: true,
-            // Delegation may legitimately take hours. Native stop remains available.
-            timeout: 24 * 60 * 60 * 1000,
-            tools: [
-              tool(
-                DELEGATION_TOOL_NAME,
-                DELEGATION_DESCRIPTION,
-                {
-                  backend: z.enum(BACKEND_IDS),
-                  task: z.string().min(1),
-                  context: z.string().optional(),
-                  files: z.array(z.string()).optional(),
-                  expectedResult: z.string().optional(),
-                  childSessionId: z.string().optional(),
-                },
-                async (args) => {
-                  const requestId = delegationId;
-                  if (!requestId || !this.process)
-                    return {
-                      content: [
-                        { type: "text" as const, text: "无法确认原生工具调用 ID，未启动子代理。" },
-                      ],
-                      isError: true,
-                    };
-                  let result = delegated.get(requestId);
-                  if (!result) {
-                    if (delegationActive)
-                      return {
-                        content: [{ type: "text" as const, text: "已有子代理正在执行。" }],
-                        isError: true,
-                      };
-                    delegationActive = true;
-                    result = delegatePaused(
-                      this.process,
-                      hooks,
-                      delegationInput(args, requestId),
-                    ).finally(() => {
-                      delegationActive = false;
-                    });
-                    delegated.set(requestId, result);
-                  }
-                  try {
-                    return { content: [{ type: "text" as const, text: await result }] };
-                  } catch (error) {
-                    return {
-                      content: [
-                        {
-                          type: "text" as const,
-                          text: JSON.stringify({ status: "failed", text: messageOf(error) }),
-                        },
-                      ],
-                      isError: true,
-                    };
-                  }
-                },
-              ),
-            ],
-          })
-        : undefined;
+    const server = input.allowDelegation
+      ? createSdkMcpServer({
+          name: "oint",
+          version: "2.0.0",
+          alwaysLoad: true,
+          timeout: 60_000,
+          tools: [
+            tool(
+              DELEGATION_TOOL_NAME,
+              DELEGATION_DESCRIPTION,
+              ORCHESTRATION_INPUT.shape,
+              async (args, extra) => {
+                try {
+                  // MCP supplies per-request identity; never use one shared PreToolUse slot.
+                  const requestId = String(object(extra).requestId ?? randomUUID());
+                  const text = await dispatchOrchestration(hooks, delegationInput(args, requestId));
+                  return { content: [{ type: "text" as const, text }] };
+                } catch (error) {
+                  return {
+                    content: [{ type: "text" as const, text: messageOf(error) }],
+                    isError: true,
+                  };
+                }
+              },
+            ),
+          ],
+        })
+      : undefined;
 
     try {
       const content: Exclude<SDKUserMessage["message"]["content"], string> = [
@@ -376,11 +304,7 @@ export class ClaudeAdapter implements BackendAdapter {
           includePartialMessages: true,
           abortController: controller,
           ...(server ? { mcpServers: { oint: server }, allowedTools: [mcpToolName] } : {}),
-          hooks: {
-            PreToolUse: [{ hooks: [preTool], onFailure: "block" }],
-            PostToolUse: [{ hooks: [afterTool] }],
-            PostToolUseFailure: [{ hooks: [afterTool] }],
-          },
+          hooks: { PreToolUse: [{ hooks: [preTool], onFailure: "block" }] },
           spawnClaudeCodeProcess: (options) => {
             const child = spawnOwned(options.command, options.args, options.cwd || input.cwd, {
               ...options.env,
@@ -536,6 +460,9 @@ export class ClaudeAdapter implements BackendAdapter {
         });
       }
       configurationReady.resolve();
+      const nativeMessageIds = new Map<string, string>();
+      const nativeStreamedKinds = new Set<string>();
+      let nativeEnvelope = 0;
       // Read explicitly: breaking for-await would call Query.return() and close
       // the root before the owned process-tree finalizer can stop descendants.
       while (true) {
@@ -557,7 +484,48 @@ export class ClaudeAdapter implements BackendAdapter {
           hooks.event({ type: "native-session", id: nativeSessionId });
         }
         if (message.type === "stream_event") {
-          if (message.parent_tool_use_id) continue;
+          if (message.parent_tool_use_id) {
+            const owner = string(message.parent_tool_use_id);
+            const event = object(message.event);
+            if (event.type === "message_start")
+              nativeMessageIds.set(owner, string(object(event.message).id));
+            const messageId = nativeMessageIds.get(owner) || "message";
+            const blockKey = `${owner}:${messageId}:${String(event.index)}`;
+            const nativeAgent = { id: owner, parentToolId: owner };
+            if (event.type === "content_block_start") {
+              const block = object(event.content_block);
+              if (block.type === "tool_use") {
+                const tool = { id: string(block.id), name: string(block.name), input: "" };
+                streamingTools.set(blockKey, tool);
+                toolNames.set(tool.id, tool.name);
+                toolInputs.set(tool.id, tool.input);
+                hooks.event({ type: "tool", ...tool, nativeAgent, status: "running" });
+              }
+            }
+            if (event.type === "content_block_delta") {
+              const delta = object(event.delta);
+              if (["text_delta", "thinking_delta"].includes(string(delta.type))) {
+                const kind = delta.type === "text_delta" ? "text" : "reasoning";
+                nativeStreamedKinds.add(`${owner}:${messageId}:${kind}`);
+                hooks.event({
+                  type: "native-message",
+                  id: `${blockKey}:${kind}`,
+                  agentId: owner,
+                  parentToolId: owner,
+                  kind,
+                  text: string(kind === "text" ? delta.text : delta.thinking),
+                });
+              } else if (delta.type === "input_json_delta") {
+                const tool = streamingTools.get(blockKey);
+                if (tool) {
+                  tool.input += string(delta.partial_json);
+                  toolInputs.set(tool.id, tool.input);
+                  hooks.event({ type: "tool", ...tool, nativeAgent, status: "running" });
+                }
+              }
+            }
+            continue;
+          }
           const event = object(message.event);
           if (processPhase === "retrying" && event.type !== "ping") processStatus(null);
           if (event.type === "message_start") streamingMessageId = string(object(event.message).id);
@@ -599,6 +567,9 @@ export class ClaudeAdapter implements BackendAdapter {
         } else if (message.type === "assistant") {
           if (!message.parent_tool_use_id && processPhase === "retrying") processStatus(null);
           const body = object(message.message);
+          const envelopeId = message.parent_tool_use_id
+            ? string(message.uuid) || `envelope-${++nativeEnvelope}`
+            : "";
           if (!message.parent_tool_use_id && body.usage) {
             const usage = object(body.usage);
             const inputTokens =
@@ -618,6 +589,24 @@ export class ClaudeAdapter implements BackendAdapter {
           }
           for (const [index, value] of array(body.content).entries()) {
             const block = object(value);
+            if (message.parent_tool_use_id && ["text", "thinking"].includes(string(block.type))) {
+              const owner = string(message.parent_tool_use_id);
+              const kind = block.type === "text" ? "text" : "reasoning";
+              const messageId = string(body.id) || nativeMessageIds.get(owner) || "message";
+              // The SDK may send one block per assistant envelope with the same
+              // message id. Keep streamed blocks authoritative and retain every
+              // fallback envelope instead of overwriting index zero repeatedly.
+              if (!nativeStreamedKinds.has(`${owner}:${messageId}:${kind}`))
+                hooks.event({
+                  type: "native-message",
+                  id: `${owner}:${messageId}:${envelopeId}:${index}:${kind}`,
+                  agentId: owner,
+                  parentToolId: owner,
+                  kind,
+                  text: string(kind === "text" ? block.text : block.thinking),
+                  replace: true,
+                });
+            }
             if (
               block.type === "thinking" &&
               !message.parent_tool_use_id &&
@@ -636,6 +625,14 @@ export class ClaudeAdapter implements BackendAdapter {
                 name,
                 input: JSON.stringify(block.input ?? {}),
                 status: "running",
+                ...(message.parent_tool_use_id
+                  ? {
+                      nativeAgent: {
+                        id: string(message.parent_tool_use_id),
+                        parentToolId: string(message.parent_tool_use_id),
+                      },
+                    }
+                  : {}),
               });
             } else if (
               block.type === "text" &&

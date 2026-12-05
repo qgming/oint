@@ -10,7 +10,7 @@ import {
   DELEGATION_TOOL_NAME,
 } from "../backend";
 import { codexPermissionOverrides } from "../codex-permissions";
-import { delegatePaused, delegationInput } from "./delegation";
+import { delegationInput, dispatchOrchestration } from "./delegation";
 import {
   array,
   cancelled,
@@ -166,7 +166,6 @@ export class CodexAdapter implements BackendAdapter {
       processStatus();
     };
     const delegated = new Map<string, Promise<string>>();
-    let delegationActive = false;
     let readOnly = ["read-only", ":read-only"].includes(input.permissionMode);
     let text = "";
     let completed = false;
@@ -218,17 +217,12 @@ export class CodexAdapter implements BackendAdapter {
     const delegate = async (params: JsonObject): Promise<JsonObject> => {
       if (params.tool !== DELEGATION_TOOL_NAME || !input.allowDelegation)
         throw new Error("此会话没有派遣权限。");
-      if (readOnly) throw new Error("只读模式不能派遣有写入能力的子代理。");
       const callId = string(params.callId);
       if (!callId) throw new Error("Codex 未提供工具调用 ID。");
       let result = delegated.get(callId);
       if (!result) {
-        if (delegationActive) throw new Error("已有子代理正在执行，请等待其结果。");
         const request = delegationInput(params.arguments, callId);
-        delegationActive = true;
-        result = delegatePaused(process, hooks, request).finally(() => {
-          delegationActive = false;
-        });
+        result = dispatchOrchestration(hooks, request);
         delegated.set(callId, result);
       }
       try {
@@ -574,6 +568,16 @@ export class CodexAdapter implements BackendAdapter {
       readOnly ||=
         object(threadResponse.sandbox).type === "readOnly" ||
         object(threadResponse.activePermissionProfile).id === ":read-only";
+      const resolvedSandbox = string(object(threadResponse.sandbox).type);
+      const resolvedProfile = string(object(threadResponse.activePermissionProfile).id);
+      hooks.event({
+        type: "effective-permission",
+        permissionMode: readOnly
+          ? ":read-only"
+          : resolvedSandbox === "dangerFullAccess" || resolvedProfile === ":danger-full-access"
+            ? ":full-access"
+            : input.permissionMode || ":ask-for-approval",
+      });
       this.threadId = string(thread.id);
       if (!this.threadId) throw new Error("Codex 未返回 thread ID，请升级 Codex CLI 后重试。");
       nativeSessionFile = string(thread.path) || nativeSessionFile;
@@ -756,6 +760,21 @@ export class CodexAdapter implements BackendAdapter {
       };
     }
     throw new Error(`暂不支持 Codex 请求 ${method}。请在原生 CLI 完成登录或设备验证。`);
+  }
+
+  async steer(text: string): Promise<boolean> {
+    if (!this.transport || !this.threadId || !this.turnId) return false;
+    try {
+      await this.transport.request(
+        "turn/steer",
+        { threadId: this.threadId, expectedTurnId: this.turnId, input: [{ type: "text", text }] },
+        15_000,
+      );
+    } catch (error) {
+      if (object(error).code === -32601) return false;
+      throw error;
+    }
+    return true;
   }
 
   async abort(): Promise<void> {

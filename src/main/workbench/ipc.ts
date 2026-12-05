@@ -7,6 +7,7 @@ import {
   BACKEND_IDS,
   type BackendId,
   type ProjectAppearance,
+  type SendMode,
   WORKBENCH_IPC,
   type WorkbenchSettings,
 } from "@/shared/workbench";
@@ -15,6 +16,7 @@ import type { WorkbenchHost } from "./host";
 import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
 import { readNativeSessionTitles } from "./native-titles";
 import { readBackendOptions } from "./options";
+import { listProjectFiles, readProjectFile } from "./project-files";
 import { importProjectIcon } from "./project-icon";
 import { toolImagePreview } from "./tool-image";
 
@@ -52,15 +54,16 @@ export function registerWorkbenchIpc(
         const backend = snapshot.backends.find((item) => item.id === text(args[0]));
         if (!backend?.available || !backend.path)
           throw new Error("CLI 不可用，请先检查路径。 / CLI unavailable. Check its path first.");
+        const session = snapshot.sessions.find((item) => item.id === args[1]);
         const project =
           args[1] === undefined
             ? undefined
-            : snapshot.projects.find((item) => item.id === text(args[1]));
+            : snapshot.projects.find((item) => item.id === (session?.projectId ?? text(args[1])));
         if (args[1] !== undefined && !project) throw new Error("项目不存在。");
         return readBackendOptions(
           backend.id,
           backend.path,
-          project?.path ?? homedir(),
+          session?.cwd ?? project?.path ?? homedir(),
           args[2] === true,
           backend,
         );
@@ -169,7 +172,13 @@ export function registerWorkbenchIpc(
             });
           }
         }
-        return host.send({ sessionId: text(input.sessionId), text: text(input.text), attachments });
+        return host.send({
+          sessionId: text(input.sessionId),
+          text: text(input.text),
+          attachments,
+          mode: input.mode === undefined ? undefined : (text(input.mode) as SendMode),
+          freshContext: input.freshContext === true,
+        });
       }
       case "stop":
         return host.stop(text(args[0]));
@@ -195,6 +204,14 @@ export function registerWorkbenchIpc(
         return attachmentPreview(host.dataDir, text(args[0]));
       case "toolImagePreview":
         return toolImagePreview(host.snapshot(), host.dataDir, text(args[0]), text(args[1]));
+      case "listProjectFiles":
+        return listProjectFiles(
+          host.snapshot(),
+          text(args[0]),
+          args[1] === undefined ? "" : text(args[1]),
+        );
+      case "readProjectFile":
+        return readProjectFile(host.snapshot(), text(args[0]), text(args[1]));
       case "openPath": {
         const target = text(args[0]);
         if (!path.isAbsolute(target)) throw new Error("只能打开本地绝对路径。");

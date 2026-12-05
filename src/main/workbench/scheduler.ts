@@ -26,22 +26,10 @@ interface Waiter {
   onAbort: () => void;
 }
 
-/** Serializes whole delegation chains. Children execute inside their parent's lease. */
-export class DirectoryScheduler {
+/** One native turn per conversation. Different conversations can share a directory. */
+export class SessionScheduler {
   private readonly occupied = new Set<string>();
   private readonly waiters = new Map<string, Waiter[]>();
-  private readonly blocked = new Map<string, string>();
-
-  /** Failed stop confirmation must not silently hand the directory to the next task. */
-  block(key: string, reason: string): void {
-    this.blocked.set(key, reason);
-    for (const waiter of this.waiters.get(key) ?? []) {
-      waiter.signal.removeEventListener("abort", waiter.onAbort);
-      waiter.reject(new Error(reason));
-    }
-    this.waiters.delete(key);
-  }
-
   async run<T>(key: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
     await this.acquire(key, signal);
     try {
@@ -54,8 +42,6 @@ export class DirectoryScheduler {
 
   private acquire(key: string, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return Promise.reject(cancelledError());
-    const blockedReason = this.blocked.get(key);
-    if (blockedReason) return Promise.reject(new Error(blockedReason));
     if (!this.occupied.has(key)) {
       this.occupied.add(key);
       return Promise.resolve();
@@ -80,7 +66,6 @@ export class DirectoryScheduler {
   }
 
   private release(key: string): void {
-    if (this.blocked.has(key)) return;
     const queue = this.waiters.get(key);
     while (queue?.length) {
       const next = queue.shift();

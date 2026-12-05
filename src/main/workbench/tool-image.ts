@@ -55,9 +55,10 @@ export async function toolImagePreview(
   }
   if (typeof target !== "string" || !target || target.length > 32_768)
     throw new Error("图片工具没有返回有效路径。 / Image tool returned no valid path.");
+  const cwd = session?.cwd ?? project.path;
   const [root, canonical, imported] = await Promise.all([
-    realpath(project.path),
-    realpath(path.resolve(project.path, target)),
+    realpath(cwd),
+    realpath(path.resolve(cwd, target)),
     realpath(path.join(dataDir, "attachments")).catch(() => ""),
   ]);
   if (!within(root, canonical) && !(imported && within(imported, canonical)))

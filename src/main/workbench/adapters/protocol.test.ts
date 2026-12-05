@@ -119,6 +119,51 @@ function handle(m){
 `;
 
 describe("native adapter protocol contracts", () => {
+  it.each([false, true])(
+    "Codex steering uses the live turn identity and only falls back for an unsupported RPC (%s)",
+    async (unsupported) => {
+      const script = codexMock.replace(
+        "function handle(m){",
+        `function handle(m){if(m.method==='turn/steer'){fs.appendFileSync(path.join(__dirname,'requests.jsonl'),JSON.stringify(m)+'\\n');send(${unsupported ? "{id:m.id,error:{code:-32601,message:'Method not found'}}" : "{id:m.id,result:{turnId:'native-turn'}}"});return;}`,
+      );
+      const test = await fixture("codex", script);
+      const adapter = new CodexAdapter(test.info);
+      test.hooks.delegate = vi.fn<BackendHooks["delegate"]>(async () => {
+        expect(await adapter.steer("Follow the revised scope")).toBe(!unsupported);
+        return { taskId: "t", childSessionId: "c", status: "completed", text: "steering tested" };
+      });
+      await adapter.run(test.input, test.hooks);
+      const requests = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(requests.find((request) => request.method === "turn/steer").params).toEqual({
+        threadId: "native-thread",
+        expectedTurnId: "native-turn",
+        input: [{ type: "text", text: "Follow the revised scope" }],
+      });
+      await adapter.dispose();
+    },
+    25_000,
+  );
+
+  it("Pi delivers live steering through its native RPC and surfaces rejection", async () => {
+    const script = piMock.replace(
+      "function handle(m){",
+      `function handle(m){if(m.type==='steer'){send({id:m.id,type:'response',success:m.message==='accepted',error:m.message==='accepted'?undefined:'steer rejected',data:{}});return;}`,
+    );
+    const test = await fixture("pi", script);
+    const adapter = new PiAdapter(test.info);
+    test.hooks.delegate = vi.fn<BackendHooks["delegate"]>(async () => {
+      expect(await adapter.steer("accepted")).toBe(true);
+      await expect(adapter.steer("rejected")).rejects.toThrow("steer rejected");
+      return { taskId: "t", childSessionId: "c", status: "completed", text: "steering tested" };
+    });
+    await adapter.run(test.input, test.hooks);
+    expect(test.hooks.delegate).toHaveBeenCalledOnce();
+    await adapter.dispose();
+  }, 25_000);
+
   it("Pi preserves adjacent assistant text boundaries with stable turn-local sources", async () => {
     const notifications = [
       { type: "message_start", message: { role: "user", content: "Prompt" } },
@@ -593,7 +638,7 @@ describe("native adapter protocol contracts", () => {
     await adapter.dispose();
   }, 25_000);
 
-  it("Codex read-only cannot delegate a write-capable child", async () => {
+  it("Codex reports read-only mode so the host constrains delegated children", async () => {
     const test = await fixture("codex", codexMock);
     test.input.permissionMode = "read-only";
     test.input.allowDelegation = false;
@@ -1103,8 +1148,12 @@ describe("native adapter protocol contracts", () => {
       const legacy = ["read-only", "workspace-write", "danger-full-access"].includes(selection);
       expect(params.sandbox).toBe(legacy ? selection : undefined);
       expect(params.permissions).toBe(legacy ? undefined : selection || undefined);
-      expect(test.hooks.delegate).not.toHaveBeenCalled();
-      expect(result.text).toContain("只读模式");
+      expect(test.hooks.delegate).toHaveBeenCalled();
+      expect(test.events).toContainEqual({
+        type: "effective-permission",
+        permissionMode: ":read-only",
+      });
+      expect(result.text).toContain("child-result");
     },
     20_000,
   );
@@ -1266,11 +1315,14 @@ describe("native adapter protocol contracts", () => {
 
   it("validates child data before starting work", () => {
     expect(() => delegationInput({ backend: "unknown", task: "x" }, "id")).toThrow();
-    expect(() => delegationInput({ backend: "claude", task: "" }, "id")).toThrow();
+    expect(delegationInput({ action: "list" }, "id")).toMatchObject({
+      action: "list",
+      requestId: "id",
+    });
     expect(() => delegationInput({ backend: "pi", task: "x", files: [42] }, "id")).toThrow();
   });
 
-  it("keeps the parent stopped when the child exit is unconfirmed", async () => {
+  it("returns interrupted task receipts while the host owns shutdown policy", async () => {
     const test = await fixture("codex", codexMock);
     test.hooks.delegate = vi.fn(async () => ({
       taskId: "task-test",
@@ -1279,8 +1331,7 @@ describe("native adapter protocol contracts", () => {
       text: "child process may still be alive",
     }));
     const adapter = new CodexAdapter(test.info);
-    await expect(adapter.run(test.input, test.hooks)).rejects.toThrow();
-    expect(test.events.some((event) => event.type === "text")).toBe(false);
+    expect((await adapter.run(test.input, test.hooks)).text).toContain("interrupted");
     await adapter.dispose();
   }, 25_000);
 });

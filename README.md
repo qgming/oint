@@ -39,9 +39,10 @@ ACP 对不同客户端提供的模型可能不同，Oint 只显示实际返回�
 - **对话**：使用 [shadcn/ui AI Elements](https://ui.shadcn.com/docs/ai-elements) 官方模式，以 Message Scroller、Message、Bubble、Trace、Code Block 和 Attachment 组合聊天界面。源组件保留官方样式、接口和交互，仅调整导入路径、图标映射及中英文案；流式 Markdown 使用官方示例推荐的 Streamdown，并接入 Shiki 代码高亮。执行中正文、思考、单个工具和连续工具组分别按原生顺序显示；明确的最终回答到来，或无阶段标记的任务成功完成后，此前内容统一默认收起，最终正文留在外部。单个工具直接显示，连续两个及以上工具成组；思考、工具和最终过程的展开使用官方 Trace 模式。展开后中途正文直接可见，思考、工具组和工具详情仍默认收起。标题按真实完成时间显示“用时1分23秒”，也支持小时和天；旧记录没有完成时间时不补造耗时。工具详情按官方 Terminal、Plan、Subagent 和 Sources 模式展示真实内容，代码 diff 使用 Code Block 的增删行，图片使用 Attachment 与 Dialog，并保留原始输入与输出入口。图片可选择、粘贴、拖放和预览，作为原生输入；其他文件以本地附件路径提供给 CLI。每个附件最多 20 MB，每条消息最多 12 个。
 - **原生过程与审批**：显示 CLI 实际提供的计划步骤、网络搜索来源、原生子任务摘要和上下文压缩/连接重试状态；未收到完成结果的历史工具保留原始状态，停止动画。MCP 输入表单按原生字段展示枚举、布尔、数字和多选，使用真实默认值并验证约束；URL 授权可打开原生链接。CLI 未提供的数据不会补造。
 - **输入配置**：按官方 Prompt Input 模式组合 Input Group、多行输入、Attachment、添加文件与发送/停止按钮，接入 CLI 的权限、模型和思考强度选项；不显示框外说明或上下文控件。模型不支持思考强度或 CLI 不提供权限模式时隐藏相应控件。修改自动保存、下一轮生效，执行中锁定；“默认”使用 CLI 当前默认设置。
-- **子代理**：使用 `oint_delegate` 工具，明确传递任务、背景、文件和预期结果；结果返回父 Agent 上下文。按官方 Subagent 模式展示真实状态与结果，支持跳转子会话和停止执行。可继续派遣给已有子会话，每个父会话同一时间只运行一个子代理，子代理不能继续派遣。
-- **执行顺序**：同一规范项目目录中的 Oint 任务按序执行，父会话派遣时暂停其受管进程，再运行子会话。不同项目目录可以独立执行。Oint 不管理外部终端或远端服务的写入。
-- **权限**：各 CLI 使用自己的权限与审批。Claude/Antigravity plan、OpenCode plan Agent 和 Codex read-only 会话禁用派遣，防止借子代理绕过限制。Pi 按当前用户权限执行，没有默认逐工具审批或系统沙箱。
+- **子代理**：使用 `oint_delegate` 工具，明确传递任务、背景、文件和预期结果；结果返回父 Agent 上下文。按官方 Subagent 模式展示真实状态与结果，支持跳转子会话和停止执行。支持同 CLI、跨 CLI、多个并发子代理及嵌套委派；可以新建子会话，也可以沿用已有子会话和原生上下文。每次续接保留独立任务记录。默认异步回传，有限等待最多 45 秒。
+- **执行与隔离**：每个会话串行执行，多个会话可共享目录并发工作。运行中发送支持自动引导或排队、明确排队、原生引导、停止后续接和新上下文。`workspace: "worktree"` 从 Git HEAD 创建独立目录，不包含父目录未提交的修改；停止或删除会话不删除 worktree，也不自动合并。共享目录应分工修改不同文件。
+- **权限**：子代理继承创建时的权限上限，显式升级被拒绝；plan/read-only 可以创建受限子代理。跨 CLI 使用目标后端的受限模式，Pi 委派扩展实现逐工具确认或只读工具限制，OpenCode 使用本次进程的权限规则。原生配置、插件和沙箱能力仍有差异，这不等于统一的操作系统沙箱。
+- **右侧栏**：顶部最小化按钮旁可展开/收起。默认浏览当前会话实际目录，使用 [File Tree](https://ui.shadcn.com/docs/ai-elements/base/file-tree) 的折叠目录模式，支持文本/图片预览与刷新。子代理列表按执行中/历史分组，点击任务或原生 Agent 卡在右侧打开详情；多标签保留草稿、滚动和文件位置。Oint 子会话有输入框，CLI 原生子代理按实际事件只读展示。关闭详情不停止任务；停止父会话会级联停止后代。
 - **设置**：主题、语言、默认模型、权限模式及 Antigravity 启动方式选择后立即保存，通过全局 shadcn/ui Sonner Toast 显示保存进度、成功或失败；可执行文件路径编辑后点击“保存并检测”。Codex 的“请求批准 / 帮我批准 / 完全访问”均通过原生访问档位、批准策略和批准方的完整组合实现；Claude Code 中对应行为使用相同文案，并保留“接受编辑 / 计划 / 不询问”。按 CLI、策略和模型能力隐藏不可用模式，切换至不支持自动批准的 Claude 模型时同步回到“请求批准”。自定义 Codex 档位保留原名；“默认”继续跟随 CLI。Pi 没有内建权限模式，输入区、设置和新建会话均隐藏权限控件。
 - **统一控件**：通用界面采用 shadcn/ui Base UI 组件。模型和项目支持搜索，权限和思考强度使用 Select；菜单、弹窗、设置页签、审批选项及折叠内容统一支持键盘操作，沿用黑白灰深浅主题。
 - **项目管理**：点击侧栏顶部的文件夹加号，先打开添加项目弹窗：上方左侧选择图标、右侧填写名称，下方选择目录。名称默认取文件夹名，也可自行命名；点击“添加项目”后才保存并进入新建会话选择，取消不创建项目。项目更多菜单中的“编辑项目”使用同一弹窗修改名称和图标，保留目录、会话与当前草稿。图标默认是文件夹，也可选取本地 PNG/JPEG 图片或恢复默认；图片源文件最多 10 MB，保存为最大 128×128px、128 KiB 的 PNG 缩略图。
@@ -49,7 +50,7 @@ ACP 对不同客户端提供的模型可能不同，Oint 只显示实际返回�
 - **关于**：设置内展示 Oint Logo、软件名、当前版本、开源仓库与作者 GitHub；版本读取项目元数据，链接通过系统浏览器打开。
 - **关闭与恢复**：关闭窗口进入托盘，任务继续运行。托盘明确退出会在有任务时确认并停止受管进程。异常中断后手动发送消息继续，不自动重跑。
 
-新数据保存在 `~/.oint/cli-workbench`。可通过绝对路径环境变量 `OINT_HOME` 更换其父目录。只恢复从 Oint 创建的原生会话。0.1 的数据库与凭据不会被读取、迁移或删除。
+新数据保存在 `~/.oint/cli-workbench/workbench-v2.json`，使用新的会话、轮次、任务和投递结构。此次开发阶段重写不读取或迁移 `workbench-v1.json`；旧文件保留。可通过绝对路径环境变量 `OINT_HOME` 更换其父目录。只恢复从 Oint 创建的原生会话。0.1 的数据库与凭据不会被读取、迁移或删除。
 
 ## 开发与验证
 
@@ -110,7 +111,7 @@ npx vitest run src/main/workbench/adapters/native-smoke.test.ts -t "reads Magpie
 ```mermaid
 flowchart LR
   UI[React 统一对话界面] <--> IPC[白名单 IPC]
-  IPC <--> Host[会话 / 目录调度 / 子任务 / 持久化]
+  IPC <--> Host[会话队列 / 子任务 / 结果投递 / 持久化]
   Host <--> Claude[Claude Agent SDK]
   Host <--> Codex[Codex App Server]
   Host <--> Pi[Pi RPC]
@@ -132,6 +133,22 @@ flowchart LR
 
 Antigravity 和 OpenCode 使用 CLI 官方提供的 ACP 接口；各后端适配器封装在同一宿主契约后，可以继续增加后端。旧内置 Pi durable、Chord、codemode、插件系统和浏览器自动化已移除。
 
-目前聚焦统一对话、工具、审批、输入配置与跨 CLI 派遣。原生终端中的斜杠命令、分支/回滚、执行中追加指令、Antigravity ACP elicitation 表单和 Pi 完整扩展 UI 尚未接入；各后端的接口覆盖及边界见架构说明。
+目前聚焦统一对话、工具、审批、输入配置与本地子代理编排。执行中追加指令已接入 Codex/Pi 的原生引导，其余后端使用持久消息队列。原生终端中的斜杠命令、分支/回滚、Antigravity ACP elicitation 表单和 Pi 完整扩展 UI 尚未接入；各后端的接口覆盖及边界见架构说明。
 
 代码职责和 T3 Code、Orca、Herdr 设计参考见 [架构说明](docs/architecture.md)，术语见 [GLOSSARY](GLOSSARY.md)。历史功能与重构过程见 Git 历史和 [更新日志](CHANGELOG.md)。
+
+## 子代理编排协议
+
+五种 CLI 均通过 `oint_delegate` 使用同一协议。工具描述会告诉模型可用动作；用户可以直接要求“同时启动两个 Codex 分别检查后端和界面，然后汇总”，或“继续刚才的审查子会话”。调用示例：
+
+```json
+{ "action": "delegate", "backend": "codex", "task": "检查调度与取消", "mode": "async", "workspace": "shared" }
+```
+
+```json
+{ "action": "send", "childSessionId": "上次返回的子会话 ID", "task": "继续补充测试", "sendMode": "queue" }
+```
+
+`list/read/status/wait/cancel/capabilities` 用于发现、查看、等待和控制本会话的子代理及其后代。`taskId` 标识一次任务，`childSessionId` 标识可多次续接的会话。`mode: "wait"` 默认等待 30 秒、最多 45 秒；超时不取消，完成后仍回传。`freshContext: true` 在保留产品历史的同时使用新的 CLI 上下文。结果接收、任务完成和进程退出分别记录；应用重启不自动重放中断任务。
+
+实现及范围见 [编排说明](docs/orchestration.md)。参考项目的固定提交与源码依据见 [T3 Code](docs/t3code-orchestration-research.md)、[Orca](docs/orca-orchestration-research.md)、[Herdr](docs/herdr-orchestration-research.md) 调研。

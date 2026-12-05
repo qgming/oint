@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Check,
+  ChevronDown,
   Copy,
   FileText,
   ImageIcon,
@@ -25,6 +26,12 @@ import { Bubble, BubbleContent } from "@/renderer/components/ui/bubble";
 import { Button } from "@/renderer/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/renderer/components/ui/dialog";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/renderer/components/ui/dropdown-menu";
+import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
@@ -47,6 +54,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/renderer/components/u
 import { UILocaleProvider } from "@/renderer/lib/ui-locale";
 import type {
   Attachment,
+  SendMode,
   WorkbenchApi,
   WorkbenchMessage,
   WorkbenchSession,
@@ -191,6 +199,7 @@ export function Conversation({
   reportError,
   initialDraft,
   onDraftChange,
+  embedded = false,
 }: {
   session: WorkbenchSession;
   snapshot: WorkbenchSnapshot;
@@ -200,6 +209,7 @@ export function Conversation({
   reportError(error: unknown): void;
   initialDraft?: ConversationDraft;
   onDraftChange(sessionId: string, draft: ConversationDraft, recover?: boolean): void;
+  embedded?: boolean;
 }) {
   const [draft, setDraft] = useState<ConversationDraft>(
     () => initialDraft ?? { text: "", attachments: [] },
@@ -223,11 +233,10 @@ export function Conversation({
   const backend = snapshot.backends.find((item) => item.id === session.backend);
   const importing = pendingFiles.size > 0;
   const canSend =
-    !active &&
+    session.status !== "stopping" &&
     !sending &&
     !configuring &&
     !importing &&
-    !child &&
     Boolean(backend?.available) &&
     Boolean(draft.text.trim() || draft.attachments.length);
 
@@ -285,7 +294,7 @@ export function Conversation({
   }, [draft.attachments, session.messages, preview]);
 
   async function importFiles(files: File[]) {
-    if (child || active || sendingRef.current || configuring || !files.length) return;
+    if (sendingRef.current || configuring || !files.length) return;
     if (latestDraft.current.attachments.length + imports.current.size + files.length > 12) {
       reportError(new Error(text.tooManyAttachments));
       return;
@@ -321,7 +330,7 @@ export function Conversation({
     );
   }
 
-  async function send() {
+  async function send(mode?: SendMode, freshContext = false) {
     if (!canSend || sendingRef.current || imports.current.size) return;
     sendingRef.current = true;
     setSending(true);
@@ -331,7 +340,12 @@ export function Conversation({
     };
     saveDraft({ text: "", attachments: [] });
     try {
-      await api.send({ sessionId: session.id, ...submitted });
+      await api.send({
+        sessionId: session.id,
+        ...submitted,
+        ...(mode ? { mode } : {}),
+        ...(freshContext ? { freshContext } : {}),
+      });
     } catch (error) {
       reportError(error);
       if (mounted.current) saveDraft(mergeDraft(latestDraft.current, submitted));
@@ -355,7 +369,7 @@ export function Conversation({
   }
 
   function drop(event: DragEvent<HTMLElement>) {
-    if (event.defaultPrevented || child || active || !event.dataTransfer.files.length) return;
+    if (event.defaultPrevented || !event.dataTransfer.files.length) return;
     event.preventDefault();
     void importFiles(Array.from(event.dataTransfer.files));
   }
@@ -375,9 +389,10 @@ export function Conversation({
       message.turnId && finalAnswerStart(message) !== undefined ? [message.turnId] : [],
     ),
   );
-  const childIds = new Set(
-    tasks.filter((task) => isActive(task.status)).map((task) => task.childSessionId),
-  );
+  const childIds = new Set([session.id]);
+  for (const parent of childIds)
+    for (const candidate of snapshot.sessions)
+      if (candidate.parentSessionId === parent) childIds.add(candidate.id);
   const approvals = snapshot.approvals.filter(
     (request) => request.sessionId === session.id || childIds.has(request.sessionId),
   );
@@ -403,15 +418,14 @@ export function Conversation({
       <ToolImagePreviewContext.Provider value={loadToolImage}>
         <MessageScrollerProvider autoScroll defaultScrollPosition="end">
           <section
-            className="wb-conversation"
+            className={`wb-conversation${embedded ? " wb-conversation-embedded" : ""}`}
             aria-label={session.title}
             onDragOver={(event) => {
-              if (event.dataTransfer.types.includes("Files") && !child && !active)
-                event.preventDefault();
+              if (event.dataTransfer.types.includes("Files")) event.preventDefault();
             }}
             onDrop={drop}
           >
-            {child && (
+            {child && !embedded && (
               <div className="wb-child-banner">
                 <Button
                   variant="ghost"
@@ -467,7 +481,8 @@ export function Conversation({
                     const historyTasks = turnTasks.map((task) =>
                       renderTask(task, finalStart !== undefined),
                     );
-                    const running = !user && active && current?.id === message.id;
+                    const running =
+                      !user && Boolean(session.activeTurnId) && current?.id === message.id;
                     return (
                       <MessageScrollerItem
                         key={message.id}
@@ -574,10 +589,15 @@ export function Conversation({
               </MessageScrollerViewport>
               <MessageScrollerButton aria-label={text.scrollToBottom} />
             </MessageScroller>
-            {!child && (
+            {
               <div className="mx-auto w-full max-w-3xl shrink-0 px-5 pb-5 sm:px-8">
                 {!backend?.available && (
                   <p className="wb-composer-notice">{text.backendUnavailable}</p>
+                )}
+                {!!session.pendingMessages?.length && (
+                  <p className="wb-composer-notice">
+                    {text.queuedMessages}: {session.pendingMessages.length}
+                  </p>
                 )}
                 <form
                   ref={formRef}
@@ -594,7 +614,7 @@ export function Conversation({
                     className="sr-only"
                     tabIndex={-1}
                     aria-label={text.attach}
-                    disabled={active || sending || configuring}
+                    disabled={sending || configuring}
                     onChange={(event) => {
                       void importFiles(Array.from(event.target.files ?? []));
                       event.target.value = "";
@@ -670,7 +690,7 @@ export function Conversation({
                       }}
                       onPaste={(event) => {
                         const files = Array.from(event.clipboardData.files);
-                        if (files.length && !active && !sending) {
+                        if (files.length && !sending) {
                           event.preventDefault();
                           void importFiles(files);
                         }
@@ -683,7 +703,6 @@ export function Conversation({
                         className="rounded-full"
                         aria-label={text.attach}
                         disabled={
-                          active ||
                           sending ||
                           configuring ||
                           draft.attachments.length + pendingFiles.size >= 12
@@ -701,7 +720,7 @@ export function Conversation({
                         onBusy={setConfiguring}
                         reportError={reportError}
                       />
-                      {active ? (
+                      {active && (
                         <InputGroupButton
                           size="icon-sm"
                           variant="default"
@@ -712,39 +731,54 @@ export function Conversation({
                         >
                           <Square />
                         </InputGroupButton>
-                      ) : (
-                        <InputGroupButton
-                          type="submit"
-                          size="icon-sm"
-                          variant="default"
-                          className="rounded-full"
-                          aria-label={text.send}
-                          disabled={!canSend}
-                        >
-                          {sending ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
-                        </InputGroupButton>
                       )}
+                      <InputGroupButton
+                        type="submit"
+                        size="icon-sm"
+                        variant="default"
+                        className="rounded-full"
+                        aria-label={active ? text.queueMessage : text.send}
+                        title={active ? text.queueMessage : text.send}
+                        disabled={!canSend}
+                      >
+                        {sending ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
+                      </InputGroupButton>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <InputGroupButton
+                              size="icon-sm"
+                              aria-label={text.sendOptions}
+                              disabled={!canSend}
+                            />
+                          }
+                        >
+                          <ChevronDown />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem onClick={() => void send("queue")}>
+                            {text.sendQueued}
+                          </DropdownMenuItem>
+                          {active && (
+                            <DropdownMenuItem onClick={() => void send("steer")}>
+                              {text.sendSteer}
+                            </DropdownMenuItem>
+                          )}
+                          {active && (
+                            <DropdownMenuItem onClick={() => void send("restart")}>
+                              {text.sendRestart}
+                            </DropdownMenuItem>
+                          )}
+                          <DropdownMenuItem onClick={() => void send("queue", true)}>
+                            {text.sendFresh}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </InputGroupAddon>
                   </InputGroup>
                 </form>
               </div>
-            )}
-            {child && (
-              <div className="wb-child-footer">
-                <p>{text.childReadOnly}</p>
-                {active && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void stop()}
-                    disabled={stopping || session.status === "stopping"}
-                  >
-                    <Square />
-                    {text.stopChild}
-                  </Button>
-                )}
-              </div>
-            )}
+            }
             <span className="sr-only" aria-live="polite">
               {stopping ? statusLabel("stopping", snapshot.settings.language) : ""}
             </span>

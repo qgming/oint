@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendInfo } from "@/shared/workbench";
 import type { BackendEvent, BackendHooks, BackendRunInput } from "../backend";
 import { readBackendOptions } from "../options";
-import { OpenCodeAdapter } from "./opencode";
+import { delegatedOpenCodeEnvironment, OpenCodeAdapter } from "./opencode";
 import { object } from "./process";
 
 const directories: string[] = [];
@@ -249,9 +249,32 @@ describe("OpenCode ACP adapter", () => {
       "Inspecting. Done.",
     );
     expect(test.events).toContainEqual(
-      expect.objectContaining({ type: "tool", id: "ses_child:read", name: "Explore: src/app.ts" }),
+      expect.objectContaining({
+        type: "tool",
+        id: "ses_child:read",
+        name: "Explore: src/app.ts",
+        nativeAgent: { id: "ses_child", title: "Explore" },
+      }),
     );
-    expect(JSON.stringify(test.events)).not.toMatch(/CHILD|FOREIGN|999/);
+    expect(test.events).toContainEqual(
+      expect.objectContaining({
+        type: "native-message",
+        agentId: "ses_child",
+        kind: "text",
+        text: "CHILD ANSWER",
+      }),
+    );
+    expect(test.events).toContainEqual(
+      expect.objectContaining({
+        type: "native-message",
+        agentId: "ses_child",
+        kind: "reasoning",
+        text: "CHILD REASONING",
+      }),
+    );
+    expect(
+      JSON.stringify(test.events.filter((event) => event.type !== "native-message")),
+    ).not.toMatch(/CHILD|FOREIGN|999/);
   }, 20000);
 
   it("maps overlapping native retry and compaction markers and clears them at prompt completion", async () => {
@@ -520,14 +543,14 @@ describe("OpenCode ACP adapter", () => {
     );
   }, 25000);
 
-  it("runs the MCP delegation helper with the parent suspended and returns the actual child result", async () => {
+  it("runs the MCP delegation helper without suspending the parent and returns the actual child result", async () => {
     const test = await fixture(
       `update({sessionUpdate:'current_mode_update',currentModeId:'plan',_meta:{'opencode/child-session':{id:'ses_child',parentID:'ses_native'}}});${delegationPrompt}`,
     );
     test.input.allowDelegation = true;
     const adapter = new OpenCodeAdapter(test.info);
     vi.mocked(test.hooks.delegate).mockImplementation(async () => {
-      expect(object(Reflect.get(adapter, "process")).paused).toBe(true);
+      expect(object(Reflect.get(adapter, "process")).paused).toBe(false);
       return { taskId: "task", childSessionId: "child", status: "completed", text: "child proof" };
     });
     expect(JSON.parse((await adapter.run(test.input, test.hooks)).text)).toMatchObject({
@@ -544,27 +567,32 @@ describe("OpenCode ACP adapter", () => {
     );
   }, 35000);
 
-  it("gates delegation on the native primary-agent mode and never registers it in child turns", async () => {
+  it("reports native mode changes and registers orchestration only when enabled", async () => {
     const test = await fixture(
       `update({sessionUpdate:'config_option_update',configOptions:[{id:'mode',category:'mode',type:'select',currentValue:'plan',options:[{value:'plan',name:'Plan'}]}]});${delegationPrompt}`,
     );
     test.input.allowDelegation = true;
     expect((await new OpenCodeAdapter(test.info).run(test.input, test.hooks)).text).toContain(
-      "计划模式",
+      "child proof",
     );
-    expect(test.hooks.delegate).not.toHaveBeenCalled();
+    expect(test.hooks.delegate).toHaveBeenCalled();
     test.input.allowDelegation = false;
     expect((await new OpenCodeAdapter(test.info).run(test.input, test.hooks)).text).toBe(
       "No delegation tool",
     );
     test.input.allowDelegation = true;
     test.input.agent = "plan";
-    expect((await new OpenCodeAdapter(test.info).run(test.input, test.hooks)).text).toBe(
-      "No delegation tool",
+    expect((await new OpenCodeAdapter(test.info).run(test.input, test.hooks)).text).toContain(
+      "child proof",
     );
+    expect(test.events).toContainEqual({
+      type: "effective-permission",
+      permissionMode: "",
+      agent: "plan",
+    });
   }, 35000);
 
-  it("kills the paused parent and MCP helper if the delegated turn is cancelled", async () => {
+  it("kills the parent and MCP helper if the delegated turn is cancelled", async () => {
     const test = await fixture(delegationPrompt);
     test.input.allowDelegation = true;
     vi.mocked(test.hooks.delegate).mockImplementation(
@@ -609,4 +637,33 @@ describe("OpenCode ACP adapter", () => {
       status: null,
     });
   }, 20000);
+});
+
+describe("delegated OpenCode policy", () => {
+  it("overrides global and selected agent policies without changing other inline settings", () => {
+    const previous = process.env.OPENCODE_CONFIG_CONTENT;
+    process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      model: "retained",
+      permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      agents: { plan: { system: "retained" } },
+    });
+    try {
+      const env = delegatedOpenCodeEnvironment({
+        permissionCeiling: 0,
+        agent: "plan",
+      } as BackendRunInput)!;
+      const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+      expect(config.model).toBe("retained");
+      expect(config.agents.plan.system).toBe("retained");
+      expect(config.permissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" });
+      expect(config.permissions).toEqual(config.agents.plan.permissions);
+      expect(config.permissions.some((rule: { action: string }) => rule.action === "bash")).toBe(
+        false,
+      );
+      expect(process.env.OPENCODE_CONFIG_CONTENT).toContain('"effect":"allow"');
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_CONFIG_CONTENT;
+      else process.env.OPENCODE_CONFIG_CONTENT = previous;
+    }
+  });
 });

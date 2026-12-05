@@ -100,7 +100,7 @@ export class AntigravityAdapter implements BackendAdapter {
     };
     hooks.signal.addEventListener("abort", abort, { once: true });
     try {
-      if (input.allowDelegation && input.permissionMode !== "plan")
+      if (input.allowDelegation)
         bridge = await antigravityDelegationBridge(
           path.join(input.dataDir, "native", "antigravity", input.sessionId),
           hooks,
@@ -231,12 +231,19 @@ export class AntigravityAdapter implements BackendAdapter {
             if (string(update.title).trim())
               hooks.event({ type: "session-title", title: string(update.title) });
             break;
-          case "config_option_update":
-            delegationAllowed =
-              input.allowDelegation && antigravityOptions(update).defaultPermission !== "plan";
+          case "config_option_update": {
+            delegationAllowed = input.allowDelegation;
+            const permissionMode = antigravityOptions(update).defaultPermission;
+            if (permissionMode) hooks.event({ type: "effective-permission", permissionMode });
             break;
+          }
           case "current_mode_update":
-            delegationAllowed = input.allowDelegation && update.currentModeId !== "plan";
+            delegationAllowed = input.allowDelegation;
+            if (string(update.currentModeId))
+              hooks.event({
+                type: "effective-permission",
+                permissionMode: string(update.currentModeId),
+              });
             break;
           case "plan":
             lastWasText = false;
@@ -303,8 +310,9 @@ export class AntigravityAdapter implements BackendAdapter {
           input.reasoningEffort ||
           (defaultModel ? defaultModel.defaultReasoningEffort : defaults?.defaultReasoningEffort),
       });
-      delegationAllowed =
-        input.allowDelegation && antigravityOptions(configured).defaultPermission !== "plan";
+      delegationAllowed = input.allowDelegation;
+      const permissionMode = antigravityOptions(configured).defaultPermission;
+      if (permissionMode) hooks.event({ type: "effective-permission", permissionMode });
       hooks.signal.throwIfAborted();
       if (this.stopped) throw cancelled();
       const prompt = await promptBlocks(input, capabilities);

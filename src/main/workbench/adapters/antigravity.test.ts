@@ -512,11 +512,11 @@ describe("Antigravity ACP adapter", () => {
     });
   }, 20000);
 
-  it("runs the stdio delegation helper, suspends the parent and returns real child results", async () => {
+  it("runs the stdio delegation helper, keeps the parent responsive and returns real child results", async () => {
     const test = await fixture(delegationPrompt);
     test.input.allowDelegation = true;
     vi.mocked(test.hooks.delegate).mockImplementation(async () => {
-      expect(object(Reflect.get(adapter, "process")).paused).toBe(true);
+      expect(object(Reflect.get(adapter, "process")).paused).toBe(false);
       return { taskId: "task", childSessionId: "child", status: "completed", text: "child proof" };
     });
     const adapter = new AntigravityAdapter(test.info);
@@ -535,17 +535,43 @@ describe("Antigravity ACP adapter", () => {
     );
   }, 35000);
 
-  it("rejects delegation after a native mode change to plan", async () => {
+  it("reports native plan mode to the host for permission inheritance", async () => {
     const test = await fixture(
-      `update({sessionUpdate:'config_option_update',configOptions:[{id:'mode',category:'mode',type:'select',currentValue:'plan',options:[{value:'plan',name:'Plan'}]}]});\n${delegationPrompt}`,
+      `update({sessionUpdate:'config_option_update',configOptions:[{id:'mode',category:'mode',type:'select',currentValue:'plan',options:[{value:'plan',name:'Plan'}]}]});
+update({sessionUpdate:'config_option_update',configOptions:[{id:'model',category:'model',type:'select',currentValue:'second-model',options:[{value:'second-model',name:'Second model'}]}]});
+update({sessionUpdate:'current_mode_update'});
+${delegationPrompt}`,
     );
     test.input.allowDelegation = true;
     const result = await new AntigravityAdapter(test.info).run(test.input, test.hooks);
-    expect(result.text).toContain("计划模式");
-    expect(test.hooks.delegate).not.toHaveBeenCalled();
+    expect(result.text).toContain("child proof");
+    expect(test.events.filter((event) => event.type === "effective-permission")).toEqual([
+      { type: "effective-permission", permissionMode: "plan" },
+    ]);
+    expect(test.hooks.delegate).toHaveBeenCalled();
   }, 20000);
 
-  it("stops the paused parent and MCP helper when a delegated turn is cancelled", async () => {
+  it("deduplicates concurrent ACP bridge retries and rejects changed arguments", async () => {
+    const test = await fixture(`
+const bridge=JSON.parse(fs.readFileSync(path.join(__dirname,'requests.jsonl'),'utf8').trim().split('\\n').find(line=>JSON.parse(line).method==='session/new')).params.mcpServers[0];
+const env=Object.fromEntries(bridge.env.map(item=>[item.name,item.value]));
+const call=async arguments => (await fetch(env.OINT_DELEGATE_URL,{method:'POST',headers:{authorization:'Bearer '+env.OINT_DELEGATE_TOKEN},body:JSON.stringify({requestId:'retry',arguments})})).json();
+const arguments={backend:'codex',task:'Read proof'};
+const results=await Promise.all([call(arguments),call(arguments)]);
+results.push(await call({...arguments,task:'Changed work'}));
+update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:JSON.stringify(results)}});
+reply({stopReason:'end_turn'});
+`);
+    test.input.allowDelegation = true;
+    const result = await new AntigravityAdapter(test.info).run(test.input, test.hooks);
+    const replies = JSON.parse(result.text);
+    expect(replies[0]).toEqual(replies[1]);
+    expect(replies[2]).toMatchObject({ isError: true });
+    expect(replies[2].content[0].text).toContain("不能改变任务内容");
+    expect(test.hooks.delegate).toHaveBeenCalledTimes(1);
+  }, 20000);
+
+  it("stops the parent and MCP helper when a delegated turn is cancelled", async () => {
     const test = await fixture(delegationPrompt);
     test.input.allowDelegation = true;
     vi.mocked(test.hooks.delegate).mockImplementation(

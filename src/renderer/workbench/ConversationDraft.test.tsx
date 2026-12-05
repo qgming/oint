@@ -77,6 +77,13 @@ function fixture() {
     })),
   };
   const api: WorkbenchApi = {
+    listProjectFiles: vi.fn(async () => ({ entries: [], truncated: false })),
+    readProjectFile: vi.fn(async (_projectId, path) => ({
+      path,
+      size: 0,
+      kind: "text" as const,
+      content: "",
+    })),
     snapshot: vi.fn(async () => snapshot),
     subscribe: vi.fn(() => () => {}),
     detectBackends: vi.fn(async () => snapshot.backends),

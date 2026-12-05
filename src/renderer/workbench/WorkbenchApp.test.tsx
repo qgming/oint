@@ -91,6 +91,13 @@ function mockApi(initial: WorkbenchSnapshot) {
     for (const listener of listeners) listener(next);
   };
   const api: WorkbenchApi = {
+    listProjectFiles: vi.fn(async () => ({ entries: [], truncated: false })),
+    readProjectFile: vi.fn(async (projectId, path) => ({
+      path,
+      size: projectId.length,
+      kind: "text" as const,
+      content: "file content",
+    })),
     snapshot: vi.fn(async () => current),
     subscribe: vi.fn((callback) => {
       listeners.add(callback);
@@ -286,6 +293,120 @@ function nativeTool(container: HTMLElement, name: string) {
 }
 
 describe("CLI workbench", () => {
+  it("browses lazy project folders, previews a file, refreshes and restores focus when the right sidebar closes", async () => {
+    localStorage.setItem("oint.workbench.inspectorOpen", "true");
+    const { api } = mockApi(fixture());
+    vi.mocked(api.listProjectFiles).mockImplementation(async (_projectId, directory) => ({
+      entries: directory
+        ? [{ name: "index.ts", path: "src/index.ts", kind: "file" }]
+        : [{ name: "src", path: "src", kind: "directory" }],
+      truncated: false,
+    }));
+    render(<WorkbenchApp api={api} />);
+    const inspector = await screen.findByRole("complementary", { name: text.inspector });
+    fireEvent.click(await within(inspector).findByRole("button", { name: "src" }));
+    fireEvent.click(await within(inspector).findByRole("button", { name: "index.ts" }));
+    expect(await within(inspector).findByText("file content")).toBeTruthy();
+    expect(api.readProjectFile).toHaveBeenCalledWith("parent", "src/index.ts");
+    fireEvent.click(within(inspector).getByRole("button", { name: text.refreshFiles }));
+    await waitFor(() => expect(api.readProjectFile).toHaveBeenCalledTimes(2));
+    const back = within(inspector).getByRole("button", { name: text.backToFiles });
+    back.focus();
+    fireEvent.keyDown(back, { key: "Escape" });
+    expect(inspector.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: text.showInspector }));
+    expect(localStorage.getItem("oint.workbench.inspectorOpen")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: text.showInspector }));
+    expect(within(inspector).getByText("file content")).toBeTruthy();
+  });
+
+  it("keeps late file previews inside their original tab when switching projects", async () => {
+    localStorage.setItem("oint.workbench.inspectorOpen", "true");
+    const snapshot = fixture({
+      projects: [
+        ...fixture().projects,
+        { id: "other-project", name: "Other", path: "D:\\other", createdAt },
+      ],
+      sessions: [
+        session(),
+        session({ id: "other", projectId: "other-project", title: "Other task" }),
+      ],
+    });
+    const { api } = mockApi(snapshot);
+    vi.mocked(api.listProjectFiles).mockResolvedValue({
+      entries: [{ name: "README.md", path: "README.md", kind: "file" }],
+      truncated: false,
+    });
+    let resolve: (value: Awaited<ReturnType<WorkbenchApi["readProjectFile"]>>) => void = () => {};
+    vi.mocked(api.readProjectFile).mockImplementation(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
+    fireEvent.click(screen.getByRole("button", { name: "Other task" }));
+    await act(async () =>
+      resolve({ path: "README.md", size: 6, kind: "text", content: "stale preview" }),
+    );
+    expect(screen.queryByText("stale preview")?.closest("[hidden]")).toBeTruthy();
+    await waitFor(() => expect(api.listProjectFiles).toHaveBeenCalledWith("other", ""));
+    expect(screen.getByRole("tab", { name: text.projectFiles }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(screen.getByText("stale preview").closest("[hidden]")).toBeNull();
+  });
+
+  it("opens native subagents in the same sidebar and updates the reported result", async () => {
+    const nativeTool = {
+      id: "native-agent",
+      name: "Agent",
+      input: JSON.stringify({ prompt: "Inspect native changes" }),
+      output: "",
+      status: "running" as const,
+    };
+    const initial = fixture({
+      sessions: [
+        session({
+          status: "running",
+          activeTurnId: "turn",
+          messages: [
+            {
+              id: "answer",
+              role: "assistant",
+              text: "Parent progress",
+              createdAt,
+              turnId: "turn",
+              tools: [nativeTool],
+              parts: [{ type: "tool", toolId: nativeTool.id }],
+            },
+          ],
+        }),
+      ],
+    });
+    const { api, publish } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: text.viewExecution }));
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    expect(within(inspector).getAllByText("Inspect native changes").length).toBeGreaterThan(0);
+    const next = structuredClone(initial);
+    next.revision++;
+    next.sessions[0]!.status = "idle";
+    next.sessions[0]!.messages[0]!.outcome = "completed";
+    next.sessions[0]!.messages[0]!.tools![0] = {
+      ...nativeTool,
+      status: "completed",
+      output: JSON.stringify({
+        native_task: { task_id: "task", status: "completed", summary: "Native review finished" },
+      }),
+    };
+    act(() => publish(next));
+    expect(await within(inspector).findByText("Native review finished")).toBeTruthy();
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+  });
+
   it("does not revisit conversation history on sidebar and folder toggles, but renders new messages", async () => {
     const selected = session();
     const readMessages = vi.fn(() => []);
@@ -1981,7 +2102,7 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("textbox", { name: text.placeholder })).toBeTruthy();
   });
 
-  it("opens a delegated child as read-only and stops it without stopping an unrelated session", async () => {
+  it("opens a delegated child beside its parent and stops only that child", async () => {
     const snapshot = fixture({
       sessions: [
         session({ status: "waiting-child" }),
@@ -2011,14 +2132,123 @@ describe("CLI workbench", () => {
     });
     const { api } = mockApi(snapshot);
     render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Open child conversation" }));
-    expect(screen.queryByRole("textbox", { name: text.placeholder })).toBeNull();
-    expect(screen.queryByRole("button", { name: text.send })).toBeNull();
-    expect(screen.getByText(text.childReadOnly)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Stop child task" }));
-    await waitFor(() => expect(api.stop).toHaveBeenCalledWith("child"));
-    fireEvent.click(screen.getByRole("button", { name: "Back to parent" }));
+    fireEvent.click(await screen.findByRole("button", { name: text.viewExecution }));
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    expect(within(inspector).getByRole("textbox", { name: text.placeholder })).toBeTruthy();
     expect(screen.getByRole("region", { name: "Review changes" })).toBeTruthy();
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+    fireEvent.click(within(inspector).getByRole("button", { name: text.stopChild }));
+    await waitFor(() => expect(api.stop).toHaveBeenCalledWith("child"));
+    fireEvent.click(within(inspector).getByRole("button", { name: text.backToAgents }));
+    expect(within(inspector).getByRole("button", { name: /Run tests.*Codex/ })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Review changes" })).toBeTruthy();
+  });
+
+  it("keeps separate child drafts across tabs, sends to the selected child and closes only the view", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [
+          session(),
+          session({ id: "child-a", title: "Child A", parentSessionId: "parent" }),
+          session({ id: "child-b", title: "Child B", parentSessionId: "parent" }),
+        ],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("region", { name: "Review changes" });
+    fireEvent.click(screen.getByRole("button", { name: text.showInspector }));
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    fireEvent.click(within(inspector).getByRole("tab", { name: /Subagents/ }));
+    fireEvent.click(within(inspector).getByRole("button", { name: /Child A.*Claude/ }));
+    fireEvent.change(within(inspector).getByRole("textbox", { name: text.placeholder }), {
+      target: { value: "Draft A" },
+    });
+    fireEvent.click(within(inspector).getByRole("button", { name: text.backToAgents }));
+    fireEvent.click(within(inspector).getByRole("button", { name: /Child B.*Claude/ }));
+    fireEvent.change(within(inspector).getByRole("textbox", { name: text.placeholder }), {
+      target: { value: "Draft B" },
+    });
+    fireEvent.click(within(inspector).getByRole("button", { name: "Child A" }));
+    expect(
+      (within(inspector).getByRole("textbox", { name: text.placeholder }) as HTMLTextAreaElement)
+        .value,
+    ).toBe("Draft A");
+    fireEvent.click(within(inspector).getByRole("button", { name: text.send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledWith({
+        sessionId: "child-a",
+        text: "Draft A",
+        attachments: [],
+      }),
+    );
+    fireEvent.click(within(inspector).getByRole("button", { name: `${text.close}: Child A` }));
+    expect(api.stop).not.toHaveBeenCalled();
+    fireEvent.click(within(inspector).getByRole("button", { name: "Child B" }));
+    expect(
+      (within(inspector).getByRole("textbox", { name: text.placeholder }) as HTMLTextAreaElement)
+        .value,
+    ).toBe("Draft B");
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+  });
+
+  it("previews completed native images from the owning child and keeps native execution read-only", async () => {
+    const { api } = mockApi(
+      fixture({
+        sessions: [
+          session(),
+          session({
+            id: "image-child",
+            title: "Image child",
+            parentSessionId: "parent",
+            cwd: "D:\\worktrees\\image-child",
+            messages: [
+              {
+                id: "child-answer",
+                role: "assistant",
+                text: "",
+                createdAt,
+                tools: [
+                  {
+                    id: "image-tool",
+                    name: "imageView",
+                    input: JSON.stringify({ path: "child.png" }),
+                    output: "",
+                    status: "completed",
+                    nativeAgent: { id: "native-child", title: "Image reviewer" },
+                  },
+                  {
+                    id: "unfinished-image",
+                    name: "imageGeneration",
+                    input: JSON.stringify({ path: "unfinished.png" }),
+                    output: "",
+                    status: "running",
+                    nativeAgent: { id: "native-child", title: "Image reviewer" },
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("region", { name: "Review changes" });
+    fireEvent.click(screen.getByRole("button", { name: text.showInspector }));
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    fireEvent.click(within(inspector).getByRole("tab", { name: /Subagents/ }));
+    expect(
+      within(inspector).getByRole("button", { name: /Image reviewer.*Image child/ }),
+    ).toBeTruthy();
+    fireEvent.click(within(inspector).getByRole("button", { name: /Image child.*Claude/ }));
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledWith("claude", "image-child"));
+    fireEvent.click(await within(inspector).findByRole("button", { name: `2 ${text.toolCount}` }));
+    fireEvent.click(within(inspector).getAllByRole("button", { name: text.viewExecution })[0]!);
+    await within(inspector).findByAltText("child.png");
+    expect(api.toolImagePreview).toHaveBeenCalledWith("image-child", "image-tool");
+    expect(api.toolImagePreview).not.toHaveBeenCalledWith("image-child", "unfinished-image");
+    expect(within(inspector).queryByRole("textbox", { name: text.placeholder })).toBeNull();
+    expect(screen.getByRole("region", { name: "Review changes" })).toBeTruthy();
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
   });
 
   it("collects a completed child card once inside final history even with a trailing native notice", async () => {
@@ -2076,13 +2306,13 @@ describe("CLI workbench", () => {
     const outer = history.closest("[data-final-process]") as HTMLElement;
     expect(history.getAttribute("aria-expanded")).toBe("false");
     expect(within(outer).queryByRole("button", { name: /Inspect relevant code/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Open child conversation" })).toBeNull();
+    expect(screen.queryByRole("button", { name: text.viewExecution })).toBeNull();
     expect(screen.getByText("Final report").closest("[data-final-process]")).toBeNull();
     fireEvent.click(history);
     expect(container.querySelectorAll('[data-task-id="folded-task"]')).toHaveLength(1);
     expect(outer.querySelector('[data-task-id="folded-task"]')).toBeTruthy();
     expect(within(outer).getByText("Progress").closest("[hidden]")).toBeNull();
-    expect(within(outer).getByRole("button", { name: "Open child conversation" })).toBeTruthy();
+    expect(within(outer).getByRole("button", { name: text.viewExecution })).toBeTruthy();
     expect(history.getAttribute("aria-expanded")).toBe("true");
   });
 

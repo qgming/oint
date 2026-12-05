@@ -12,7 +12,7 @@ import {
   DELEGATION_TOOL_NAME,
 } from "../backend";
 import { readPiDefaults } from "../options";
-import { delegatePaused, delegationInput } from "./delegation";
+import { delegationInput, dispatchOrchestration } from "./delegation";
 import {
   array,
   cancelled,
@@ -28,13 +28,23 @@ import {
 import { toolOutput } from "./tool-output";
 
 /** Loaded by the user's Pi, not by Oint. No Pi runtime is embedded in Oint. */
-export function piBridgeSource(token: string): string {
+export function piBridgeSource(token: string, permissionMode = ""): string {
   return `export default function (pi) {
+  const policy = ${JSON.stringify(permissionMode)};
+  if (policy === "oint-ask" || policy === "oint-read-only") pi.on("tool_call", async (event, ctx) => {
+    if (event.toolName === ${JSON.stringify(DELEGATION_TOOL_NAME)}) return;
+    if (policy === "oint-read-only") {
+      if (!["read", "grep", "find", "ls"].includes(event.toolName)) return { block: true, reason: "Parent delegated a read-only task." };
+      return;
+    }
+    const allowed = await ctx.ui.confirm("Pi tool permission: " + event.toolName, JSON.stringify(event.input));
+    if (!allowed) return { block: true, reason: "User denied this tool." };
+  });
   pi.registerTool({
     name: ${JSON.stringify(DELEGATION_TOOL_NAME)},
     label: "Delegate to a CLI", description: ${JSON.stringify(DELEGATION_DESCRIPTION)},
     parameters: ${JSON.stringify(DELEGATION_SCHEMA)},
-    executionMode: "sequential",
+    executionMode: "parallel",
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       if (signal?.aborted) throw new Error("Delegation cancelled");
       const value = await ctx.ui.input(${JSON.stringify(`OINT_DELEGATE:${token}`)}, JSON.stringify({ ...params, requestId: toolCallId }));
@@ -130,9 +140,9 @@ export class PiAdapter implements BackendAdapter {
       throw new Error("无法读取 Pi 默认模型与思考强度。 / Could not resolve Pi defaults.");
     if (model) args.push("--model", model);
     if (effort) args.push("--thinking", effort);
-    if (input.allowDelegation) {
+    if (input.allowDelegation || input.permissionMode.startsWith("oint-")) {
       const bridge = path.join(sessionDir, "oint-delegate.mjs");
-      await writeFile(bridge, piBridgeSource(token), "utf8");
+      await writeFile(bridge, piBridgeSource(token, input.permissionMode), "utf8");
       args.push("--extension", bridge);
     }
     hooks.signal.throwIfAborted();
@@ -325,16 +335,14 @@ export class PiAdapter implements BackendAdapter {
           else done.resolve();
           break;
         case "extension_ui_request":
-          void this.handleUi(message, input, hooks, token, process, transport).catch(
-            (reason: unknown) => {
-              hooks.event({ type: "notice", text: messageOf(reason) });
-              try {
-                transport.send({ type: "extension_ui_response", id: message.id, cancelled: true });
-              } catch {
-                /* process already stopped */
-              }
-            },
-          );
+          void this.handleUi(message, input, hooks, token, transport).catch((reason: unknown) => {
+            hooks.event({ type: "notice", text: messageOf(reason) });
+            try {
+              transport.send({ type: "extension_ui_response", id: message.id, cancelled: true });
+            } catch {
+              /* process already stopped */
+            }
+          });
           break;
       }
     };
@@ -399,7 +407,6 @@ export class PiAdapter implements BackendAdapter {
     input: BackendRunInput,
     hooks: BackendHooks,
     token: string,
-    process: OwnedProcess,
     transport: JsonTransport,
   ): Promise<void> {
     if (message.method === "input" && message.title === `OINT_DELEGATE:${token}`) {
@@ -407,7 +414,7 @@ export class PiAdapter implements BackendAdapter {
       const payload: unknown = JSON.parse(string(message.placeholder));
       const request = delegationInput(payload, string(object(payload).requestId));
       try {
-        const result = await delegatePaused(process, hooks, request);
+        const result = await dispatchOrchestration(hooks, request);
         transport.send({ type: "extension_ui_response", id: message.id, value: result });
       } catch (error) {
         if (hooks.signal.aborted) return;
@@ -458,6 +465,14 @@ export class PiAdapter implements BackendAdapter {
           ? { confirmed: answer.choice === "yes" }
           : { value: answer.answers?.value?.join("\n") || answer.text || answer.choice }),
     });
+  }
+
+  async steer(text: string): Promise<boolean> {
+    if (!this.transport || this.stopped) return false;
+    const response = await this.transport.request("steer", { message: text }, 15_000);
+    if (response.success === false)
+      throw new Error(string(response.error) || "Pi 拒绝了引导消息。");
+    return true;
   }
 
   async abort(): Promise<void> {

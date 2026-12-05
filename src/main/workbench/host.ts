@@ -14,7 +14,10 @@ import {
   type DelegationTask,
   type MessagePart,
   type ProjectAppearance,
+  type QueuedMessage,
   type SessionConfiguration,
+  type SessionSendInput,
+  type TaskStatus,
   type WorkbenchMessage,
   type WorkbenchProject,
   type WorkbenchSession,
@@ -30,8 +33,12 @@ import type {
   NativeTitleReader,
   NativeTitleTarget,
 } from "./backend";
+import { ORCHESTRATION_INPUT } from "./backend";
+import { readBackendOptions } from "./options";
+import { childConfiguration, delegationCeiling } from "./orchestration-permissions";
+import { createAgentWorktree } from "./orchestration-workspace";
 import { projectAppearance } from "./project-appearance";
-import { cancelledError, DirectoryScheduler, directoryKey, resolveDirectory } from "./scheduler";
+import { cancelledError, directoryKey, resolveDirectory, SessionScheduler } from "./scheduler";
 import {
   type NativeConnection,
   type StoredDelegationTask,
@@ -48,7 +55,7 @@ export interface WorkbenchHostOptions {
 }
 
 interface RunOutcome {
-  status: DelegationResult["status"];
+  status: "completed" | "failed" | "cancelled" | "interrupted";
   text: string;
 }
 
@@ -62,7 +69,8 @@ interface ActiveRun {
   controller: AbortController;
   adapter?: BackendAdapter;
   task?: StoredDelegationTask;
-  childId?: string;
+  receiptTaskIds?: string[];
+  effectivePermission?: { permissionMode: string; agent?: string };
   assistant?: WorkbenchMessage;
   finished: boolean;
   abortPromise?: Promise<void>;
@@ -87,7 +95,13 @@ const ACTIVE_SESSION_STATUSES = new Set([
   "waiting-approval",
   "stopping",
 ]);
-const ACTIVE_TASK_STATUSES = new Set(["queued", "running", "waiting-approval", "stopping"]);
+const ACTIVE_TASK_STATUSES = new Set([
+  "queued",
+  "running",
+  "waiting-child",
+  "waiting-approval",
+  "stopping",
+]);
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -95,14 +109,6 @@ function errorText(error: unknown): string {
 
 function backendId(value: unknown): asserts value is BackendId {
   if (!BACKEND_IDS.includes(value as BackendId)) throw new Error("不支持的 Agent 后端。");
-}
-
-function restrictedDelegation(session: WorkbenchSession): boolean {
-  return (
-    (["claude", "antigravity"].includes(session.backend) && session.permissionMode === "plan") ||
-    (session.backend === "opencode" && session.agent === "plan") ||
-    (session.backend === "codex" && ["read-only", ":read-only"].includes(session.permissionMode))
-  );
 }
 
 function titleSource(session: WorkbenchSession): NonNullable<WorkbenchSession["titleSource"]> {
@@ -126,29 +132,19 @@ function normalizedTitle(value: string): string {
 }
 
 function delegationPrompt(input: DelegationInput): string {
-  const sections = [`任务：\n${input.task.trim()}`];
+  const sections = [`任务：\n${(input.task ?? "").trim()}`];
   if (input.context?.trim()) sections.push(`背景：\n${input.context.trim()}`);
   if (input.files?.length) sections.push(`相关文件：\n${input.files.join("\n")}`);
   if (input.expectedResult?.trim()) sections.push(`预期结果：\n${input.expectedResult.trim()}`);
   sections.push(
-    "请完成任务并回报结论、文件修改、验证结果和未解决的问题。你是子代理，不要再次派遣其他 Agent。",
+    "请完成任务并回报结论、文件修改、验证结果和未解决的问题。可将独立子任务委派给其他代理；共享目录中协调好修改的文件，避免重复工作。",
   );
   return sections.join("\n\n");
 }
 
 function fingerprint(input: DelegationInput): string {
-  return createHash("sha256")
-    .update(
-      JSON.stringify({
-        backend: input.backend,
-        task: input.task,
-        context: input.context ?? "",
-        files: input.files ?? [],
-        expectedResult: input.expectedResult ?? "",
-        childSessionId: input.childSessionId ?? "",
-      }),
-    )
-    .digest("hex");
+  const { requestId: _requestId, ...value } = input;
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
 function promptWithFiles(prompt: string, attachments: Attachment[]): string {
@@ -184,10 +180,17 @@ export async function createWorkbenchHost(options: WorkbenchHostOptions): Promis
 /** Owns product state; native agent execution remains inside the supplied adapters. */
 export class WorkbenchHost {
   readonly dataDir: string;
-  private readonly scheduler = new DirectoryScheduler();
+  private readonly scheduler = new SessionScheduler();
   private readonly runs = new Map<string, ActiveRun>();
   private readonly approvals = new Map<string, PendingApproval>();
-  private readonly taskPromises = new Map<string, Promise<DelegationResult>>();
+  private readonly requests = new Map<
+    string,
+    { fingerprint: string; promise: Promise<DelegationResult> }
+  >();
+  private readonly pumps = new Map<string, Promise<void>>();
+  private readonly sendCommands = new Map<string, Promise<unknown>>();
+  private readonly requestedPumps = new Set<string>();
+  private readonly blockedDirectories = new Map<string, string>();
   private readonly unconfirmedAdapters = new Set<BackendAdapter>();
   private backends: BackendInfo[] = [];
   private emitTimer?: ReturnType<typeof setTimeout>;
@@ -208,6 +211,18 @@ export class WorkbenchHost {
   async recover(): Promise<void> {
     let changed = false;
     for (const session of this.data.sessions) {
+      if (
+        session.pendingMessages?.length ||
+        session.turns?.some((turn) => ["queued", "running"].includes(turn.status))
+      ) {
+        session.orchestrationPaused = true;
+        for (const turn of session.turns ?? [])
+          if (["queued", "running"].includes(turn.status)) {
+            turn.status = "interrupted";
+            turn.completedAt = Date.now();
+          }
+        changed = true;
+      }
       if (session.processStatus) {
         delete session.processStatus;
         changed = true;
@@ -228,12 +243,25 @@ export class WorkbenchHost {
       }
     }
     for (const task of this.data.tasks) {
+      if (task.notification === "claimed") {
+        task.notification = "delivered";
+        changed = true;
+      }
       if (ACTIVE_TASK_STATUSES.has(task.status)) {
         task.status = "interrupted";
         task.result = "应用中断，未自动重新执行。";
         task.updatedAt = Date.now();
+        task.notification = task.notifyParent ? "pending" : "none";
+        this.session(task.parentSessionId).orchestrationPaused = true;
         changed = true;
       }
+    }
+    for (const session of this.data.sessions) {
+      session.pendingMessages = session.pendingMessages?.filter(
+        (message) =>
+          !message.taskId ||
+          this.data.tasks.some((task) => task.id === message.taskId && task.status === "queued"),
+      );
     }
     if (changed) await this.commit();
   }
@@ -292,7 +320,7 @@ export class WorkbenchHost {
           backend: session.backend,
           nativeSessionId: session.nativeSessionId,
           nativeSessionFile: session.nativeSessionFile,
-          cwd: project.path,
+          cwd: session.cwd ?? project.path,
           executable: backend.path,
         },
       ];
@@ -423,7 +451,6 @@ export class WorkbenchHost {
   ): Promise<WorkbenchSession> {
     this.assertWritable();
     const session = this.session(id);
-    if (session.parentSessionId) throw new Error("请通过父会话配置子代理。");
     if (this.runs.has(id)) throw new Error("请等待当前任务结束后再修改配置。");
     if (!configuration || typeof configuration !== "object") throw new Error("会话配置无效。");
     for (const key of ["model", "permissionMode", "reasoningEffort"] as const) {
@@ -437,6 +464,15 @@ export class WorkbenchHost {
         configuration.agent.length > 500)
     )
       throw new Error("会话 Agent 设置无效。");
+    if (session.parentSessionId) {
+      childConfiguration(this.session(session.parentSessionId), session.backend, configuration);
+      const inherited = childConfiguration(session, session.backend, configuration);
+      configuration = {
+        ...configuration,
+        permissionMode: inherited.permissionMode,
+        ...(inherited.agent ? { agent: inherited.agent } : {}),
+      };
+    }
     if (session.model !== configuration.model) delete session.contextUsage;
     Object.assign(session, configuration, { updatedAt: Date.now() });
     await this.commit();
@@ -449,12 +485,7 @@ export class WorkbenchHost {
     if (session.parentSessionId && this.runs.has(session.parentSessionId)) {
       throw new Error("父会话仍在执行，请等待它结束后再删除子会话。");
     }
-    const ids = new Set([
-      id,
-      ...this.data.sessions
-        .filter((session) => session.parentSessionId === id)
-        .map((session) => session.id),
-    ]);
+    const ids = this.descendantIds(id);
     if ([...ids].some((sessionId) => this.runs.has(sessionId))) {
       throw new Error("请先停止运行中的会话及其子任务。");
     }
@@ -465,64 +496,223 @@ export class WorkbenchHost {
     await this.commit();
   }
 
-  async send(input: {
-    sessionId: string;
-    text: string;
-    attachments?: Attachment[];
-  }): Promise<void> {
+  send(input: SessionSendInput): Promise<void> {
+    return this.serializeSend(input.sessionId, () => this.sendMessage(input));
+  }
+
+  private serializeSend<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    const pending = (this.sendCommands.get(id) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(operation);
+    this.sendCommands.set(id, pending);
+    void pending
+      .finally(() => {
+        if (this.sendCommands.get(id) === pending) this.sendCommands.delete(id);
+      })
+      .catch(() => undefined);
+    return pending;
+  }
+
+  private async sendMessage(input: SessionSendInput): Promise<void> {
     this.assertWritable();
     const session = this.session(input.sessionId);
-    if (session.parentSessionId) throw new Error("请通过父会话继续派遣此子代理。");
-    if (this.runs.has(session.id)) throw new Error("该会话仍在执行，请等待结束或先停止。");
     if (typeof input.text !== "string") throw new Error("消息内容格式无效。");
     const attachments = structuredClone(input.attachments ?? []);
-    if (!input.text.trim() && attachments.length === 0) throw new Error("请输入消息或添加附件。");
+    if (!input.text.trim() && !attachments.length) throw new Error("请输入消息或添加附件。");
     this.validateAttachments(attachments, this.backend(session.backend));
-    const cwd = await resolveDirectory(this.project(session.projectId).path);
-    this.assertWritable();
-    this.session(session.id); // Deletion may have occurred while resolving the path.
-    // Another send may have completed its path check in the meantime.
-    if (this.runs.has(session.id)) throw new Error("该会话仍在执行，请等待结束或先停止。");
-    const previousTitleSource = titleSource(session);
-    const run = this.prepareRun(session, cwd, input.text.trim(), attachments);
-    if (
-      session.messages.filter((message) => message.role === "user").length === 1 &&
-      previousTitleSource === "default"
+    const mode = input.mode ?? "auto";
+    if (!["auto", "queue", "steer", "restart"].includes(mode))
+      throw new Error("消息发送模式无效。");
+    if (input.freshContext && mode === "steer") throw new Error("新上下文不能用于运行中引导。");
+    const current = this.runs.get(session.id);
+    if (current?.controller.signal.aborted) throw new Error("请等待当前执行确认停止后再发送。");
+    if (current && mode === "restart") await this.stop(session.id);
+    else if (
+      current &&
+      (mode === "auto" || mode === "steer") &&
+      !attachments.length &&
+      !input.freshContext
     ) {
+      if (await current.adapter?.steer?.(input.text.trim())) {
+        session.messages.push({
+          id: randomUUID(),
+          role: "user",
+          text: input.text.trim(),
+          turnId: current.turnId,
+          createdAt: Date.now(),
+        });
+        await this.commit();
+        return;
+      }
+      if (mode === "steer") throw new Error("当前后端不支持运行中引导，请使用 queue 或 restart。");
+    } else if (mode === "steer") throw new Error("没有可引导的执行，或该消息包含附件。");
+    session.orchestrationPaused = false;
+    const task = session.parentSessionId
+      ? this.newTask(
+          this.session(session.parentSessionId),
+          session,
+          input.text.trim(),
+          randomUUID(),
+        )
+      : undefined;
+    this.enqueue(session, {
+      id: randomUUID(),
+      text: input.text.trim(),
+      attachments,
+      createdAt: Date.now(),
+      taskId: task?.id,
+      freshContext: input.freshContext,
+    });
+    await this.commit();
+    this.kick(session.id);
+  }
+
+  private enqueue(session: WorkbenchSession, message: QueuedMessage): void {
+    session.pendingMessages ??= [];
+    session.pendingMessages.push(message);
+    if (!this.runs.has(session.id)) session.status = "queued";
+    if (titleSource(session) === "default") {
       session.title =
-        input.text.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) ||
-        attachments[0]?.name ||
+        message.text.split(/\r?\n/, 1)[0]?.slice(0, 60) ||
+        message.attachments[0]?.name ||
         session.title;
       session.titleSource = "prompt";
+    }
+    session.updatedAt = Date.now();
+  }
+
+  private kick(id: string): void {
+    if (
+      this.runs.has(id) ||
+      this.disposed ||
+      this.persistenceError ||
+      !this.data.sessions.some((item) => item.id === id)
+    )
+      return;
+    if (this.pumps.has(id)) {
+      this.requestedPumps.add(id);
+      return;
+    }
+    const operation = Promise.resolve()
+      .then(() => this.advance(id))
+      .catch((error: unknown) => {
+        const session = this.data.sessions.find((item) => item.id === id);
+        if (!session) return;
+        session.status = "error";
+        session.error = errorText(error);
+        this.changed();
+      })
+      .finally(() => {
+        this.pumps.delete(id);
+        if (this.requestedPumps.delete(id)) this.kick(id);
+      });
+    this.pumps.set(id, operation);
+  }
+
+  private async advance(id: string): Promise<void> {
+    const session = this.session(id);
+    if (this.runs.has(id) || session.orchestrationPaused || this.disposed) return;
+    let queued = session.pendingMessages?.shift();
+    while (queued?.approvalId && !this.approvals.has(queued.approvalId))
+      queued = session.pendingMessages?.shift();
+    if (!queued) {
+      const receipts = this.data.tasks.filter(
+        (task) => task.parentSessionId === id && task.notification === "pending",
+      );
+      if (receipts.length)
+        queued = {
+          id: randomUUID(),
+          text:
+            "[Oint 子代理执行回执 / subagent results]\n" +
+            JSON.stringify(receipts.map((task) => this.taskResult(task))),
+          attachments: [],
+          createdAt: Date.now(),
+          receiptTaskIds: receipts.map((task) => task.id),
+        };
+    }
+    if (!queued) {
+      this.settleWaitingTasks(session);
+      session.status = this.liveTasks(id).length
+        ? "waiting-child"
+        : session.status === "waiting-child"
+          ? "idle"
+          : session.status;
+      this.changed();
+      if (session.parentSessionId) this.kick(session.parentSessionId);
+      for (const task of this.data.tasks)
+        if (task.childSessionId === id && task.notification === "pending")
+          this.kick(task.parentSessionId);
+      return;
+    }
+    const task = queued.taskId
+      ? this.data.tasks.find((item) => item.id === queued.taskId)
+      : undefined;
+    if (queued.freshContext) {
+      delete session.nativeSessionId;
+      delete session.nativeSessionFile;
+      delete session.nativeConnection;
+      delete session.contextUsage;
+    }
+    const run = this.prepareRun(
+      session,
+      session.cwd ?? this.project(session.projectId).path,
+      queued.text,
+      queued.attachments,
+      task,
+    );
+    run.receiptTaskIds = queued.receiptTaskIds;
+    for (const receiptId of queued.receiptTaskIds ?? []) {
+      const receipt = this.data.tasks.find((item) => item.id === receiptId);
+      if (receipt) {
+        receipt.notification = "claimed";
+        receipt.notificationTurnId = run.turnId;
+      }
     }
     try {
       await this.commit();
     } catch (error) {
-      this.runs.delete(session.id);
-      session.status = "error";
-      session.error = errorText(error);
-      delete session.activeTurnId;
-      run.finished = true;
-      run.resolveDone();
-      throw error;
+      await this.finish(run, { status: "failed", text: errorText(error) });
+      return;
     }
     void this.executeRoot(run);
   }
 
   async stop(sessionId: string): Promise<void> {
-    this.session(sessionId);
-    const run = this.runs.get(sessionId);
-    if (!run) return;
+    const session = this.session(sessionId);
+    const ids = this.descendantIds(sessionId);
+    for (const id of ids) {
+      const target = this.session(id);
+      target.orchestrationPaused = true;
+      target.pendingMessages = [];
+      for (const task of this.data.tasks) {
+        if (task.parentSessionId === id && ["pending", "claimed"].includes(task.notification ?? ""))
+          task.notification = "disposed";
+        if (
+          task.childSessionId === id &&
+          ACTIVE_TASK_STATUSES.has(task.status) &&
+          this.runs.get(id)?.task?.id !== task.id
+        )
+          this.completeTask(task, "cancelled", "子任务已取消。");
+      }
+      if (!this.runs.has(id) && ACTIVE_SESSION_STATUSES.has(target.status)) target.status = "idle";
+    }
+    const run = this.runs.get(session.id);
+    const children = this.data.sessions.filter((item) => item.parentSessionId === sessionId);
+    if (!run) {
+      await Promise.all(children.map((child) => this.stop(child.id)));
+      await this.commit();
+      if (session.parentSessionId) this.kick(session.parentSessionId);
+      return;
+    }
     if (run.stopPromise) return run.stopPromise;
     if (run.finished) return run.done;
     run.controller.abort();
     this.setRunStatus(run, "stopping");
     this.changed();
-    // Defer adapter callbacks until both barrier promises have been recorded.
     run.abortPromise = Promise.resolve().then(async () => {
       try {
         await Promise.all([
-          run.childId ? this.stop(run.childId) : Promise.resolve(),
+          ...children.map((child) => this.stop(child.id)),
           run.adapter?.abort() ?? Promise.resolve(),
         ]);
       } catch (error) {
@@ -577,11 +767,14 @@ export class WorkbenchHost {
   }
 
   hasActiveRuns(): boolean {
-    return this.runs.size > 0;
+    return this.runs.size > 0 || this.pumps.size > 0;
   }
 
   async waitForIdle(): Promise<void> {
-    while (this.runs.size) await Promise.all([...this.runs.values()].map((run) => run.done));
+    while (this.runs.size || this.pumps.size)
+      await Promise.all(
+        [...this.runs.values()].map((run) => run.done).concat([...this.pumps.values()]),
+      );
     await this.persist();
   }
 
@@ -597,10 +790,18 @@ export class WorkbenchHost {
   }
 
   private async close(): Promise<void> {
-    const roots = [...this.runs.values()].filter(
-      (run) => !this.session(run.sessionId).parentSessionId,
+    const roots = this.data.sessions.filter(
+      (session) =>
+        !session.parentSessionId &&
+        [...this.descendantIds(session.id)].some(
+          (id) =>
+            this.runs.has(id) ||
+            this.pumps.has(id) ||
+            this.session(id).pendingMessages?.length ||
+            this.liveTasks(id).length,
+        ),
     );
-    await Promise.all(roots.map((run) => this.stop(run.sessionId)));
+    await Promise.all(roots.map((session) => this.stop(session.id)));
     await this.waitForIdle();
     // An earlier failed stop must not turn a later exit click into a false success.
     for (const adapter of this.unconfirmedAdapters) {
@@ -620,6 +821,7 @@ export class WorkbenchHost {
     reasoningEffort?: string;
     agent?: string;
     parentSessionId?: string;
+    permissionCeiling?: 0 | 1 | 2;
   }): WorkbenchSession {
     const preference = this.data.settings.backends[input.backend];
     if (
@@ -646,6 +848,13 @@ export class WorkbenchHost {
       ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
       ...(input.backend === "opencode" ? { agent: input.agent ?? preference.agent ?? "" } : {}),
       messages: [],
+      cwd: this.project(input.projectId).path,
+      workspace: { mode: "shared" },
+      turns: [],
+      pendingMessages: [],
+      ...(input.permissionCeiling === undefined
+        ? {}
+        : { permissionCeiling: input.permissionCeiling }),
       ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
     };
     this.data.sessions.push(session);
@@ -677,6 +886,9 @@ export class WorkbenchHost {
       resolveDone,
       finished: false,
     };
+    session.turns ??= [];
+    session.turns.push({ id: turnId, taskId: task?.id, status: "queued", createdAt: Date.now() });
+    if (task) task.childTurnId = turnId;
     session.status = "queued";
     session.activeTurnId = turnId;
     session.updatedAt = Date.now();
@@ -696,7 +908,20 @@ export class WorkbenchHost {
 
   private async executeRoot(run: ActiveRun): Promise<void> {
     try {
-      await this.scheduler.run(run.key, run.controller.signal, () => this.execute(run));
+      const session = this.session(run.sessionId);
+      if (session.workspace?.mode === "worktree" && !session.workspace.baseCommit) {
+        run.controller.signal.throwIfAborted();
+        const workspace = await createAgentWorktree(run.cwd, this.dataDir, session.id);
+        Object.assign(session, workspace);
+        run.cwd = workspace.cwd;
+        run.key = directoryKey(workspace.cwd);
+        await this.commit();
+        run.controller.signal.throwIfAborted();
+      }
+      const blocked = this.blockedDirectories.get(run.key);
+      if (blocked) throw new Error(blocked);
+      await resolveDirectory(run.cwd);
+      await this.scheduler.run(run.sessionId, run.controller.signal, () => this.execute(run));
     } catch (error) {
       if (!run.finished) {
         await this.finish(run, {
@@ -729,6 +954,8 @@ export class WorkbenchHost {
         throw new Error("此后端版本不支持恢复原生会话。");
       run.adapter = this.options.factory(session.backend, info);
       this.setRunStatus(run, "running");
+      const turn = session.turns?.find((item) => item.id === run.turnId);
+      if (turn) turn.status = "running";
       await this.commit();
       if (run.controller.signal.aborted) throw cancelledError();
       const result = await run.adapter.run(
@@ -739,6 +966,7 @@ export class WorkbenchHost {
           prompt: promptWithFiles(run.prompt, run.attachments),
           model: session.model,
           permissionMode: session.permissionMode,
+          permissionCeiling: session.permissionCeiling,
           reasoningEffort: session.reasoningEffort,
           agent: session.agent,
           nativeSessionId: session.nativeSessionId,
@@ -746,11 +974,8 @@ export class WorkbenchHost {
           attachments: run.attachments.filter((attachment) =>
             attachment.mimeType.startsWith("image/"),
           ),
-          allowDelegation:
-            !session.parentSessionId &&
-            info.capabilities.delegation &&
-            !restrictedDelegation(session),
-          registerDelegation: !session.parentSessionId && info.capabilities.delegation,
+          allowDelegation: info.capabilities.delegation,
+          registerDelegation: info.capabilities.delegation,
           dataDir: this.dataDir,
         },
         {
@@ -770,14 +995,6 @@ export class WorkbenchHost {
         status: run.controller.signal.aborted ? "cancelled" : "failed",
         text: errorText(error),
       };
-    }
-    // A malformed adapter must not let its child's live execution outlast the chain.
-    if (run.childId && this.runs.has(run.childId)) {
-      try {
-        await this.stop(run.childId);
-      } catch (error) {
-        outcome = { status: "interrupted", text: errorText(error) };
-      }
     }
     // A turn settling does not by itself confirm the separately requested stop.
     try {
@@ -839,10 +1056,27 @@ export class WorkbenchHost {
         turnId: run.turnId,
       });
     }
+    const turn = session.turns?.find((item) => item.id === run.turnId);
+    if (turn) {
+      turn.status = outcome.status;
+      turn.completedAt = completedAt;
+    }
     if (run.task) {
-      run.task.status = outcome.status;
-      run.task.result = outcome.status === "cancelled" ? "子任务已取消。" : outcome.text;
-      run.task.updatedAt = Date.now();
+      if (
+        outcome.status === "completed" &&
+        (this.liveTasks(session.id).length ||
+          this.data.tasks.some(
+            (item) => item.parentSessionId === session.id && item.notification === "pending",
+          ))
+      ) {
+        run.task.status = "waiting-child";
+        run.task.result = outcome.text;
+      } else this.completeTask(run.task, outcome.status, outcome.text);
+    }
+    for (const id of run.receiptTaskIds ?? []) {
+      const task = this.data.tasks.find((item) => item.id === id);
+      if (task?.notification === "claimed" && task.notificationTurnId === run.turnId)
+        task.notification = outcome.status === "completed" ? "acknowledged" : "delivered";
     }
     try {
       await this.commit();
@@ -851,146 +1085,351 @@ export class WorkbenchHost {
     } finally {
       this.runs.delete(session.id);
       run.resolveDone();
+      for (const key of this.requests.keys())
+        if (key.startsWith(`${run.turnId}:`)) this.requests.delete(key);
+      if (outcome.status === "completed") this.settleWaitingTasks(session);
+      else
+        for (const task of this.data.tasks.filter(
+          (item) => item.childSessionId === session.id && item.status === "waiting-child",
+        ))
+          this.completeTask(task, outcome.status, outcome.text);
       this.publish();
+      this.kick(session.id);
+      for (const task of this.data.tasks)
+        if (task.childSessionId === session.id && task.notification === "pending")
+          this.kick(task.parentSessionId);
+      if (session.parentSessionId) this.kick(session.parentSessionId);
     }
+  }
+
+  private liveTasks(parentId: string): StoredDelegationTask[] {
+    return this.data.tasks.filter(
+      (task) => task.parentSessionId === parentId && ACTIVE_TASK_STATUSES.has(task.status),
+    );
+  }
+
+  private descendantIds(id: string): Set<string> {
+    const ids = new Set([id]);
+    for (const parent of ids)
+      for (const child of this.data.sessions)
+        if (child.parentSessionId === parent) ids.add(child.id);
+    return ids;
+  }
+
+  private completeTask(task: StoredDelegationTask, status: TaskStatus, text: string): void {
+    task.status = status;
+    task.result = text;
+    task.updatedAt = Date.now();
+    if (task.notifyParent && task.notification !== "disposed")
+      task.notification = this.session(task.parentSessionId).orchestrationPaused
+        ? "disposed"
+        : "pending";
+  }
+
+  private settleWaitingTasks(session: WorkbenchSession): void {
+    if (
+      this.runs.has(session.id) ||
+      session.pendingMessages?.length ||
+      this.liveTasks(session.id).length ||
+      this.data.tasks.some(
+        (task) =>
+          task.parentSessionId === session.id &&
+          ["pending", "claimed"].includes(task.notification ?? ""),
+      )
+    )
+      return;
+    for (const task of this.data.tasks.filter(
+      (item) => item.childSessionId === session.id && item.status === "waiting-child",
+    )) {
+      const final =
+        [...session.messages].reverse().find((message) => message.role === "assistant")?.text ||
+        task.result ||
+        "任务完成。";
+      this.completeTask(task, "completed", final);
+    }
+  }
+
+  private newTask(
+    parent: WorkbenchSession,
+    child: WorkbenchSession,
+    prompt: string,
+    requestId: string,
+    inputFingerprint?: string,
+  ): StoredDelegationTask {
+    const now = Date.now();
+    const task: StoredDelegationTask = {
+      id: randomUUID(),
+      parentSessionId: parent.id,
+      parentTurnId: parent.activeTurnId ?? parent.turns?.at(-1)?.id ?? randomUUID(),
+      childSessionId: child.id,
+      attemptId: randomUUID(),
+      requestId,
+      inputFingerprint,
+      backend: child.backend,
+      task: prompt,
+      status: "queued",
+      createdAt: now,
+      updatedAt: now,
+      notifyParent: true,
+      notification: "none",
+    };
+    this.data.tasks.push(task);
+    return task;
   }
 
   private delegate(parent: ActiveRun, rawInput: DelegationInput): Promise<DelegationResult> {
     try {
       this.assertWritable();
       if (!this.isCurrent(parent) || parent.controller.signal.aborted) throw cancelledError();
-      const parentSession = this.session(parent.sessionId);
-      if (parentSession.parentSessionId)
-        throw new Error("子代理不能再次派遣。请将需要的后续工作报告给父代理。");
-      if (!this.backend(parentSession.backend).capabilities.delegation)
-        throw new Error("该后端版本不支持派遣。");
-      if (restrictedDelegation(parentSession))
-        throw new Error("当前计划或只读模式不能派遣可能修改文件的其他 CLI。");
-      const input = structuredClone(rawInput);
-      backendId(input.backend);
-      if (typeof input.task !== "string" || !input.task.trim())
-        throw new Error("派遣任务不能为空。");
-      if (
-        [input.context, input.expectedResult, input.childSessionId, input.requestId].some(
-          (value) => value !== undefined && typeof value !== "string",
-        ) ||
-        (input.files !== undefined &&
-          (!Array.isArray(input.files) || input.files.some((file) => typeof file !== "string")))
-      ) {
-        throw new Error("派遣的背景、文件或会话标识格式无效。");
-      }
-      if (input.backend === parentSession.backend) throw new Error("请选择另一种 CLI 后端。");
-      const target = this.backend(input.backend);
-      if (!target.capabilities.resume && input.childSessionId)
-        throw new Error("该后端不支持继续已有子会话。");
-      const requestId = input.requestId || randomUUID();
-      const inputFingerprint = fingerprint(input);
-      const previous = this.data.tasks.find(
-        (task) => task.parentTurnId === parent.turnId && task.requestId === requestId,
-      );
-      if (previous) {
-        if (previous.inputFingerprint && previous.inputFingerprint !== inputFingerprint)
-          throw new Error("同一派遣请求不能改变任务内容。");
-        const promise = this.taskPromises.get(previous.id);
-        if (promise) return promise;
-        if (ACTIVE_TASK_STATUSES.has(previous.status))
-          throw new Error("任务状态尚未确认，请勿重复执行。");
-        return Promise.resolve(this.taskResult(previous));
-      }
-      if (
-        parent.childId ||
-        this.data.tasks.some(
-          (task) =>
-            task.parentSessionId === parentSession.id && ACTIVE_TASK_STATUSES.has(task.status),
-        )
-      ) {
-        throw new Error("此父会话已有子任务，请等待它完成后再派遣。");
-      }
-      let child: WorkbenchSession;
-      if (input.childSessionId) {
-        child = this.session(input.childSessionId);
-        if (
-          child.parentSessionId !== parentSession.id ||
-          child.backend !== input.backend ||
-          child.projectId !== parentSession.projectId
-        ) {
-          throw new Error("只能继续当前父会话在同一项目中创建的同后端子会话。");
-        }
-        if (this.runs.has(child.id)) throw new Error("该子会话仍在执行。");
-      } else {
-        child = this.newSession({
-          projectId: parentSession.projectId,
-          backend: input.backend,
-          parentSessionId: parentSession.id,
-        });
-        child.title =
-          input.task.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) ||
-          `${BACKEND_LABELS[input.backend]} 子任务`;
-        child.titleSource = "prompt";
-      }
-      const now = Date.now();
-      const task: StoredDelegationTask = {
-        id: randomUUID(),
-        parentSessionId: parentSession.id,
-        parentTurnId: parent.turnId,
-        childSessionId: child.id,
-        attemptId: randomUUID(),
-        requestId,
-        inputFingerprint,
-        backend: input.backend,
-        task: input.task.trim(),
-        status: "queued",
-        createdAt: now,
-        updatedAt: now,
+      const input = {
+        ...ORCHESTRATION_INPUT.parse(rawInput),
+        requestId: rawInput.requestId ?? randomUUID(),
       };
-      this.data.tasks.push(task);
-      parent.childId = child.id;
-      this.setRunStatus(parent, "waiting-child");
-      const childRun = this.prepareRun(child, parent.cwd, delegationPrompt(input), [], task);
-      // The child inherits the parent's directory lease. Reacquiring would deadlock.
-      const promise = this.executeDelegation(parent, childRun, task);
-      this.taskPromises.set(task.id, promise);
+      const key = `${parent.turnId}:${input.requestId}`;
+      const hash = fingerprint(input);
+      const existing = this.requests.get(key);
+      if (existing) {
+        if (existing.fingerprint !== hash) throw new Error("同一派遣请求不能改变任务内容。");
+        return existing.promise;
+      }
+      const promise = this.orchestrate(parent, input);
+      this.requests.set(key, { fingerprint: hash, promise });
       return promise;
     } catch (error) {
       return Promise.reject(error);
     }
   }
 
-  private async executeDelegation(
+  private async orchestrate(
     parent: ActiveRun,
-    child: ActiveRun,
-    task: StoredDelegationTask,
+    input: DelegationInput,
+    serialized = false,
   ): Promise<DelegationResult> {
-    try {
-      await this.commit(); // Persist identity before any native execution starts.
-      if (parent.controller.signal.aborted) child.controller.abort();
-      await this.execute(child);
-      return this.taskResult(task);
-    } catch (error) {
-      if (!child.finished)
-        await this.finish(child, {
-          status: child.controller.signal.aborted ? "cancelled" : "failed",
-          text: errorText(error),
-        });
-      return this.taskResult(task);
-    } finally {
-      delete parent.childId;
-      if (this.isCurrent(parent) && !parent.controller.signal.aborted)
-        this.setRunStatus(parent, this.restingRunStatus(parent));
-      this.taskPromises.delete(task.id);
-      this.changed();
+    const owner = { ...this.session(parent.sessionId), ...parent.effectivePermission };
+    owner.permissionCeiling = delegationCeiling(owner);
+    const action = input.action ?? (input.childSessionId ? "send" : "delegate");
+    if (action === "send" && !input.childSessionId) throw new Error("续接需要 childSessionId。");
+    if (action === "send" && input.childSessionId && !serialized)
+      return this.serializeSend(input.childSessionId, () => this.orchestrate(parent, input, true));
+    if (
+      !this.isCurrent(parent) ||
+      parent.controller.signal.aborted ||
+      this.session(parent.sessionId).orchestrationPaused
+    )
+      throw cancelledError();
+    const result = (data: unknown): DelegationResult => ({
+      taskId: "",
+      childSessionId: input.childSessionId ?? "",
+      status: "completed",
+      text: JSON.stringify(data),
+      data,
+    });
+    if (action === "capabilities") {
+      const catalogs = await Promise.all(
+        this.backends.map(async (info) => ({
+          ...info,
+          liveSteering: ["codex", "pi"].includes(info.id),
+          workspaceModes: ["shared", "worktree"],
+          ...(info.available && info.path
+            ? await readBackendOptions(info.id, info.path, parent.cwd, false, info).then(
+                (options) => ({ options }),
+                (error: unknown) => ({ optionsError: errorText(error) }),
+              )
+            : {}),
+        })),
+      );
+      return result(catalogs);
     }
+    const scope = this.descendantIds(owner.id);
+    scope.delete(owner.id);
+    if (action === "list")
+      return result(
+        this.data.sessions
+          .filter((session) => scope.has(session.id))
+          .map((session) => ({
+            id: session.id,
+            parentSessionId: session.parentSessionId,
+            title: session.title,
+            backend: session.backend,
+            model: session.model,
+            status: session.status,
+            cwd: session.cwd,
+            pendingMessages: session.pendingMessages?.length ?? 0,
+            tasks: this.data.tasks.filter((task) => task.childSessionId === session.id),
+          })),
+      );
+    let task = input.taskId ? this.data.tasks.find((item) => item.id === input.taskId) : undefined;
+    if (task && input.childSessionId && task.childSessionId !== input.childSessionId)
+      throw new Error("taskId 与 childSessionId 不匹配。");
+    const childId = input.childSessionId ?? task?.childSessionId;
+    if (childId && !scope.has(childId)) throw new Error("只能操作当前会话创建的子代理及其后代。");
+    if (input.taskId && (!task || !scope.has(task.childSessionId)))
+      throw new Error("任务不存在或不属于当前会话。");
+    if (action === "read") {
+      if (!childId) throw new Error("需要 childSessionId。");
+      const child = this.session(childId);
+      return result({ ...child, messages: child.messages.slice(-50) });
+    }
+    if (["status", "wait", "cancel"].includes(action)) {
+      if (!childId) throw new Error("需要 taskId 或 childSessionId。");
+      task ??= [...this.data.tasks].reverse().find((item) => item.childSessionId === childId);
+      if (!task) throw new Error("未找到此子会话的执行任务。");
+      if (action === "cancel") {
+        if (ACTIVE_TASK_STATUSES.has(task.status)) {
+          if (
+            input.taskId &&
+            task.status === "queued" &&
+            this.runs.get(childId)?.task?.id !== task.id
+          ) {
+            const child = this.session(childId);
+            child.pendingMessages = child.pendingMessages?.filter(
+              (message) => message.taskId !== task?.id,
+            );
+            this.completeTask(task, "cancelled", "排队的子任务已取消。");
+            await this.commit();
+            this.kick(task.parentSessionId);
+          } else await this.stop(childId);
+        }
+        return this.taskResult(task);
+      }
+      if (action === "wait") return this.awaitTask(parent, task, input.timeoutMs ?? 30_000);
+      return {
+        ...this.taskResult(task),
+        data: {
+          approvals: [...this.approvals.values()]
+            .filter((item) => item.run.sessionId === childId)
+            .map((item) => item.request),
+        },
+      };
+    }
+    if (!input.task?.trim()) throw new Error("子代理 task 不能为空。");
+    if (action === "delegate" && (input.childSessionId || input.taskId))
+      throw new Error("创建子代理不能指定已有任务；请使用 action=send。");
+    let child: WorkbenchSession;
+    if (action === "send") {
+      if (!childId) throw new Error("续接需要 childSessionId。");
+      child = this.session(childId);
+      if (input.backend && input.backend !== child.backend)
+        throw new Error("续接不能改变已有会话的后端。");
+      childConfiguration(owner, child.backend, {
+        permissionMode: child.permissionMode,
+        agent: child.agent,
+      });
+      const mode = input.sendMode ?? "auto";
+      const current = this.runs.get(child.id);
+      if (current?.controller.signal.aborted) throw new Error("子会话正在停止，请等待停止确认。");
+      if (input.freshContext && mode === "steer") throw new Error("新上下文不能用于运行中引导。");
+      if (mode === "restart") await this.stop(child.id);
+      else if (current && !input.freshContext && ["auto", "steer"].includes(mode)) {
+        if (await current.adapter?.steer?.(input.task)) {
+          child.messages.push({
+            id: randomUUID(),
+            role: "user",
+            text: input.task,
+            turnId: current.turnId,
+            createdAt: Date.now(),
+          });
+          await this.commit();
+          const currentTask =
+            current.task ??
+            [...this.data.tasks].reverse().find((item) => item.childSessionId === child.id);
+          if (!currentTask) throw new Error("没有可引导的委派任务。");
+          return { ...this.taskResult(currentTask), delivery: "steered" };
+        }
+        if (mode === "steer") throw new Error("此后端当前不支持运行中引导，请使用 queue。");
+      } else if (mode === "steer") throw new Error("子会话没有可引导的执行。");
+    } else {
+      const backend = input.backend ?? owner.backend;
+      this.backend(backend);
+      const configuration = childConfiguration(owner, backend, input);
+      const workspace = { cwd: parent.cwd, workspace: { mode: input.workspace ?? "shared" } };
+      if (!this.isCurrent(parent) || this.session(parent.sessionId).orchestrationPaused)
+        throw cancelledError();
+      parent.controller.signal.throwIfAborted();
+      child = this.newSession({
+        projectId: owner.projectId,
+        backend,
+        parentSessionId: owner.id,
+        model: input.model ?? (backend === owner.backend ? owner.model : undefined),
+        reasoningEffort: input.reasoningEffort,
+        ...configuration,
+      });
+      Object.assign(child, workspace);
+      child.title = input.task.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || "子代理";
+      child.titleSource = "prompt";
+    }
+    if (!this.isCurrent(parent) || this.session(parent.sessionId).orchestrationPaused)
+      throw cancelledError();
+    parent.controller.signal.throwIfAborted();
+    child.orchestrationPaused = false;
+    const previous = this.data.tasks.find(
+      (item) => item.parentTurnId === parent.turnId && item.requestId === input.requestId,
+    );
+    if (previous) {
+      if (previous.inputFingerprint !== fingerprint(input))
+        throw new Error("同一派遣请求不能改变任务内容。");
+      return this.taskResult(previous);
+    }
+    const wasRunning = this.runs.has(child.id);
+    task = this.newTask(
+      this.session(owner.id),
+      child,
+      input.task,
+      input.requestId ?? randomUUID(),
+      fingerprint(input),
+    );
+    task.parentTurnId = parent.turnId;
+    task.notifyParent = input.mode !== "wait";
+    this.enqueue(child, {
+      id: randomUUID(),
+      text: action === "send" ? input.task : delegationPrompt(input),
+      attachments: [],
+      createdAt: Date.now(),
+      taskId: task.id,
+      freshContext: input.freshContext,
+    });
+    await this.commit();
+    this.kick(child.id);
+    if (input.mode === "wait") return this.awaitTask(parent, task, input.timeoutMs ?? 30_000);
+    return {
+      ...this.taskResult(task),
+      delivery: input.sendMode === "restart" ? "restarted" : wasRunning ? "queued" : "started",
+    };
+  }
+
+  private async awaitTask(
+    parent: ActiveRun,
+    task: StoredDelegationTask,
+    timeoutMs: number,
+  ): Promise<DelegationResult> {
+    const deadline = Date.now() + timeoutMs;
+    while (
+      ACTIVE_TASK_STATUSES.has(task.status) &&
+      task.status !== "waiting-approval" &&
+      Date.now() < deadline
+    ) {
+      parent.controller.signal.throwIfAborted();
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.min(25, Math.max(1, deadline - Date.now()))),
+      );
+    }
+    if (ACTIVE_TASK_STATUSES.has(task.status)) task.notifyParent = true;
+    else if (["pending", "none"].includes(task.notification ?? "none"))
+      task.notification = "acknowledged";
+    await this.commit();
+    return this.taskResult(task);
   }
 
   private taskResult(task: DelegationTask): DelegationResult {
-    const status = ACTIVE_TASK_STATUSES.has(task.status)
-      ? "interrupted"
-      : (task.status as DelegationResult["status"]);
     return {
       taskId: task.id,
       childSessionId: task.childSessionId,
-      status,
-      text: task.result ?? "任务结局未确认。",
+      status: task.status,
+      text:
+        task.result ??
+        (ACTIVE_TASK_STATUSES.has(task.status)
+          ? "任务仍在执行；完成后会回传结果。"
+          : "任务结局未确认。"),
     };
   }
 
@@ -1021,6 +1460,21 @@ export class WorkbenchHost {
       });
       run.controller.signal.addEventListener("abort", abort, { once: true });
       this.setRunStatus(run, "waiting-approval");
+      const session = this.session(run.sessionId);
+      const recipientId = run.task?.parentSessionId ?? session.parentSessionId;
+      const parent = recipientId ? this.session(recipientId) : undefined;
+      if (parent && !parent.orchestrationPaused) {
+        this.enqueue(parent, {
+          id: randomUUID(),
+          text: `[Oint 子代理需要用户处理 / user attention required]\n${JSON.stringify({ childSessionId: session.id, approvalId: id, kind: request.kind, title: request.title, description: request.description })}\n请告知用户在子代理面板处理此请求；不要代替用户批准。`,
+          attachments: [],
+          createdAt: Date.now(),
+          approvalId: id,
+        });
+        void this.commit()
+          .then(() => this.kick(parent.id))
+          .catch((error: unknown) => this.recordPersistenceFailure(error));
+      }
       this.changed();
     });
   }
@@ -1029,7 +1483,12 @@ export class WorkbenchHost {
     if (!this.isCurrent(run) || (run.controller.signal.aborted && event.type !== "native-session"))
       return;
     const session = this.session(run.sessionId);
-    if (event.type === "usage") {
+    if (event.type === "effective-permission") {
+      run.effectivePermission = {
+        permissionMode: event.permissionMode,
+        ...(event.agent !== undefined ? { agent: event.agent } : {}),
+      };
+    } else if (event.type === "usage") {
       const reading = Object.fromEntries(
         Object.entries(event.usage).filter(([key, value]) =>
           key === "estimated"
@@ -1050,6 +1509,24 @@ export class WorkbenchHost {
       if (session.title === title && session.titleSource === "native") return;
       session.title = title;
       session.titleSource = "native";
+    } else if (event.type === "native-message") {
+      const assistant = this.assistant(run);
+      assistant.nativeMessages ??= [];
+      const previous = assistant.nativeMessages.find((item) => item.id === event.id);
+      if (previous) {
+        previous.text = event.replace ? event.text : previous.text + event.text;
+        if (event.title) previous.title = event.title;
+      } else {
+        assistant.nativeMessages.push({
+          id: event.id,
+          agentId: event.agentId,
+          parentToolId: event.parentToolId,
+          title: event.title,
+          kind: event.kind,
+          text: event.text,
+          createdAt: Date.now(),
+        });
+      }
     } else if (event.type === "notice") {
       session.messages.push({
         id: randomUUID(),
@@ -1098,6 +1575,7 @@ export class WorkbenchHost {
           existing.status = event.status;
           if (event.input !== undefined) existing.input = event.input;
           if (event.output !== undefined) existing.output = event.output;
+          if (event.nativeAgent) existing.nativeAgent = event.nativeAgent;
         } else {
           assistant.parts.push({ type: "tool", toolId: event.id });
           tools.push({
@@ -1106,6 +1584,7 @@ export class WorkbenchHost {
             input: event.input ?? "",
             output: event.output ?? "",
             status: event.status,
+            ...(event.nativeAgent ? { nativeAgent: event.nativeAgent } : {}),
           });
         }
       }
@@ -1215,7 +1694,7 @@ export class WorkbenchHost {
   private restingRunStatus(run: ActiveRun): WorkbenchSession["status"] {
     if ([...this.approvals.values()].some((pending) => pending.run === run))
       return "waiting-approval";
-    return run.childId ? "waiting-child" : "running";
+    return "running";
   }
 
   private project(id: string): WorkbenchProject {
@@ -1349,7 +1828,10 @@ export class WorkbenchHost {
   private blockExecution(run: ActiveRun, reason: string): void {
     run.stopError = reason;
     if (run.adapter) this.unconfirmedAdapters.add(run.adapter);
-    this.scheduler.block(run.key, reason);
+    this.blockedDirectories.set(run.key, reason);
+    for (const other of this.runs.values())
+      if (other !== run && other.key === run.key && !other.controller.signal.aborted)
+        void this.stop(other.sessionId).catch(() => undefined);
     const session = this.session(run.sessionId);
     session.error = reason;
     // A child that has not confirmed its exit cannot give execution back to its parent.
