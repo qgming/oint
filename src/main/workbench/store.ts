@@ -9,6 +9,7 @@ import {
   type WorkbenchSession,
   type WorkbenchSettings,
 } from "@/shared/workbench";
+import { isProjectIcon } from "./project-appearance";
 
 export interface WorkbenchData {
   version: 1;
@@ -174,6 +175,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       !record(project) ||
       typeof project.id !== "string" ||
       typeof project.name !== "string" ||
+      (project.icon !== undefined && !isProjectIcon(project.icon)) ||
       typeof project.path !== "string" ||
       !path.isAbsolute(project.path) ||
       !Number.isFinite(project.createdAt)

@@ -35,6 +35,7 @@ import { preloadBackendOptions } from "./BackendOptions";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { Modal } from "./Modal";
 import { NewSessionDialog } from "./NewSessionDialog";
+import { ProjectDialog } from "./ProjectDialog";
 import { emptyProjectSessions, indexProjectSessions, ProjectFolder } from "./ProjectFolder";
 import { ResizableSidebar } from "./ResizableSidebar";
 import { SettingsDialog } from "./SettingsDialog";
@@ -73,6 +74,8 @@ type Confirmation =
   | { kind: "delete"; session: WorkbenchSession }
   | { kind: "remove-project"; project: WorkbenchProject };
 
+type ProjectEditor = { kind: "add" } | { kind: "edit"; project: WorkbenchProject };
+
 function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSnapshot }) {
   const text = strings(snapshot.settings.language);
   const reducedMotion = useMotionPreference();
@@ -104,6 +107,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   const searchInput = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [settings, setSettings] = useState(false);
+  const [projectEditor, setProjectEditor] = useState<ProjectEditor | null>(null);
   const [newSessionProject, setNewSessionProject] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [rename, setRename] = useState("");
@@ -188,22 +192,19 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     return () => media.removeEventListener("change", apply);
   }, [snapshot.settings.theme, snapshot.settings.language]);
 
-  const openProject = useCallback(async () => {
-    try {
-      const added = await api.pickProject();
-      if (added) {
-        setProjectId(added.id);
-        setNewSessionProject(added.id);
-      }
-    } catch (reason) {
-      reportError(reason);
-    }
-  }, [api, reportError]);
+  const openProject = useCallback(() => {
+    setOpenMenu(null);
+    setProjectEditor({ kind: "add" });
+  }, []);
+  const editProject = useCallback((project: WorkbenchProject) => {
+    setOpenMenu(null);
+    setProjectEditor({ kind: "edit", project });
+  }, []);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-      if (settings || confirmation || newSessionProject !== null) return;
+      if (settings || confirmation || projectEditor || newSessionProject !== null) return;
       if (event.key === ",") {
         event.preventDefault();
         setSettings(true);
@@ -211,7 +212,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [settings, confirmation, newSessionProject]);
+  }, [settings, confirmation, projectEditor, newSessionProject]);
 
   const select = useCallback(
     (id: string, createdProjectId?: string) => {
@@ -299,7 +300,9 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
           <ResizableSidebar
             open={sidebar}
             onOpenChange={setSidebarOpen}
-            keyboardEnabled={!settings && !confirmation && newSessionProject === null}
+            keyboardEnabled={
+              !settings && !confirmation && !projectEditor && newSessionProject === null
+            }
             text={text}
           >
             <aside className="wb-sidebar" aria-label={text.projects}>
@@ -338,7 +341,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                   className="wb-icon-button wb-open-project"
                   aria-label={text.openProject}
                   title={text.openProject}
-                  onClick={() => void openProject()}
+                  onClick={openProject}
                 >
                   <FolderPlus size={16} />
                 </Button>
@@ -388,6 +391,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                     onRename={renameSession}
                     onDelete={deleteSession}
                     onOpenFolder={openFolder}
+                    onEdit={editProject}
                     onRemove={removeProject}
                   />
                 ))}
@@ -397,7 +401,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                     size="unstyled"
                     type="button"
                     className="wb-sidebar-open"
-                    onClick={() => void openProject()}
+                    onClick={openProject}
                   >
                     <FolderOpen size={19} />
                     <span>{text.openProject}</span>
@@ -486,7 +490,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                     size="unstyled"
                     type="button"
                     className="wb-button wb-button-primary"
-                    onClick={() => void openProject()}
+                    onClick={openProject}
                   >
                     <FolderOpen size={16} />
                     {text.openProject}
@@ -526,6 +530,21 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
             api={api}
             projectId={project?.id}
             onClose={() => setSettings(false)}
+          />
+        )}
+        {projectEditor && (
+          <ProjectDialog
+            api={api}
+            text={text}
+            project={projectEditor.kind === "edit" ? projectEditor.project : undefined}
+            onSaved={(saved) => {
+              setProjectEditor(null);
+              if (projectEditor.kind === "add") {
+                setProjectId(saved.id);
+                setNewSessionProject(saved.id);
+              }
+            }}
+            onClose={() => setProjectEditor(null)}
           />
         )}
         {newSessionProject !== null && !settings && (

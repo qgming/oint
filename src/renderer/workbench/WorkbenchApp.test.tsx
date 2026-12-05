@@ -119,7 +119,36 @@ function mockApi(initial: WorkbenchSnapshot) {
       publish({ ...current, settings, revision: current.revision + 1 }),
     ),
     pickProject: vi.fn(async () => null),
-    addProject: vi.fn(async () => current.projects[0]!),
+    pickProjectDirectory: vi.fn(async () => null),
+    pickProjectIcon: vi.fn(async () => null),
+    addProject: vi.fn(async (path, appearance) => {
+      const created = {
+        id: "added",
+        name: appearance?.name ?? "Added",
+        path,
+        createdAt,
+        ...(appearance?.icon ? { icon: appearance.icon } : {}),
+      };
+      publish({
+        ...current,
+        projects: [...current.projects, created],
+        revision: current.revision + 1,
+      });
+      return created;
+    }),
+    updateProject: vi.fn(async (id, appearance) => {
+      const updated = {
+        ...current.projects.find((project) => project.id === id)!,
+        ...appearance,
+        icon: appearance.icon,
+      };
+      publish({
+        ...current,
+        revision: current.revision + 1,
+        projects: current.projects.map((project) => (project.id === id ? updated : project)),
+      });
+      return updated;
+    }),
     removeProject: vi.fn(async () => {}),
     createSession: vi.fn(async (input) => {
       const created = session({ ...input, id: "created", title: "New task" });
@@ -480,19 +509,33 @@ describe("CLI workbench", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
-  it("keeps the current conversation when adding a project and cancelling creation", async () => {
-    const initial = fixture();
-    const { api, publish } = mockApi(initial);
-    const added = { id: "added", name: "Added", path: "D:\\added", createdAt };
-    vi.mocked(api.pickProject).mockImplementation(async () => {
-      publish({ ...initial, projects: [...initial.projects, added], revision: 2 });
-      return added;
-    });
+  it("saves a custom project before offering a conversation and preserves the existing draft", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.pickProjectDirectory).mockResolvedValue("D:\\added");
     render(<WorkbenchApp api={api} />);
     const input = await screen.findByRole("textbox", { name: text.placeholder });
     fireEvent.change(input, { target: { value: "Keep working" } });
     fireEvent.click(screen.getByRole("button", { name: text.openProject }));
+    const projectDialog = await screen.findByRole("dialog", { name: text.openProject });
+    expect(api.pickProject).not.toHaveBeenCalled();
+    expect(api.pickProjectDirectory).not.toHaveBeenCalled();
+    expect(api.addProject).not.toHaveBeenCalled();
+    fireEvent.change(within(projectDialog).getByRole("textbox", { name: text.projectName }), {
+      target: { value: "My custom workspace" },
+    });
+    fireEvent.click(
+      within(projectDialog).getByRole("button", { name: text.chooseProjectDirectory }),
+    );
+    await waitFor(() =>
+      expect(
+        within(projectDialog)
+          .getByRole("button", { name: text.openProject })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    fireEvent.click(within(projectDialog).getByRole("button", { name: text.openProject }));
     const dialog = await screen.findByRole("dialog", { name: text.newSession });
+    expect(api.addProject).toHaveBeenCalledWith("D:\\added", { name: "My custom workspace" });
     expect(within(dialog).getByRole("combobox", { name: text.project }).dataset.value).toBe(
       "added",
     );
@@ -500,7 +543,67 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
     expect((input as HTMLTextAreaElement).value).toBe("Keep working");
     expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+    expect(screen.getByRole("button", { name: "My custom workspace" })).toBeTruthy();
     expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("can cancel project setup after choosing a directory without creating a project or losing a draft", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.pickProjectDirectory).mockResolvedValue("D:\\cancelled");
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    fireEvent.change(input, { target: { value: "Unsaved conversation draft" } });
+    fireEvent.click(screen.getByRole("button", { name: text.openProject }));
+    const dialog = await screen.findByRole("dialog", { name: text.openProject });
+    fireEvent.click(within(dialog).getByRole("button", { name: text.chooseProjectDirectory }));
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole("textbox", { name: text.projectName }) as HTMLInputElement).value,
+      ).toBe("cancelled"),
+    );
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+    expect(screen.queryByRole("dialog", { name: text.settings })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: text.cancel }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.addProject).not.toHaveBeenCalled();
+    expect(api.pickProject).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
+    expect((input as HTMLTextAreaElement).value).toBe("Unsaved conversation draft");
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+  });
+
+  it("edits project appearance from the menu and updates navigation without changing the current conversation", async () => {
+    const { api } = mockApi(fixture());
+    const icon = "data:image/png;base64,iVBORw0KGgo=";
+    vi.mocked(api.pickProjectIcon).mockResolvedValue(icon);
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    fireEvent.change(input, { target: { value: "Keep this draft when renaming" } });
+    fireEvent.click(screen.getByRole("button", { name: `${text.projectOptions}: Example` }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: text.editProject }));
+    const dialog = await screen.findByRole("dialog", { name: text.editProject });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: text.projectName }), {
+      target: { value: "Personal workspace" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: text.chooseProjectIcon }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: text.save }).hasAttribute("disabled")).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: text.save }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.updateProject).toHaveBeenCalledWith("project", { name: "Personal workspace", icon });
+    const toggle = screen.getByRole("button", { name: "Personal workspace" });
+    expect(toggle.getAttribute("title")).toBe("D:\\work\\example");
+    expect(toggle.querySelector("img")?.getAttribute("src")).toBe(icon);
+    expect(document.querySelector(".wb-breadcrumb")?.textContent).toContain("Personal workspace");
+    expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
+    expect((input as HTMLTextAreaElement).value).toBe("Keep this draft when renaming");
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.pickProjectDirectory).not.toHaveBeenCalled();
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
   });
 
   it("keeps project onboarding available before any project has been added", async () => {
@@ -513,7 +616,12 @@ describe("CLI workbench", () => {
         name: text.openProject,
       }),
     );
-    expect(api.pickProject).toHaveBeenCalledOnce();
+    const dialog = await screen.findByRole("dialog", { name: text.openProject });
+    expect(within(dialog).getByRole("textbox", { name: text.projectName })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: text.chooseProjectDirectory })).toBeTruthy();
+    expect(api.pickProject).not.toHaveBeenCalled();
+    expect(api.pickProjectDirectory).not.toHaveBeenCalled();
+    expect(api.addProject).not.toHaveBeenCalled();
     expect(api.createSession).not.toHaveBeenCalled();
   });
 

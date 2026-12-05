@@ -558,7 +558,7 @@ export function Conversation({
                       />
                     </MessageScrollerItem>
                   ))}
-                  {session.status === "interrupted" && (
+                  {session.status === "interrupted" && !session.error && (
                     <MessageScrollerItem messageId={`interrupted:${session.id}`}>
                       <p className="wb-inline-notice">{text.taskInterrupted}</p>
                     </MessageScrollerItem>

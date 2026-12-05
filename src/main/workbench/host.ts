@@ -13,6 +13,7 @@ import {
   type DelegationResult,
   type DelegationTask,
   type MessagePart,
+  type ProjectAppearance,
   type SessionConfiguration,
   type WorkbenchMessage,
   type WorkbenchProject,
@@ -29,6 +30,7 @@ import type {
   NativeTitleReader,
   NativeTitleTarget,
 } from "./backend";
+import { projectAppearance } from "./project-appearance";
 import { cancelledError, DirectoryScheduler, directoryKey, resolveDirectory } from "./scheduler";
 import {
   type NativeConnection,
@@ -341,21 +343,40 @@ export class WorkbenchHost {
     await this.commit();
   }
 
-  async addProject(target: string): Promise<WorkbenchProject> {
+  async addProject(target: string, appearance?: ProjectAppearance): Promise<WorkbenchProject> {
     this.assertWritable();
+    const custom = appearance === undefined ? undefined : projectAppearance(appearance);
     const resolved = await resolveDirectory(target);
     this.assertWritable();
     const existing = this.data.projects.find(
       (project) => directoryKey(project.path) === directoryKey(resolved),
     );
-    if (existing) return structuredClone(existing);
+    if (existing) {
+      if (custom)
+        throw new Error(
+          "此目录已添加为项目，请在更多菜单中编辑。 / This directory is already a project. Edit it from its menu.",
+        );
+      return structuredClone(existing);
+    }
     const project: WorkbenchProject = {
       id: randomUUID(),
       name: path.basename(resolved) || resolved,
+      ...custom,
       path: resolved,
       createdAt: Date.now(),
     };
     this.data.projects.push(project);
+    await this.commit();
+    return structuredClone(project);
+  }
+
+  async updateProject(id: string, appearance: ProjectAppearance): Promise<WorkbenchProject> {
+    this.assertWritable();
+    const custom = projectAppearance(appearance);
+    const project = this.project(id);
+    project.name = custom.name;
+    if (custom.icon === undefined) delete project.icon;
+    else project.icon = custom.icon;
     await this.commit();
     return structuredClone(project);
   }

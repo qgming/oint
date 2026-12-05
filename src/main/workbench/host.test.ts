@@ -6,6 +6,7 @@ import {
   BACKEND_IDS,
   type BackendId,
   type BackendInfo,
+  type ProjectAppearance,
   type WorkbenchSession,
 } from "@/shared/workbench";
 import type { BackendAdapter, BackendHooks, BackendRunInput, BackendRunResult } from "./backend";
@@ -47,6 +48,8 @@ const infos: BackendInfo[] = BACKEND_IDS.map((id) => ({
 
 const temporary: string[] = [];
 const hosts: WorkbenchHost[] = [];
+const projectIcon =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNO0AAAAASUVORK5CYII=";
 
 async function fixture(
   script: Script,
@@ -103,6 +106,110 @@ afterEach(async () => {
 });
 
 describe("WorkbenchHost", () => {
+  it("persists custom project names and icons while keeping legacy directory imports idempotent", async () => {
+    const { host, directory, project } = await fixture(async () => ({ text: "unused" }));
+    const target = path.join(directory, "actual-folder");
+    await mkdir(target);
+    const custom = await host.addProject(target, { name: "  My workspace  ", icon: projectIcon });
+    expect(custom).toMatchObject({ name: "My workspace", icon: projectIcon, path: target });
+    expect(await host.addProject(target)).toEqual(custom);
+    await expect(host.addProject(target, { name: "Accidental replacement" })).rejects.toThrow(
+      "already a project",
+    );
+    expect(host.snapshot().projects).toEqual([project, custom]);
+    const saved = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(saved.projects).toEqual([project, custom]);
+    expect(saved.projects[0]).not.toHaveProperty("icon");
+  });
+
+  it("edits project appearance without changing the directory, saved session or native resume identity", async () => {
+    const { host, directory, project, session, calls } = await fixture(async () => ({
+      text: "Saved answer",
+      nativeSessionId: "saved-project-session",
+    }));
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Keep this history" });
+    await host.waitForIdle();
+    const before = host.snapshot();
+    const updated = await host.updateProject(project.id, {
+      name: "  Display name  ",
+      icon: projectIcon,
+    });
+    expect(updated).toEqual({ ...project, name: "Display name", icon: projectIcon });
+    expect(host.snapshot().sessions).toEqual(before.sessions);
+    expect(host.snapshot().tasks).toEqual(before.tasks);
+    expect(calls).toHaveLength(1);
+    await host.dispose();
+    const restored = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      factory: () => {
+        throw new Error("Appearance edits do not start a CLI");
+      },
+    });
+    hosts.push(restored);
+    expect(restored.snapshot().projects).toEqual([updated]);
+    expect(restored.snapshot().sessions).toEqual(before.sessions);
+    const reset = await restored.updateProject(project.id, { name: "Default icon again" });
+    expect(reset).toEqual({ ...project, name: "Default icon again" });
+    const saved = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(saved.projects).toEqual([reset]);
+    expect(saved.sessions).toEqual(before.sessions);
+  });
+
+  it("allows project appearance changes during execution without interrupting the running session", async () => {
+    const finished = deferred<BackendRunResult>();
+    const { host, project, session, aborted, calls } = await fixture(async () => finished.promise);
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Long task" });
+    await until(() => host.snapshot().sessions[0]?.status === "running");
+    const running = host.snapshot().sessions;
+    await host.updateProject(project.id, { name: "Work in progress", icon: projectIcon });
+    expect(host.snapshot().sessions).toEqual(running);
+    expect(calls).toHaveLength(1);
+    expect(aborted).toEqual([]);
+    finished.resolve({ text: "Finished normally" });
+    await host.waitForIdle();
+    expect(host.snapshot().sessions[0]?.messages.at(-1)?.text).toBe("Finished normally");
+    expect(host.snapshot().projects[0]?.name).toBe("Work in progress");
+  });
+
+  it("rejects invalid project appearance without mutating existing projects or adding new ones", async () => {
+    const { host, directory, project } = await fixture(async () => ({ text: "unused" }));
+    const target = path.join(directory, "new-folder");
+    await mkdir(target);
+    const before = host.snapshot();
+    for (const invalid of [
+      null,
+      {},
+      { name: " \n\t " },
+      { name: "a".repeat(161) },
+      { name: "Icon", icon: "https://example.com/icon.png" },
+      { name: "Icon", icon: "data:image/svg+xml,<svg/>" },
+      { name: "Icon", icon: "data:image/png;base64,iVBORw0KGgo=" },
+      { name: "Icon", icon: `data:image/png;base64,${"A".repeat(200_000)}` },
+      { name: "Icon", icon: null },
+    ]) {
+      await expect(host.updateProject(project.id, invalid as ProjectAppearance)).rejects.toThrow();
+      await expect(host.addProject(target, invalid as ProjectAppearance)).rejects.toThrow();
+      expect(host.snapshot()).toEqual(before);
+    }
+    await expect(host.updateProject("missing", { name: "Valid" })).rejects.toThrow("项目不存在");
+    const valid = await host.addProject(target, { name: "a".repeat(160) });
+    expect(valid.name).toHaveLength(160);
+  });
+
+  it("preserves a damaged store instead of accepting unsafe project icon URLs", async () => {
+    const { host, directory } = await fixture(async () => ({ text: "unused" }));
+    await host.dispose();
+    const store = new WorkbenchStore(path.join(directory, "state"));
+    const saved = JSON.parse(await readFile(store.filePath, "utf8"));
+    saved.projects[0].icon = "https://example.com/tracking.png";
+    const damaged = JSON.stringify(saved);
+    await writeFile(store.filePath, damaged, "utf8");
+    await expect(store.load()).rejects.toThrow("项目记录损坏");
+    expect(await readFile(store.filePath, "utf8")).toBe(damaged);
+  });
+
   it("uses current Magpie preferences for Antigravity launches and persists them without changing a saved session", async () => {
     const created = vi.fn();
     const { host, session, directory } = await fixture(

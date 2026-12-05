@@ -29,7 +29,12 @@ function session(id: string, overrides: Partial<WorkbenchSession> = {}): Workben
   };
 }
 
-function folder(sessions: WorkbenchSession[], query = "", menu: string | null = null) {
+function folder(
+  sessions: WorkbenchSession[],
+  query = "",
+  menu: string | null = null,
+  appearance = project,
+) {
   const actions = {
     onToggle: vi.fn(),
     onSelect: vi.fn(),
@@ -38,15 +43,16 @@ function folder(sessions: WorkbenchSession[], query = "", menu: string | null = 
     onRename: vi.fn(),
     onDelete: vi.fn(),
     onOpenFolder: vi.fn(),
+    onEdit: vi.fn(),
     onRemove: vi.fn(),
   };
-  const view = render(
+  const content = (collapsed: boolean) => (
     <MotionProvider>
       <ProjectFolder
-        project={project}
+        project={appearance}
         sessions={indexProjectSessions(sessions, query).get(project.id) ?? emptyProjectSessions}
         current
-        collapsed={false}
+        collapsed={collapsed}
         searching={Boolean(query)}
         selectedId={null}
         menu={menu}
@@ -54,18 +60,64 @@ function folder(sessions: WorkbenchSession[], query = "", menu: string | null = 
         language="en-US"
         {...actions}
       />
-    </MotionProvider>,
+    </MotionProvider>
   );
+  const view = render(content(false));
   const visibleSessions = () =>
     [...view.container.querySelectorAll<HTMLButtonElement>("[data-session-id]")].map(
       (button) => button.querySelector("span:last-child")?.textContent,
     );
-  return { ...view, ...actions, visibleSessions };
+  return {
+    ...view,
+    ...actions,
+    visibleSessions,
+    setCollapsed: (collapsed: boolean) => view.rerender(content(collapsed)),
+  };
 }
 
 afterEach(() => cleanup());
 
 describe("project folder sessions", () => {
+  it("shows the default folder's open and closed states while retaining the accessible toggle", () => {
+    const { setCollapsed, onToggle } = folder([session("Task")]);
+    const toggle = screen.getByRole("button", { name: project.name });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.querySelector(".lucide-folder-open")).not.toBeNull();
+    expect(toggle.getAttribute("title")).toBe(project.path);
+
+    fireEvent.click(toggle);
+    expect(onToggle).toHaveBeenLastCalledWith(project.id, false);
+    setCollapsed(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.querySelector(".lucide-folder-open")).toBeNull();
+    expect(toggle.querySelector(".lucide-folder")).not.toBeNull();
+
+    fireEvent.click(toggle);
+    expect(onToggle).toHaveBeenLastCalledWith(project.id, true);
+    setCollapsed(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.querySelector(".lucide-folder-open")).not.toBeNull();
+  });
+
+  it("retains a custom image and custom project name when the folder is toggled", () => {
+    const icon = "data:image/png;base64,iVBORw0KGgo=";
+    const custom = { ...project, name: "My workspace", icon };
+    const { setCollapsed } = folder([session("Task")], "", null, custom);
+    const toggle = screen.getByRole("button", { name: custom.name });
+    const image = toggle.querySelector("img");
+    expect(image?.getAttribute("src")).toBe(icon);
+    expect(image?.getAttribute("alt")).toBe("");
+    expect(toggle.querySelector("svg")).toBeNull();
+
+    setCollapsed(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.querySelector("img")).toBe(image);
+    expect(image?.getAttribute("src")).toBe(icon);
+    setCollapsed(false);
+    expect(toggle.querySelector("img")).toBe(image);
+    expect(toggle.textContent).toBe(custom.name);
+  });
+
   it("orders recent parent sessions first and keeps each parent's children in creation order", () => {
     const { visibleSessions } = folder([
       session("Older task", { updatedAt: 10 }),
@@ -111,6 +163,21 @@ describe("project folder sessions", () => {
     expect(remove.getAttribute("aria-disabled")).toBe("true");
     expect(remove.getAttribute("title")).toBe(text.stopBeforeRemove);
     fireEvent.click(remove);
+    expect(onRemove).not.toHaveBeenCalled();
+  });
+
+  it("allows editing project appearance while a task is active", async () => {
+    const { onEdit, onRemove } = folder(
+      [session("Running task", { status: "running" })],
+      "",
+      `project:${project.id}`,
+    );
+    const remove = await screen.findByRole("menuitem", { name: text.removeProject });
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    const edit = screen.getByRole("menuitem", { name: text.editProject });
+    expect(edit.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(edit);
+    expect(onEdit).toHaveBeenCalledExactlyOnceWith(project);
     expect(onRemove).not.toHaveBeenCalled();
   });
 });

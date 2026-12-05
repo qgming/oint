@@ -1,5 +1,12 @@
-import { ChevronDown, FolderOpen, LoaderCircle, MoreHorizontal, SquarePen, X } from "lucide-react";
-import { motion } from "motion/react";
+import {
+  Folder,
+  FolderOpen,
+  LoaderCircle,
+  MoreHorizontal,
+  Pencil,
+  SquarePen,
+  X,
+} from "lucide-react";
 import { memo } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
@@ -13,11 +20,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/renderer/components/ui/dropdown-menu";
-import {
-  collapsibleTransition,
-  instantTransition,
-  useMotionPreference,
-} from "@/renderer/lib/motion";
 import { BACKEND_LABELS, type WorkbenchProject, type WorkbenchSession } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
 import { isActive, statusLabel, type UIStrings } from "./strings";
@@ -146,6 +148,7 @@ export const ProjectFolder = memo(function ProjectFolder({
   onRename,
   onDelete,
   onOpenFolder,
+  onEdit,
   onRemove,
 }: SessionActions & {
   project: WorkbenchProject;
@@ -158,9 +161,9 @@ export const ProjectFolder = memo(function ProjectFolder({
   onToggle(id: string, open: boolean): void;
   onNewSession(id: string): void;
   onOpenFolder(path: string): void;
+  onEdit(project: WorkbenchProject): void;
   onRemove(project: WorkbenchProject): void;
 }) {
-  const reducedMotion = useMotionPreference();
   return (
     <section className={`wb-project-group ${collapsed ? "is-collapsed" : ""}`}>
       <Collapsible
@@ -183,15 +186,15 @@ export const ProjectFolder = memo(function ProjectFolder({
               onMenuChange(null);
             }}
           >
-            <motion.span
-              className="wb-project-chevron"
-              aria-hidden="true"
-              initial={false}
-              animate={{ rotate: collapsed ? -90 : 0 }}
-              transition={reducedMotion ? instantTransition : collapsibleTransition}
-            >
-              <ChevronDown size={13} />
-            </motion.span>
+            <span className="wb-project-icon" aria-hidden="true">
+              {project.icon ? (
+                <img src={project.icon} alt="" draggable={false} />
+              ) : collapsed ? (
+                <Folder size={16} />
+              ) : (
+                <FolderOpen size={16} />
+              )}
+            </span>
             <span className="wb-project-name">{project.name}</span>
           </CollapsibleTrigger>
           <Button
@@ -215,6 +218,10 @@ export const ProjectFolder = memo(function ProjectFolder({
               <MoreHorizontal size={15} />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="wb-menu-content">
+              <DropdownMenuItem onClick={() => onEdit(project)}>
+                <Pencil size={14} />
+                {text.editProject}
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={() => onOpenFolder(project.path)}>
                 <FolderOpen size={14} />
                 {text.openFolder}

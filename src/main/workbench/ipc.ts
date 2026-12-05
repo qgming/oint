@@ -6,6 +6,7 @@ import {
   type Attachment,
   BACKEND_IDS,
   type BackendId,
+  type ProjectAppearance,
   WORKBENCH_IPC,
   type WorkbenchSettings,
 } from "@/shared/workbench";
@@ -14,6 +15,7 @@ import type { WorkbenchHost } from "./host";
 import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
 import { readNativeSessionTitles } from "./native-titles";
 import { readBackendOptions } from "./options";
+import { importProjectIcon } from "./project-icon";
 import { toolImagePreview } from "./tool-image";
 
 function text(value: unknown): string {
@@ -88,8 +90,33 @@ export function registerWorkbenchIpc(
         const target = selected.filePaths[0];
         return selected.canceled || !target ? null : host.addProject(target);
       }
+      case "pickProjectDirectory": {
+        const selected = await dialog.showOpenDialog(win, {
+          title:
+            host.snapshot().settings.language === "zh-CN"
+              ? "选择项目目录"
+              : "Choose project directory",
+          properties: ["openDirectory"],
+        });
+        return selected.canceled ? null : (selected.filePaths[0] ?? null);
+      }
+      case "pickProjectIcon": {
+        const chinese = host.snapshot().settings.language === "zh-CN";
+        const selected = await dialog.showOpenDialog(win, {
+          title: chinese ? "选择项目图标" : "Choose project icon",
+          properties: ["openFile"],
+          filters: [{ name: chinese ? "图片" : "Images", extensions: ["png", "jpg", "jpeg"] }],
+        });
+        const target = selected.filePaths[0];
+        return selected.canceled || !target ? null : importProjectIcon(target);
+      }
       case "addProject":
-        return host.addProject(text(args[0]));
+        return host.addProject(
+          text(args[0]),
+          args[1] === undefined ? undefined : (object(args[1]) as unknown as ProjectAppearance),
+        );
+      case "updateProject":
+        return host.updateProject(text(args[0]), object(args[1]) as unknown as ProjectAppearance);
       case "removeProject":
         return host.removeProject(text(args[0]));
       case "createSession": {

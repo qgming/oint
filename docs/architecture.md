@@ -18,7 +18,9 @@ Oint 为 Windows 本机 Claude Code、Codex、Pi、Antigravity CLI、OpenCode �
 | `src/main/workbench/options.ts` | 按项目读取 CLI 原生模型、权限选项和配置默认值 |
 | `src/main/workbench/native-titles.ts` | 只读查询 Oint 已知原生会话的标题，按后端、CLI 可执行文件和目录合并 Codex/OpenCode 查询 |
 | `src/main/workbench/io.ts`、`ipc.ts` | 附件导入与 IPC 请求校验 |
+| `src/main/workbench/project-appearance.ts`、`project-icon.ts` | 项目名称与缩略图校验、本地图标导入 |
 | `src/renderer/workbench/` | 项目导航、聊天、审批、子代理与设置界面 |
+| `src/renderer/workbench/ProjectDialog.tsx` | 添加与编辑项目的共享表单 |
 | `src/renderer/workbench/ResizableSidebar.tsx`、`lib/motion.tsx` | 侧栏占位与滑动、拖动宽度、共享过渡与实时减少动态效果偏好 |
 | `src/renderer/components/ui/` | shadcn/ui 官方 Base UI 组件，以及 AI Elements 模式所用的消息、滚动、Trace、Code Block 和附件 |
 | `src/renderer/components/markdown.tsx` | 官方 Code Block Markdown 示例的 Streamdown 组合 |
@@ -71,9 +73,11 @@ Claude 的 default/manual、auto、bypassPermissions 分别使用 Oint 统一文
 
 界面采用黑白灰主题。品牌图标使用 `@lobehub/icons` 的 `ClaudeCode.Color`、`Codex.Color`、`Pi`、`Antigravity.Color` 与 `OpenCode`；Pi 和 OpenCode 通过 `currentColor` 随浅色和深色主题切换。新建会话的五个后端以两列展示。主题、语言、模型、权限、OpenCode Agent 与 Antigravity 启动方式立即保存，CLI 路径单独保存并检测。应用根部挂载一个官方 shadcn/ui Sonner Toaster，沿用工作台主题、颜色与通知语言；设置保存使用同一 Toast ID 将进度替换为成功或失败，关闭设置窗口后提示仍可见。
 
-侧栏顶部依次为收起按钮、软件名、搜索和添加项目的文件夹加号图标，添加图标复用打开项目流程，侧栏不显示 Logo。移除全局“新建会话”按钮、Ctrl+N 绑定和“项目”标题行，新会话通过各项目旁的 Square Pen 编辑图标创建。项目名称使用 13px、500 字重；项目标题高 30px，组间距 2px，展开列表底部内边距 4px 随高度一起折叠；会话行高 30px、间距 2px。项目标题在悬停、键盘聚焦和菜单打开时整行显示与会话相同的背景，左右按钮保持透明。侧栏顶部、底部和会话顶部不显示横向分隔线。会话直接显示对应 CLI 图标，重命名和删除菜单位于行内右侧，在悬停、键盘聚焦及菜单打开时显示；运行中的会话禁止删除。聊天顶部不重复提供会话菜单或运行状态，过程状态保留在对话中。
+侧栏顶部依次为收起按钮、软件名、搜索和添加项目的文件夹加号图标。`ProjectDialog.tsx` 统一添加与编辑表单，上方左侧选择图标、右侧填写名称，下方选择或查看目录。`pickProjectDirectory` 只返回路径，`pickProjectIcon` 只返回缩略图；选择目录自动建议文件夹名，已自定义的名称不被覆盖。显式提交才调用 `addProject(path, appearance)`，成功后打开原有新建会话选择；取消不创建记录，也不改变当前会话与草稿。更多菜单的编辑入口调用 `updateProject`，只修改名称和图标，目录、项目 ID、会话引用及折叠状态保留。
 
-项目箭头、名称和名称后的空白共用一个原生按钮，统一提供 `aria-expanded` 与 `aria-controls`，只切换折叠状态，不修改当前会话或项目选择。右侧新会话和项目菜单为独立按钮，新建成功后才切换会话；添加项目也不清空原会话，取消后保留原草稿。移除项目概览页面及对应中英文提示。启动与快照删除导致原选择失效时，优先选择原项目中 `updatedAt` 最近的会话，否则选择全局最近会话；有效选择不会因后台更新时间变化而跳转。渲染直接使用有效会话并同步本地选择，避免先显示空白页再切换。已有项目但没有会话时仅保留页面框架和侧栏新建入口；没有项目时保留打开项目引导，不自动创建会话或发送任务。
+项目名称使用 13px、500 字重，标题高 30px，组间距 2px；会话行高 30px、间距 2px。默认 `Folder` / `FolderOpen` 随折叠状态切换，自定义图片保持同一图像。项目图标占 28px，内部图形或图片宽 16px，两侧各留 6px，与顶部收起按钮中心对齐。根会话整行和背景缩进 16px，子会话缩进 32px；项目、根会话和子会话图标中心依次位于侧栏左缘的 22、38、54px，右缘保持一致。项目右侧新会话和菜单按钮在悬停、键盘聚焦或菜单打开时显示，触屏始终可见。各行使用整行背景，左右按钮保持透明；展开列表底部 4px 内边距随高度一起折叠。侧栏顶部、底部和会话顶部不显示横向分隔线。会话直接显示对应 CLI 图标，重命名和删除菜单位于行内右侧；运行中的会话禁止删除。聊天顶部不重复提供会话菜单或运行状态。
+
+项目图标、名称和名称后的空白共用一个原生按钮，统一提供 `aria-expanded` 与 `aria-controls`，只切换折叠状态，不修改当前会话或项目选择。右侧 Square Pen 新会话和项目菜单为独立按钮，新建会话成功后才切换。侧栏不提供全局新建会话按钮或 Ctrl+N 绑定。启动与快照删除导致原选择失效时，优先选择原项目中 `updatedAt` 最近的会话，否则选择全局最近会话；有效选择不会因后台更新时间变化而跳转。渲染直接使用有效会话并同步本地选择，避免先显示空白页再切换。已有项目但没有会话时仅保留页面框架和侧栏新建入口；没有项目时保留添加项目引导，不自动创建会话或发送任务。
 
 正式依赖 `@animate-ui/react@2.4.6` 和 `motion@14.14.0`。`ResizableSidebar.tsx` 使用 Animate UI 官方 Sidebar primitive 的 Provider、Gap 和 Container，由同一条 200ms、`cubic-bezier(0.77, 0, 0.175, 1)` CSS 过渡同步页面占位宽度和固定侧栏的 left/width；拖动调宽时临时关闭过渡，保留每帧一次的指针更新。`components/ui/collapsible.tsx` 使用 Animate UI 官方 Base UI Collapsible primitive 的 Root、Trigger 和 Panel，面板通过官方 transition/exitTransition 配置 160ms 高度、透明度、模糊和底部遮罩动画，展开完成后保持自适应高度以容纳流式内容和嵌套折叠。`lib/motion.tsx` 同时挂载官方 AnimateUIProvider 与 MotionConfig，实时响应系统减少动态效果偏好。
 
@@ -137,6 +141,8 @@ OpenCode 尚未连接 slash-command 列表、会话分支/回滚、执行中追�
 ## 会话与存储
 
 数据位于 `~/.oint/cli-workbench/workbench-v1.json`，也可由绝对路径环境变量 `OINT_HOME` 指定父目录。附件与 Pi 原生会话/派遣扩展位于同一数据目录。
+
+项目保存独立显示名称及可选 `icon`，无图标的旧记录继续使用默认文件夹。名称去除首尾空白后须非空且不超过 160 字符；本地 PNG/JPEG 源图片最多 10 MB，主进程保留比例缩小为最大 128×128px、128 KiB 的 PNG data URI，再随项目保存，不保存源文件路径或远程 URL。带自定义外观重复添加同一规范目录会报错，不覆盖既有项目；旧 `addProject(path)` 调用保留幂等行为。编辑外观不重命名磁盘目录，也不修改会话历史和更新时间。
 
 已有 version 1 数据缺少 Antigravity 或 OpenCode 设置时，只在加载结果中补充空的后端偏好；保留其他设置、项目、会话、消息和任务。连接记录分别使用 `antigravity-acp` 和 `opencode-acp`，派遣 MCP helper 位于 `native/后端/会话 ID` 目录；该 helper 是 Oint 生成的适配文件，原生会话仍由 CLI 管理。
 

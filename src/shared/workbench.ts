@@ -106,8 +106,14 @@ export interface WorkbenchSettings {
 export interface WorkbenchProject {
   id: string;
   name: string;
+  icon?: string;
   path: string;
   createdAt: number;
+}
+
+export interface ProjectAppearance {
+  name: string;
+  icon?: string;
 }
 
 export type SessionStatus =
@@ -281,7 +287,10 @@ export interface WorkbenchApi {
   ): Promise<BackendOptions>;
   saveSettings(settings: WorkbenchSettings): Promise<void>;
   pickProject(): Promise<WorkbenchProject | null>;
-  addProject(path: string): Promise<WorkbenchProject>;
+  pickProjectDirectory(): Promise<string | null>;
+  pickProjectIcon(): Promise<string | null>;
+  addProject(path: string, appearance?: ProjectAppearance): Promise<WorkbenchProject>;
+  updateProject(id: string, appearance: ProjectAppearance): Promise<WorkbenchProject>;
   removeProject(id: string): Promise<void>;
   createSession(input: {
     projectId: string;

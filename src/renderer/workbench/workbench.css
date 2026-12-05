@@ -376,11 +376,18 @@ summary {
 .wb-project-heading .wb-icon-button:hover {
   background: transparent;
 }
-.wb-project-chevron {
+.wb-project-icon {
   display: inline-flex;
-  flex: 0 0 20px;
+  flex: 0 0 28px;
+  height: 20px;
   align-items: center;
   justify-content: center;
+}
+.wb-project-icon img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 3px;
 }
 .wb-project-content {
   overflow: hidden;
@@ -397,7 +404,7 @@ summary {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 1px;
+  gap: 0;
   padding: 0;
   border: 0;
   background: transparent;
@@ -416,6 +423,14 @@ summary {
 }
 .wb-project-heading .wb-icon-button {
   height: 25px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.wb-project-heading:is(:hover, :focus-within) .wb-icon-button,
+.wb-project-heading:has([data-popup-open]) .wb-icon-button {
+  opacity: 1;
+  pointer-events: auto;
 }
 .wb-project-heading .wb-project-add {
   width: 22px;
@@ -431,22 +446,23 @@ summary {
 }
 .wb-session-row {
   position: relative;
-  width: 100%;
+  width: calc(100% - 16px);
+  margin-left: 16px;
   min-width: 0;
   border-radius: 10px;
 }
 .wb-session-row.is-child {
-  margin-left: 15px;
-  width: calc(100% - 15px);
+  margin-left: 32px;
+  width: calc(100% - 32px);
 }
 .wb-session-item {
   width: 100%;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-height: 30px;
-  padding: 6px 36px 6px 10px;
+  padding: 6px 36px 6px 6px;
   border: 0;
   border-radius: 10px;
   background: transparent;
@@ -454,17 +470,21 @@ summary {
   text-align: left;
   font-size: 12px;
 }
+.wb-session-item > .wb-agent-icon {
+  width: 16px;
+  height: 16px;
+}
 .wb-session-item > span:not(.wb-agent-icon) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
 }
-.wb-session-row:hover,
+.wb-session-row:is(:hover, :focus-within),
 .wb-session-row:has([data-popup-open]) {
   background: var(--wb-soft);
 }
-.wb-session-row:hover .wb-session-item,
+.wb-session-row:is(:hover, :focus-within) .wb-session-item,
 .wb-session-row:has([data-popup-open]) .wb-session-item {
   color: var(--wb-text);
 }
@@ -505,12 +525,16 @@ summary {
   display: none;
 }
 @media (hover: none) {
+  .wb-project-heading .wb-icon-button {
+    opacity: 1;
+    pointer-events: auto;
+  }
   .wb-session-actions-trigger {
     opacity: 1;
   }
 }
 .wb-sidebar-empty {
-  margin: 5px 0 8px 25px;
+  margin: 5px 0 8px 44px;
   color: var(--wb-muted);
   font-size: 11px;
 }
