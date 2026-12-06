@@ -1,5 +1,15 @@
 import { Tabs } from "@base-ui/react/tabs";
-import { ArrowLeft, Bot, ChevronRight, Files, Images, Plus, Square, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Bot,
+  ChevronRight,
+  FileDiff,
+  Files,
+  Images,
+  Plus,
+  Square,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "@/renderer/components/markdown";
 import { Button } from "@/renderer/components/ui/button";
@@ -29,6 +39,7 @@ import {
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
 import { Conversation, type ConversationDraft } from "./Conversation";
+import { ProjectDiff } from "./ProjectDiff";
 import { ProjectFiles } from "./ProjectFiles";
 import { ResizableInspector } from "./ResizableInspector";
 import { SubagentStatusDot } from "./SubagentAvatar";
@@ -43,7 +54,7 @@ import {
 import { ToolDetails } from "./ToolDetails";
 import { isImageTool } from "./tool-details";
 
-export type InspectorSurface = "files" | "agents";
+export type InspectorSurface = "files" | "diff" | "agents";
 export type InspectorTab = InspectorSurface | "menu";
 
 function NativeExecutionTool({
@@ -258,7 +269,7 @@ export function RightSidebar({
           <Tabs.Root
             value={activeTab}
             onValueChange={(value) => {
-              if (value === "files" || value === "agents") onTabChange(value);
+              if (value === "files" || value === "diff" || value === "agents") onTabChange(value);
               else {
                 const target = opened.find((item) => inspectorSelectionId(item) === value);
                 if (target) onInspect(target);
@@ -269,7 +280,12 @@ export function RightSidebar({
             <header className="wb-inspector-header" ref={header}>
               <Tabs.List className="wb-surface-tabs" aria-label={text.openSurfaces}>
                 {surfaces.map((surface) => {
-                  const label = surface === "files" ? text.projectFiles : text.subagents;
+                  const label =
+                    surface === "files"
+                      ? text.projectFiles
+                      : surface === "diff"
+                        ? text.projectDiff
+                        : text.subagents;
                   return (
                     <div
                       className="wb-surface-tab"
@@ -278,7 +294,13 @@ export function RightSidebar({
                     >
                       <Tabs.Tab value={surface} className="wb-surface-tab-trigger" title={label}>
                         <span className="wb-surface-tab-icon" aria-hidden="true">
-                          {surface === "files" ? <Files size={14} /> : <Bot size={14} />}
+                          {surface === "files" ? (
+                            <Files size={14} />
+                          ) : surface === "diff" ? (
+                            <FileDiff size={14} />
+                          ) : (
+                            <Bot size={14} />
+                          )}
                         </span>
                         <span>{label}</span>
                       </Tabs.Tab>
@@ -365,6 +387,10 @@ export function RightSidebar({
                     <Files size={16} />
                     {text.projectFiles}
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => chooseSurface("diff")}>
+                    <FileDiff size={16} />
+                    {text.projectDiff}
+                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => chooseSurface("agents")}>
                     <Bot size={16} />
                     {text.subagents}
@@ -383,6 +409,16 @@ export function RightSidebar({
                 >
                   <Files size={18} />
                   <span>{text.projectFiles}</span>
+                  <ChevronRight size={14} />
+                </Button>
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  className="wb-surface-choice"
+                  onClick={() => chooseSurface("diff")}
+                >
+                  <FileDiff size={18} />
+                  <span>{text.projectDiff}</span>
                   <ChevronRight size={14} />
                 </Button>
                 <Button
@@ -414,6 +450,19 @@ export function RightSidebar({
                 </div>
               ))}
               {!fileProject && <p className="wb-inspector-notice">{text.selectProjectFiles}</p>}
+            </Tabs.Panel>
+            <Tabs.Panel value="diff" keepMounted className="wb-inspector-panel">
+              {fileProject ? (
+                <ProjectDiff
+                  key={`${fileProject.id}:${fileProject.path}`}
+                  api={api}
+                  project={fileProject}
+                  text={text}
+                  visible={open && tab === "diff"}
+                />
+              ) : (
+                <p className="wb-inspector-notice">{text.selectProjectFiles}</p>
+              )}
             </Tabs.Panel>
             {tab === "agents" && title && detailSession && (
               <div className="wb-inspector-toolbar">

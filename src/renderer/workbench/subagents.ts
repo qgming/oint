@@ -8,7 +8,7 @@ import type {
 } from "@/shared/workbench";
 import { currentAssistant } from "./conversation-runtime";
 import { isActive } from "./strings";
-import { parseToolValue, toolNativeTask, toolSubagent } from "./tool-details";
+import { parseToolValue, type ToolNativeTask, toolNativeTask, toolSubagent } from "./tool-details";
 
 export type InspectorSelection =
   | { kind: "child"; sessionId: string }
@@ -135,12 +135,16 @@ export interface NativeAgentEntry {
   active: boolean;
 }
 
+/** Background shells, workflows, MCP calls and a backgrounded main session are tools, not subagents. */
+function isAgentTask(task: ToolNativeTask | null): boolean {
+  return Boolean(task && task.taskType === "local_agent" && task.subagentType !== "main-session");
+}
+
 export function isSubagentTool(tool: ToolActivity): boolean {
+  if (tool.nativeAgent) return true;
   const args = parseToolValue(tool.input);
   const result = parseToolValue(tool.output);
-  return Boolean(
-    tool.nativeAgent || toolSubagent(tool.name, args, result) || toolNativeTask(result),
-  );
+  return Boolean(toolSubagent(tool.name, args, result) || isAgentTask(toolNativeTask(result)));
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -193,7 +197,7 @@ export function nativeAgents(session: WorkbenchSession): NativeAgentEntry[] {
     const output = parseToolValue(tool.output);
     const agent = toolSubagent(tool.name, args, output);
     const task = toolNativeTask(output);
-    if (!agent && !task) continue;
+    if (!agent && !isAgentTask(task)) continue;
     const title = task?.description || agent?.description || agent?.prompt || "";
     const fields = object(args);
     if (fields.type === "collabAgentToolCall") {

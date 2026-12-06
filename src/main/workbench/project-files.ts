@@ -18,11 +18,16 @@ function contained(root: string, target: string) {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-/** Resolve both the project and target so junctions cannot escape the selected project. */
-async function projectPath(snapshot: WorkbenchSnapshot, projectId: string, relative: string) {
+/** Resolve the working directory a project id (or session id) refers to. */
+export async function projectRoot(snapshot: WorkbenchSnapshot, projectId: string) {
   const session = snapshot.sessions.find((item) => item.id === projectId);
   const project = snapshot.projects.find((item) => item.id === (session?.projectId ?? projectId));
   if (!project) throw new Error("项目不存在。 / Project not found.");
+  return realpath(session?.cwd ?? project.path);
+}
+
+/** Validate a project-relative path before resolving it. */
+export function validateProjectRelative(relative: string) {
   if (
     relative.length > 32_768 ||
     /[\0:]/.test(relative) ||
@@ -31,7 +36,12 @@ async function projectPath(snapshot: WorkbenchSnapshot, projectId: string, relat
     relative.split(/[\\/]/).includes("..")
   )
     throw new Error("只能查看当前项目内的文件。 / Files must be inside the current project.");
-  const root = await realpath(session?.cwd ?? project.path);
+}
+
+/** Resolve both the project and target so junctions cannot escape the selected project. */
+async function projectPath(snapshot: WorkbenchSnapshot, projectId: string, relative: string) {
+  validateProjectRelative(relative);
+  const root = await projectRoot(snapshot, projectId);
   const target = await realpath(path.resolve(root, relative));
   if (!contained(root, target))
     throw new Error("链接指向项目外部。 / This link points outside the project.");

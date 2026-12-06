@@ -34,6 +34,8 @@ export type ToolNativeTask = {
   summary: string;
   status: "completed" | "failed" | "stopped" | "";
   lastTool: string;
+  taskType?: string;
+  subagentType?: string;
 };
 
 function record(value: unknown): RecordValue | undefined {
@@ -365,6 +367,8 @@ export function toolSubagent(toolName: string, args: unknown, result: unknown) {
   const claude = ["Agent", "Task"].includes(toolName);
   const prompt = stringField(fields, "prompt", "description");
   if ((!claude && !nativeCodex) || (!prompt && !nativeCodex)) return null;
+  // A backgrounded main session is the current agent, not a child agent.
+  if (claude && stringField(fields, "subagent_type") === "main-session") return null;
   const resultFields = record(result);
   const agents = record(resultFields?.agentsStates);
   return {
@@ -390,6 +394,8 @@ export function toolNativeTask(result: unknown): ToolNativeTask | null {
   const id = stringField(task, "task_id");
   if (!id) return null;
   const status = stringField(task, "status");
+  const taskType = stringField(task, "task_type");
+  const subagentType = stringField(task, "subagent_type");
   return {
     id: id.slice(0, 512),
     description: stringField(task, "description").slice(0, 16_000),
@@ -398,6 +404,8 @@ export function toolNativeTask(result: unknown): ToolNativeTask | null {
       ? (status as ToolNativeTask["status"])
       : "",
     lastTool: stringField(task, "last_tool_name").slice(0, 512),
+    ...(taskType ? { taskType } : {}),
+    ...(subagentType ? { subagentType } : {}),
   };
 }
 

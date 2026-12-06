@@ -186,6 +186,9 @@ describe("native tool presentation parsing", () => {
       )?.agents,
     ).toEqual([{ id: "native", status: "completed", message: "done" }]);
     expect(toolSubagent("plugin_Agent", { prompt: "review" }, "done")).toBeNull();
+    expect(
+      toolSubagent("Agent", { prompt: "review", subagent_type: "main-session" }, "done"),
+    ).toBeNull();
   });
 
   it("reads the native task envelope without synthesizing a running state or parsing prose", () => {
@@ -216,6 +219,20 @@ describe("native tool presentation parsing", () => {
     expect(toolNativeTask({ native_task: { summary: "No registered task id" } })).toBeNull();
     expect(toolNativeTask("Task task-a completed")).toBeNull();
     expect(toolNativeTask({ content: [{ native_task: { task_id: "nested" } }] })).toBeNull();
+    expect(
+      toolNativeTask({
+        native_task: { task_id: "task-bash", task_type: "local_bash" },
+      }),
+    ).toMatchObject({ taskType: "local_bash" });
+    expect(
+      toolNativeTask({
+        native_task: {
+          task_id: "task-main",
+          task_type: "local_agent",
+          subagent_type: "main-session",
+        },
+      }),
+    ).toMatchObject({ taskType: "local_agent", subagentType: "main-session" });
   });
 
   it.each([

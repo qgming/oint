@@ -349,8 +349,12 @@ function DiffDetails({ value, text }: { value: ToolDiff; text: UIStrings }) {
     <CodeBlock size="sm" data-native-diff={value.filename}>
       <CodeBlockHeader>
         <CodeBlockTitle>{value.filename || text.output}</CodeBlockTitle>
-        <span className="text-xs tabular-nums">+{value.additions}</span>
-        <span className="text-xs tabular-nums">−{value.deletions}</span>
+        <span className="wb-diff-count" data-kind="added">
+          +{value.additions}
+        </span>
+        <span className="wb-diff-count" data-kind="removed">
+          −{value.deletions}
+        </span>
         <CodeBlockActions>
           <CodeBlockCopyButton value={patch} />
         </CodeBlockActions>

@@ -7,6 +7,7 @@ import {
   BACKEND_IDS,
   type BackendId,
   type ProjectAppearance,
+  type ProjectDiffStatus,
   type SendMode,
   WORKBENCH_IPC,
   type WorkbenchSettings,
@@ -17,6 +18,7 @@ import type { WorkbenchHost } from "./host";
 import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
 import { readNativeSessionTitles } from "./native-titles";
 import { readBackendOptions } from "./options";
+import { projectDiff, projectDiffPatch } from "./project-diff";
 import { listProjectFiles, readProjectFile } from "./project-files";
 import { importProjectIcon } from "./project-icon";
 import { toolImagePreview } from "./tool-image";
@@ -226,6 +228,16 @@ export function registerWorkbenchIpc(
         );
       case "readProjectFile":
         return readProjectFile(host.snapshot(), text(args[0]), text(args[1]));
+      case "projectDiff":
+        return projectDiff(host.snapshot(), text(args[0]));
+      case "projectDiffPatch":
+        return projectDiffPatch(
+          host.snapshot(),
+          text(args[0]),
+          text(args[1]),
+          args[2] === undefined ? undefined : text(args[2]),
+          args[3] === undefined ? undefined : (text(args[3]) as ProjectDiffStatus),
+        );
       case "openPath": {
         const target = text(args[0]);
         if (!path.isAbsolute(target)) throw new Error("只能打开本地绝对路径。");

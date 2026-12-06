@@ -38,6 +38,9 @@ const api: WorkbenchApi = {
   toolImagePreview: (sessionId, toolId) => invoke("toolImagePreview", sessionId, toolId),
   listProjectFiles: (projectId, directory) => invoke("listProjectFiles", projectId, directory),
   readProjectFile: (projectId, path) => invoke("readProjectFile", projectId, path),
+  projectDiff: (projectId) => invoke("projectDiff", projectId),
+  projectDiffPatch: (projectId, path, oldPath, status) =>
+    invoke("projectDiffPatch", projectId, path, oldPath, status),
   filePath: (file) => webUtils.getPathForFile(file),
   openPath: (target) => invoke("openPath", target),
   workspaceOpeners: () => invoke("workspaceOpeners"),

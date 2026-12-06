@@ -372,6 +372,34 @@ export interface ProjectFilePreview {
   content?: string;
 }
 
+export type ProjectDiffStatus =
+  | "modified"
+  | "added"
+  | "deleted"
+  | "renamed"
+  | "untracked"
+  | "conflicted";
+
+export interface ProjectDiffFile {
+  /** Project-relative path, using forward slashes. */
+  path: string;
+  /** Previous project-relative path for a rename. */
+  oldPath?: string;
+  status: ProjectDiffStatus;
+  added: number;
+  removed: number;
+  binary: boolean;
+}
+
+export interface ProjectDiff {
+  /** False when the project directory is not inside a Git work tree. */
+  git: boolean;
+  files: ProjectDiffFile[];
+  added: number;
+  removed: number;
+  truncated: boolean;
+}
+
 export type WorkspaceOpenerId = "explorer" | "vscode" | "winc";
 
 export interface WorkspaceOpener {
@@ -418,6 +446,13 @@ export interface WorkbenchApi {
   toolImagePreview(sessionId: string, toolId: string): Promise<string>;
   listProjectFiles(projectId: string, directory?: string): Promise<ProjectDirectory>;
   readProjectFile(projectId: string, path: string): Promise<ProjectFilePreview>;
+  projectDiff(projectId: string): Promise<ProjectDiff>;
+  projectDiffPatch(
+    projectId: string,
+    path: string,
+    oldPath?: string,
+    status?: ProjectDiffStatus,
+  ): Promise<string>;
   filePath(file: File): string;
   openPath(path: string): Promise<void>;
   workspaceOpeners(): Promise<WorkspaceOpener[]>;

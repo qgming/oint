@@ -98,6 +98,14 @@ function mockApi(initial: WorkbenchSnapshot) {
       kind: "text" as const,
       content: "file content",
     })),
+    projectDiff: vi.fn(async () => ({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+    })),
+    projectDiffPatch: vi.fn(async () => ""),
     snapshot: vi.fn(async () => current),
     subscribe: vi.fn((callback) => {
       listeners.add(callback);
@@ -359,6 +367,59 @@ describe("CLI workbench", () => {
     expect(localStorage.getItem("oint.workbench.inspectorOpen")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: text.showInspector }));
     expect(within(inspector).getByText("file content")).toBeTruthy();
+  });
+
+  it("opens the current project diff in the inspector with per-file patches", async () => {
+    localStorage.setItem("oint.workbench.inspectorOpen", "true");
+    const { api } = mockApi(fixture());
+    vi.mocked(api.projectDiff).mockResolvedValue({
+      git: true,
+      files: [{ path: "src/app.ts", status: "modified", added: 12, removed: 3, binary: false }],
+      added: 12,
+      removed: 3,
+      truncated: false,
+    });
+    vi.mocked(api.projectDiffPatch).mockResolvedValue("@@ -1 +1 @@\n-old\n+new");
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("region", { name: "Review changes" });
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    fireEvent.click(within(inspector).getByRole("button", { name: text.addSurface }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: text.projectDiff }));
+    expect(await screen.findByText("src/app.ts")).toBeTruthy();
+    expect(api.projectDiff).toHaveBeenCalledWith("parent");
+    expect(screen.getAllByText("+12").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("−3").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: /Modified: src\/app\.ts/ }));
+    expect(await screen.findByText("+new")).toBeTruthy();
+    expect(screen.getByText("@@ -1 +1 @@")).toBeTruthy();
+    expect(api.projectDiffPatch).toHaveBeenCalledWith(
+      "parent",
+      "src/app.ts",
+      undefined,
+      "modified",
+    );
+  });
+
+  it("shows diff statistics in the status card and opens the change surface", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.projectDiff).mockResolvedValue({
+      git: true,
+      files: [{ path: "src/app.ts", status: "modified", added: 5, removed: 2, binary: false }],
+      added: 5,
+      removed: 2,
+      truncated: false,
+    });
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("region", { name: "Review changes" });
+    fireEvent.click(screen.getByRole("button", { name: text.sessionStatus }));
+    const panel = await screen.findByRole("dialog", { name: text.sessionStatus });
+    fireEvent.click(await within(panel).findByRole("button", { name: "Changes: +5 −2" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: text.sessionStatus })).toBeNull(),
+    );
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    expect(await within(inspector).findByText("src/app.ts")).toBeTruthy();
+    expect(within(inspector).getByRole("tab", { name: text.projectDiff })).toBeTruthy();
   });
 
   it("keeps late file previews inside their original tab when switching projects", async () => {
@@ -673,7 +734,7 @@ describe("CLI workbench", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
-  it("saves a custom project before offering a conversation and preserves the existing draft", async () => {
+  it("saves a custom project without starting a conversation and preserves the existing draft", async () => {
     const { api } = mockApi(fixture());
     vi.mocked(api.pickProjectDirectory).mockResolvedValue("D:\\added");
     render(<WorkbenchApp api={api} />);
@@ -698,12 +759,9 @@ describe("CLI workbench", () => {
       ).toBe(false),
     );
     fireEvent.click(within(projectDialog).getByRole("button", { name: text.openProject }));
-    const dialog = await screen.findByRole("dialog", { name: text.newSession });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(api.addProject).toHaveBeenCalledWith("D:\\added", { name: "My custom workspace" });
-    expect(within(dialog).getByRole("combobox", { name: text.project }).dataset.value).toBe(
-      "added",
-    );
-    fireEvent.click(within(dialog).getByRole("button", { name: text.cancel }));
+    expect(screen.queryByRole("dialog", { name: text.newSession })).toBeNull();
     expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
     expect((input as HTMLTextAreaElement).value).toBe("Keep working");
     expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
@@ -2392,13 +2450,14 @@ describe("CLI workbench", () => {
     expect(within(panel).getByRole("button", { name: text.fileExplorer })).toBeTruthy();
   });
 
-  it("shows status with no subagents and opens native children in the existing inspector", async () => {
+  it("hides the empty subagent block and opens native children in the existing inspector", async () => {
     const initial = fixture();
     const { api, publish } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: text.sessionStatus }));
     const panel = await screen.findByRole("dialog", { name: text.sessionStatus });
-    expect(within(panel).getByText(text.noSubagents)).toBeTruthy();
+    expect(within(panel).queryByText(text.noSubagents)).toBeNull();
+    expect(within(panel).queryByRole("heading", { name: text.subagents })).toBeNull();
     expect(within(panel).queryByRole("button", { name: text.viewAllAgents })).toBeNull();
     const next = structuredClone(initial);
     next.revision++;

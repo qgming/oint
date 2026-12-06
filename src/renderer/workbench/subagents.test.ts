@@ -128,6 +128,64 @@ describe("native subagent index", () => {
     expect(entries[0]?.tools.map((item) => item.id)).toEqual(["agent-call", "read"]);
     expect(entries[0]?.status).toBe("completed");
   });
+  it("keeps background shell, test and MCP tasks out of the native subagent index", () => {
+    const entries = nativeAgents(
+      session([
+        tool(
+          "bash-task",
+          { command: "npm test", description: "Run tests", run_in_background: true },
+          {
+            content: [{ type: "text", text: "Command running in background" }],
+            native_task: {
+              task_id: "task-bash",
+              task_type: "local_bash",
+              description: "Run tests",
+            },
+          },
+          "Bash",
+        ),
+        tool(
+          "mcp-task",
+          { tool: "some_mcp" },
+          { native_task: { task_id: "task-mcp", task_type: "mcp_task" } },
+          "some_mcp",
+        ),
+      ]),
+    );
+    expect(entries).toEqual([]);
+  });
+  it("keeps unlinked local agent tasks and excludes a backgrounded main session", () => {
+    const entries = nativeAgents(
+      session([
+        tool(
+          "agent-task",
+          {},
+          {
+            native_task: {
+              task_id: "agent-task",
+              task_type: "local_agent",
+              description: "Review the parser",
+            },
+          },
+          "Task",
+        ),
+        tool(
+          "main-session",
+          { description: "Main session", subagent_type: "main-session" },
+          {
+            native_task: {
+              task_id: "main-session",
+              task_type: "local_agent",
+              subagent_type: "main-session",
+            },
+          },
+          "Task",
+        ),
+      ]),
+    );
+    expect(entries.map((entry) => entry.id)).toEqual(["agent-task"]);
+    expect(entries[0]).toMatchObject({ title: "Review the parser" });
+  });
   it("does not mark a child completed merely because its wait call or parent turn finished", () => {
     const entries = nativeAgents(
       session(

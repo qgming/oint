@@ -198,6 +198,25 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       inspectorToggle.current?.focus();
     setInspectorOpen(false);
   }, []);
+  const openDiff = useCallback(() => {
+    setInspectorViews((views) => {
+      const view = views[inspectorOwnerId] ?? {
+        tab: "menu",
+        surfaces: [],
+        selection: null,
+        opened: [],
+      };
+      return {
+        ...views,
+        [inspectorOwnerId]: {
+          ...view,
+          tab: "diff",
+          surfaces: view.surfaces.includes("diff") ? view.surfaces : [...view.surfaces, "diff"],
+        },
+      };
+    });
+    setInspectorOpen(true);
+  }, [inspectorOwnerId]);
   useEffect(() => {
     try {
       localStorage.setItem("oint.workbench.inspectorOpen", String(inspectorOpen));
@@ -554,6 +573,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                       }}
                       reportError={reportError}
                       onInspect={inspect}
+                      onOpenDiff={openDiff}
                     />
                   )}
                 </header>
@@ -671,7 +691,8 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                         ...view,
                         surfaces: view.surfaces.filter((item) => item !== surface),
                         tab:
-                          view.tab === surface && (surface === "files" || !view.selection)
+                          view.tab === surface &&
+                          (surface === "files" || surface === "diff" || !view.selection)
                             ? "menu"
                             : view.tab,
                       },
@@ -741,10 +762,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
               project={projectEditor.kind === "edit" ? projectEditor.project : undefined}
               onSaved={(saved) => {
                 setProjectEditor(null);
-                if (projectEditor.kind === "add") {
-                  setProjectId(saved.id);
-                  setNewSessionProject(saved.id);
-                }
+                if (projectEditor.kind === "add") setProjectId(saved.id);
               }}
               onClose={() => setProjectEditor(null)}
             />

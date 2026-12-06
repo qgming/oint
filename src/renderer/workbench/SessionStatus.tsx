@@ -1,9 +1,10 @@
 import { Popover } from "@base-ui/react/popover";
-import { MoreHorizontal, SquareMenu } from "lucide-react";
+import { FileDiff, MoreHorizontal, SquareMenu } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
   BACKEND_LABELS,
+  type ProjectDiff,
   type SessionStatus as SessionStatusValue,
   type TaskStatus,
   type WorkbenchApi,
@@ -52,6 +53,7 @@ export function SessionStatus({
   onOpen,
   reportError,
   onInspect,
+  onOpenDiff,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
   session: WorkbenchSession;
@@ -61,10 +63,29 @@ export function SessionStatus({
   onOpen?(): void;
   reportError(error: unknown): void;
   onInspect(selection: InspectorSelection | null): void;
+  onOpenDiff(): void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
+  const [diff, setDiff] = useState<ProjectDiff | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Refresh the change summary when the session updates.
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setDiff(null);
+    void api.projectDiff(session.id).then(
+      (next) => {
+        if (active) setDiff(next);
+      },
+      () => {
+        if (active) setDiff(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, open, session.id, session.updatedAt]);
   const entries = useMemo(
     () => sessionAgents(session, snapshot.sessions, snapshot.tasks),
     [session, snapshot.sessions, snapshot.tasks],
@@ -123,14 +144,6 @@ export function SessionStatus({
         >
           <Popover.Popup className="wb-status-panel" aria-label={text.sessionStatus}>
             <div className="wb-status-section">
-              <WorkspaceOpener
-                api={api}
-                sessionId={session.id}
-                text={text}
-                reportError={reportError}
-              />
-            </div>
-            <div className="wb-status-section">
               <div className="wb-status-row">
                 <AgentIcon backend={session.backend} size={16} />
                 <span className="wb-status-name">{BACKEND_LABELS[session.backend]}</span>
@@ -139,17 +152,58 @@ export function SessionStatus({
                   {status}
                 </span>
               </div>
-              {session.model && (
-                <p className="wb-status-model" title={session.model}>
-                  {session.model}
-                </p>
-              )}
             </div>
-            <section className="wb-status-section wb-status-agents" aria-label={text.subagents}>
-              <div className="wb-status-agents-heading">
-                <h2>
-                  {text.subagents}
-                  {entries.length > 0 && (
+            <div className="wb-status-section">
+              <WorkspaceOpener
+                api={api}
+                sessionId={session.id}
+                text={text}
+                reportError={reportError}
+              />
+            </div>
+            <section className="wb-status-section" aria-label={text.projectDiff}>
+              <Button
+                variant="unstyled"
+                size="unstyled"
+                className="wb-status-row wb-status-action"
+                aria-label={
+                  diff && !diff.git
+                    ? text.notGitRepository
+                    : `${text.projectDiff}: +${diff?.added ?? 0} −${diff?.removed ?? 0}`
+                }
+                title={
+                  diff && !diff.git
+                    ? text.notGitRepository
+                    : `${text.projectDiff}: +${diff?.added ?? 0} −${diff?.removed ?? 0}`
+                }
+                onClick={() => {
+                  setOpen(false);
+                  onOpenDiff();
+                }}
+              >
+                <FileDiff size={16} />
+                <span className="wb-status-name">{text.projectDiff}</span>
+                <span className="wb-status-value wb-status-diff" aria-busy={!diff}>
+                  {diff ? (
+                    diff.git ? (
+                      <>
+                        <span data-kind="added">+{diff.added}</span>
+                        <span data-kind="removed">−{diff.removed}</span>
+                      </>
+                    ) : (
+                      "—"
+                    )
+                  ) : (
+                    "…"
+                  )}
+                </span>
+              </Button>
+            </section>
+            {entries.length > 0 && (
+              <section className="wb-status-section wb-status-agents" aria-label={text.subagents}>
+                <div className="wb-status-agents-heading">
+                  <h2>
+                    {text.subagents}
                     <span>
                       {" · "}
                       {(running ? text.runningAgents : text.totalAgents).replace(
@@ -157,9 +211,7 @@ export function SessionStatus({
                         String(running || entries.length),
                       )}
                     </span>
-                  )}
-                </h2>
-                {entries.length > 0 && (
+                  </h2>
                   <Button
                     variant="unstyled"
                     size="unstyled"
@@ -170,9 +222,7 @@ export function SessionStatus({
                   >
                     <MoreHorizontal size={14} />
                   </Button>
-                )}
-              </div>
-              {entries.length ? (
+                </div>
                 <div className="wb-status-agent-list">
                   {entries.map((entry) => {
                     const label = entry.native
@@ -217,10 +267,8 @@ export function SessionStatus({
                     );
                   })}
                 </div>
-              ) : (
-                <p className="wb-status-empty">{text.noSubagents}</p>
-              )}
-            </section>
+              </section>
+            )}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
