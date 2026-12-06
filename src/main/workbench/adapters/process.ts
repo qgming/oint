@@ -463,17 +463,24 @@ export class OwnedProcess {
     }
     if (pid && !this.didExit) {
       if (process.platform === "win32") {
-        await new Promise<void>((resolve, reject) => {
+        const code = await new Promise<number | null>((resolve, reject) => {
           const killer = spawn("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
             windowsHide: true,
             stdio: "ignore",
           });
           killer.once("error", reject);
-          killer.once("close", (code) => {
-            if (code === 0 || this.didExit) resolve();
-            else reject(new Error(`无法停止 CLI 进程树 (${pid}, ${code})。`));
-          });
+          killer.once("close", resolve);
         });
+        if (code !== 0 && !this.didExit) {
+          // Terminating the job can end the launcher before taskkill opens its
+          // PID, so a transient "not found" must not be reported as a failed
+          // stop. The final exit wait below still verifies the real outcome.
+          await Promise.race([
+            this.exited.promise,
+            new Promise<void>((resolve) => setTimeout(resolve, 1_000)),
+          ]);
+          if (!this.didExit) throw new Error(`无法停止 CLI 进程树 (${pid}, ${code})。`);
+        }
       } else {
         try {
           process.kill(-pid, "SIGKILL");
