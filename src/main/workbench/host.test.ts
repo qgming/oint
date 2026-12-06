@@ -738,7 +738,7 @@ describe("WorkbenchHost", () => {
     settings.backends.antigravity.magpieExecutable = "D:\\Magpie Apps\\magpie.exe";
     await host.saveSettings(settings);
     await host.send({ sessionId: current.id, text: "First turn" });
-    await until(() => host.snapshot().sessions[0]?.status === "idle");
+    await host.waitForIdle();
     expect(created).toHaveBeenLastCalledWith(
       "antigravity",
       expect.objectContaining({
@@ -762,7 +762,7 @@ describe("WorkbenchHost", () => {
     direct.backends.antigravity.launchMode = "direct";
     await host.saveSettings(direct);
     await host.send({ sessionId: current.id, text: "Continue saved session" });
-    await until(() => host.snapshot().sessions[0]?.status === "idle");
+    await host.waitForIdle();
     expect(created).toHaveBeenLastCalledWith(
       "antigravity",
       expect.objectContaining({ launchMode: "direct" }),

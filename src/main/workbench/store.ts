@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   BACKEND_IDS,
   type BackendId,
@@ -533,7 +534,22 @@ export class WorkbenchStore {
       const temporary = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
       try {
         await writeFile(temporary, payload, { encoding: "utf8", mode: 0o600 });
-        await rename(temporary, this.filePath);
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await rename(temporary, this.filePath);
+            break;
+          } catch (error) {
+            // Windows readers and scanners can briefly deny file replacement.
+            // Keep the original snapshot intact and bound the retry to 1.5s.
+            if (
+              process.platform !== "win32" ||
+              attempt >= 5 ||
+              !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")
+            )
+              throw error;
+            await delay(100 * (attempt + 1));
+          }
+        }
       } catch (error) {
         await rm(temporary, { force: true }).catch(() => undefined);
         throw error;
