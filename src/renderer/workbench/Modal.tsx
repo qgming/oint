@@ -11,6 +11,7 @@ export function Modal({
   wide = false,
   className = "",
   initialFocus,
+  actions,
 }: {
   title: string;
   closeLabel: string;
@@ -19,6 +20,8 @@ export function Modal({
   wide?: boolean;
   className?: string;
   initialFocus?: ComponentProps<typeof DialogContent>["initialFocus"];
+  /** Extra controls rendered in the header, left of the close button. */
+  actions?: ReactNode;
 }) {
   return (
     <Dialog
@@ -35,18 +38,21 @@ export function Modal({
       >
         <header className="wb-modal-header">
           <DialogTitle>{title}</DialogTitle>
-          <DialogClose
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="wb-icon-button"
-                aria-label={closeLabel}
-              />
-            }
-          >
-            <X size={18} />
-          </DialogClose>
+          <div className="wb-modal-actions">
+            {actions}
+            <DialogClose
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="wb-icon-button"
+                  aria-label={closeLabel}
+                />
+              }
+            >
+              <X size={18} />
+            </DialogClose>
+          </div>
         </header>
         {children}
       </DialogContent>

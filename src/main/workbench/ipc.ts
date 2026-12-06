@@ -47,6 +47,20 @@ export function registerWorkbenchIpc(
     switch (method) {
       case "snapshot":
         return host.snapshot();
+      case "usageStats": {
+        if (args[0] === undefined || args[0] === null) return host.usageStats();
+        const input = object(args[0]);
+        const source =
+          input.source === "native" ? "native" : input.source === "app" ? "app" : undefined;
+        const projectId =
+          input.projectId === undefined || input.projectId === null
+            ? undefined
+            : text(input.projectId);
+        return host.usageStats({
+          ...(source ? { source } : {}),
+          ...(projectId ? { projectId } : {}),
+        });
+      }
       case "detectBackends": {
         const detected = await detectBackends(host.snapshot().settings);
         host.setBackends(detected);

@@ -385,6 +385,160 @@ export interface WorkbenchSnapshot {
   settings: WorkbenchSettings;
 }
 
+/**
+ * Usage accumulated by the host for one local day, conversation, backend and
+ * model. Buckets are additive: every usage reading is folded into the bucket of
+ * the moment it was reported, so the ledger survives restarts without keeping
+ * one record per model call.
+ */
+export interface StoredUsageBucket {
+  /** Local calendar day, `YYYY-MM-DD`. */
+  date: string;
+  sessionId: string;
+  projectId: string;
+  backend: BackendId;
+  model: string;
+  /** All input tokens processed, including cache reads. */
+  inputTokens: number;
+  outputTokens: number;
+  /** Subset of `inputTokens` served from the prompt cache. */
+  cachedInputTokens: number;
+  /** Subset of `outputTokens` spent on reasoning, when the CLI reports it. */
+  reasoningTokens: number;
+  /** Wall-clock time of the first and last reading folded into this bucket. */
+  firstAt: number;
+  lastAt: number;
+  /** Number of usage readings, used to explain the source of the numbers. */
+  updates: number;
+}
+
+export interface UsageTokenTotals {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  reasoningTokens: number;
+  /** `inputTokens + outputTokens`; cache reads are already inside input. */
+  totalTokens: number;
+}
+
+/** One local day: a heatmap cell and one point on the trend chart. */
+export interface UsageDayPoint {
+  date: string;
+  tokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** Tokens per model key (`backend/model`); models with zero are omitted. */
+  models: Record<string, number>;
+}
+
+export interface UsageModelPoint {
+  /** Stable key `${backend}/${model}` shared by the trend chart and the donut. */
+  key: string;
+  backend: BackendId;
+  model: string;
+  tokens: number;
+  /** 0–1 of all recorded tokens. */
+  share: number;
+}
+
+export interface UsageProjectPoint {
+  projectId: string;
+  name: string;
+  tokens: number;
+  sessions: number;
+  /** 0–1 of all recorded tokens. */
+  share: number;
+}
+
+/** One CLI agent (backend): the source of a slice of the ledger. */
+export interface UsageAgentPoint {
+  backend: BackendId;
+  tokens: number;
+  /** Conversations that recorded usage through this agent. */
+  sessions: number;
+  /** Distinct models used through this agent. */
+  models: number;
+  /** 0–1 of all recorded tokens. */
+  share: number;
+}
+
+export interface UsageSessionBreakdown {
+  total: number;
+  tokens: number;
+  chat: { sessions: number; tokens: number };
+  subagent: { sessions: number; tokens: number };
+}
+
+/** Minimal session shape the usage fold needs; native scans synthesize these. */
+export interface UsageSessionRecord {
+  id: string;
+  parentSessionId?: string;
+  title?: string;
+}
+
+/** `app` folds the program's own ledger; `native` scans every CLI's session files. */
+export type UsageSource = "app" | "native";
+
+export interface UsageStatsInput {
+  source?: UsageSource;
+  /** Only meaningful for the `app` source. */
+  projectId?: string;
+}
+
+/** Complete usage report; the renderer slices ranges locally. */
+export interface UsageStatsReport {
+  generatedAt: number;
+  /** Today's local day, the anchor for heatmap and streak windows. */
+  today: string;
+  totals: UsageTokenTotals;
+  sessions: UsageSessionBreakdown;
+  activeDays: number;
+  peak: { date: string | null; tokens: number };
+  longestSession: { sessionId: string | null; title: string | null; ms: number };
+  /** `current` counts back from today, or yesterday before today has any usage. */
+  streak: { current: number; longest: number };
+  /** All recorded days, ascending. */
+  days: UsageDayPoint[];
+  /** All models with usage, descending by tokens. */
+  models: UsageModelPoint[];
+  /** CLI agents with usage, descending by tokens. */
+  agents: UsageAgentPoint[];
+  /** Projects with usage, descending by tokens. */
+  projects: UsageProjectPoint[];
+  /** Convenience flag so the renderer can show its empty state cheaply. */
+  empty: boolean;
+}
+
+/** Zeroed report used before the first reading and by test doubles. */
+export function emptyUsageReport(now = Date.now()): UsageStatsReport {
+  return {
+    generatedAt: now,
+    today: "",
+    totals: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+    },
+    sessions: {
+      total: 0,
+      tokens: 0,
+      chat: { sessions: 0, tokens: 0 },
+      subagent: { sessions: 0, tokens: 0 },
+    },
+    activeDays: 0,
+    peak: { date: null, tokens: 0 },
+    longestSession: { sessionId: null, title: null, ms: 0 },
+    streak: { current: 0, longest: 0 },
+    days: [],
+    models: [],
+    agents: [],
+    projects: [],
+    empty: true,
+  };
+}
+
 export interface ProjectFileEntry {
   name: string;
   /** Project-relative path, using forward slashes. */
@@ -443,6 +597,11 @@ export interface WorkspaceOpener {
 export interface WorkbenchApi {
   snapshot(): Promise<WorkbenchSnapshot>;
   subscribe(callback: (snapshot: WorkbenchSnapshot) => void): () => void;
+  /**
+   * Omit the input for the app ledger across all projects; pass `projectId`
+   * to scope it, or `source: "native"` to scan every CLI's own history files.
+   */
+  usageStats(input?: UsageStatsInput): Promise<UsageStatsReport>;
   detectBackends(): Promise<BackendInfo[]>;
   backendOptions(
     backend: BackendId,

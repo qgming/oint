@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
+import { dayKeyOf } from "@/shared/local-day";
 import {
   type ApprovalAnswer,
   type ApprovalRequest,
@@ -9,6 +10,7 @@ import {
   BACKEND_LABELS,
   type BackendId,
   type BackendInfo,
+  type ContextUsage,
   type DelegationInput,
   type DelegationResult,
   type DelegationTask,
@@ -19,7 +21,10 @@ import {
   type QueuedMessage,
   type SessionConfiguration,
   type SessionSendInput,
+  type StoredUsageBucket,
   type TaskStatus,
+  type UsageStatsInput,
+  type UsageStatsReport,
   type WorkbenchMessage,
   type WorkbenchProject,
   type WorkbenchSession,
@@ -36,6 +41,13 @@ import type {
   NativeTitleTarget,
 } from "./backend";
 import { ORCHESTRATION_INPUT } from "./backend";
+import {
+  foldOintUsage,
+  NATIVE_SCAN_BACKENDS,
+  type NativeUsageOptions,
+  type NativeUsageScan,
+  scanNativeUsage,
+} from "./native-usage";
 import { cachedBackendOptions, readBackendOptions } from "./options";
 import { childConfiguration, delegationCeiling } from "./orchestration-permissions";
 import { createAgentWorktree } from "./orchestration-workspace";
@@ -49,11 +61,14 @@ import {
   type WorkbenchData,
   WorkbenchStore,
 } from "./store";
+import { buildUsageReport, usageBucketKey } from "./usage";
 
 export interface WorkbenchHostOptions {
   dataDir: string;
   factory: BackendFactory;
   onChange?: (snapshot: WorkbenchSnapshot) => void;
+  /** Native history roots; `false` disables disk scanning (tests). */
+  nativeUsage?: NativeUsageOptions | false;
 }
 
 interface RunOutcome {
@@ -211,6 +226,7 @@ export class WorkbenchHost {
   private readonly reservedQueues = new Set<string>();
   private readonly blockedDirectories = new Map<string, string>();
   private readonly unconfirmedAdapters = new Set<BackendAdapter>();
+  private usageIndex: Map<string, StoredUsageBucket>;
   private backends: BackendInfo[] = [];
   private emitTimer?: ReturnType<typeof setTimeout>;
   private saveTimer?: ReturnType<typeof setTimeout>;
@@ -225,6 +241,9 @@ export class WorkbenchHost {
     private readonly data: WorkbenchData,
   ) {
     this.dataDir = options.dataDir;
+    // Older stores omit the ledger entirely; normalize once and index it for O(1) folds.
+    this.data.usage ??= [];
+    this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
   }
 
   async recover(): Promise<void> {
@@ -327,6 +346,126 @@ export class WorkbenchHost {
       }
     }
     return changed;
+  }
+
+  /**
+   * Usage report.
+   *
+   * The default scope covers only sessions Oint itself launched: it backfills
+   * their native history on the first call and later calls reuse the per-file
+   * scan cache. CLI sessions the user ran directly in an Oint project folder
+   * are not part of it. `source: "native"` reports every CLI on the machine.
+   * `projectId` narrows the default scope before folding.
+   */
+  async usageStats(input: UsageStatsInput = {}): Promise<UsageStatsReport> {
+    const now = Date.now();
+    const scan = await this.nativeScan(input.source === "native");
+
+    if (input.source === "native") {
+      // Antigravity keeps its history inside an ACP server, not a readable
+      // file. Fold its ledger buckets in so no agent is missing.
+      const fallback = this.data.usage.filter(
+        (bucket) => !NATIVE_SCAN_BACKENDS.includes(bucket.backend),
+      );
+      const fallbackIds = new Set(fallback.map((bucket) => bucket.sessionId));
+      return buildUsageReport({
+        buckets: [...(scan?.buckets ?? []), ...fallback],
+        sessions: [
+          ...(scan?.sessions ?? []),
+          ...this.data.sessions
+            .filter((session) => fallbackIds.has(session.id))
+            .map((session) => ({
+              id: session.id,
+              parentSessionId: session.parentSessionId,
+              title: session.title,
+            })),
+        ],
+        projects: [...this.data.projects, ...(scan?.projects ?? [])],
+        now,
+      });
+    }
+
+    if (scan) {
+      const fold = foldOintUsage({
+        scan,
+        sessions: this.data.sessions,
+        ledger: this.data.usage,
+        ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+      });
+      return buildUsageReport({
+        buckets: fold.buckets,
+        sessions: fold.sessions,
+        // Only projects the app knows about; native-only folders stay in the
+        // "all CLIs" scope.
+        projects: this.data.projects,
+        now,
+      });
+    }
+
+    const buckets =
+      input.projectId === undefined
+        ? this.data.usage
+        : this.data.usage.filter((bucket) => bucket.projectId === input.projectId);
+    return buildUsageReport({
+      buckets,
+      sessions: this.data.sessions,
+      projects: this.data.projects,
+      now,
+    });
+  }
+
+  /** Scan CLI history once, unless tests or a store with nothing to map make it pointless. */
+  private async nativeScan(force = false): Promise<NativeUsageScan | null> {
+    if (this.options.nativeUsage === false) return null;
+    if (!force && !this.data.sessions.some((session) => session.nativeSessionId)) return null;
+    return scanNativeUsage(
+      {
+        cacheFile: path.join(this.dataDir, "native-usage-cache.json"),
+        ...this.options.nativeUsage,
+      },
+      this.data.projects,
+    );
+  }
+
+  /**
+   * Fold one usage reading into the ledger. Context-only updates (the native
+   * `usage_update` events) carry no input/output tokens and are ignored.
+   */
+  private recordUsage(session: WorkbenchSession, usage: ContextUsage): void {
+    const inputTokens = usage.inputTokens ?? 0;
+    const outputTokens = usage.outputTokens ?? 0;
+    if (inputTokens + outputTokens <= 0) return;
+    const at = Date.now();
+    const identity = {
+      date: dayKeyOf(at),
+      sessionId: session.id,
+      backend: session.backend,
+      model: session.model,
+    };
+    const key = usageBucketKey(identity);
+    let bucket = this.usageIndex.get(key);
+    if (!bucket) {
+      bucket = {
+        ...identity,
+        projectId: session.projectId,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+        firstAt: at,
+        lastAt: at,
+        updates: 0,
+      };
+      this.data.usage.push(bucket);
+      this.usageIndex.set(key, bucket);
+    }
+    bucket.inputTokens += inputTokens;
+    bucket.outputTokens += outputTokens;
+    bucket.cachedInputTokens += usage.cachedInputTokens ?? 0;
+    bucket.reasoningTokens += usage.reasoningTokens ?? 0;
+    bucket.firstAt = Math.min(bucket.firstAt, at);
+    bucket.lastAt = Math.max(bucket.lastAt, at);
+    bucket.updates += 1;
   }
 
   snapshot(): WorkbenchSnapshot {
@@ -667,6 +806,9 @@ export class WorkbenchHost {
     this.data.tasks = this.data.tasks.filter(
       (task) => !ids.has(task.parentSessionId) && !ids.has(task.childSessionId),
     );
+    // A deleted conversation takes its ledger with it, matching the visible history.
+    this.data.usage = this.data.usage.filter((bucket) => !ids.has(bucket.sessionId));
+    this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
     await this.commit();
   }
 
@@ -1925,8 +2067,9 @@ export class WorkbenchHost {
             ? typeof value === "boolean"
             : typeof value === "number" && Number.isFinite(value) && value >= 0,
         ),
-      );
+      ) as ContextUsage;
       session.contextUsage = { ...session.contextUsage, ...reading };
+      this.recordUsage(session, reading);
     } else if (event.type === "process-status") {
       if (event.status) session.processStatus = structuredClone(event.status);
       else delete session.processStatus;

@@ -501,10 +501,14 @@ export function Conversation({
                     const running =
                       !user && Boolean(session.activeTurnId) && current?.id === message.id;
                     return (
+                      // Deliberately not a scrollAnchor: @shadcn/react 0.3.1
+                      // re-anchors a stale historical turn when a same-count row
+                      // swap happens (shadcn-ui/ui#11128, shadcn-ui/ui#11181),
+                      // which yanks the reader backwards after sending. autoScroll
+                      // already keeps the viewport on the newest row.
                       <MessageScrollerItem
                         key={message.id}
                         messageId={message.id}
-                        scrollAnchor={user}
                         className={user ? "-mb-5" : undefined}
                       >
                         <Message

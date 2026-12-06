@@ -5,6 +5,7 @@ import {
   type Attachment,
   BACKEND_IDS,
   BACKEND_LABELS,
+  emptyUsageReport,
   type WorkbenchApi,
   type WorkbenchSession,
   type WorkbenchSnapshot,
@@ -93,6 +94,7 @@ function fixture() {
     })),
     projectDiffPatch: vi.fn(async () => ""),
     snapshot: vi.fn(async () => snapshot),
+    usageStats: vi.fn(async () => emptyUsageReport()),
     subscribe: vi.fn(() => () => {}),
     detectBackends: vi.fn(async () => snapshot.backends),
     backendOptions: vi.fn(async () => ({

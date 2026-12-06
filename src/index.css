@@ -25,6 +25,14 @@
   --color-border: var(--wb-line);
   --color-input: var(--wb-line);
   --color-ring: var(--wb-muted);
+  --color-chart-1: var(--wb-chart-1);
+  --color-chart-2: var(--wb-chart-2);
+  --color-chart-3: var(--wb-chart-3);
+  --color-chart-4: var(--wb-chart-4);
+  --color-chart-5: var(--wb-chart-5);
+  --color-ink-2: var(--wb-text);
+  --color-ink-3: var(--wb-muted);
+  --color-ink-4: color-mix(in srgb, var(--wb-muted) 72%, transparent);
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;

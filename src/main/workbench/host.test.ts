@@ -66,6 +66,8 @@ async function fixture(
   const aborted: string[] = [];
   const host = await createWorkbenchHost({
     dataDir: path.join(directory, "state"),
+    // Usage tests must never read the developer's real CLI history.
+    nativeUsage: false,
     factory: (backend, info): BackendAdapter => {
       lifecycle.created?.(backend, info);
       let activeSession = "";
@@ -1235,6 +1237,63 @@ describe("WorkbenchHost", () => {
     await host.send({ sessionId: current.id, text: "Reset context usage" });
     await host.waitForIdle();
     expect(host.snapshot().sessions[0]?.contextUsage).toBeUndefined();
+  });
+
+  it("folds usage readings into a report and persists the ledger", async () => {
+    const { host, session, directory } = await fixture(async (_input, hooks) => {
+      hooks.event({
+        type: "usage",
+        usage: { inputTokens: 1000, outputTokens: 200, cachedInputTokens: 400 },
+      });
+      // Context-only updates must not create another ledger reading.
+      hooks.event({ type: "usage", usage: { contextTokens: 1200, contextWindow: 10000 } });
+      return { text: "ok" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Go" });
+    await host.waitForIdle();
+
+    const report = await host.usageStats();
+    expect(report.empty).toBe(false);
+    expect(report.totals).toEqual({
+      inputTokens: 1000,
+      outputTokens: 200,
+      cachedInputTokens: 400,
+      reasoningTokens: 0,
+      totalTokens: 1200,
+    });
+    expect(report.days).toHaveLength(1);
+    expect(report.models).toHaveLength(1);
+    expect(report.agents).toEqual([
+      { backend: "claude", tokens: 1200, sessions: 1, models: 1, share: 1 },
+    ]);
+    expect((await host.usageStats({ projectId: current.projectId })).totals.totalTokens).toBe(1200);
+    expect((await host.usageStats({ projectId: "other-project" })).empty).toBe(true);
+    expect(report.projects[0]).toMatchObject({
+      projectId: current.projectId,
+      tokens: 1200,
+      sessions: 1,
+    });
+    expect(report.sessions).toMatchObject({
+      total: 1,
+      tokens: 1200,
+      chat: { sessions: 1, tokens: 1200 },
+      subagent: { sessions: 0, tokens: 0 },
+    });
+
+    const saved = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(saved.usage).toHaveLength(1);
+    expect(saved.usage[0]).toMatchObject({
+      sessionId: current.id,
+      inputTokens: 1000,
+      outputTokens: 200,
+      cachedInputTokens: 400,
+      updates: 1,
+    });
+
+    await host.deleteSession(current.id);
+    expect((await host.usageStats()).empty).toBe(true);
+    expect((await new WorkbenchStore(path.join(directory, "state")).load()).usage).toEqual([]);
   });
 
   it("rejects configuration changes while a turn is running", async () => {

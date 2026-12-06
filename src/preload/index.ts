@@ -6,6 +6,7 @@ const invoke = (method: string, ...args: unknown[]) =>
 
 const api: WorkbenchApi = {
   snapshot: () => invoke("snapshot"),
+  usageStats: (input) => invoke("usageStats", input),
   subscribe: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, snapshot: WorkbenchSnapshot) =>
       callback(snapshot);

@@ -1,4 +1,5 @@
 import {
+  ChartColumn,
   ChevronRight,
   FolderOpen,
   FolderPlus,
@@ -8,7 +9,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Search,
-  Settings2,
+  Settings,
   TerminalSquare,
   X,
 } from "lucide-react";
@@ -43,13 +44,14 @@ import { ResizableSidebar } from "./ResizableSidebar";
 import { type InspectorSurface, type InspectorTab, RightSidebar } from "./RightSidebar";
 import { SessionStatus } from "./SessionStatus";
 import { SettingsDialog } from "./SettingsDialog";
-import { strings } from "./strings";
+import { isActive, strings } from "./strings";
 import {
   type InspectorSelection,
   inspectorSelectionId,
   nativeAgents,
   SubagentNavigationContext,
 } from "./subagents";
+import { UsageStatsDialog } from "./UsageStats";
 import { WindowControls } from "./WindowControls";
 import "./workbench.css";
 
@@ -119,6 +121,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   const searchInput = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [settings, setSettings] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
   const [projectEditor, setProjectEditor] = useState<ProjectEditor | null>(null);
   const [newSessionProject, setNewSessionProject] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -136,6 +139,36 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     snapshot.projects.find((item) => item.id === (session?.projectId ?? projectId)) ??
     snapshot.projects[0];
   const activeProjectId = project?.id ?? null;
+  // Conversations that finished while the user was elsewhere in the workspace.
+  const [unread, setUnread] = useState<ReadonlySet<string>>(() => new Set());
+  const previousStatuses = useRef<Map<string, WorkbenchSession["status"]>>(new Map());
+  useEffect(() => {
+    const previous = previousStatuses.current;
+    const next = new Map<string, WorkbenchSession["status"]>();
+    const finished: string[] = [];
+    for (const item of snapshot.sessions) {
+      next.set(item.id, item.status);
+      const before = previous.get(item.id);
+      if (before && isActive(before) && !isActive(item.status) && item.id !== activeSessionId)
+        finished.push(item.id);
+    }
+    previousStatuses.current = next;
+    if (finished.length === 0) return;
+    setUnread((current) => {
+      const updated = new Set(current);
+      for (const id of finished) updated.add(id);
+      return updated;
+    });
+  }, [snapshot.sessions, activeSessionId]);
+  useEffect(() => {
+    if (!activeSessionId) return;
+    setUnread((current) => {
+      if (!current.has(activeSessionId)) return current;
+      const updated = new Set(current);
+      updated.delete(activeSessionId);
+      return updated;
+    });
+  }, [activeSessionId]);
   const [inspectorOpen, setInspectorOpen] = useState(() => {
     const saved = readSelection("oint.workbench.inspectorOpen");
     return saved === null ? window.innerWidth >= 1100 : saved === "true";
@@ -308,7 +341,8 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-      if (settings || confirmation || projectEditor || newSessionProject !== null) return;
+      if (settings || usageOpen || confirmation || projectEditor || newSessionProject !== null)
+        return;
       if (event.key === ",") {
         event.preventDefault();
         setSettings(true);
@@ -316,7 +350,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [settings, confirmation, projectEditor, newSessionProject]);
+  }, [settings, usageOpen, confirmation, projectEditor, newSessionProject]);
 
   const select = useCallback(
     (id: string, createdProjectId?: string) => {
@@ -482,6 +516,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                       key={item.id}
                       project={item}
                       sessions={projectSessions.get(item.id) ?? emptyProjectSessions}
+                      unread={unread}
                       current={project?.id === item.id}
                       collapsed={!query && collapsed.has(item.id)}
                       searching={Boolean(query)}
@@ -523,7 +558,18 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                     title={text.settings}
                     onClick={() => setSettings(true)}
                   >
-                    <Settings2 size={16} />
+                    <Settings size={16} />
+                  </Button>
+                  <Button
+                    variant="unstyled"
+                    size="unstyled"
+                    type="button"
+                    className="wb-icon-button"
+                    aria-label={text.usageStats}
+                    title={text.usageStats}
+                    onClick={() => setUsageOpen(true)}
+                  >
+                    <ChartColumn size={16} />
                   </Button>
                 </footer>
               </aside>
@@ -746,6 +792,14 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
               </div>
             </main>
           </div>
+          {usageOpen && (
+            <UsageStatsDialog
+              api={api}
+              text={text}
+              language={snapshot.settings.language}
+              onClose={() => setUsageOpen(false)}
+            />
+          )}
           {settings && (
             <SettingsDialog
               settings={snapshot.settings}

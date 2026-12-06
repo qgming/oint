@@ -5,6 +5,7 @@ import {
   BACKEND_IDS,
   type BackendId,
   type DelegationTask,
+  type StoredUsageBucket,
   type WorkbenchProject,
   type WorkbenchSession,
   type WorkbenchSettings,
@@ -18,6 +19,8 @@ export interface WorkbenchData {
   projects: WorkbenchProject[];
   sessions: StoredWorkbenchSession[];
   tasks: StoredDelegationTask[];
+  /** Additive day/session/model ledger. Older stores simply omit it. */
+  usage: StoredUsageBucket[];
 }
 
 export interface StoredDelegationTask extends DelegationTask {
@@ -67,6 +70,7 @@ export function emptyWorkbenchData(): WorkbenchData {
     projects: [],
     sessions: [],
     tasks: [],
+    usage: [],
   };
 }
 
@@ -115,6 +119,34 @@ function tools(value: unknown): boolean {
               optionalString(item.nativeAgent.title) &&
               optionalString(item.nativeAgent.parentToolId))),
       ))
+  );
+}
+
+function nonNegative(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function usageBuckets(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (bucket) =>
+        record(bucket) &&
+        typeof bucket.date === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(bucket.date) &&
+        typeof bucket.sessionId === "string" &&
+        typeof bucket.projectId === "string" &&
+        BACKEND_IDS.includes(bucket.backend as BackendId) &&
+        typeof bucket.model === "string" &&
+        nonNegative(bucket.inputTokens) &&
+        nonNegative(bucket.outputTokens) &&
+        nonNegative(bucket.cachedInputTokens) &&
+        nonNegative(bucket.reasoningTokens) &&
+        nonNegative(bucket.firstAt) &&
+        nonNegative(bucket.lastAt) &&
+        Number.isSafeInteger(bucket.updates) &&
+        Number(bucket.updates) >= 0,
+    )
   );
 }
 
@@ -173,7 +205,8 @@ function validateData(value: unknown): asserts value is WorkbenchData {
     Number(value.revision) < 0 ||
     !Array.isArray(value.projects) ||
     !Array.isArray(value.sessions) ||
-    !Array.isArray(value.tasks)
+    !Array.isArray(value.tasks) ||
+    !usageBuckets(value.usage)
   ) {
     throw new Error("工作台数据格式或版本不受支持。");
   }
@@ -488,6 +521,8 @@ export class WorkbenchStore {
     }
     try {
       const data: unknown = JSON.parse(source);
+      // The ledger is additive: stores written before usage tracking simply lack it.
+      if (record(data) && data.version === 2 && data.usage === undefined) data.usage = [];
       validateData(data);
       return data;
     } catch (error) {

@@ -65,14 +65,21 @@ const SessionRow = memo(function SessionRow({
   session,
   selected,
   menuOpen,
+  unread,
   text,
   language,
   onSelect,
   onMenuChange,
   onRename,
   onDelete,
-}: SessionActions & { session: WorkbenchSession; selected: boolean; menuOpen: boolean }) {
+}: SessionActions & {
+  session: WorkbenchSession;
+  selected: boolean;
+  menuOpen: boolean;
+  unread: boolean;
+}) {
   const active = isActive(session.status);
+  const showUnread = unread && !active;
   return (
     <div
       data-session-actions={session.id}
@@ -96,14 +103,21 @@ const SessionRow = memo(function SessionRow({
         onOpenChange={(open) => onMenuChange(open ? `session:${session.id}` : null)}
       >
         <DropdownMenuTrigger
-          className={`wb-icon-button wb-session-actions-trigger${active ? " is-active" : ""}`}
+          className={`wb-icon-button wb-session-actions-trigger${active ? " is-active" : ""}${showUnread ? " is-unread" : ""}`}
           aria-label={`${text.sessionOptions}: ${session.title}`}
-          aria-description={active ? statusLabel(session.status, language) : undefined}
+          aria-description={
+            active
+              ? statusLabel(session.status, language)
+              : showUnread
+                ? text.sessionUnread
+                : undefined
+          }
           data-session-actions-trigger={session.id}
         >
           {active && (
             <LoaderCircle size={15} className="wb-session-running wb-spinning" aria-hidden="true" />
           )}
+          {showUnread && <span className="wb-session-unread-dot" aria-hidden="true" />}
           <MoreHorizontal size={15} className="wb-session-more" aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="wb-menu-content">
@@ -125,6 +139,7 @@ const SessionRow = memo(function SessionRow({
 export const ProjectFolder = memo(function ProjectFolder({
   project,
   sessions,
+  unread,
   current,
   collapsed,
   searching,
@@ -144,6 +159,7 @@ export const ProjectFolder = memo(function ProjectFolder({
 }: SessionActions & {
   project: WorkbenchProject;
   sessions: ProjectSessions;
+  unread: ReadonlySet<string>;
   current: boolean;
   collapsed: boolean;
   searching: boolean;
@@ -155,6 +171,7 @@ export const ProjectFolder = memo(function ProjectFolder({
   onEdit(project: WorkbenchProject): void;
   onRemove(project: WorkbenchProject): void;
 }) {
+  const hasUnread = sessions.visible.some((session) => unread.has(session.id));
   return (
     <section className={`wb-project-group ${collapsed ? "is-collapsed" : ""}`}>
       <Collapsible
@@ -203,10 +220,12 @@ export const ProjectFolder = memo(function ProjectFolder({
             onOpenChange={(open) => onMenuChange(open ? `project:${project.id}` : null)}
           >
             <DropdownMenuTrigger
-              className="wb-icon-button"
+              className={`wb-icon-button wb-project-actions-trigger${hasUnread ? " is-unread" : ""}`}
               aria-label={`${text.projectOptions}: ${project.name}`}
+              aria-description={hasUnread ? text.projectUnread : undefined}
             >
-              <MoreHorizontal size={15} />
+              {hasUnread && <span className="wb-project-unread-dot" aria-hidden="true" />}
+              <MoreHorizontal size={15} className="wb-project-more" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="wb-menu-content">
               <DropdownMenuItem onClick={() => onEdit(project)}>
@@ -241,6 +260,7 @@ export const ProjectFolder = memo(function ProjectFolder({
                 session={session}
                 selected={session.id === selectedId}
                 menuOpen={menu === `session:${session.id}`}
+                unread={unread.has(session.id)}
                 text={text}
                 language={language}
                 onSelect={onSelect}

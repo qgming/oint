@@ -34,6 +34,7 @@ function folder(
   query = "",
   menu: string | null = null,
   appearance = project,
+  unread: ReadonlySet<string> = new Set(),
 ) {
   const actions = {
     onToggle: vi.fn(),
@@ -51,6 +52,7 @@ function folder(
       <ProjectFolder
         project={appearance}
         sessions={indexProjectSessions(sessions, query).get(project.id) ?? emptyProjectSessions}
+        unread={unread}
         current
         collapsed={collapsed}
         searching={Boolean(query)}
@@ -116,6 +118,29 @@ describe("project folder sessions", () => {
     setCollapsed(false);
     expect(toggle.querySelector("img")).toBe(image);
     expect(toggle.textContent).toBe(custom.name);
+  });
+
+  it("marks background completions on the session row and the project's actions trigger", () => {
+    const { container } = folder(
+      [session("Finished task", { updatedAt: 20 }), session("Viewed task", { updatedAt: 10 })],
+      "",
+      null,
+      project,
+      new Set(["Finished task"]),
+    );
+    const row = container.querySelector<HTMLElement>('[data-session-actions="Finished task"]');
+    const trigger = row?.querySelector<HTMLElement>(".wb-session-actions-trigger");
+    expect(trigger?.classList.contains("is-unread")).toBe(true);
+    expect(trigger?.querySelector(".wb-session-unread-dot")).toBeTruthy();
+    expect(trigger?.getAttribute("aria-description")).toBe(text.sessionUnread);
+
+    const projectTrigger = container.querySelector<HTMLElement>(".wb-project-actions-trigger");
+    expect(projectTrigger?.classList.contains("is-unread")).toBe(true);
+    expect(projectTrigger?.querySelector(".wb-project-unread-dot")).toBeTruthy();
+    expect(projectTrigger?.getAttribute("aria-description")).toBe(text.projectUnread);
+
+    const viewed = container.querySelector<HTMLElement>('[data-session-actions="Viewed task"]');
+    expect(viewed?.querySelector(".wb-session-unread-dot")).toBeNull();
   });
 
   it("orders recent main conversations first and hides all child sessions", () => {

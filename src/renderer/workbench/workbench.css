@@ -17,6 +17,11 @@
   --wb-danger-soft: #fceff0;
   --wb-good: #488574;
   --wb-warning: #b2802d;
+  --wb-chart-1: #4f6fbf;
+  --wb-chart-2: #2f8f83;
+  --wb-chart-3: #b7791f;
+  --wb-chart-4: #7c5cbf;
+  --wb-chart-5: #b45464;
   --wb-diff-add: #157347;
   --wb-diff-del: #cf222e;
   --wb-diff-add-soft: color-mix(in srgb, var(--wb-diff-add) 14%, transparent);
@@ -60,6 +65,11 @@
   --wb-danger-soft: #382328;
   --wb-good: #7ebda8;
   --wb-warning: #d4ad67;
+  --wb-chart-1: #7aa2ef;
+  --wb-chart-2: #55b3a5;
+  --wb-chart-3: #d8a64a;
+  --wb-chart-4: #a98ae6;
+  --wb-chart-5: #e08594;
   --wb-diff-add: #3fb950;
   --wb-diff-del: #f85149;
   --wb-diff-add-soft: color-mix(in srgb, var(--wb-diff-add) 18%, transparent);
@@ -469,6 +479,35 @@ summary {
   opacity: 1;
   pointer-events: auto;
 }
+/* Keep the actions trigger visible with a dot while the project has unread sessions. */
+.wb-project-heading .wb-project-actions-trigger.is-unread {
+  opacity: 1;
+  pointer-events: auto;
+}
+.wb-project-actions-trigger.is-unread .wb-project-more {
+  display: none;
+}
+.wb-project-unread-dot {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--wb-live);
+}
+.wb-project-actions-trigger.is-unread[data-popup-open] .wb-project-more {
+  display: block;
+}
+.wb-project-heading:is(:hover, :focus-within)
+  .wb-project-actions-trigger.is-unread
+  .wb-project-more {
+  display: block;
+}
+.wb-project-actions-trigger[data-popup-open] .wb-project-unread-dot {
+  display: none;
+}
+.wb-project-heading:is(:hover, :focus-within) .wb-project-unread-dot {
+  display: none;
+}
 .wb-project-heading .wb-project-add {
   width: 22px;
 }
@@ -557,6 +596,32 @@ summary {
 .wb-session-actions-trigger[data-popup-open] .wb-session-running {
   display: none;
 }
+/* A background completion replaces the row's more icon with a blue dot. */
+.wb-session-actions-trigger.is-unread {
+  opacity: 1;
+}
+.wb-session-actions-trigger.is-unread .wb-session-more {
+  display: none;
+}
+.wb-session-unread-dot {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--wb-live);
+}
+.wb-session-actions-trigger.is-unread[data-popup-open] .wb-session-more {
+  display: block;
+}
+.wb-session-row:is(:hover, :focus-within) .wb-session-actions-trigger.is-unread .wb-session-more {
+  display: block;
+}
+.wb-session-actions-trigger[data-popup-open] .wb-session-unread-dot {
+  display: none;
+}
+.wb-session-row:is(:hover, :focus-within) .wb-session-unread-dot {
+  display: none;
+}
 @media (hover: none) {
   .wb-project-heading .wb-icon-button {
     opacity: 1;
@@ -589,6 +654,9 @@ summary {
   color: var(--wb-text);
 }
 .wb-sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 2px;
   padding: 8px;
 }
 .wb-main {
@@ -1821,6 +1889,68 @@ summary {
 .wb-modal-wide {
   width: min(700px, calc(100vw - 44px));
 }
+.wb-usage-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(1000px, calc(100vw - 44px));
+  height: min(720px, calc(100dvh - 70px));
+  overflow: hidden;
+}
+.wb-usage-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.wb-usage-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 24px;
+  text-align: center;
+  color: var(--wb-muted);
+}
+.wb-usage-empty h2 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+.wb-usage-empty p {
+  max-width: 380px;
+  font-size: 12px;
+}
+.wb-usage-segments {
+  display: inline-flex;
+  gap: 2px;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 8px;
+  min-width: 0;
+  background: var(--wb-soft);
+}
+.wb-usage-segment {
+  border: 0;
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.wb-usage-segment:hover {
+  color: var(--wb-text);
+}
+.wb-usage-segment.is-selected {
+  background: var(--wb-panel);
+  color: var(--wb-text);
+  box-shadow: 0 1px 2px #00000014;
+}
 .wb-modal-header {
   display: flex;
   align-items: center;
@@ -1832,6 +1962,15 @@ summary {
   position: sticky;
   top: 0;
   z-index: 2;
+}
+.wb-usage-modal > .wb-modal-header {
+  position: static;
+  flex: 0 0 auto;
+}
+.wb-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .wb-modal-header h2 {
   font-family: inherit;

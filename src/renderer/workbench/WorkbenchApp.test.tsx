@@ -6,6 +6,8 @@ import {
   BACKEND_IDS,
   BACKEND_LABELS,
   type BackendOptions,
+  emptyUsageReport,
+  type UsageStatsReport,
   type WorkbenchApi,
   type WorkbenchSession,
   type WorkbenchSnapshot,
@@ -107,6 +109,7 @@ function mockApi(initial: WorkbenchSnapshot) {
     })),
     projectDiffPatch: vi.fn(async () => ""),
     snapshot: vi.fn(async () => current),
+    usageStats: vi.fn(async () => emptyUsageReport(createdAt)),
     subscribe: vi.fn((callback) => {
       listeners.add(callback);
       return () => listeners.delete(callback);
@@ -3791,7 +3794,8 @@ describe("CLI workbench", () => {
         }),
       );
       expect(trigger.querySelector(".wb-session-running")).toBeNull();
-      expect(trigger.getAttribute("aria-description")).toBeNull();
+      expect(trigger.querySelector(".wb-session-unread-dot")).toBeTruthy();
+      expect(trigger.getAttribute("aria-description")).toBe(text.sessionUnread);
       fireEvent.click(trigger);
       expect(
         (await screen.findByRole("menuitem", { name: "Delete conversation" })).getAttribute(
@@ -3800,6 +3804,171 @@ describe("CLI workbench", () => {
       ).not.toBe("true");
     },
   );
+
+  it("shows a blue dot for a background completion until the conversation is opened", async () => {
+    const initial = fixture({
+      sessions: [
+        session(),
+        session({ id: "second", title: "Background task", backend: "pi", status: "running" }),
+      ],
+    });
+    const { api, publish } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("button", { name: "Review changes" });
+    const projectTrigger = document.querySelector<HTMLElement>(".wb-project-actions-trigger");
+    expect(projectTrigger?.classList.contains("is-unread")).toBe(false);
+    expect(projectTrigger?.querySelector(".wb-project-unread-dot")).toBeNull();
+
+    act(() =>
+      publish({
+        ...initial,
+        revision: 2,
+        sessions: initial.sessions.map((item) => ({ ...item, status: "idle" })),
+      }),
+    );
+
+    const actions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+    const trigger = within(actions as HTMLElement).getByRole("button", {
+      name: "Conversation actions: Background task",
+    });
+    await waitFor(() => expect(trigger.querySelector(".wb-session-unread-dot")).toBeTruthy());
+    expect(projectTrigger?.classList.contains("is-unread")).toBe(true);
+    expect(projectTrigger?.querySelector(".wb-project-unread-dot")).toBeTruthy();
+    expect(trigger.getAttribute("aria-description")).toBe(text.sessionUnread);
+
+    fireEvent.click(screen.getByRole("button", { name: "Background task" }));
+    await waitFor(() => expect(trigger.querySelector(".wb-session-unread-dot")).toBeNull());
+    expect(projectTrigger?.classList.contains("is-unread")).toBe(false);
+    expect(projectTrigger?.querySelector(".wb-project-unread-dot")).toBeNull();
+  });
+
+  it("opens usage statistics from the footer next to settings", async () => {
+    const { api } = mockApi(fixture());
+    const report: UsageStatsReport = {
+      ...emptyUsageReport(createdAt),
+      today: "2026-12-06",
+      empty: false,
+      totals: {
+        inputTokens: 1000,
+        outputTokens: 200,
+        cachedInputTokens: 400,
+        reasoningTokens: 0,
+        totalTokens: 1200,
+      },
+      sessions: {
+        total: 1,
+        tokens: 1200,
+        chat: { sessions: 1, tokens: 1200 },
+        subagent: { sessions: 0, tokens: 0 },
+      },
+      activeDays: 1,
+      peak: { date: "2026-12-06", tokens: 1200 },
+      streak: { current: 1, longest: 1 },
+      days: [
+        {
+          date: "2026-12-06",
+          tokens: 1200,
+          inputTokens: 1000,
+          outputTokens: 200,
+          models: { "claude/test-model": 1200 },
+        },
+      ],
+      models: [
+        {
+          key: "claude/test-model",
+          backend: "claude",
+          model: "test-model",
+          tokens: 1200,
+          share: 1,
+        },
+      ],
+      agents: [{ backend: "claude", tokens: 1200, sessions: 1, models: 1, share: 1 }],
+      projects: [{ projectId: "project", name: "Example", tokens: 1200, sessions: 1, share: 1 }],
+    };
+    vi.mocked(api.usageStats).mockResolvedValue(report);
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("button", { name: "Review changes" });
+
+    const footer = document.querySelector<HTMLElement>(".wb-sidebar-footer");
+    expect(
+      within(footer as HTMLElement)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Settings", "Usage"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Usage" }));
+    const dialog = await screen.findByRole("dialog", { name: "Usage" });
+    // "Default" is the actual initial scope: the current project's sessions.
+    expect(
+      within(dialog).getByRole("button", { name: "Default" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(await within(dialog).findByText("Token activity")).toBeTruthy();
+    expect(within(dialog).getByText("Usage by agent")).toBeTruthy();
+    expect(within(dialog).getByText("Usage by project")).toBeTruthy();
+    expect(within(dialog).getByText("Daily trend")).toBeTruthy();
+    expect(within(dialog).getByText("Model usage")).toBeTruthy();
+    expect(within(dialog).getByText("Total tokens")).toBeTruthy();
+    // Agent, project, and model rankings all pair a share ring with their list.
+    for (const slot of ["usage-agents", "usage-projects", "usage-models"]) {
+      const section = dialog.querySelector<HTMLElement>(`[data-slot="${slot}"]`);
+      expect(section?.querySelector('[data-slot="usage-donut"]')).toBeTruthy();
+    }
+    // Four disjoint token-composition cards.
+    expect(within(dialog).getByText("Cached input")).toBeTruthy();
+    expect(within(dialog).getByText("Uncached input")).toBeTruthy();
+    expect(within(dialog).getByText("Reasoning")).toBeTruthy();
+    expect(within(dialog).getByText("Output")).toBeTruthy();
+    expect(api.usageStats).toHaveBeenCalledWith({ source: "app" });
+    // "All CLIs" is prefetched in the background so the scan does not block opening.
+    expect(api.usageStats).toHaveBeenCalledWith({ source: "native" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "All CLIs" }));
+    expect(within(dialog).getByText("Usage by agent")).toBeTruthy();
+  });
+
+  it("rolls projects past the top ten into a single other row", async () => {
+    const { api } = mockApi(fixture());
+    const projects = Array.from({ length: 12 }, (_, index) => ({
+      projectId: `project-${index}`,
+      name: `Project ${index}`,
+      tokens: 1200 - index * 100,
+      sessions: 1,
+      share: (1200 - index * 100) / 7800,
+    }));
+    const report: UsageStatsReport = {
+      ...emptyUsageReport(createdAt),
+      empty: false,
+      totals: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 7800,
+      },
+      projects,
+    };
+    vi.mocked(api.usageStats).mockResolvedValue(report);
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("button", { name: "Review changes" });
+    fireEvent.click(screen.getByRole("button", { name: "Usage" }));
+    const dialog = await screen.findByRole("dialog", { name: "Usage" });
+
+    expect(await within(dialog).findByText("Other projects")).toBeTruthy();
+    const section = dialog.querySelector<HTMLElement>('[data-slot="usage-projects"]');
+    expect(section?.querySelectorAll("span[title]")).toHaveLength(10);
+    expect(within(section as HTMLElement).getByText("Project 8")).toBeTruthy();
+    expect(within(section as HTMLElement).queryByText("Project 9")).toBeNull();
+    expect(section?.querySelectorAll('[data-slot="donut-segment"]')).toHaveLength(10);
+  });
+
+  it("shows the usage empty state before any reading", async () => {
+    const { api } = mockApi(fixture());
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("button", { name: "Review changes" });
+    fireEvent.click(screen.getByRole("button", { name: "Usage" }));
+    const dialog = await screen.findByRole("dialog", { name: "Usage" });
+    expect(await within(dialog).findByText("No usage recorded yet")).toBeTruthy();
+  });
 
   it("opens a row menu from the keyboard, keeps it visible while focus moves, and restores focus", async () => {
     const { api } = mockApi(
