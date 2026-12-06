@@ -221,6 +221,18 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       !optionalString(session.reasoningEffort) ||
       !optionalString(session.agent) ||
       !(
+        session.pendingConfiguration === undefined ||
+        (record(session.pendingConfiguration) &&
+          (session.pendingConfiguration.backend === undefined ||
+            BACKEND_IDS.includes(
+              session.pendingConfiguration.backend as (typeof BACKEND_IDS)[number],
+            )) &&
+          typeof session.pendingConfiguration.model === "string" &&
+          typeof session.pendingConfiguration.permissionMode === "string" &&
+          typeof session.pendingConfiguration.reasoningEffort === "string" &&
+          optionalString(session.pendingConfiguration.agent))
+      ) ||
+      !(
         session.contextUsage === undefined ||
         (record(session.contextUsage) &&
           Object.entries(session.contextUsage).every(([key, value]) =>
@@ -308,6 +320,28 @@ function validateData(value: unknown): asserts value is WorkbenchData {
         !(
           message.outcome === undefined ||
           ["completed", "cancelled", "error"].includes(String(message.outcome))
+        ) ||
+        !(
+          message.notice === undefined ||
+          (record(message.notice) &&
+            [
+              "cancelled",
+              "interrupted",
+              "failed",
+              "model",
+              "agent",
+              "agent-mode",
+              "compaction",
+              "retry",
+              "extension",
+              "warning",
+              "info",
+            ].includes(String(message.notice.kind)) &&
+            optionalString(message.notice.detail) &&
+            optionalString(message.notice.from) &&
+            optionalString(message.notice.to) &&
+            (message.notice.backend === undefined ||
+              BACKEND_IDS.includes(message.notice.backend as (typeof BACKEND_IDS)[number])))
         ) ||
         !attachments(message.attachments) ||
         !tools(message.tools) ||

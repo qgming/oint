@@ -473,14 +473,18 @@ export class CodexAdapter implements BackendAdapter {
           if (params.willRetry === true) {
             retrying = true;
             processStatus();
-            hooks.event({ type: "notice", text: description });
+            hooks.event({ type: "notice", topic: "retry", text: description });
           } else done.reject(new Error(description));
           break;
         }
         case "warning":
         case "configWarning":
         case "deprecationNotice":
-          hooks.event({ type: "notice", text: string(params.message) || string(params.summary) });
+          hooks.event({
+            type: "notice",
+            topic: "warning",
+            text: string(params.message) || string(params.summary),
+          });
           break;
       }
     };

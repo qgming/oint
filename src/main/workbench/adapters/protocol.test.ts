@@ -601,7 +601,11 @@ describe("native adapter protocol contracts", () => {
       { type: "process-status", status: { phase: "retrying" } },
       { type: "process-status", status: null },
     ]);
-    expect(test.events).toContainEqual({ type: "notice", text: "Native extension failed" });
+    expect(test.events).toContainEqual({
+      type: "notice",
+      topic: "extension",
+      text: "Native extension failed",
+    });
   }, 25_000);
 
   it("Codex relays native approval, questions, stable delegation id and returns child result to parent", async () => {

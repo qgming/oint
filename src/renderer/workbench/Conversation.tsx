@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Check,
+  CircleAlert,
   Copy,
   FileText,
   ImageIcon,
@@ -54,6 +55,7 @@ import type {
 } from "@/shared/workbench";
 import { ApprovalCard } from "./ApprovalCard";
 import { ComposerConfiguration } from "./ComposerConfiguration";
+import { ConversationNotice } from "./ConversationNotice";
 import {
   ConversationRunStatus,
   MessageContent,
@@ -232,8 +234,9 @@ export function Conversation({
   const fileRef = useRef<HTMLInputElement>(null);
   const active = isActive(session.status);
   const child = Boolean(session.parentSessionId);
-  const backend = snapshot.backends.find((item) => item.id === session.backend);
-  const backendEnabled = snapshot.settings.backends[session.backend].enabled !== false;
+  const activeBackendId = session.pendingConfiguration?.backend ?? session.backend;
+  const backend = snapshot.backends.find((item) => item.id === activeBackendId);
+  const backendEnabled = snapshot.settings.backends[activeBackendId].enabled !== false;
   const importing = pendingFiles.size > 0;
   const canSend =
     session.status !== "stopping" &&
@@ -417,6 +420,12 @@ export function Conversation({
       <DelegationGroup tasks={items} language={snapshot.settings.language} onSelect={onSelect} />
     ) : null;
   const unlinkedTasks = tasks.filter((task) => !linkedTurns.has(task.parentTurnId));
+  const errorInNotice = Boolean(
+    session.error &&
+      session.messages.some(
+        (message) => message.role === "system" && message.notice?.detail === session.error,
+      ),
+  );
 
   return (
     <UILocaleProvider language={snapshot.settings.language}>
@@ -464,9 +473,14 @@ export function Conversation({
                     if (message.role === "system")
                       return (
                         <MessageScrollerItem key={message.id} messageId={message.id}>
-                          <p className="text-center text-xs text-muted-foreground">
-                            {message.text}
-                          </p>
+                          <ConversationNotice
+                            notice={message.notice}
+                            fallback={message.text}
+                            text={text}
+                            alert={Boolean(
+                              session.error && message.notice?.detail === session.error,
+                            )}
+                          />
                         </MessageScrollerItem>
                       );
                     const user = message.role === "user";
@@ -594,13 +608,18 @@ export function Conversation({
                   ))}
                   {session.status === "interrupted" && !session.error && (
                     <MessageScrollerItem messageId={`interrupted:${session.id}`}>
-                      <p className="wb-inline-notice">{text.taskInterrupted}</p>
+                      <ConversationNotice
+                        notice={{ kind: "interrupted" }}
+                        detail={text.taskInterruptedDetail}
+                        text={text}
+                      />
                     </MessageScrollerItem>
                   )}
-                  {session.error && (
+                  {session.error && !errorInNotice && (
                     <MessageScrollerItem messageId={`error:${session.id}`}>
                       <p className="wb-session-error" role="alert">
-                        {session.error}
+                        <CircleAlert aria-hidden="true" />
+                        <span>{session.error}</span>
                       </p>
                     </MessageScrollerItem>
                   )}

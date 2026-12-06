@@ -158,10 +158,40 @@ export interface NativeAgentMessage {
   createdAt: number;
 }
 
+/** Standard notice categories render with the same icon and tone across every CLI. */
+export type ConversationNoticeKind =
+  | "cancelled"
+  | "interrupted"
+  | "failed"
+  | "model"
+  | "agent"
+  | "agent-mode"
+  | "compaction"
+  | "retry"
+  | "extension"
+  | "warning"
+  | "info";
+
+/** Native CLI notice categories; adapters classify their messages with these. */
+export type NoticeTopic = "compaction" | "retry" | "extension" | "warning" | "info";
+
+export interface MessageNotice {
+  kind: ConversationNoticeKind;
+  /** Native or diagnostic detail shown beneath the notice label. */
+  detail?: string;
+  /** Display labels for the previous value of a configuration switch. */
+  from?: string;
+  /** Display labels for the next value of a configuration switch. */
+  to?: string;
+  /** Agent that produced a native notice. */
+  backend?: BackendId;
+}
+
 export interface WorkbenchMessage {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
+  notice?: MessageNotice;
   reasoning?: string;
   createdAt: number;
   /** Actual host-observed end of this assistant run, absent when completion is unknown. */
@@ -200,6 +230,8 @@ export interface WorkbenchSession {
   permissionMode: string;
   reasoningEffort?: string;
   agent?: string;
+  /** Composer changes staged for the next user message; applied when that turn starts. */
+  pendingConfiguration?: SessionConfiguration;
   contextUsage?: ContextUsage;
   processStatus?: SessionProcessStatus;
   activeTurnId?: string;

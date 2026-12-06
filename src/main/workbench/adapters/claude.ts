@@ -741,9 +741,13 @@ export class ClaudeAdapter implements BackendAdapter {
             )
               processStatus(message.status);
             if (string(message.compact_error))
-              hooks.event({ type: "notice", text: string(message.compact_error) });
+              hooks.event({
+                type: "notice",
+                topic: "compaction",
+                text: string(message.compact_error),
+              });
           } else if (message.subtype === "notification")
-            hooks.event({ type: "notice", text: string(message.message) });
+            hooks.event({ type: "notice", topic: "info", text: string(message.message) });
           else if (message.subtype === "api_retry") processStatus("retrying");
           else if (message.subtype === "session_writes_lost")
             throw new Error("Claude Code 无法持久化当前原生会话。请检查磁盘与目录权限后重试。");

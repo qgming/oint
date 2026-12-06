@@ -83,14 +83,16 @@ describe("conversation notices", () => {
     expect(screen.getAllByText(recoveryError)).toHaveLength(1);
     expect(screen.getByRole("alert").textContent).toBe(recoveryError);
     expect(screen.queryByText(text.taskInterrupted)).toBeNull();
-    expect(container.querySelectorAll(".wb-inline-notice, .wb-session-error")).toHaveLength(1);
+    expect(container.querySelectorAll(".wb-notice, .wb-session-error")).toHaveLength(1);
   });
 
-  it("shows the localized fallback when an interrupted session has no detailed error", async () => {
+  it("shows the localized interruption notice when an interrupted session has no detailed error", async () => {
     const { container } = await fixture();
-    expect(screen.getAllByText(text.taskInterrupted)).toHaveLength(1);
+    expect(screen.getByText(text.taskInterrupted)).toBeTruthy();
+    expect(screen.getByText(text.taskInterruptedDetail)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(container.querySelectorAll(".wb-inline-notice, .wb-session-error")).toHaveLength(1);
+    expect(container.querySelectorAll(".wb-notice, .wb-session-error")).toHaveLength(1);
+    expect(container.querySelector(".wb-notice")?.querySelector("svg")).toBeTruthy();
   });
 
   it("preserves a concrete shutdown error on an interrupted session", async () => {
@@ -118,7 +120,7 @@ describe("conversation notices", () => {
     },
   );
 
-  it("retains historical system messages when the current session error clears", async () => {
+  it("retains historical system messages without notice metadata", async () => {
     const history = "执行已取消。已经写入的文件不会自动回滚。";
     const { update } = await fixture({
       error: recoveryError,
@@ -129,5 +131,68 @@ describe("conversation notices", () => {
     expect(screen.getByText(history)).toBeTruthy();
     expect(screen.queryByText(recoveryError)).toBeNull();
     expect(screen.queryByText(text.taskInterrupted)).toBeNull();
+  });
+
+  it("renders a failed notice once instead of repeating the red error block", async () => {
+    const error = "Codex 进程退出";
+    const { container } = await fixture({
+      status: "error",
+      error,
+      messages: [
+        {
+          id: "failed",
+          role: "system",
+          text: error,
+          createdAt: 1,
+          notice: { kind: "failed", detail: error },
+        },
+      ],
+    });
+    expect(screen.getByRole("alert").textContent).toBe(`${text.noticeFailed}${error}`);
+    expect(screen.getAllByText(error)).toHaveLength(1);
+    expect(container.querySelector(".wb-session-error")).toBeNull();
+    expect(container.querySelector(".wb-notice")?.getAttribute("data-kind")).toBe("failed");
+  });
+
+  it("renders model and agent switches with a pointer between the labels", async () => {
+    await fixture({
+      status: "idle",
+      messages: [
+        {
+          id: "model",
+          role: "system",
+          text: "模型已切换 · Opus → Sonnet",
+          createdAt: 1,
+          notice: { kind: "model", from: "Opus", to: "Sonnet" },
+        },
+        {
+          id: "agent",
+          role: "system",
+          text: "Agent 已切换 · Claude Code → Codex",
+          createdAt: 2,
+          notice: { kind: "agent", from: "Claude Code", to: "Codex" },
+        },
+      ],
+    });
+    expect(screen.getByText("模型已切换 · Opus → Sonnet")).toBeTruthy();
+    expect(screen.getByText("Agent 已切换 · Claude Code → Codex")).toBeTruthy();
+  });
+
+  it("labels native CLI notices with the same wording and their source", async () => {
+    const { container } = await fixture({
+      status: "idle",
+      messages: [
+        {
+          id: "native",
+          role: "system",
+          text: "Native warning",
+          createdAt: 1,
+          notice: { kind: "warning", detail: "Native warning", backend: "codex" },
+        },
+      ],
+    });
+    expect(screen.getByText("Codex · 警告")).toBeTruthy();
+    expect(screen.getByText("Native warning")).toBeTruthy();
+    expect(container.querySelector(".wb-notice")?.getAttribute("data-kind")).toBe("warning");
   });
 });

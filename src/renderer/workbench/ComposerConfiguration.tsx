@@ -11,11 +11,15 @@ import { useBackendOptions } from "./BackendOptions";
 import type { UIStrings } from "./strings";
 
 function configurationOf(session: WorkbenchSession): SessionConfiguration {
+  const pending = session.pendingConfiguration;
+  const backend = pending?.backend ?? session.backend;
+  const source = pending ?? session;
   return {
-    model: session.model,
-    permissionMode: session.permissionMode,
-    reasoningEffort: session.reasoningEffort ?? "",
-    ...(session.backend === "opencode" ? { agent: session.agent ?? "" } : {}),
+    ...(pending?.backend ? { backend: pending.backend } : {}),
+    model: source.model,
+    permissionMode: source.permissionMode,
+    reasoningEffort: source.reasoningEffort ?? "",
+    ...(backend === "opencode" ? { agent: source.agent ?? "" } : {}),
   };
 }
 
@@ -36,34 +40,25 @@ export function ComposerConfiguration({
   onBusy(value: boolean): void;
   reportError(error: unknown): void;
 }) {
-  const backend = snapshot.backends.find((item) => item.id === session.backend);
+  const [configuration, setConfiguration] = useState(() => configurationOf(session));
+  const backend = snapshot.backends.find(
+    (item) => item.id === (configuration.backend ?? session.backend),
+  );
+  const effectiveBackend = configuration.backend ?? session.backend;
   const project = snapshot.projects.find((item) => item.id === session.projectId);
   const ownDirectory = Boolean(session.cwd && session.cwd !== project?.path);
   const catalog = useBackendOptions(
     api,
-    session.backend,
+    effectiveBackend,
     ownDirectory ? session.id : session.projectId,
     `${backendCatalogIdentity(backend)}${ownDirectory ? `:${session.cwd}` : ""}`,
-    Boolean(backend?.available) && snapshot.settings.backends[session.backend].enabled !== false,
+    Boolean(backend?.available) && snapshot.settings.backends[effectiveBackend].enabled !== false,
   );
-  const [configuration, setConfiguration] = useState(() => configurationOf(session));
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   useEffect(() => {
-    if (!busy.current)
-      setConfiguration({
-        model: session.model,
-        permissionMode: session.permissionMode,
-        reasoningEffort: session.reasoningEffort ?? "",
-        ...(session.backend === "opencode" ? { agent: session.agent ?? "" } : {}),
-      });
-  }, [
-    session.model,
-    session.permissionMode,
-    session.reasoningEffort,
-    session.agent,
-    session.backend,
-  ]);
+    if (!busy.current) setConfiguration(configurationOf(session));
+  }, [session]);
   async function change(next: SessionConfiguration) {
     if (busy.current || disabled) return;
     const previous = configuration;
@@ -86,6 +81,7 @@ export function ComposerConfiguration({
     <fieldset className="wb-composer-configuration" aria-label={text.sessionConfiguration}>
       <AgentModelPicker
         session={session}
+        activeBackend={effectiveBackend}
         snapshot={snapshot}
         api={api}
         configuration={configuration}

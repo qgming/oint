@@ -387,7 +387,11 @@ export class OpenCodeAdapter implements BackendAdapter {
                 compaction.status === "started" ? { phase: "compacting" } : null,
               );
               if (compaction.status === "failed" && string(object(compaction.error).message))
-                hooks.event({ type: "notice", text: string(object(compaction.error).message) });
+                hooks.event({
+                  type: "notice",
+                  topic: "compaction",
+                  text: string(object(compaction.error).message),
+                });
             }
             break;
           }

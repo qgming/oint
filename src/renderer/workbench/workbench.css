@@ -1488,7 +1488,77 @@ summary {
   font-size: 12px;
   line-height: 1.8;
 }
+.wb-notice {
+  display: grid;
+  grid-template-columns: minmax(16px, 1fr) auto minmax(16px, 1fr);
+  align-items: center;
+  column-gap: 12px;
+  margin: 18px 0;
+  color: var(--wb-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.wb-notice-rule {
+  height: 1px;
+  background: var(--wb-line);
+}
+.wb-notice-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  text-align: center;
+}
+.wb-notice-label svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  opacity: 0.8;
+}
+.wb-notice-label > span {
+  overflow-wrap: anywhere;
+}
+.wb-notice-detail {
+  grid-column: 1 / -1;
+  margin: 8px 0 0;
+  padding: 0 12px;
+  color: inherit;
+  opacity: 0.92;
+  font-size: 12px;
+  line-height: 1.7;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wb-notice[data-kind="model"],
+.wb-notice[data-kind="agent"],
+.wb-notice[data-kind="agent-mode"] {
+  color: var(--wb-text);
+}
+.wb-notice[data-kind="failed"] {
+  color: var(--wb-danger);
+}
+.wb-notice[data-kind="failed"] .wb-notice-rule {
+  background: color-mix(in srgb, var(--wb-danger) 30%, var(--wb-line));
+}
+.wb-notice[data-kind="interrupted"],
+.wb-notice[data-kind="warning"],
+.wb-notice[data-kind="compaction"],
+.wb-notice[data-kind="retry"],
+.wb-notice[data-kind="extension"] {
+  color: var(--wb-warning);
+}
+.wb-notice[data-kind="interrupted"] .wb-notice-rule,
+.wb-notice[data-kind="warning"] .wb-notice-rule,
+.wb-notice[data-kind="compaction"] .wb-notice-rule,
+.wb-notice[data-kind="retry"] .wb-notice-rule,
+.wb-notice[data-kind="extension"] .wb-notice-rule {
+  background: color-mix(in srgb, var(--wb-warning) 28%, var(--wb-line));
+}
 .wb-session-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   margin: 15px 0;
   padding: 12px 14px;
   border-radius: 5px;
@@ -1498,6 +1568,12 @@ summary {
   overflow-wrap: anywhere;
   font-size: 12px;
   line-height: 1.8;
+}
+.wb-session-error > svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
 }
 .wb-composer-notice {
   font-size: 11px;

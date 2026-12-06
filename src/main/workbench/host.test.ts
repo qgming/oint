@@ -207,7 +207,8 @@ describe("WorkbenchHost", () => {
     const current = await session();
     await host.send({ sessionId: current.id, text: "Keep our earlier requirements" });
     await host.waitForIdle();
-    const history = host.snapshot().sessions[0]!.messages;
+    const beforeSwitch = host.snapshot().sessions[0]!;
+    const history = beforeSwitch.messages;
     const changed = await host.configureSession(current.id, {
       backend: "codex",
       model: "target",
@@ -215,13 +216,33 @@ describe("WorkbenchHost", () => {
       reasoningEffort: "high",
     });
     expect(changed.id).toBe(current.id);
-    expect(changed.backend).toBe("codex");
+    expect(changed.backend).toBe("claude");
+    expect(changed.pendingConfiguration).toMatchObject({
+      backend: "codex",
+      model: "target",
+      permissionMode: ":ask-for-approval",
+      reasoningEffort: "high",
+    });
     expect(changed.messages).toEqual(history);
-    expect(changed.nativeSessionId).toBeUndefined();
-    const saved = await new WorkbenchStore(path.join(directory, "state")).load();
-    expect(saved.sessions[0]!.handoffMessageId).toBe(history.at(-1)!.id);
+    expect(changed.nativeSessionId).toBe(beforeSwitch.nativeSessionId);
+    expect(
+      (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!
+        .handoffMessageId,
+    ).toBeUndefined();
     await host.send({ sessionId: current.id, text: "Continue on the new agent" });
     await host.waitForIdle();
+    const switched = host.snapshot().sessions[0]!;
+    expect(switched.backend).toBe("codex");
+    expect(switched.messages.slice(0, history.length)).toEqual(history);
+    expect(switched.messages[history.length]).toMatchObject({
+      role: "system",
+      notice: { kind: "agent", from: "Claude Code", to: "Codex" },
+    });
+    expect(switched.messages[history.length + 1]).toMatchObject({
+      role: "user",
+      text: "Continue on the new agent",
+    });
+    expect(switched.nativeSessionId).toBe("native-2");
     expect(calls[1]!.nativeSessionId).toBeUndefined();
     expect(calls[1]!.prompt).toContain("Keep our earlier requirements");
     expect(calls[1]!.prompt).toContain("Continue on the new agent");
@@ -231,6 +252,81 @@ describe("WorkbenchHost", () => {
     expect(calls[2]!.prompt).toBe("One more detail");
     expect(calls[2]!.nativeSessionId).toBe("native-2");
     expect(backends).toEqual(["claude", "codex", "codex"]);
+  });
+
+  it("records mid-conversation model switches once and skips unchanged configuration", async () => {
+    const { host, session } = await fixture(async () => ({ text: "done" }));
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Start" });
+    await host.waitForIdle();
+    const before = host.snapshot().sessions[0]!.messages.length;
+    await host.configureSession(current.id, {
+      model: "next-model",
+      permissionMode: "",
+      reasoningEffort: "",
+    });
+    const staged = host.snapshot().sessions[0]!;
+    expect(staged.messages).toHaveLength(before);
+    expect(staged.model).not.toBe("next-model");
+    expect(staged.pendingConfiguration).toMatchObject({ model: "next-model" });
+    await host.send({ sessionId: current.id, text: "Use the new model" });
+    await host.waitForIdle();
+    const switched = host.snapshot().sessions[0]!;
+    expect(switched.model).toBe("next-model");
+    expect(switched.pendingConfiguration).toBeUndefined();
+    expect(switched.messages[before]).toMatchObject({
+      role: "system",
+      notice: { kind: "model", from: "", to: "next-model" },
+    });
+    expect(switched.messages[before + 1]).toMatchObject({
+      role: "user",
+      text: "Use the new model",
+    });
+    const afterSwitch = switched.messages.length;
+    await host.configureSession(current.id, {
+      model: "next-model",
+      permissionMode: "",
+      reasoningEffort: "",
+    });
+    expect(host.snapshot().sessions[0]?.pendingConfiguration).toBeUndefined();
+    await host.send({ sessionId: current.id, text: "Same model again" });
+    await host.waitForIdle();
+    expect(host.snapshot().sessions[0]?.messages).toHaveLength(afterSwitch + 2);
+  });
+
+  it("records an OpenCode agent-mode switch without emitting a model notice", async () => {
+    const { host, session } = await fixture(async () => ({ text: "done" }));
+    const current = await session("opencode");
+    await host.configureSession(current.id, {
+      model: "",
+      permissionMode: "",
+      reasoningEffort: "",
+      agent: "build",
+    });
+    await host.send({ sessionId: current.id, text: "Start" });
+    await host.waitForIdle();
+    await host.configureSession(current.id, {
+      model: "",
+      permissionMode: "",
+      reasoningEffort: "",
+      agent: "plan",
+    });
+    const staged = host.snapshot().sessions[0]!;
+    expect(staged.agent).toBe("build");
+    expect(staged.pendingConfiguration).toMatchObject({ agent: "plan" });
+    await host.send({ sessionId: current.id, text: "Switch the agent" });
+    await host.waitForIdle();
+    const switched = host.snapshot().sessions[0]!;
+    expect(switched.agent).toBe("plan");
+    const notice = switched.messages.findIndex((message) => message.notice?.kind === "agent-mode");
+    expect(switched.messages[notice]).toMatchObject({
+      role: "system",
+      notice: { kind: "agent-mode", from: "build", to: "plan" },
+    });
+    expect(switched.messages[notice + 1]).toMatchObject({
+      role: "user",
+      text: "Switch the agent",
+    });
   });
 
   it("rejects switching a running agent without modifying its configuration or history", async () => {
@@ -1094,7 +1190,7 @@ describe("WorkbenchHost", () => {
   });
 
   it("persists next-turn configuration and keeps streaming parts in native order", async () => {
-    const { host, session, calls, directory } = await fixture(async (_input, hooks) => {
+    const { host, session, calls, directory } = await fixture(async (input, hooks) => {
       hooks.event({ type: "reasoning", text: "Think first" });
       hooks.event({ type: "text", text: "Before" });
       hooks.event({ type: "tool", id: "tool", name: "read", input: "a.ts", status: "running" });
@@ -1106,10 +1202,11 @@ describe("WorkbenchHost", () => {
         status: "completed",
       });
       hooks.event({ type: "text", text: "After" });
-      hooks.event({
-        type: "usage",
-        usage: { contextTokens: 600, contextWindow: 10000, inputTokens: Number.NaN },
-      });
+      if (input.prompt === "Go")
+        hooks.event({
+          type: "usage",
+          usage: { contextTokens: 600, contextWindow: 10000, inputTokens: Number.NaN },
+        });
       return { text: "BeforeAfter" };
     });
     const current = await session();
@@ -1131,6 +1228,12 @@ describe("WorkbenchHost", () => {
       ],
     });
     await host.configureSession(current.id, { model: "", reasoningEffort: "", permissionMode: "" });
+    expect(host.snapshot().sessions[0]?.contextUsage).toEqual({
+      contextTokens: 600,
+      contextWindow: 10000,
+    });
+    await host.send({ sessionId: current.id, text: "Reset context usage" });
+    await host.waitForIdle();
     expect(host.snapshot().sessions[0]?.contextUsage).toBeUndefined();
   });
 
@@ -1483,7 +1586,8 @@ describe("WorkbenchHost", () => {
     ]);
     expect(saved.messages.at(-1)).toMatchObject({
       role: "system",
-      text: expect.stringContaining("执行已取消"),
+      notice: { kind: "cancelled" },
+      text: expect.stringContaining("运行已中断"),
     });
     const persisted = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
     expect(persisted.messages.find((message) => message.role === "assistant")?.tools).toEqual(
@@ -1970,10 +2074,13 @@ describe("WorkbenchHost", () => {
       reasoningEffort: "",
     });
     expect(switched).toMatchObject({
-      backend: "codex",
+      backend: "claude",
       permissionCeiling: 0,
       parentSessionId: root,
-      permissionMode: ":read-only",
+      pendingConfiguration: {
+        backend: "codex",
+        permissionMode: ":read-only",
+      },
     });
     expect(host.snapshot().tasks).toHaveLength(1);
     expect(host.snapshot().sessions.every((item) => !item.error)).toBe(true);

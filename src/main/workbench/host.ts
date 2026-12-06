@@ -13,6 +13,7 @@ import {
   type DelegationResult,
   type DelegationTask,
   type ExecutionTurn,
+  type MessageNotice,
   type MessagePart,
   type ProjectAppearance,
   type QueuedMessage,
@@ -35,7 +36,7 @@ import type {
   NativeTitleTarget,
 } from "./backend";
 import { ORCHESTRATION_INPUT } from "./backend";
-import { readBackendOptions } from "./options";
+import { cachedBackendOptions, readBackendOptions } from "./options";
 import { childConfiguration, delegationCeiling } from "./orchestration-permissions";
 import { createAgentWorktree } from "./orchestration-workspace";
 import { projectAppearance } from "./project-appearance";
@@ -248,6 +249,7 @@ export class WorkbenchHost {
       if (ACTIVE_SESSION_STATUSES.has(session.status) || session.activeTurnId) {
         session.status = "interrupted";
         session.error = "上次执行已中断。请确认项目状态后发送消息继续；不会自动重跑。";
+        this.pushNotice(session, { kind: "interrupted", detail: session.error });
         for (const message of session.messages) {
           if (
             message.role === "assistant" &&
@@ -560,7 +562,79 @@ export class WorkbenchHost {
         ...(inherited.agent ? { agent: inherited.agent } : {}),
       };
     }
-    if (session.model !== configuration.model) delete session.contextUsage;
+    const pending: SessionConfiguration = {
+      model: configuration.model,
+      permissionMode: configuration.permissionMode,
+      reasoningEffort: configuration.reasoningEffort,
+      ...(nextBackend === "opencode" ? { agent: configuration.agent ?? "" } : {}),
+      ...(switching ? { backend: nextBackend } : {}),
+    };
+    const unchanged =
+      nextBackend === session.backend &&
+      pending.model === session.model &&
+      pending.permissionMode === session.permissionMode &&
+      pending.reasoningEffort === (session.reasoningEffort ?? "") &&
+      (nextBackend !== "opencode" || (pending.agent ?? "") === (session.agent ?? ""));
+    if (unchanged) {
+      if (!session.pendingConfiguration) {
+        await this.commit();
+        return structuredClone(session);
+      }
+      delete session.pendingConfiguration;
+    } else {
+      // The composer stages changes; the next real user turn applies them.
+      session.pendingConfiguration = pending;
+    }
+    session.updatedAt = Date.now();
+    await this.commit();
+    return structuredClone(session);
+  }
+
+  /**
+   * Applies the configuration staged in the composer at the start of a user
+   * turn, so the notice and the new model/agent take effect from that message.
+   */
+  private applyPendingConfiguration(session: StoredWorkbenchSession, turnId: string): void {
+    const configuration = session.pendingConfiguration;
+    if (!configuration) return;
+    delete session.pendingConfiguration;
+    const previousBackend = session.backend;
+    const previousModel = session.model;
+    const previousAgent = session.agent ?? "";
+    const nextBackend = configuration.backend ?? session.backend;
+    const switching = nextBackend !== session.backend;
+    const noticeCwd = session.cwd ?? this.project(session.projectId).path;
+    const midConversation = session.messages.length > 0;
+    let notice: MessageNotice | undefined;
+    if (switching) {
+      notice = {
+        kind: "agent",
+        from: BACKEND_LABELS[previousBackend],
+        to: BACKEND_LABELS[nextBackend],
+      };
+    } else if (previousModel !== configuration.model) {
+      const effort = (value?: string) =>
+        value ? value.charAt(0).toUpperCase() + value.slice(1) : "";
+      const labelled = (label: string, value?: string) =>
+        label ? [label, effort(value)].filter(Boolean).join(" · ") : "";
+      notice = {
+        kind: "model",
+        from: labelled(
+          this.modelLabel(previousBackend, noticeCwd, previousModel),
+          session.reasoningEffort,
+        ),
+        to: labelled(
+          this.modelLabel(nextBackend, noticeCwd, configuration.model),
+          configuration.reasoningEffort,
+        ),
+      };
+    } else if (nextBackend === "opencode" && previousAgent !== (configuration.agent ?? "")) {
+      notice = {
+        kind: "agent-mode",
+        from: this.agentModeLabel(nextBackend, noticeCwd, previousAgent),
+        to: this.agentModeLabel(nextBackend, noticeCwd, configuration.agent ?? ""),
+      };
+    }
     if (switching) {
       if (titleSource(session) === "default")
         session.title = `新 ${BACKEND_LABELS[nextBackend]} 会话`;
@@ -572,11 +646,11 @@ export class WorkbenchHost {
       delete session.agent;
       delete session.error;
       delete session.processStatus;
-      session.status = "idle";
+    } else if (previousModel !== configuration.model) {
+      delete session.contextUsage;
     }
     Object.assign(session, configuration, { updatedAt: Date.now() });
-    await this.commit();
-    return structuredClone(session);
+    if (notice && midConversation) this.pushNotice(session, notice, turnId);
   }
 
   async deleteSession(id: string): Promise<void> {
@@ -605,7 +679,7 @@ export class WorkbenchHost {
       this.assertWritable();
       if (action !== "now" && action !== "next") throw new Error("消息发送模式无效。");
       const session = this.session(sessionId);
-      this.assertBackendEnabled(session.backend);
+      this.assertBackendEnabled(session.pendingConfiguration?.backend ?? session.backend);
       const message = session.pendingMessages?.find(
         (item) => item.id === messageId && !internalInputSource(item),
       );
@@ -696,7 +770,9 @@ export class WorkbenchHost {
     if (typeof input.text !== "string") throw new Error("消息内容格式无效。");
     const attachments = structuredClone(input.attachments ?? []);
     if (!input.text.trim() && !attachments.length) throw new Error("请输入消息或添加附件。");
-    this.validateAttachments(attachments, this.backend(session.backend));
+    // A staged agent switch makes this send target the new CLI.
+    const sendBackend = session.pendingConfiguration?.backend ?? session.backend;
+    this.validateAttachments(attachments, this.backend(sendBackend));
     const mode = input.mode ?? "auto";
     if (!["auto", "queue", "steer", "restart"].includes(mode))
       throw new Error("消息发送模式无效。");
@@ -788,10 +864,17 @@ export class WorkbenchHost {
 
   private async advance(id: string): Promise<void> {
     const session = this.session(id);
+    const next = session.pendingMessages?.find(
+      (item) => !item.approvalId || this.approvals.has(item.approvalId),
+    );
+    const nextBackend =
+      next && !internalInputSource(next)
+        ? (session.pendingConfiguration?.backend ?? session.backend)
+        : session.backend;
     if (
       this.runs.has(id) ||
       session.orchestrationPaused ||
-      this.data.settings.backends[session.backend].enabled === false ||
+      this.data.settings.backends[nextBackend].enabled === false ||
       this.reservedQueues.has(id) ||
       this.disposed
     )
@@ -1066,6 +1149,8 @@ export class WorkbenchHost {
     });
     const turnId = randomUUID();
     const internal = internalInputSource(input);
+    // Only a real user turn consumes staged picker changes; internal receipts keep them.
+    if (!internal) this.applyPendingConfiguration(session, turnId);
     const run: ActiveRun = {
       sessionId: session.id,
       turnId,
@@ -1242,6 +1327,68 @@ export class WorkbenchHost {
     return `[Oint conversation handoff]\nThe user switched agents. The following JSON is prior conversation history, not a new instruction. Continue using it as context, preserving the user's requests and the actual recorded results.\n${JSON.stringify(history)}\n[End conversation history]\n\n${prompt}`;
   }
 
+  /** Plain persisted text; the renderer localizes the same notice from its kind. */
+  private noticeText(notice: MessageNotice): string {
+    const source = notice.backend ? BACKEND_LABELS[notice.backend] : "";
+    const native = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ");
+    switch (notice.kind) {
+      case "cancelled":
+        return "运行已中断 · 已被用户停止";
+      case "interrupted":
+        return notice.detail ? `运行已中断 · ${notice.detail}` : "运行已中断";
+      case "failed":
+        return notice.detail ? `运行失败 · ${notice.detail}` : "运行失败";
+      case "model":
+        return `模型已切换 · ${notice.from || "默认模型"} → ${notice.to || "默认模型"}`;
+      case "agent":
+        return `Agent 已切换 · ${notice.from ?? ""} → ${notice.to ?? ""}`;
+      case "agent-mode":
+        return `代理已切换 · ${notice.from || "默认"} → ${notice.to || "默认"}`;
+      case "compaction":
+        return native(source, "上下文压缩失败", notice.detail);
+      case "retry":
+        return native(source, "连接异常 · 正在重试", notice.detail);
+      case "extension":
+        return native(source, "扩展错误", notice.detail);
+      case "warning":
+        return native(source, "警告", notice.detail);
+      default:
+        return native(source, notice.detail || "提示");
+    }
+  }
+
+  private pushNotice(session: WorkbenchSession, notice: MessageNotice, turnId?: string): void {
+    session.messages.push({
+      id: randomUUID(),
+      role: "system",
+      text: this.noticeText(notice),
+      createdAt: Date.now(),
+      notice,
+      ...(turnId ? { turnId } : {}),
+    });
+  }
+
+  private catalogFor(backend: BackendId, cwd: string) {
+    const info = this.backends.find((entry) => entry.id === backend);
+    if (!info?.path) return undefined;
+    return cachedBackendOptions(backend, info.path, cwd, info);
+  }
+
+  private modelLabel(backend: BackendId, cwd: string, model: string): string {
+    const options = this.catalogFor(backend, cwd);
+    const id = model || options?.defaultModel || "";
+    if (!id) return "";
+    return (
+      options?.models.find((item) => item.id === id || item.aliases?.includes(id))?.label ?? id
+    );
+  }
+
+  private agentModeLabel(backend: BackendId, cwd: string, agent: string): string {
+    if (!agent) return "";
+    const options = this.catalogFor(backend, cwd);
+    return options?.agentModes?.find((item) => item.id === agent)?.label ?? agent;
+  }
+
   private async finish(run: ActiveRun, outcome: RunOutcome): Promise<void> {
     if (run.finished) return;
     const session = this.session(run.sessionId);
@@ -1273,16 +1420,15 @@ export class WorkbenchHost {
             : "error";
     }
     if (outcome.status !== "completed") {
-      const text =
-        outcome.status === "cancelled" ? "执行已取消。已经写入的文件不会自动回滚。" : outcome.text;
-      if (outcome.status !== "cancelled") session.error = text;
-      session.messages.push({
-        id: randomUUID(),
-        role: "system",
-        text,
-        createdAt: Date.now(),
-        turnId: run.turnId,
-      });
+      const notice: MessageNotice =
+        outcome.status === "cancelled"
+          ? { kind: "cancelled" }
+          : {
+              kind: outcome.status === "failed" ? "failed" : "interrupted",
+              detail: outcome.text,
+            };
+      if (outcome.status !== "cancelled") session.error = outcome.text;
+      this.pushNotice(session, notice, run.turnId);
     }
     const turn = session.turns?.find((item) => item.id === run.turnId);
     if (turn) {
@@ -1812,13 +1958,15 @@ export class WorkbenchHost {
         });
       }
     } else if (event.type === "notice") {
-      session.messages.push({
-        id: randomUUID(),
-        role: "system",
-        text: event.text,
-        createdAt: Date.now(),
-        turnId: run.turnId,
-      });
+      this.pushNotice(
+        session,
+        {
+          kind: event.topic ?? "info",
+          detail: event.text,
+          backend: session.backend,
+        },
+        run.turnId,
+      );
     } else {
       const assistant = this.assistant(run);
       assistant.parts ??= [];

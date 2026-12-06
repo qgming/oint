@@ -332,14 +332,13 @@ interface CatalogEntry {
 }
 const catalogs = new Map<string, CatalogEntry>();
 
-export async function readBackendOptions(
+function catalogKey(
   id: BackendId,
   executable: string,
   cwd: string,
-  refresh = false,
   launch: BackendLaunchConfiguration = {},
-): Promise<BackendOptions> {
-  const key = JSON.stringify([
+): string {
+  return JSON.stringify([
     id,
     directoryKey(executable),
     directoryKey(cwd),
@@ -350,6 +349,26 @@ export async function readBackendOptions(
         ]
       : []),
   ]);
+}
+
+/** Read a catalog only when the picker already loaded it; never spawn a CLI. */
+export function cachedBackendOptions(
+  id: BackendId,
+  executable: string,
+  cwd: string,
+  launch: BackendLaunchConfiguration = {},
+): BackendOptions | undefined {
+  return catalogs.get(catalogKey(id, executable, cwd, launch))?.options;
+}
+
+export async function readBackendOptions(
+  id: BackendId,
+  executable: string,
+  cwd: string,
+  refresh = false,
+  launch: BackendLaunchConfiguration = {},
+): Promise<BackendOptions> {
+  const key = catalogKey(id, executable, cwd, launch);
   const existing = catalogs.get(key);
   if (!refresh) {
     if (existing?.request) return existing.request;

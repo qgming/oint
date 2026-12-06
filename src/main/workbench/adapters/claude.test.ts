@@ -551,7 +551,11 @@ describe("Claude SDK bridge", () => {
       { type: "process-status", status: { phase: "requesting" } },
       { type: "process-status", status: null },
     ]);
-    expect(test.events).toContainEqual({ type: "notice", text: "Native compaction failed" });
+    expect(test.events).toContainEqual({
+      type: "notice",
+      topic: "compaction",
+      text: "Native compaction failed",
+    });
     expect(test.events.filter((event) => event.type === "text")).toEqual([
       { type: "text", text: "delegation-disabled", sourceId: "msg-1" },
     ]);

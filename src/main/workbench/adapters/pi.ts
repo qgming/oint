@@ -296,7 +296,11 @@ export class PiAdapter implements BackendAdapter {
           if (message.willRetry === true)
             processStatus("compaction-resubmit", { phase: "retrying" });
           if (string(message.errorMessage))
-            hooks.event({ type: "notice", text: string(message.errorMessage) });
+            hooks.event({
+              type: "notice",
+              topic: "compaction",
+              text: string(message.errorMessage),
+            });
           break;
         case "auto_retry_start":
           error = "";
@@ -324,7 +328,8 @@ export class PiAdapter implements BackendAdapter {
           processStatus("summary-retry", null);
           break;
         case "extension_error":
-          if (string(message.error)) hooks.event({ type: "notice", text: string(message.error) });
+          if (string(message.error))
+            hooks.event({ type: "notice", topic: "extension", text: string(message.error) });
           break;
         case "agent_settled":
           if (processStatuses.size) {
@@ -336,7 +341,7 @@ export class PiAdapter implements BackendAdapter {
           break;
         case "extension_ui_request":
           void this.handleUi(message, input, hooks, token, transport).catch((reason: unknown) => {
-            hooks.event({ type: "notice", text: messageOf(reason) });
+            hooks.event({ type: "notice", topic: "extension", text: messageOf(reason) });
             try {
               transport.send({ type: "extension_ui_response", id: message.id, cancelled: true });
             } catch {
@@ -427,7 +432,7 @@ export class PiAdapter implements BackendAdapter {
       return;
     }
     if (message.method === "notify") {
-      hooks.event({ type: "notice", text: string(message.message) });
+      hooks.event({ type: "notice", topic: "info", text: string(message.message) });
       return;
     }
     if (!["select", "confirm", "input", "editor"].includes(string(message.method))) return;

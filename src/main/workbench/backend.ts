@@ -12,6 +12,7 @@ import {
   type DelegationInput,
   type DelegationResult,
   type NativeAgentMessage,
+  type NoticeTopic,
   type SessionProcessStatus,
   type ToolActivity,
 } from "@/shared/workbench";
@@ -41,7 +42,7 @@ export type BackendEvent =
     }
   | { type: "native-session"; id: string; file?: string }
   | { type: "session-title"; title: string }
-  | { type: "notice"; text: string };
+  | { type: "notice"; text: string; topic?: NoticeTopic };
 
 export interface NativeTitleTarget {
   sessionId: string;

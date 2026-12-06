@@ -299,7 +299,11 @@ describe("OpenCode ACP adapter", () => {
       { phase: "retrying", label: "Retry again" },
       null,
     ]);
-    expect(test.events).toContainEqual({ type: "notice", text: "Native compaction failed" });
+    expect(test.events).toContainEqual({
+      type: "notice",
+      topic: "compaction",
+      text: "Native compaction failed",
+    });
   }, 20000);
 
   it.each([true, false])(

@@ -35,6 +35,7 @@ import type { UIStrings } from "./strings";
 
 export function AgentModelPicker({
   session,
+  activeBackend,
   snapshot,
   api,
   configuration,
@@ -45,6 +46,7 @@ export function AgentModelPicker({
   onChange,
 }: {
   session: WorkbenchSession;
+  activeBackend: BackendId;
   snapshot: WorkbenchSnapshot;
   api: WorkbenchApi;
   configuration: SessionConfiguration;
@@ -56,11 +58,11 @@ export function AgentModelPicker({
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
-  const [browsing, setBrowsing] = useState<BackendId>(session.backend);
+  const [browsing, setBrowsing] = useState<BackendId>(activeBackend);
   const [query, setQuery] = useState("");
   useEffect(() => {
-    setBrowsing(session.backend);
-  }, [session.backend]);
+    setBrowsing(activeBackend);
+  }, [activeBackend]);
   const backend = snapshot.backends.find((item) => item.id === browsing);
   const project = snapshot.projects.find((item) => item.id === session.projectId);
   const ownDirectory = Boolean(session.cwd && session.cwd !== project?.path);
@@ -71,7 +73,7 @@ export function AgentModelPicker({
     `${backendCatalogIdentity(backend)}${ownDirectory ? `:${session.cwd}` : ""}`,
     open && Boolean(backend?.available) && snapshot.settings.backends[browsing].enabled !== false,
   );
-  const same = browsing === session.backend;
+  const same = browsing === activeBackend;
   const selectedOptions = same ? options : catalog.options;
   const preference = snapshot.settings.backends[browsing];
   const current: SessionConfiguration = same
@@ -92,6 +94,7 @@ export function AgentModelPicker({
       item.aliases?.includes(configuration.model || options.defaultModel),
   );
   const effort = configuration.reasoningEffort;
+  const pending = Boolean(session.pendingConfiguration);
   const label = triggerModel?.label || configuration.model || options?.defaultModel || text.model;
   const items = [
     ...(currentId &&
@@ -118,7 +121,7 @@ export function AgentModelPicker({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setBrowsing(session.backend);
+          setBrowsing(activeBackend);
           setQuery("");
         }
       }}
@@ -159,12 +162,13 @@ export function AgentModelPicker({
         showChevron={false}
         aria-label={text.model}
         data-value={configuration.model}
-        title={`${BACKEND_LABELS[session.backend]} · ${label}${effort ? ` · ${reasoningEffortLabel(effort)}` : ""}`}
+        data-pending={pending || undefined}
+        title={`${BACKEND_LABELS[activeBackend]} · ${label}${effort ? ` · ${reasoningEffortLabel(effort)}` : ""}${pending ? ` · ${text.pendingConfiguration}` : ""}`}
         className="wb-agent-model-trigger"
         render={<Button variant="ghost" size="sm" />}
       >
         <ComboboxValue>
-          <AgentIcon backend={session.backend} size={16} />
+          <AgentIcon backend={activeBackend} size={16} />
           <span className="wb-agent-model-label">{label}</span>
           {effort && (
             <span className="wb-agent-model-effort">

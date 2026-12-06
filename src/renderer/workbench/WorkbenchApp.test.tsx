@@ -184,9 +184,17 @@ function mockApi(initial: WorkbenchSnapshot) {
       });
     }),
     configureSession: vi.fn(async (id, configuration) => {
+      const existing = current.sessions.find((session) => session.id === id)!;
+      const backend = configuration.backend ?? existing.backend;
       const updated = {
-        ...current.sessions.find((session) => session.id === id)!,
-        ...configuration,
+        ...existing,
+        pendingConfiguration: {
+          model: configuration.model,
+          permissionMode: configuration.permissionMode,
+          reasoningEffort: configuration.reasoningEffort,
+          ...(backend === "opencode" ? { agent: configuration.agent ?? "" } : {}),
+          ...(backend !== existing.backend ? { backend } : {}),
+        },
       };
       publish({
         ...current,
@@ -1339,7 +1347,7 @@ describe("CLI workbench", () => {
     ).toBe("My unfinished task");
   });
 
-  it("loads native effort choices and saves composer configuration immediately", async () => {
+  it("loads native effort choices and stages composer configuration", async () => {
     const { api, publish } = mockApi(fixture());
     vi.mocked(api.backendOptions).mockResolvedValue({
       models: [
@@ -1434,7 +1442,7 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(false);
   });
 
-  it("switches agents in place while retaining history, draft and updating the conversation icon", async () => {
+  it("stages agent switches for the next message while retaining history and draft", async () => {
     const { api } = mockApi(
       fixture({
         sessions: [
@@ -1449,7 +1457,7 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     const input = await screen.findByRole("textbox", { name: text.placeholder });
     fireEvent.change(input, { target: { value: "Continue my draft" } });
-    const picker = await openComposerPicker();
+    await openComposerPicker();
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
     expect(api.configureSession).not.toHaveBeenCalled();
     const option = await screen.findByRole("option", { name: "Test model" });
@@ -1463,9 +1471,14 @@ describe("CLI workbench", () => {
         reasoningEffort: "",
       }),
     );
-    await waitFor(() => expect(picker.querySelector(".wb-agent-icon-codex")).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Model" }).querySelector(".wb-agent-icon-codex"),
+      ).toBeTruthy(),
+    );
+    // The conversation keeps its running agent until the staged switch is sent.
     expect(
-      screen.getByRole("button", { name: "Review changes" }).querySelector(".wb-agent-icon-codex"),
+      screen.getByRole("button", { name: "Review changes" }).querySelector(".wb-agent-icon-claude"),
     ).toBeTruthy();
     expect((input as HTMLTextAreaElement).value).toBe("Continue my draft");
     expect(screen.getByText("Keep earlier requirements")).toBeTruthy();
