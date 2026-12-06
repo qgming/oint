@@ -28,6 +28,8 @@ export default defineConfig({
         test: {
           name: "ui",
           environment: "jsdom",
+          // CI 的共享 runner 需要为多步界面交互预留更多时间。
+          testTimeout: process.env.CI ? 20_000 : 5_000,
           include: ["src/**/*.test.tsx"],
           exclude: [...configDefaults.exclude],
           // jsdom 缺 ResizeObserver / matchMedia，组件一用到就 ReferenceError（说明见该文件注释）

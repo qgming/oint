@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -60,7 +60,7 @@ async function fixture(
     steer?: (text: string, input: BackendRunInput | undefined) => Promise<boolean>;
   } = {},
 ) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "oint-host-"));
+  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "oint-host-")));
   temporary.push(directory);
   const calls: BackendRunInput[] = [];
   const aborted: string[] = [];
