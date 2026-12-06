@@ -15,6 +15,7 @@ import {
   toolSearch,
   toolShell,
   toolSubagent,
+  toolSubject,
 } from "./tool-details";
 
 const png =
@@ -444,5 +445,74 @@ describe("native tool presentation parsing", () => {
     });
     expect(toolSearch("custom_search", { query: "x" }, output)).toBeNull();
     expect(toolSearch("WebSearch", {}, "https://just-prose.example")).toBeNull();
+  });
+});
+
+describe("backend-neutral tool subjects", () => {
+  it("prefers real command, path and query content over internal tool names", () => {
+    expect(toolSubject("Bash", JSON.stringify({ command: "npm test" }), "")).toMatchObject({
+      kind: "terminal",
+      title: "npm test",
+    });
+    expect(
+      toolSubject("functions.exec_command", JSON.stringify({ command: "git status" }), ""),
+    ).toMatchObject({ kind: "terminal", title: "git status" });
+    expect(
+      toolSubject("Read", JSON.stringify({ file_path: "src/parser.ts" }), "source"),
+    ).toMatchObject({ kind: "read", title: "src/parser.ts" });
+    expect(
+      toolSubject("Write", JSON.stringify({ file_path: "src/new.ts", content: "x" }), "Created"),
+    ).toMatchObject({ kind: "write", title: "src/new.ts" });
+    expect(toolSubject("Grep", JSON.stringify({ pattern: "parse" }), "matches")).toMatchObject({
+      kind: "search",
+      title: "parse",
+    });
+    expect(toolSubject("WebSearch", JSON.stringify({ query: "claude code" }), "")).toMatchObject({
+      kind: "web",
+      title: "claude code",
+    });
+    expect(
+      toolSubject("functions.webfetch", JSON.stringify({ url: "https://example.com" }), ""),
+    ).toMatchObject({ kind: "fetch", title: "https://example.com" });
+  });
+
+  it("adapts structured plans, diffs and MCP tools without backend-specific labels", () => {
+    expect(
+      toolSubject(
+        "TodoWrite",
+        JSON.stringify({
+          todos: [
+            { content: "Inspect", status: "completed" },
+            { content: "Verify", status: "in_progress" },
+          ],
+        }),
+        "",
+      ),
+    ).toMatchObject({ kind: "plan", detail: "1/2" });
+    expect(
+      toolSubject(
+        "Edit",
+        JSON.stringify({
+          file_path: "src/parser.ts",
+          old_string: "const token = 1;",
+          new_string: "const token = 2;",
+        }),
+        "",
+      ),
+    ).toMatchObject({ kind: "edit", title: "src/parser.ts", additions: 1, deletions: 1 });
+    expect(toolSubject("mcp__context7__resolve-library-id", "{}", "")).toMatchObject({
+      kind: "mcp",
+      title: "resolve library id",
+      detail: "context7",
+    });
+  });
+
+  it("treats native command exit codes as row metadata, including explicit failures", () => {
+    expect(
+      toolSubject("shell", JSON.stringify({ command: "false" }), JSON.stringify({ exitCode: 7 })),
+    ).toMatchObject({ kind: "terminal", title: "false", exitCode: 7 });
+    expect(
+      toolSubject("shell", JSON.stringify({ command: "true" }), JSON.stringify({ exitCode: 0 })),
+    ).toMatchObject({ kind: "terminal", exitCode: 0 });
   });
 });

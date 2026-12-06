@@ -59,7 +59,12 @@ import {
   MessageContent,
   ToolImagePreviewContext,
 } from "./ConversationParts";
-import { currentAssistant, finalAnswerStart, processOwnsRunStatus } from "./conversation-runtime";
+import {
+  currentAssistant,
+  finalAnswerStart,
+  messageCopyText,
+  processOwnsRunStatus,
+} from "./conversation-runtime";
 import { DelegationGroup } from "./DelegationCard";
 import { QueuedMessages } from "./QueuedMessages";
 import { isActive, statusLabel, type UIStrings } from "./strings";
@@ -88,10 +93,12 @@ function MessageCopy({
   message,
   text,
   reportError,
+  className,
 }: {
   message: WorkbenchMessage;
   text: UIStrings;
   reportError(error: unknown): void;
+  className?: string;
 }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -99,17 +106,18 @@ function MessageCopy({
     const timer = setTimeout(() => setCopied(false), 2000);
     return () => clearTimeout(timer);
   }, [copied]);
-  const content =
-    message.parts
-      ?.filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n\n") || message.text;
+  const content = messageCopyText(message);
   if (!content.trim()) return null;
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <Button variant="ghost" size="icon-sm" aria-label={copied ? text.copied : text.copy} />
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className={className}
+            aria-label={copied ? text.copied : text.copy}
+          />
         }
         onClick={() => {
           void navigator.clipboard.writeText(content).then(() => setCopied(true), reportError);
@@ -483,6 +491,7 @@ export function Conversation({
                         key={message.id}
                         messageId={message.id}
                         scrollAnchor={user}
+                        className={user ? "-mb-5" : undefined}
                       >
                         <Message
                           align={user ? "end" : "start"}
@@ -501,13 +510,28 @@ export function Conversation({
                               />
                             )}
                             {user ? (
-                              message.text && (
-                                <Bubble align="end" variant="muted">
-                                  <BubbleContent className="whitespace-pre-wrap">
-                                    {message.text}
-                                  </BubbleContent>
-                                </Bubble>
-                              )
+                              <>
+                                {message.text && (
+                                  <Bubble align="end" variant="muted">
+                                    <BubbleContent className="whitespace-pre-wrap">
+                                      {message.text}
+                                    </BubbleContent>
+                                  </Bubble>
+                                )}
+                                {message.text?.trim() && (
+                                  <div
+                                    data-user-copy
+                                    className="-mt-2 flex h-7 w-full items-center justify-end opacity-0 transition-opacity duration-150 group-hover/message:opacity-100 group-focus-within/message:opacity-100"
+                                  >
+                                    <MessageCopy
+                                      message={message}
+                                      text={text}
+                                      reportError={reportError}
+                                      className="pointer-events-none group-hover/message:pointer-events-auto group-focus-within/message:pointer-events-auto"
+                                    />
+                                  </div>
+                                )}
+                              </>
                             ) : (
                               <>
                                 <DelegationTasksContext value={delegatedTasks}>
@@ -534,7 +558,7 @@ export function Conversation({
                                     <ConversationRunStatus session={session} text={text} />
                                   ))}
                                 {!running && (
-                                  <MessageFooter>
+                                  <MessageFooter className="px-0">
                                     <MessageCopy
                                       message={message}
                                       text={text}

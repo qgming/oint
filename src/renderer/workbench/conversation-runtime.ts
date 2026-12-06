@@ -117,6 +117,18 @@ export function finalAnswerStart(message: WorkbenchMessage | undefined): number 
   return start;
 }
 
+/** Copy the final answer body; fall back to all visible text when no final answer is defined. */
+export function messageCopyText(message: WorkbenchMessage): string {
+  const parts = runtimeMessageContent(message);
+  const start = finalAnswerStart(message);
+  return (
+    (start === undefined ? parts : parts.slice(start))
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n\n") || message.text
+  );
+}
+
 export function formatRunDuration(milliseconds: number, language: "zh-CN" | "en-US"): string {
   const total = Math.floor(Math.max(0, milliseconds) / 1000);
   const days = Math.floor(total / 86400);

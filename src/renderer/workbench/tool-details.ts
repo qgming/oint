@@ -482,6 +482,221 @@ function referenceUrl(value: unknown): string {
   }
 }
 
+export type ToolSubjectKind =
+  | "terminal"
+  | "read"
+  | "write"
+  | "edit"
+  | "search"
+  | "web"
+  | "fetch"
+  | "plan"
+  | "agent"
+  | "image"
+  | "notebook"
+  | "mcp"
+  | "tool";
+
+/** Backend-neutral row identity: icon kind, content-derived title and small metadata. */
+export interface ToolSubject {
+  kind: ToolSubjectKind;
+  title: string;
+  detail?: string;
+  additions?: number;
+  deletions?: number;
+  exitCode?: number;
+  image?: "view" | "generate";
+}
+
+const TERMINAL_NAMES = new Set([
+  "bash",
+  "shell",
+  "exec_command",
+  "terminal",
+  "run_command",
+  "local_shell",
+  "execute_command",
+]);
+const READ_NAMES = new Set([
+  "read",
+  "read_file",
+  "readfile",
+  "read_text_file",
+  "view_file",
+  "open_file",
+]);
+const WRITE_NAMES = new Set(["write", "write_file", "writefile", "create_file", "createfile"]);
+const EDIT_NAMES = new Set([
+  "edit",
+  "multiedit",
+  "multi_edit",
+  "edit_file",
+  "apply_patch",
+  "file_change",
+  "replace",
+]);
+const SEARCH_NAMES = new Set([
+  "grep",
+  "glob",
+  "search",
+  "find",
+  "codebase_search",
+  "search_files",
+  "file_search",
+  "ripgrep",
+]);
+const WEB_NAMES = new Set(["websearch", "web_search", "search_web"]);
+const FETCH_NAMES = new Set(["webfetch", "web_fetch", "fetch", "read_url", "browse", "open_url"]);
+const PLAN_NAMES = new Set(["todowrite", "update_plan", "updateplan", "plan"]);
+const AGENT_NAMES = new Set([
+  "agent",
+  "task",
+  "spawnagent",
+  "collabagenttoolcall",
+  "delegate",
+  "subagent",
+]);
+const NOTEBOOK_NAMES = new Set(["notebookedit", "notebook_edit", "notebookread", "notebook_read"]);
+const IMAGE_NAMES = new Set(["imageview", "imagegeneration", "view_image", "read_image", "image"]);
+
+function normalizedToolName(toolName: string): string {
+  return toolName.toLowerCase().replace(/^functions\./, "");
+}
+
+function subjectText(value: string): string {
+  const line = value.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  return line.length > 240 ? `${line.slice(0, 240)}…` : line;
+}
+
+function subjectPath(args: unknown): string {
+  const direct = stringField(
+    args,
+    "file_path",
+    "path",
+    "filePath",
+    "target_file",
+    "notebook_path",
+    "file",
+  );
+  if (direct) return direct.length <= 4_096 ? direct : "";
+  if (typeof args === "string") {
+    const text = args.trim();
+    if (
+      text &&
+      text.length <= 4_096 &&
+      !text.includes("\n") &&
+      !text.startsWith("{") &&
+      !text.startsWith("[")
+    )
+      return text;
+  }
+  return "";
+}
+
+function basename(value: string): string {
+  return value.split(/[\\/]/).at(-1) || value;
+}
+
+function mcpSubject(toolName: string): { title: string; detail?: string } {
+  const parts = toolName.split("__").filter(Boolean);
+  const title = (parts.slice(2).join("__") || parts.at(-1) || toolName).replace(/[-_]/g, " ");
+  const server = parts.length > 2 ? parts[1] : "";
+  return server ? { title, detail: server } : { title };
+}
+
+/**
+ * Classify a tool call from its native structure first, then from backend-neutral names.
+ * Titles prefer real command/path/query content over internal tool names.
+ */
+export function toolSubject(toolName: string, argsText: string, result: unknown): ToolSubject {
+  const args = parseToolValue(argsText);
+  const output = parseToolValue(result);
+  const native = normalizedToolName(toolName);
+  const path = subjectPath(args);
+  const imagePath = recordedImagePath(toolName, args);
+  const images = toolImages(output);
+  if (imagePath || images.length || IMAGE_NAMES.has(native)) {
+    return {
+      kind: "image",
+      title: "",
+      ...(imagePath
+        ? { detail: basename(imagePath) }
+        : images[0]?.name
+          ? { detail: images[0].name }
+          : {}),
+      image: native === "imagegeneration" ? "generate" : "view",
+    };
+  }
+  const shell = toolShell(toolName, args, output);
+  if (shell) {
+    return {
+      kind: "terminal",
+      title: subjectText(shell.command),
+      ...(shell.exitCode !== undefined ? { exitCode: shell.exitCode } : {}),
+    };
+  }
+  const plan = toolPlan(toolName, args, output);
+  if (plan) {
+    const completed = plan.steps.filter((step) => step.status === "completed").length;
+    return { kind: "plan", title: "", detail: `${completed}/${plan.steps.length}` };
+  }
+  const search = toolSearch(toolName, args, output);
+  if (search) return { kind: "web", title: search.queries[0] || search.page || search.pattern };
+  const task = toolNativeTask(output);
+  const subagent = toolSubagent(toolName, args, output);
+  if (task || subagent)
+    return {
+      kind: "agent",
+      title: task?.description || subagent?.description || subagent?.prompt || "",
+    };
+  const diffs = toolDiffs(toolName, args, output);
+  if (diffs.length) {
+    const additions = diffs.reduce((sum, item) => sum + item.additions, 0);
+    const deletions = diffs.reduce((sum, item) => sum + item.deletions, 0);
+    return {
+      kind: "edit",
+      title: diffs[0]?.filename || path || toolName,
+      additions,
+      deletions,
+    };
+  }
+  if (TERMINAL_NAMES.has(native))
+    return {
+      kind: "terminal",
+      title:
+        subjectText(stringField(args, "command", "cmd", "CommandLine")) ||
+        (typeof args === "string" ? subjectText(args) : "") ||
+        toolName,
+    };
+  if (WRITE_NAMES.has(native)) return { kind: "write", title: path || toolName };
+  if (EDIT_NAMES.has(native)) return { kind: "edit", title: path || toolName };
+  if (READ_NAMES.has(native)) return { kind: "read", title: path || toolName };
+  if (SEARCH_NAMES.has(native))
+    return {
+      kind: "search",
+      title:
+        stringField(args, "pattern", "query", "glob", "regex") ||
+        (typeof args === "string" ? subjectText(args) : "") ||
+        toolName,
+    };
+  if (WEB_NAMES.has(native))
+    return {
+      kind: "web",
+      title:
+        stringField(args, "query") ||
+        (typeof args === "string" ? subjectText(args) : "") ||
+        toolName,
+    };
+  if (FETCH_NAMES.has(native))
+    return { kind: "fetch", title: stringField(args, "url", "uri") || toolName };
+  if (PLAN_NAMES.has(native)) return { kind: "plan", title: "" };
+  if (AGENT_NAMES.has(native))
+    return { kind: "agent", title: stringField(args, "description", "prompt") };
+  if (NOTEBOOK_NAMES.has(native)) return { kind: "notebook", title: path || toolName };
+  if (toolName.startsWith("mcp__")) return { kind: "mcp", ...mcpSubject(toolName) };
+  return { kind: "tool", title: toolName };
+}
+
 /** Claude SDK WebSearchOutput and Codex WebSearchThreadItem / WebSearchAction. */
 export function toolSearch(toolName: string, args: unknown, result: unknown): ToolSearch | null {
   if (!["WebSearch", "webSearch"].includes(toolName)) return null;

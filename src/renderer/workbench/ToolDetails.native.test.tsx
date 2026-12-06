@@ -35,9 +35,7 @@ describe("native plan and web search presentations", () => {
     expect(within(activity).queryByRole("progressbar")).toBeNull();
     expect(activity.textContent).not.toContain("Completed");
     expect(screen.getByText("Original native output", { selector: "code" })).toBeTruthy();
-    expect(view.container.querySelector("[data-native-raw]")?.textContent).toContain(
-      '"duration_ms": 300',
-    );
+    expect(view.container.querySelector("[data-native-raw]")).toBeNull();
     view.rerender(
       <ToolDetails
         toolName="Agent"
@@ -97,9 +95,7 @@ describe("native plan and web search presentations", () => {
         .closest("li")
         ?.getAttribute("data-native-step-status"),
     ).toBe("pending");
-    const raw = view.container.querySelector("[data-native-raw]");
-    expect(raw?.textContent).toContain(argsText);
-    expect(raw?.textContent).toContain('"status": "inProgress"');
+    expect(view.container.querySelector("[data-native-raw]")).toBeNull();
     view.rerender(
       <ToolDetails
         toolName="update_plan"
@@ -180,9 +176,7 @@ describe("native plan and web search presentations", () => {
     expect(within(search).getByText("Actual result excerpt")).toBeTruthy();
     expect(within(search).queryByRole("link", { name: /Unsafe/ })).toBeNull();
     expect(view.container.querySelector("img")).toBeNull();
-    expect(view.container.querySelector("[data-native-raw]")?.textContent).toContain(
-      "javascript:alert(1)",
-    );
+    expect(view.container.querySelector("[data-native-raw]")).toBeNull();
     const toggle = within(search).getByRole("button", { name: /Sources/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(toggle);
@@ -224,7 +218,7 @@ describe("native plan and web search presentations", () => {
     expect(terminal.textContent).not.toContain("aggregatedOutput");
     expect(terminal.getAttribute("data-native-exit-code")).toBe("0");
     expect(terminal.querySelector('[data-status="running"],[data-status="error"]')).toBeNull();
-    expect(container.querySelector("[data-native-raw]")?.textContent).toContain('"exitCode": 0');
+    expect(container.querySelector("[data-native-raw]")).toBeNull();
   });
 
   it("preserves shell stdout and stderr without reporting an unknown exit code as success", () => {
@@ -240,14 +234,11 @@ describe("native plan and web search presentations", () => {
     );
     const terminal = container.querySelector("[data-native-shell]") as HTMLElement;
     fireEvent.click(within(terminal).getByRole("button", { name: "check" }));
-    expect(within(terminal).getByText(text.toolExitUnknown)).toBeTruthy();
     expect(within(terminal).getByText(/actual stdout\s+actual stderr/)).toBeTruthy();
     expect(terminal.getAttribute("data-native-exit-code")).toBeNull();
     expect(terminal.querySelector('[data-status="running"],[data-status="error"]')).toBeNull();
     expect(screen.queryByText("exit 0")).toBeNull();
-    expect(container.querySelector("[data-native-raw]")?.textContent).toContain(
-      '"stderr": "actual stderr"',
-    );
+    expect(container.querySelector("[data-native-raw]")).toBeNull();
   });
 
   it("keeps a settled native task with no explicit final status unknown", () => {
@@ -288,7 +279,6 @@ describe("native plan and web search presentations", () => {
     expect(within(terminal).getByText("Real output before pause")).toBeTruthy();
     expect(terminal.querySelector('[data-status="pending"]')).toBeTruthy();
     expect(terminal.querySelector('[data-status="running"],[data-status="error"]')).toBeNull();
-    expect(within(terminal).queryByText(text.toolExitUnknown)).toBeNull();
     expect(terminal.getAttribute("data-native-exit-code")).toBeNull();
     view.rerender(<ToolDetails {...props} running busy />);
     expect(terminal.querySelector('[data-status="running"]')).toBeTruthy();

@@ -1,10 +1,21 @@
 import {
+  Bot,
   Brain,
-  Check,
   CircleAlert,
+  CircleDot,
   CircleMinus,
+  CircleStop,
+  FilePenLine,
+  FilePlus2,
+  FileText,
+  Globe,
   Images,
+  Link,
+  ListTodo,
   LoaderCircle,
+  NotebookPen,
+  Plug,
+  Search,
   Terminal,
   Wrench,
 } from "lucide-react";
@@ -15,6 +26,7 @@ import {
   TraceCollapsible,
   TraceCollapsibleContent,
   TraceCollapsibleTrigger,
+  TraceDescription,
   TraceIcon,
   TraceLine,
   TraceTitle,
@@ -38,12 +50,28 @@ import {
   SubagentNavigationContext,
 } from "./subagents";
 import { ToolDetails } from "./ToolDetails";
-import { isImageTool, toolNativeStopped } from "./tool-details";
+import { isImageTool, type ToolSubjectKind, toolNativeStopped, toolSubject } from "./tool-details";
 
 export const ToolImagePreviewContext = createContext<
   ((toolId: string) => Promise<string>) | undefined
 >(undefined);
 type ToolPart = Extract<RuntimePart, { type: "tool-call" }>;
+
+const toolIcons: Record<ToolSubjectKind, typeof Terminal> = {
+  terminal: Terminal,
+  read: FileText,
+  write: FilePlus2,
+  edit: FilePenLine,
+  search: Search,
+  web: Globe,
+  fetch: Link,
+  plan: ListTodo,
+  agent: Bot,
+  image: Images,
+  notebook: NotebookPen,
+  mcp: Plug,
+  tool: Wrench,
+};
 
 function NativeTool({
   part,
@@ -60,10 +88,11 @@ function NativeTool({
 }) {
   const preview = useContext(ToolImagePreviewContext);
   const tool = message.tools?.find((item) => item.id === part.toolCallId);
-  const image = useMemo(
-    () => isImageTool(part.toolName, part.argsText, part.result),
+  const subject = useMemo(
+    () => toolSubject(part.toolName, part.argsText ?? "", part.result),
     [part.toolName, part.argsText, part.result],
   );
+  const image = subject.kind === "image";
   const [expanded, setExpanded] = useState<boolean>();
   const completedImage = image && tool?.status === "completed";
   const current = !session || currentAssistant(session)?.id === message.id;
@@ -94,14 +123,32 @@ function NativeTool({
           ? text.working
           : unconfirmed
             ? text.toolUnconfirmed
-            : text.planCompleted;
-  const Icon = animatedRunning
+            : "";
+  const StatusIcon = animatedRunning
     ? LoaderCircle
-    : stopped || unconfirmed || pending
-      ? CircleMinus
+    : stopped
+      ? CircleStop
       : failed
         ? CircleAlert
-        : Check;
+        : pending
+          ? CircleDot
+          : unconfirmed
+            ? CircleMinus
+            : undefined;
+  const ToolIcon = toolIcons[subject.kind];
+  const title = image
+    ? part.toolName === "imageGeneration"
+      ? text.imageGenerated
+      : tool?.status === "running"
+        ? text.imageViewing
+        : text.imageViewed
+    : subject.kind === "plan"
+      ? text.plan
+      : subject.kind === "agent" && !subject.title
+        ? text.childAgent
+        : subject.kind === "web" && !subject.title
+          ? text.webSearch
+          : subject.title || part.toolName;
   const loadImage = useMemo(
     () => (preview && tool?.status === "completed" ? () => preview(part.toolCallId) : undefined),
     [preview, part.toolCallId, tool?.status],
@@ -131,27 +178,47 @@ function NativeTool({
           status={animatedRunning ? "running" : failed ? "error" : pending ? "pending" : undefined}
         >
           <TraceIcon>
-            {completedImage ? (
-              <Images />
-            ) : (
-              <Icon className={animatedRunning ? "animate-spin" : undefined} />
-            )}
+            <ToolIcon />
           </TraceIcon>
-          <TraceTitle>
-            {completedImage ? (
-              part.toolName === "imageGeneration" ? (
-                text.imageGenerated
-              ) : (
-                text.imageViewed
-              )
-            ) : image && animatedRunning && part.toolName !== "imageGeneration" ? (
-              text.imageViewing
-            ) : (
-              <>
-                {label} · <b>{part.toolName}</b>
-              </>
-            )}
-          </TraceTitle>
+          <TraceTitle>{title}</TraceTitle>
+          {subject.kind === "edit" &&
+          subject.additions !== undefined &&
+          subject.deletions !== undefined ? (
+            <span className="flex shrink-0 items-center gap-1.5" data-tool-diff-count>
+              <span className="wb-diff-count" data-kind="added">
+                +{subject.additions}
+              </span>
+              <span className="wb-diff-count" data-kind="removed">
+                −{subject.deletions}
+              </span>
+            </span>
+          ) : (
+            subject.kind !== "image" &&
+            subject.detail && <TraceDescription>{subject.detail}</TraceDescription>
+          )}
+          {subject.exitCode !== undefined && subject.exitCode !== 0 && (
+            <TraceDescription>{`${text.toolExitCode}: ${subject.exitCode}`}</TraceDescription>
+          )}
+          {StatusIcon && (
+            <span
+              className="flex size-4 shrink-0 items-center justify-center"
+              data-tool-state={
+                animatedRunning
+                  ? "running"
+                  : stopped
+                    ? "stopped"
+                    : failed
+                      ? "error"
+                      : pending
+                        ? "pending"
+                        : "unconfirmed"
+              }
+              title={label}
+            >
+              <StatusIcon className={animatedRunning ? "animate-spin" : undefined} />
+              <span className="sr-only">{label}</span>
+            </span>
+          )}
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
@@ -218,7 +285,7 @@ function ToolGroup({
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
-        <Trace>{children}</Trace>
+        <Trace className="gap-3">{children}</Trace>
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
@@ -263,8 +330,8 @@ function FinalProcess({
             <TraceTitle>{title}</TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent className="ml-0 border-l-0 pl-0">
-          <Trace>{children}</Trace>
+        <TraceCollapsibleContent className="ml-0 border-l-0 pl-0 text-foreground">
+          <Trace className="gap-3">{children}</Trace>
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>

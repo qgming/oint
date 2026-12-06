@@ -6,7 +6,7 @@ import {
   MessageContent,
   ToolImagePreviewContext,
 } from "./ConversationParts";
-import { finalAnswerStart, formatRunDuration } from "./conversation-runtime";
+import { finalAnswerStart, formatRunDuration, messageCopyText } from "./conversation-runtime";
 import { strings } from "./strings";
 import { DelegationTasksContext, SubagentNavigationContext } from "./subagents";
 import { ToolDetails } from "./ToolDetails";
@@ -311,6 +311,59 @@ describe("conversation presentation", () => {
     expect(container.querySelector('[data-role="user"]')).toBeNull();
   });
 
+  it("copies only the final answer body instead of the process commentary", () => {
+    const message: WorkbenchMessage = {
+      id: "copy-message",
+      role: "assistant",
+      text: "Looking into itFinal answer body",
+      createdAt,
+      outcome: "completed",
+      parts: [
+        { type: "text", text: "Looking into it", phase: "commentary" },
+        { type: "text", text: "Final answer body", phase: "final_answer" },
+      ],
+    };
+    expect(messageCopyText(message)).toBe("Final answer body");
+    expect(messageCopyText({ id: "question", role: "user", text: "Explain", createdAt })).toBe(
+      "Explain",
+    );
+  });
+
+  it("colors edit addition and deletion counts with the diff palette in the tool row", () => {
+    const current = session({
+      messages: [
+        {
+          id: "edit-row",
+          role: "assistant",
+          text: "",
+          createdAt,
+          tools: [
+            {
+              id: "edit",
+              name: "Edit",
+              input: JSON.stringify({
+                file_path: "src/parser.ts",
+                old_string: "const token = 1;",
+                new_string: "const token = 2;",
+              }),
+              output: "",
+              status: "completed",
+            },
+          ],
+          parts: [{ type: "tool", toolId: "edit" }],
+        },
+      ],
+    });
+    const view = render(<MessageFixture current={current} />);
+    const row = nativeTool("Edit", view.container);
+    const added = row.querySelector('[data-tool-diff-count] [data-kind="added"]');
+    const removed = row.querySelector('[data-tool-diff-count] [data-kind="removed"]');
+    expect(added?.textContent).toBe("+1");
+    expect(removed?.textContent).toBe("−1");
+    expect(added?.classList.contains("wb-diff-count")).toBe(true);
+    expect(removed?.classList.contains("wb-diff-count")).toBe(true);
+  });
+
   it("groups adjacent successful tools without crossing native text boundaries and expands each result", async () => {
     const tools = [
       {
@@ -361,7 +414,7 @@ describe("conversation presentation", () => {
     const group = await screen.findByRole("button", { name: "2 tool calls" });
     expect(container.querySelectorAll("[data-final-process]")).toHaveLength(0);
     expect(container.querySelectorAll("[data-tool-group]")).toHaveLength(1);
-    const standalone = screen.getByRole("button", { name: /Read/ });
+    const standalone = screen.getByRole("button", { name: /README\.md/ });
     expect(standalone.closest("[data-tool-group]")).toBeNull();
     expect(standalone.getAttribute("aria-expanded")).toBe("false");
     expect(group.getAttribute("aria-expanded")).toBe("false");
@@ -587,7 +640,9 @@ describe("conversation presentation", () => {
     expect(groups.every((root) => root.getAttribute("data-slot") === "trace-collapsible")).toBe(
       true,
     );
-    expect(screen.getByRole("button", { name: /Read/ }).closest("[data-tool-group]")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /src\/file\.ts/ }).closest("[data-tool-group]"),
+    ).toBeNull();
     expect(view.container.querySelector("[data-final-process]")).toBeNull();
     expect(
       groups.map((root) =>
@@ -621,9 +676,14 @@ describe("conversation presentation", () => {
     const outerTrigger = trigger(outer, "trace-collapsible-trigger");
     expect(outerTrigger.getAttribute("aria-expanded")).toBe("false");
     expect((await screen.findByText("Final answer")).closest("[data-final-process]")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Read/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /src\/file\.ts/ })).toBeNull();
     fireEvent.click(outerTrigger);
     expect(outerTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      outer
+        .querySelector('[data-slot="trace-collapsible-content-inner"]')
+        ?.classList.contains("text-foreground"),
+    ).toBe(true);
     for (const body of ["Visible introduction", "Visible progress body"])
       expect((await within(outer).findByText(body)).closest("[hidden]")).toBeNull();
     const innerGroups = [...outer.querySelectorAll('[data-part-type="reasoning"]')];
@@ -1261,9 +1321,8 @@ describe("conversation presentation", () => {
       expect(diff.textContent).toContain("const token = 2;");
       expect(within(diff as HTMLElement).getByText("+1")).toBeTruthy();
       expect(within(diff as HTMLElement).getByText("−1")).toBeTruthy();
-      const raw = container.querySelector("[data-native-raw]")!;
-      expect(raw.textContent).toContain(argsText);
-      expect(container.textContent).toContain(result);
+      expect(container.querySelector("[data-native-raw]")).toBeNull();
+      expect(container.textContent).toContain("Updated src/parser.ts");
       expect(screen.getByText("Updated src/parser.ts")).toBeTruthy();
     },
   );
@@ -1308,8 +1367,7 @@ describe("conversation presentation", () => {
     expect(container.querySelector('[data-native-image][data-state="error"]')).toBeTruthy();
     expect(screen.getByText(text.attachmentFailed)).toBeTruthy();
     expect(screen.queryByRole("img")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: text.output }));
-    expect(screen.getByLabelText(text.output).textContent).toContain("Native screenshot result");
+    expect(screen.getByText("Native screenshot result")).toBeTruthy();
   });
 
   it("requests a recorded image only after completion and displays the returned native preview", async () => {
@@ -1355,7 +1413,6 @@ describe("conversation presentation", () => {
     expect(loadImage).toHaveBeenCalledExactlyOnceWith();
     expect(screen.queryByRole("img")).toBeNull();
     expect(screen.queryByRole("button", { name: /Open attachment/ })).toBeNull();
-    expect(screen.getByText(argsText)).toBeTruthy();
     expect(screen.getByText("Recorded image path")).toBeTruthy();
     view.rerender(<ToolDetails {...props} result="Recorded image path: native output updated" />);
     await screen.findByText("Recorded image path: native output updated");

@@ -64,8 +64,13 @@ function createWindow(): void {
   win.webContents.session.webRequest.onHeadersReceived((details, callback) =>
     callback({ responseHeaders: { ...details.responseHeaders, "Content-Security-Policy": [csp] } }),
   );
-  win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) =>
-    callback(false),
+  // The renderer only needs clipboard writes; deny every other permission.
+  const allowClipboardWrite = (permission: string) => permission === "clipboard-sanitized-write";
+  win.webContents.session.setPermissionCheckHandler((_contents, permission) =>
+    allowClipboardWrite(permission),
+  );
+  win.webContents.session.setPermissionRequestHandler((_contents, permission, callback) =>
+    callback(allowClipboardWrite(permission)),
   );
   const blockNavigation = (event: Electron.Event, url: string) => {
     if (!selfUrl(url)) event.preventDefault();

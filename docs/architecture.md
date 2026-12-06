@@ -107,9 +107,9 @@ Codex `agentMessage` 的 `sourceId` 与明确的 `phase` 从适配器保留到�
 
 活动过程与底部运行提示共用过滤后的消息内容，只由当前轮次最后一条原生助手消息拥有运行状态，首次原生消息到来前由会话状态提供一次提示。正文输出显示“正在回复”，等待审批、等待子代理、停止中、压缩和重试分别使用真实状态。宿主在回合结束时持久化助手消息 `completedAt`，以同轮用户消息时间计算最终过程的真实耗时，标题支持秒、分、小时和天；运行中的明确最终回答使用当前累计耗时，完成后固定。旧记录没有完成时间时显示普通过程标题，不用会话更新时间或组件挂载时间补造耗时。
 
-`ToolDetails.tsx` 按官方 Terminal、Plan、Subagent 和 Sources 模式组合 Trace、Code Block 与 Badge；代码 diff 使用 CodeBlockLine 的 `added`、`removed` 变体，图片使用 Attachment 和 Dialog。不读取或推测文件旧内容、退出码或任务进度。计划逐项保留真实状态，只统计明确完成的项目；搜索只有明确提供的安全 HTTP(S) 来源才生成链接，没有来源列表不声称结果为零。特殊详情保留原文入口。跨 CLI 子代理由 `DelegationCard.tsx` 按 Subagent 模式展示实际任务、状态和结果；跳转与停止使用宿主子会话 ID，原生 Agent/task ID 不转换为 Oint 子会话链接。
+`ToolDetails.tsx` 按官方 Terminal、Plan、Subagent 和 Sources 模式组合 Trace、Code Block 与 Badge；代码 diff 使用 CodeBlockLine 的 `added`、`removed` 变体，图片使用 Attachment 和 Dialog。不读取或推测文件旧内容、退出码或任务进度。计划逐项保留真实状态，只统计明确完成的项目；搜索只有明确提供的安全 HTTP(S) 来源才生成链接，没有来源列表不声称结果为零。结构化详情已覆盖的工具不再重复原始输入/输出，无法专用呈现的工具保留原文入口。跨 CLI 子代理由 `DelegationCard.tsx` 按 Subagent 模式展示实际任务、状态和结果；跳转与停止使用宿主子会话 ID，原生 Agent/task ID 不转换为 Oint 子会话链接。
 
-工具输出契约仍为字符串。Claude/Pi 的纯文字输出保持不变；内联图片、Pi `details.diff` 等结构以 JSON envelope 保留。Claude 对能唯一关联的 WebSearch/TodoWrite 结果保留 `tool_use_result`，对原生后台任务保留 `native_task`；Codex 保留原生子代理状态、计划快照、搜索项、增量文件补丁、终端退出码及图片工具路径。内联图片校验类型、base64 大小与实际签名；本地图片通过 `sessionId + toolId` 查找已记录的原生路径，仅预览该会话项目或已导入附件范围内的栅格图片，限制 20 MB，打开后复核路径与文件标识。界面不接收任意预览路径，不请求远程图片。原文入口展示已保留的工具参数和输出，不代表所有原生事件或元数据均已收录。
+工具输出契约仍为字符串。Claude/Pi 的纯文字输出保持不变；内联图片、Pi `details.diff` 等结构以 JSON envelope 保留。Claude 对能唯一关联的 WebSearch/TodoWrite 结果保留 `tool_use_result`，对原生后台任务保留 `native_task`；Codex 保留原生子代理状态、计划快照、搜索项、增量文件补丁、终端退出码及图片工具路径。内联图片校验类型、base64 大小与实际签名；本地图片通过 `sessionId + toolId` 查找已记录的原生路径，仅预览该会话项目或已导入附件范围内的栅格图片，限制 20 MB，打开后复核路径与文件标识。界面不接收任意预览路径，不请求远程图片。结构化工具只展示其专用内容，不再重复输入/输出；无法专用呈现的工具保留原始输入/输出，不代表所有原生事件或元数据均已收录。
 
 CLI 配置控件采用 shadcn Combobox 和 Select；模型不提供思考档位或 CLI 不提供权限模式时隐藏相应控件。配置通过 `configureSession` 保存，切换模型清空显式思考强度，正在运行、排队和子会话不允许修改。工作台通过 IPC 复制本地文件或导入剪贴板字节，将实际导入状态传给 Attachment；图片预览仅允许导入目录内的栅格图。草稿在本次应用运行中按会话保存；迟到的附件导入和发送失败合并回原会话，并保留新输入的文字。不承诺重启后的草稿恢复。
 
@@ -121,7 +121,7 @@ CLI 配置控件采用 shadcn Combobox 和 Select；模型不提供思考档位�
 
 | 内容 | 已连接的原生接口 | 界面行为与边界 |
 | --- | --- | --- |
-| 消息与思考 | Claude SDK 流式内容和完整消息；Codex agentMessage/reasoning；Pi message/thinking；Antigravity/OpenCode ACP 消息与思考 chunk | 保留事件顺序、消息 sourceId 与原生正文。思考与工具使用官方 Trace 模式；单工具直接显示，仅连续两个及以上工具成组。确定最终回答后，此前内容归入外层过程。 |
+| 消息与思考 | Claude SDK 流式内容和完整消息；Codex agentMessage/reasoning；Pi message/thinking；Antigravity/OpenCode ACP 消息与思考 chunk | 保留事件顺序、消息 sourceId 与原生正文。思考与工具使用官方 Trace 模式；单工具直接显示，仅连续两个及以上工具成组。工具行按后端中立语义显示专用图标与真实命令、路径或查询，完成状态不显示对号或“已完成”文字；无法专用呈现的工具回退原始输入/输出。确定最终回答后，此前内容归入外层过程。 |
 | 计划 | Codex `turn/plan/updated`；Claude `TodoWrite` 输入和可关联的 `tool_use_result.newTodos`；Antigravity/OpenCode ACP `plan` | 同轮快照更新同一计划，Claude 使用本次工具的真实列表；支持非连续完成状态与清空列表，不用活动索引推导其他步骤已完成。 |
 | 网络搜索 | Claude `WebSearch` 原生结果；Codex `webSearch` 项的 search/openPage/findInPage | 展示真实查询、页面、查找词和可解析来源；不从普通文本抽取链接，不补造搜索结果。 |
 | 工具、终端、编辑与图片 | 各后端已映射的工具事件；Claude/Pi 内联图片；Pi edit diff；Codex commandExecution/fileChange/imageView/imageGeneration；ACP tool_call/update、diff 与图片内容 | 展示实际命令、输出、退出码、补丁、替换和可安全预览的图片；未知结构回到原文，任意插件工具不自动获得专用呈现。 |

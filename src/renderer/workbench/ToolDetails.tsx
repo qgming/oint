@@ -6,7 +6,6 @@ import {
   CircleIcon,
   CircleStopIcon,
   CircleXIcon,
-  CodeIcon,
   GlobeIcon,
   RouteIcon,
   TerminalIcon,
@@ -57,6 +56,7 @@ import {
   toolSearch,
   toolShell,
   toolSubagent,
+  toolSubject,
   toolText,
 } from "./tool-details";
 
@@ -405,7 +405,6 @@ function ShellDetails({
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent keepMounted className="flex flex-col gap-3">
           {value.cwd && <p className="font-mono text-xs break-all">{value.cwd}</p>}
-          {!running && value.exitCode === undefined && <p>{text.toolExitUnknown}</p>}
           {value.output && (
             <CodeBlock size="sm">
               <CodeBlockActions>
@@ -481,6 +480,22 @@ function RawToolValue({ value, label }: { value: unknown; label: string }) {
   );
 }
 
+/** Tool result content without a redundant input/output header. */
+function ToolOutput({ value }: { value: unknown }) {
+  const content = toolResultBody(value) || toolText(value);
+  if (!content) return null;
+  return (
+    <CodeBlock size="sm">
+      <CodeBlockActions>
+        <CodeBlockCopyButton value={content} />
+      </CodeBlockActions>
+      <CodeBlockContent wrap className="max-h-64">
+        {content}
+      </CodeBlockContent>
+    </CodeBlock>
+  );
+}
+
 export function ToolDetails({
   toolName,
   argsText,
@@ -510,10 +525,10 @@ export function ToolDetails({
       plan: toolPlan(toolName, args, output),
       search: toolSearch(toolName, args, output),
       path: recordedImagePath(toolName, args),
+      subject: toolSubject(toolName, argsText, result),
       output,
     };
   }, [argsText, result, toolName]);
-  const original = toolText(result);
   const body = toolResultBody(parsed.output);
   const special = Boolean(
     parsed.diffs.length ||
@@ -528,14 +543,11 @@ export function ToolDetails({
   const visibleBody =
     special &&
     !parsed.shell &&
-    !parsed.images.length &&
-    !parsed.path &&
     body &&
     (typeof parsed.output === "string" || body !== toolText(parsed.output))
       ? body
       : "";
-  const displayedOutput = parsed.shell?.output ?? visibleBody;
-  const rawResult = original && original !== displayedOutput ? result : undefined;
+  const fallback = parsed.subject.kind === "tool" || parsed.subject.kind === "mcp";
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -567,35 +579,15 @@ export function ToolDetails({
       {!running && !parsed.images.length && parsed.path && loadImage && (
         <RecordedToolImage name={parsed.path} loadImage={loadImage} text={text} />
       )}
-      {visibleBody && <RawToolValue value={visibleBody} label={text.output} />}
       {special ? (
-        (argsText || rawResult !== undefined) && (
-          <Trace data-native-raw>
-            <TraceCollapsible>
-              <TraceCollapsibleTrigger>
-                <TraceLine>
-                  <TraceIcon>
-                    <CodeIcon />
-                  </TraceIcon>
-                  <TraceTitle>
-                    {[argsText && text.input, rawResult !== undefined && text.output]
-                      .filter(Boolean)
-                      .join(" / ")}
-                  </TraceTitle>
-                </TraceLine>
-              </TraceCollapsibleTrigger>
-              <TraceCollapsibleContent keepMounted className="flex flex-col gap-3">
-                <RawToolValue value={argsText} label={text.input} />
-                <RawToolValue value={rawResult} label={text.output} />
-              </TraceCollapsibleContent>
-            </TraceCollapsible>
-          </Trace>
-        )
-      ) : (
+        visibleBody && <ToolOutput value={visibleBody} />
+      ) : fallback ? (
         <>
           <RawToolValue value={argsText} label={text.input} />
           <RawToolValue value={result} label={text.output} />
         </>
+      ) : (
+        <ToolOutput value={parsed.output} />
       )}
     </div>
   );
