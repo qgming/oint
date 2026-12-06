@@ -29,9 +29,7 @@ publish:
 beforePack: scripts/prepare-package.cjs
 
 win:
-  target:
-    - target: nsis
-      arch: [x64]
+  target: [nsis]
   icon: build/icon.ico
 
 nsis:
@@ -47,11 +45,7 @@ mac:
   icon: build/icon.icns
   identity: null
   hardenedRuntime: false
-  target:
-    - target: dmg
-      arch: [x64, arm64]
-    - target: zip
-      arch: [x64, arm64]
+  target: [dmg, zip]
 
 dmg:
   title: Oint ${version}
@@ -60,8 +54,4 @@ linux:
   icon: public/oint.png
   category: Development
   synopsis: Local Agent CLI workbench
-  target:
-    - target: AppImage
-      arch: [x64, arm64]
-    - target: deb
-      arch: [x64, arm64]
+  target: [AppImage, deb]

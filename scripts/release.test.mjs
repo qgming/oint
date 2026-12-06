@@ -12,6 +12,8 @@ import { releaseNotes } from "./release-notes.mjs";
 const require = createRequire(import.meta.url);
 const { Arch, Platform } = require("electron-builder");
 const { PlatformPackager } = require("app-builder-lib/out/platformPackager");
+const { computeArchToTargetNamesMap } = require("app-builder-lib/out/targets/targetFactory");
+const { normalizeOptions } = require("electron-builder/out/builder");
 const root = fileURLToPath(new URL("../", import.meta.url));
 const version = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
 const temporary = [];
@@ -62,6 +64,29 @@ function fixture() {
 }
 
 describe("release publication validation", () => {
+  it("builds only the architecture requested by each native release job", () => {
+    const config = yaml.load(readFileSync(path.join(root, "electron-builder.yml"), "utf8"));
+    for (const [platform, arch] of [
+      [Platform.WINDOWS, Arch.x64],
+      [Platform.MAC, Arch.x64],
+      [Platform.MAC, Arch.arm64],
+      [Platform.LINUX, Arch.x64],
+      [Platform.LINUX, Arch.arm64],
+    ]) {
+      const options = normalizeOptions({
+        [platform.buildConfigurationKey]: [],
+        [Arch[arch]]: true,
+      });
+      const target = config[platform.buildConfigurationKey];
+      const resolved = computeArchToTargetNamesMap(
+        options.targets.get(platform),
+        { platformSpecificBuildOptions: target, defaultTarget: target.target },
+        platform,
+      );
+      expect([...resolved]).toEqual([[arch, target.target]]);
+    }
+  });
+
   it("uses the actual electron-builder artifact names for every platform and architecture", () => {
     const config = yaml.load(readFileSync(path.join(root, "electron-builder.yml"), "utf8"));
     const cases = [
