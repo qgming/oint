@@ -85,7 +85,13 @@ describe("native process ownership", () => {
     await delay(180);
     expect((await readFile(heartbeat, "utf8")).length).toBeGreaterThan(frozen.length);
     await child.pause();
-    await child.stop();
+    const kill = vi.spyOn(process, "kill");
+    try {
+      await child.stop();
+      expect(kill.mock.calls.some(([, signal]) => signal === "SIGCONT")).toBe(false);
+    } finally {
+      kill.mockRestore();
+    }
     const stopped = await readFile(heartbeat, "utf8");
     await delay(120);
     expect(await readFile(heartbeat, "utf8")).toBe(stopped);

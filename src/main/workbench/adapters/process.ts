@@ -477,6 +477,9 @@ export class OwnedProcess {
       } else {
         try {
           process.kill(-pid, "SIGKILL");
+          // SIGKILL also terminates suspended processes. Do not send SIGCONT
+          // afterward: macOS can reject signals to the already dying group.
+          this.pauseRelease = undefined;
         } catch (error) {
           if (!this.didExit) throw error;
         }
