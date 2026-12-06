@@ -197,6 +197,30 @@ describe("agent enable preferences", () => {
 });
 
 describe("WorkbenchHost", () => {
+  it("stops and flushes tasks before an update, then accepts work again if installation fails", async () => {
+    const { host, session, calls, aborted } = await fixture(async (_input, hooks) => {
+      if (calls.length === 1)
+        await new Promise<void>((resolve) =>
+          hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      return { text: "done" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "first task" });
+    await until(() => calls.length === 1);
+    const resume = await host.prepareForUpdate();
+    expect(host.hasActiveRuns()).toBe(false);
+    expect(aborted).toContain(current.id);
+    await expect(host.send({ sessionId: current.id, text: "during install" })).rejects.toThrow(
+      "准备安装更新",
+    );
+    resume();
+    await host.send({ sessionId: current.id, text: "after failed install" });
+    await host.waitForIdle();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.prompt).toBe("after failed install");
+  });
+
   it("switches agents with a fresh native session and carries existing dialogue into only its first run", async () => {
     const backends: BackendId[] = [];
     const { host, session, calls, directory } = await fixture(
@@ -593,7 +617,7 @@ describe("WorkbenchHost", () => {
     await host.waitForIdle();
     expect(calls).toHaveLength(1);
   });
-  it("persists custom project names and icons while keeping legacy directory imports idempotent", async () => {
+  it("persists custom project names and icons while keeping directory imports idempotent", async () => {
     const { host, directory, project } = await fixture(async () => ({ text: "unused" }));
     const target = path.join(directory, "actual-folder");
     await mkdir(target);
@@ -1364,9 +1388,7 @@ describe("WorkbenchHost", () => {
     expect(saved.messages[1]?.tools).toEqual([
       { id: "t1", name: "read", input: "file.ts", output: "data", status: "completed" },
     ]);
-    const disk = JSON.parse(
-      await readFile(path.join(directory, "state/workbench-v2.json"), "utf8"),
-    );
+    const disk = JSON.parse(await readFile(path.join(directory, "state/workbench.json"), "utf8"));
     expect(disk.sessions[0].nativeSessionId).toBe("native-a");
     expect(disk.sessions[0].nativeConnection).toMatchObject({
       backend: "claude",
@@ -1493,9 +1515,7 @@ describe("WorkbenchHost", () => {
     await host.send({ sessionId: current.id, text: "continue" });
     await host.waitForIdle();
     expect(calls).toHaveLength(2);
-    const disk = JSON.parse(
-      await readFile(path.join(directory, "state/workbench-v2.json"), "utf8"),
-    );
+    const disk = JSON.parse(await readFile(path.join(directory, "state/workbench.json"), "utf8"));
     expect(disk.sessions[0].nativeConnection).toMatchObject({
       createdVersion: "test",
       lastVersion: "upgraded",
@@ -1847,68 +1867,6 @@ describe("WorkbenchHost", () => {
     ).toHaveLength(1);
     expect(calls.filter((call) => call.sessionId === root)).toHaveLength(1);
     expect(leaf.notification).toBe("acknowledged");
-  });
-
-  it("repairs a stored host receipt using delivery IDs while preserving a user's identical quote", async () => {
-    let root = "";
-    const { host, session, directory } = await fixture(async (input, hooks) => {
-      if (input.sessionId !== root) return { text: "child done" };
-      if (input.prompt === "start") await hooks.delegate({ task: "child" });
-      return { text: "parent answer" };
-    });
-    root = (await session()).id;
-    await host.send({ sessionId: root, text: "start" });
-    await host.waitForIdle();
-    const task = host.snapshot().tasks[0]!;
-    const leaked =
-      "[Oint 子代理执行回执 / subagent results]\n" +
-      JSON.stringify([
-        {
-          taskId: task.id,
-          childSessionId: task.childSessionId,
-          status: "completed",
-          text: "child done",
-        },
-      ]);
-    // A real user can paste the exact protocol text to report a bug.
-    await host.send({ sessionId: root, text: leaked });
-    await host.waitForIdle();
-    await host.dispose();
-    const store = new WorkbenchStore(path.join(directory, "state"));
-    const saved = await store.load();
-    const parent = saved.sessions.find((item) => item.id === root)!;
-    const turn = parent.turns!.find((item) => item.id === task.notificationTurnId)!;
-    delete turn.internal;
-    parent.messages.splice(2, 0, {
-      id: "leaked-receipt",
-      role: "user",
-      text: leaked,
-      turnId: turn.id,
-      createdAt: turn.createdAt,
-    });
-    // Preserve a genuine steer in the receipt's own turn as well.
-    parent.messages.splice(3, 0, {
-      id: "real-user-steer",
-      role: "user",
-      text: leaked,
-      turnId: turn.id,
-      createdAt: turn.createdAt + 1,
-    });
-    await store.save(saved);
-    const factory = vi.fn((): BackendAdapter => {
-      throw new Error("Must not execute on repair");
-    });
-    const restored = await createWorkbenchHost({ dataDir: store.directory, factory });
-    hosts.push(restored);
-    const repaired = restored.snapshot().sessions.find((item) => item.id === root)!;
-    expect(repaired.messages.some((message) => message.id === "leaked-receipt")).toBe(false);
-    expect(repaired.messages.filter((message) => message.text === leaked)).toHaveLength(2);
-    expect(repaired.turns!.find((item) => item.id === turn.id)?.internal).toBe("subagent-results");
-    expect(repaired.messages.filter((message) => message.role === "assistant")).toHaveLength(3);
-    expect((await store.load()).sessions.find((item) => item.id === root)?.messages).toEqual(
-      repaired.messages,
-    );
-    expect(factory).not.toHaveBeenCalled();
   });
 
   it("continues a child from UI or tool with a new task and preserves native context", async () => {
@@ -2438,7 +2396,7 @@ describe("WorkbenchHost", () => {
     const { host, session, directory, calls } = await fixture(async () => ({ text: "unused" }));
     const current = await session();
     await host.dispose();
-    const statePath = path.join(directory, "state/workbench-v2.json");
+    const statePath = path.join(directory, "state/workbench.json");
     const state = JSON.parse(await readFile(statePath, "utf8"));
     state.sessions[0].status = "running";
     state.sessions[0].activeTurnId = "old-turn";
@@ -2508,7 +2466,7 @@ describe("WorkbenchHost", () => {
       await host.send({ sessionId: current.id, text: "Go" });
       await host.waitForIdle();
       await host.dispose();
-      const statePath = path.join(directory, "state/workbench-v2.json");
+      const statePath = path.join(directory, "state/workbench.json");
       const state = JSON.parse(await readFile(statePath, "utf8"));
       state.sessions[0].messages.find(
         (item: { role: string }) => item.role === "assistant",
@@ -2525,7 +2483,7 @@ describe("WorkbenchHost", () => {
   it("preserves and rejects a corrupt state file instead of silently resetting", async () => {
     const { host, directory } = await fixture(async () => ({ text: "unused" }));
     await host.dispose();
-    const statePath = path.join(directory, "state/workbench-v2.json");
+    const statePath = path.join(directory, "state/workbench.json");
     const corrupt = '{"version":1,"sessions":broken}';
     await writeFile(statePath, corrupt, "utf8");
     await expect(

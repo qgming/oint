@@ -6,6 +6,7 @@ import { Input } from "@/renderer/components/ui/input";
 import { Switch } from "@/renderer/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/renderer/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/renderer/components/ui/toggle-group";
+import type { UpdateState } from "@/shared/updates";
 import {
   BACKEND_IDS,
   BACKEND_LABELS,
@@ -17,6 +18,7 @@ import {
 } from "@/shared/workbench";
 import { author, productName, repository, version } from "../../../package.json";
 import { AgentIcon } from "./AgentIcon";
+import { UpdatePanel } from "./AppUpdates";
 import {
   AgentSelect,
   ModelSelect,
@@ -408,12 +410,14 @@ function CliSettings({
 
 export function SettingsDialog({
   settings,
+  update,
   backends,
   api,
   projectId,
   onClose,
 }: {
   settings: WorkbenchSettings;
+  update: UpdateState;
   backends: BackendInfo[];
   api: WorkbenchApi;
   projectId?: string;
@@ -594,6 +598,7 @@ export function SettingsDialog({
                     </dd>
                   </div>
                 </dl>
+                <UpdatePanel api={api} state={update} text={text} language={settings.language} />
               </section>
             </TabsContent>
           </div>

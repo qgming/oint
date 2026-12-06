@@ -1149,9 +1149,9 @@ describe("native adapter protocol contracts", () => {
       expect(params.model).toBeUndefined();
       expect(params.approvalPolicy).toBeUndefined();
       expect(params.approvalsReviewer).toBeUndefined();
-      const legacy = ["read-only", "workspace-write", "danger-full-access"].includes(selection);
-      expect(params.sandbox).toBe(legacy ? selection : undefined);
-      expect(params.permissions).toBe(legacy ? undefined : selection || undefined);
+      const builtin = ["read-only", "workspace-write", "danger-full-access"].includes(selection);
+      expect(params.sandbox).toBe(builtin ? selection : undefined);
+      expect(params.permissions).toBe(builtin ? undefined : selection || undefined);
       expect(test.hooks.delegate).toHaveBeenCalled();
       expect(test.events).toContainEqual({
         type: "effective-permission",

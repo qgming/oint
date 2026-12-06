@@ -144,22 +144,6 @@ function backendId(value: unknown): asserts value is BackendId {
   if (!BACKEND_IDS.includes(value as BackendId)) throw new Error("不支持的 Agent 后端。");
 }
 
-function titleSource(session: WorkbenchSession): NonNullable<WorkbenchSession["titleSource"]> {
-  if (session.titleSource) return session.titleSource;
-  // Preserve custom names in older records while allowing their automatic placeholders
-  // to be replaced by real CLI metadata on the next native connection.
-  const first = session.messages.find((message) => message.role === "user");
-  if (!first)
-    return session.title === `新 ${BACKEND_LABELS[session.backend]} 会话` ? "default" : "manual";
-  const promptTitle =
-    first.text.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || first.attachments?.[0]?.name;
-  const delegatedTitle =
-    session.parentSessionId && first.text.startsWith("任务：\n")
-      ? first.text.slice("任务：\n".length).trim().split(/\r?\n/, 1)[0]?.slice(0, 60)
-      : undefined;
-  return session.title === promptTitle || session.title === delegatedTitle ? "prompt" : "manual";
-}
-
 function normalizedTitle(value: string): string {
   return value.replace(/\s+/gu, " ").trim().slice(0, 160);
 }
@@ -233,6 +217,7 @@ export class WorkbenchHost {
   private persistenceError?: Error;
   private titleRefreshGeneration = 0;
   private disposed = false;
+  private preparingUpdate = false;
   private disposal?: Promise<void>;
 
   constructor(
@@ -241,13 +226,11 @@ export class WorkbenchHost {
     private readonly data: WorkbenchData,
   ) {
     this.dataDir = options.dataDir;
-    // Older stores omit the ledger entirely; normalize once and index it for O(1) folds.
-    this.data.usage ??= [];
     this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
   }
 
   async recover(): Promise<void> {
-    let changed = this.repairReceiptHistory();
+    let changed = false;
     for (const session of this.data.sessions) {
       if (
         session.pendingMessages?.length ||
@@ -303,49 +286,6 @@ export class WorkbenchHost {
       );
     }
     if (changed) await this.commit();
-  }
-
-  /** Repair only host receipts proven by durable delivery IDs, never user-authored prefixes. */
-  private repairReceiptHistory(): boolean {
-    let changed = false;
-    for (const session of this.data.sessions) {
-      for (const turn of session.turns ?? []) {
-        if (turn.internal) continue;
-        const receipts = this.data.tasks.filter(
-          (task) => task.parentSessionId === session.id && task.notificationTurnId === turn.id,
-        );
-        if (!receipts.length) continue;
-        const message = session.messages.find(
-          (item) => item.role === "user" && item.turnId === turn.id,
-        );
-        if (!message?.text.startsWith(SUBAGENT_RESULTS_HEADER) || message.attachments?.length)
-          continue;
-        let payload: unknown;
-        try {
-          payload = JSON.parse(message.text.slice(SUBAGENT_RESULTS_HEADER.length));
-        } catch {
-          continue;
-        }
-        if (
-          !Array.isArray(payload) ||
-          payload.length !== receipts.length ||
-          !receipts.every((task) =>
-            payload.some(
-              (item) =>
-                item?.taskId === task.id &&
-                item.childSessionId === task.childSessionId &&
-                typeof item.status === "string" &&
-                typeof item.text === "string",
-            ),
-          )
-        )
-          continue;
-        turn.internal = "subagent-results";
-        session.messages = session.messages.filter((item) => item.id !== message.id);
-        changed = true;
-      }
-    }
-    return changed;
   }
 
   /**
@@ -504,7 +444,7 @@ export class WorkbenchHost {
         !session.nativeSessionId ||
         this.data.settings.backends[session.backend].enabled === false ||
         this.runs.has(session.id) ||
-        titleSource(session) === "manual"
+        session.titleSource === "manual"
       )
         return [];
       const backend = this.backends.find((item) => item.id === session.backend);
@@ -555,7 +495,7 @@ export class WorkbenchHost {
         session.nativeSessionId !== target.nativeSessionId ||
         session.nativeSessionFile !== target.nativeSessionFile ||
         this.runs.has(session.id) ||
-        titleSource(session) === "manual" ||
+        session.titleSource === "manual" ||
         !backend?.available ||
         !backend.path ||
         directoryKey(backend.path) !== directoryKey(target.executable)
@@ -775,7 +715,7 @@ export class WorkbenchHost {
       };
     }
     if (switching) {
-      if (titleSource(session) === "default")
+      if (session.titleSource === "default")
         session.title = `新 ${BACKEND_LABELS[nextBackend]} 会话`;
       session.handoffMessageId = session.messages.at(-1)?.id;
       delete session.nativeSessionId;
@@ -966,7 +906,7 @@ export class WorkbenchHost {
     session.pendingMessages ??= [];
     session.pendingMessages.push(message);
     if (!this.runs.has(session.id)) session.status = "queued";
-    if (!internalInputSource(message) && titleSource(session) === "default") {
+    if (!internalInputSource(message) && session.titleSource === "default") {
       session.title =
         message.text.split(/\r?\n/, 1)[0]?.slice(0, 60) ||
         message.attachments[0]?.name ||
@@ -980,6 +920,7 @@ export class WorkbenchHost {
     if (
       this.runs.has(id) ||
       this.disposed ||
+      this.preparingUpdate ||
       this.persistenceError ||
       !this.data.sessions.some((item) => item.id === id)
     )
@@ -1018,7 +959,8 @@ export class WorkbenchHost {
       session.orchestrationPaused ||
       this.data.settings.backends[nextBackend].enabled === false ||
       this.reservedQueues.has(id) ||
-      this.disposed
+      this.disposed ||
+      this.preparingUpdate
     )
       return;
     let queued = session.pendingMessages?.shift();
@@ -1205,6 +1147,23 @@ export class WorkbenchHost {
       if (this.disposal === disposal) this.disposal = undefined;
     });
     return disposal;
+  }
+
+  /** Stop and flush before installation, keeping the workbench usable if it fails. */
+  async prepareForUpdate(): Promise<() => void> {
+    this.assertWritable();
+    this.preparingUpdate = true;
+    const resume = () => {
+      this.preparingUpdate = false;
+      this.publish();
+    };
+    try {
+      await this.close();
+      return resume;
+    } catch (error) {
+      resume();
+      throw error;
+    }
   }
 
   private async close(): Promise<void> {
@@ -2078,7 +2037,7 @@ export class WorkbenchHost {
       if (event.file) session.nativeSessionFile = event.file;
     } else if (event.type === "session-title") {
       const title = normalizedTitle(event.title);
-      if (!title || titleSource(session) === "manual") return;
+      if (!title || session.titleSource === "manual") return;
       if (session.title === title && session.titleSource === "native") return;
       session.title = title;
       session.titleSource = "native";
@@ -2353,6 +2312,7 @@ export class WorkbenchHost {
 
   private assertWritable(): void {
     if (this.disposed) throw new Error("工作台正在退出。");
+    if (this.preparingUpdate) throw new Error("工作台正在准备安装更新。");
     if (this.persistenceError) throw this.persistenceError;
   }
 

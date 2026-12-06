@@ -20,7 +20,7 @@ import {
   useBackendOptions,
 } from "./BackendOptions";
 import { Modal } from "./Modal";
-import { permissionAfterModelChange, permissionChoices, permissionValue } from "./permissions";
+import { permissionAfterModelChange, permissionChoices } from "./permissions";
 import type { UIStrings } from "./strings";
 
 export function NewSessionDialog({
@@ -66,9 +66,7 @@ export function NewSessionDialog({
     available,
   );
   const effectivePermission =
-    catalog.options && !catalog.options.permissionModes.length
-      ? ""
-      : permissionValue(backend, permission);
+    catalog.options && !catalog.options.permissionModes.length ? "" : permission;
   const availablePermissions = permissionChoices(backend, catalog.options, model);
   const agentDelegationRestricted =
     backend === "opencode" && (agent || catalog.options?.defaultAgent) === "plan";

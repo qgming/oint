@@ -1016,22 +1016,22 @@ describe("Claude SDK bridge", () => {
     expect(sdk.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: "medium" });
   }, 25_000);
 
-  it("starts a legacy manual selection with the SDK's canonical approval mode", async () => {
+  it("starts the standard approval selection without bypassing permissions", async () => {
     const test = await fixture();
-    test.input.permissionMode = "manual";
+    test.input.permissionMode = "default";
     test.input.allowDelegation = false;
     await new ClaudeAdapter(test.info).run(test.input, test.hooks);
     expect(sdk.options?.permissionMode).toBe("default");
     expect(sdk.options?.allowDangerouslySkipPermissions).toBeUndefined();
     expect(sdk.setPermissionMode).not.toHaveBeenCalled();
-    expect(test.input.permissionMode).toBe("manual");
+    expect(test.input.permissionMode).toBe("default");
     expect(sdk.submitted?.message.content).toEqual([{ type: "text", text: "test prompt" }]);
   }, 25_000);
 
   it("resumes an explicit manual selection instead of inheriting a different CLI mode", async () => {
     const test = await fixture();
     Object.assign(test.input, {
-      permissionMode: "manual",
+      permissionMode: "default",
       nativeSessionId: "old-session",
       allowDelegation: false,
     });
@@ -1045,25 +1045,6 @@ describe("Claude SDK bridge", () => {
     expect(sdk.filterEscalatingDefaultMode).toHaveBeenCalledWith(
       await sdk.resolveSettings.mock.results[0]!.value,
     );
-  }, 25_000);
-
-  it("normalizes a legacy manual CLI default when resetting a resumed session", async () => {
-    const test = await fixture();
-    Object.assign(test.input, {
-      permissionMode: "",
-      nativeSessionId: "old-session",
-      allowDelegation: false,
-    });
-    // Settings read from older CLIs can contain the alias outside the SDK union.
-    sdk.resolveSettings.mockResolvedValueOnce({
-      effective: { permissions: { defaultMode: "manual" } },
-      provenance: {},
-      sources: [],
-    } as unknown as ResolvedSettings);
-    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
-    expect(sdk.options?.permissionMode).toBeUndefined();
-    expect(sdk.setPermissionMode).toHaveBeenCalledWith("default");
-    expect(sdk.options?.allowDangerouslySkipPermissions).toBeUndefined();
   }, 25_000);
 
   it.each([

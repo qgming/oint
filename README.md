@@ -1,155 +1,276 @@
 <div align="center">
 
-<img src="public/oint.png" alt="Oint" width="100" height="100" />
+<img src="public/oint.png" alt="Oint 标志" width="112" height="112" />
 
 # Oint
 
-**Claude Code、Codex、Pi、Antigravity CLI、OpenCode 的统一桌面工作台**
+**让不同 Agent 在同一个桌面工作台中协作**
 
-Windows · Electron · React · TypeScript
+连接本机 CLI，统一管理项目、对话、工具与子代理。
+
+<p>
+  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-171717?style=flat-square" />
+  <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-62666D?style=flat-square" />
+  <img alt="Electron 44" src="https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white" />
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white" />
+  <img alt="TypeScript 7" src="https://img.shields.io/badge/TypeScript-7-3178C6?style=flat-square&logo=typescript&logoColor=white" />
+  <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-62666D?style=flat-square" />
+</p>
+
+<p>
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#核心能力">核心能力</a> ·
+  <a href="#子代理协作">子代理协作</a> ·
+  <a href="#数据与恢复">数据与恢复</a> ·
+  <a href="#开发与打包">开发与打包</a> ·
+  <a href="#文档">文档</a>
+</p>
 
 </div>
 
-Oint 连接本机已安装的 Agent CLI，提供统一的项目、对话、工具和审批页面。各 CLI 保留自己的模型、登录、工具和配置；Oint 负责会话管理、进程管理和跨 CLI 子代理通信。
+---
 
-你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，查看子代理的执行过程和审批，再由 Claude Code 读取子代理的真实结果继续工作。五种后端都可作为父会话或子会话。
+Oint 是一个面向 **Windows、macOS 和 Linux** 的本地 Agent CLI 工作台，支持 **Claude Code、Codex、Pi、Antigravity CLI 和 OpenCode**。各 CLI 继续使用自己的模型、登录、工具与配置，Oint 提供统一的会话界面、进程管理和跨 CLI 子代理协作。
 
-## 使用
+**0.1.0 是完整重构后的版本起点**，采用新的工作台数据格式与多平台发布流程。
 
-本次支持 Windows x64。先安装并在终端中配置好至少一个 CLI：
+你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，在右侧查看子代理的执行过程、处理审批，再由 Claude Code 读取结果继续工作。**五种 CLI 均可作为父会话或子会话。**
 
-| 后端 | 连接方式 | 当前支持基线 |
+## 为什么是 Oint
+
+- **沿用已有 CLI 环境**：连接本机已安装、已配置的 Agent，保留各自的模型服务、工具、Skills 和 MCP 配置。
+- **在一个项目里组织工作**：统一查看不同 CLI 的会话、工具输出、文件与 Git 差异；空闲会话可以切换 CLI，并衔接已有对话。
+- **让 Agent 分工协作**：支持同 CLI、跨 CLI、多个并发子代理及嵌套委派，结果回到发起方，已有子会话可以继续使用。
+- **执行过程可见、可控**：流式展示思考、计划、工具与真实审批；支持消息排队、插队、停止和中断后手动继续。
+
+## 核心能力
+
+| 分区 | 能力 |
+| --- | --- |
+| 项目与会话 | 添加本地目录、自定义名称与图标、搜索会话、同步原生标题、手动重命名、恢复上次打开的会话 |
+| 对话与附件 | 流式 Markdown、代码高亮、思考与工具过程折叠；图片选择、粘贴、拖放与预览，单个附件最多 20 MB、每条消息最多 12 个 |
+| 模型与配置 | 按项目读取原生模型、思考档位与可用权限；OpenCode 支持独立 Agent 选择，选择“默认”时跟随 CLI 配置 |
+| 工具与审批 | 终端输出、计划、搜索来源、代码 diff、工具图片与原始输入输出；按后端能力展示工具审批、MCP 表单和授权链接 |
+| 子代理 | 并发与嵌套委派、异步结果回传、继续已有子会话；右侧查看执行、发送消息、处理审批和停止 |
+| 执行控制 | 同一会话串行、多个会话并发；执行中可排队、指定下一轮发送或立即插队；支持共享目录与 Git worktree |
+| 文件与差异 | 浏览会话实际工作目录、预览文本和图片；查看 Git 工作区变更、增删行数与单文件补丁 |
+| 用量统计 | Token 总量、活动热力图、7 / 30 天趋势，以及按 Agent、项目和模型汇总；可切换工作台会话与本机 CLI 历史统计 |
+| 桌面体验 | 中英双语、亮暗主题、可调宽侧栏、多标签子代理详情、关闭窗口进入托盘并继续运行任务、检查更新与下载安装 |
+
+用量统计的“全部”范围只读扫描 Claude Code、Codex、Pi 和 OpenCode 的本地历史；Antigravity 的用量来自工作台收到的原生事件。统计外部历史不会将这些会话导入 Oint。
+
+## 快速开始
+
+### 下载安装包
+
+前往 [GitHub Releases](https://github.com/qgming/oint/releases/latest) 下载适合本机的安装包：
+
+| 系统 | 架构 | 格式 |
 | --- | --- | --- |
-| Claude Code | Claude Agent SDK，指定本机 CLI | ≥ 2.1.336 稳定版 |
-| Codex | `codex app-server` | ≥ 0.174.0 稳定版 |
-| Pi | `pi --mode rpc`，临时加载派遣桥接工具 | ≥ 1.8.0 稳定版 |
-| Antigravity CLI | `agy acp`，官方 ACP stdio 接口 | ≥ 1.5.24 稳定版 |
-| OpenCode | `opencode acp`，官方 ACP stdio 接口 | ≥ 2.4.5 稳定版 |
+| Windows | x64 | NSIS 安装程序 `.exe` |
+| macOS | Intel x64、Apple Silicon ARM64 | `.dmg`、`.zip` |
+| Linux | x64、ARM64 | `.AppImage`、`.deb` |
 
-在 Oint 中添加项目文件夹，选择一个已检测到的 CLI，创建会话并发送消息。设置中的 **Agent CLI** 统一管理五个后端：启动后在后台读取当前项目的模型和原生选项，本次运行中共享缓存，创建会话、进入设置和打开旧会话直接复用；首次进入其他项目时读取该项目的选项。更换 CLI 路径或点击“重新检测”可刷新，刷新失败保留上次可用列表。旧会话沿用已保存的模型、权限、Agent 和思考强度；选择“默认”时跟随该 CLI 的配置。Oint 不负责安装 CLI、登录或保存模型服务凭据。
+每天首次启动时，Oint 在后台检查 GitHub 最新稳定版本。也可以进入「设置 → 关于」点击“检查更新”，查看最近检查时间与版本说明。发现新版本后，左侧栏底部右侧显示更新按钮；点击下载，下载完成后提示安装。安装前会确认停止正在执行的任务。
 
-OpenCode 使用命令 `opencode`。先在终端运行 `opencode auth login` 完成所需提供商的认证，再在 Oint 的新建会话中选择 **OpenCode**；若自动检测失败，可在设置中填写实际可执行文件或 npm 启动脚本的绝对路径。模型、思考档位及 **Agent**（如 `build`、`plan` 或自定义主代理）来自原生配置。Agent 单独保存，工具权限仍由 OpenCode 自身配置和审批控制。模型查询建立一个空原生会话，读取后删除，不发送模型任务；作为父会话派遣时需要本机 Node.js 运行 stdio MCP 工具。安装和配置见 [OpenCode 官方文档](https://opencode.ai/docs/cli/)。
+Windows 和 Linux 使用安装器更新；当前 macOS 包未签名，下载并校验 ZIP 后会打开更新包，需要退出 Oint，再将新版本移入「应用程序」替换。安装包本身包含桌面运行环境，各 Agent CLI 需要自行安装。
 
-Antigravity 的命令名为 `agy`。直接启动时，先在终端运行 `agy` 或 `agy acp --login` 完成登录，Oint 启动 `agy acp` 复用原生认证。若自动检测失败，可在设置中填写 `agy.exe` 的绝对路径。模型和每模型思考档位来自 ACP 原生配置；没有原生权限模式时隐藏权限选择，工具审批仍按 CLI 规则显示。首次读取选项会建立并关闭一个空原生会话，不发送模型任务。Antigravity 作为父会话派遣时需要本机 Node.js 来运行 stdio MCP 工具。
+### 准备 CLI
 
-通过 Magpie 使用 Antigravity 时，在 Magpie 中连接 Antigravity CLI 并保持网关运行，然后打开 **设置 → Agent CLI → Antigravity CLI → 启动方式 → 通过 Magpie**。切换后立即保存并读取对应配置；`agy` 路径仍指向实际 CLI，Magpie 路径留空会自动检测，找不到时填写 `magpie.exe` 的完整路径并点击“保存并检测”。Oint 每次启动 CLI 时通过 `magpie agy env` 读取网关与启动参数，再用 ACP 的 API Key 认证，无需手动复制密钥。模式应用于下一次执行，旧会话保留已保存的模型、权限和思考强度；在 Magpie 中改变配置后，可点击“重新检测”刷新列表。
+先在终端安装并配置至少一个 CLI，确认可以正常使用。当前接入基线：
 
-ACP 对不同客户端提供的模型可能不同，Oint 只显示实际返回的模型。本机 Antigravity 1.5.24 在 Magpie 模式下可认证并读取 Gemini 模型，但没有通过 ACP 暴露 Magpie 当前选择的 DeepSeek；开关无法扩展 CLI 尚未提供的模型。详见[官方第三方模型接入范围](https://antigravity.google/docs/ide/extensions/acp)。
+| CLI | 连接方式 | 最低稳定版本 |
+| --- | --- | --- |
+| Claude Code | Claude Agent SDK，指定本机 CLI | 2.1.336 |
+| Codex | `codex app-server` | 0.174.0 |
+| Pi | `pi --mode rpc` | 1.8.0 |
+| Antigravity CLI | `agy acp` | 1.5.24 |
+| OpenCode | `opencode acp` | 2.4.5 |
 
-- **对话**：使用 [shadcn/ui AI Elements](https://ui.shadcn.com/docs/ai-elements) 官方模式，以 Message Scroller、Message、Bubble、Trace、Code Block 和 Attachment 组合聊天界面。源组件保留官方样式、接口和交互，仅调整导入路径、图标映射及中英文案；流式 Markdown 使用官方示例推荐的 Streamdown，并接入 Shiki 代码高亮。执行中正文、思考、单个工具和连续工具组分别按原生顺序显示；明确的最终回答到来，或无阶段标记的任务成功完成后，此前内容统一默认收起，最终正文留在外部。单个工具直接显示，连续两个及以上工具成组；思考、工具和最终过程的展开使用官方 Trace 模式。展开后中途正文直接可见，思考、工具组和工具详情仍默认收起。标题按真实完成时间显示“用时1分23秒”，也支持小时和天；旧记录没有完成时间时不补造耗时。工具详情按官方 Terminal、Plan、Subagent 和 Sources 模式展示真实内容，代码 diff 使用 Code Block 的增删行，图片使用 Attachment 与 Dialog，并保留原始输入与输出入口。图片可选择、粘贴、拖放和预览，作为原生输入；其他文件以本地附件路径提供给 CLI。每个附件最多 20 MB，每条消息最多 12 个。
-- **原生过程与审批**：显示 CLI 实际提供的计划步骤、网络搜索来源、原生子任务摘要和上下文压缩/连接重试状态；未收到完成结果的历史工具保留原始状态，停止动画。MCP 输入表单按原生字段展示枚举、布尔、数字和多选，使用真实默认值并验证约束；URL 授权可打开原生链接。CLI 未提供的数据不会补造。
-- **输入配置**：独立选择面板将 Agent、可搜索模型和思考等级放在三栏中；每栏内容超出时独立上下滚动，搜索框、等级标题与底部权限区域保持固定。权限和 OpenCode 原生 Agent 按 CLI 能力提供，修改自动保存、下一轮生效；“默认”跟随 CLI 设置。空闲会话可切换 Agent，保留产品历史、草稿和父子关系，并使用新的原生会话衔接此前对话。执行中仍可输入和发送，消息卡片显示在输入框上方，右侧可选择立即插队或下一轮发送；移除原发送按钮右侧的更多菜单。
-- **子代理**：使用 `oint_delegate` 工具，明确传递任务、背景、文件和预期结果；结果返回父 Agent 上下文。按官方 Subagent 模式展示真实状态与结果，支持跳转子会话和停止执行。支持同 CLI、跨 CLI、多个并发子代理及嵌套委派；可以新建子会话，也可以沿用已有子会话和原生上下文。每次续接保留独立任务记录。默认异步回传，有限等待最多 45 秒。
-- **执行与隔离**：每个会话串行执行，多个会话可共享目录并发工作。界面在执行中发送默认进入队列；“立即插队”优先使用原生引导，不支持或带附件时等待当前执行和后代确认停止再发送，并保留本会话其他排队消息。“下一轮发送”将所选消息排到下一轮，不中断当前输出；直接点击停止会清空队列。工具协议仍支持 auto/queue/steer/restart 和新上下文。`workspace: "worktree"` 从 Git HEAD 创建独立目录，不包含父目录未提交的修改；停止或删除会话不删除 worktree，也不自动合并。共享目录应分工修改不同文件。
-- **权限**：子代理继承创建时的权限上限，显式升级被拒绝；plan/read-only 可以创建受限子代理。跨 CLI 使用目标后端的受限模式，Pi 委派扩展实现逐工具确认或只读工具限制，OpenCode 使用本次进程的权限规则。原生配置、插件和沙箱能力仍有差异，这不等于统一的操作系统沙箱。
-- **会话状态与右侧栏**：左侧项目栏只显示主会话。右上角状态浮层显示项目、工作区、会话状态和相关子代理；距右缘与上方按钮均为 12px，右栏打开时靠其分隔线对齐。右栏分隔线贯穿全高，可拖动调宽并记住宽度。初始菜单与顶部加号可选择文件或子代理；标签左侧图标在悬停/聚焦时变为关闭按钮。详情标签最多显示 4 个字符，标题最多 10 个，完整名称保留提示；详情返回按钮关闭当前详情并回到列表，头像和右下角状态点位于标题右侧。文件视图浏览会话实际目录，支持文本/图片预览和刷新，顶部省去目录路径。子代理列表按执行中/历史分组，多标签保留草稿、滚动和文件位置。Oint 子会话有输入框，CLI 原生子代理按实际事件只读展示。关闭详情不停止任务；停止父会话会级联停止后代。
-- **工具图片**：读取或查看图片的工具单独显示缩略图，可点击进入全窗口查看器，支持缩放、拖动、适应窗口、下载和 Escape 返回。适配 `view_image`、`read_image`、`Read` 等原生记录，保留原始输入输出入口；子代理图片按所属会话目录加载。滚动条隐藏背景轨道，滑块随深浅主题调整。
-- **设置**：主题、语言、默认模型、权限模式及 Antigravity 启动方式选择后立即保存，通过全局 shadcn/ui Sonner Toast 显示保存进度、成功或失败；可执行文件路径编辑后点击“保存并检测”。Codex 的“请求批准 / 帮我批准 / 完全访问”均通过原生访问档位、批准策略和批准方的完整组合实现；Claude Code 中对应行为使用相同文案，并保留“接受编辑 / 计划 / 不询问”。按 CLI、策略和模型能力隐藏不可用模式，切换至不支持自动批准的 Claude 模型时同步回到“请求批准”。自定义 Codex 档位保留原名；“默认”继续跟随 CLI。Pi 没有内建权限模式，输入区、设置和新建会话均隐藏权限控件。
-- **统一控件**：通用界面采用 shadcn/ui Base UI 组件。模型和项目支持搜索，输入区的思考等级使用面板内单选，权限使用 Select；菜单、弹窗、设置页签、审批选项及折叠内容统一支持键盘操作，沿用黑白灰深浅主题。
-- **项目管理**：点击侧栏顶部的文件夹加号，先打开添加项目弹窗：上方左侧选择图标、右侧填写名称，下方选择目录。名称默认取文件夹名，也可自行命名；点击“添加项目”后才保存并进入新建会话选择，取消不创建项目。项目更多菜单中的“编辑项目”使用同一弹窗修改名称和图标，保留目录、会话与当前草稿。图标默认是文件夹，也可选取本地 PNG/JPEG 图片或恢复默认；图片源文件最多 10 MB，保存为最大 128×128px、128 KiB 的 PNG 缩略图。
-- **项目侧栏**：顶部从左到右为收起侧栏、软件名、搜索与添加项目。默认文件夹图标随展开/收起切换，自定义图片保持不变；图标、名称和名称后的空白共用展开按钮，右侧 Square Pen 用于新建会话。项目图标与顶部收起按钮居中对齐，会话和子会话逐级缩进，整行背景随层级缩进并保持右缘一致。项目操作按钮在悬停、键盘聚焦或菜单打开时显示，触屏始终可见。取消添加、编辑或新建不会离开当前会话。启动时恢复上次有效会话；原会话不存在时，优先打开原项目最近的会话，再回退到其他项目最近的会话。已有项目但没有会话时主区域留空，通过项目旁的按钮新建。侧栏继续使用 Animate UI 官方 Sidebar primitive 的 Provider、Gap 和 Container，以 200ms 同步过渡移动占位与固定面板；文件夹与会话折叠使用官方 Base UI Collapsible primitive 的 Panel，以 160ms 高度、透明度、模糊和边缘遮罩过渡展开收起。项目、会话行与会话历史独立缓存，支持快速反向切换并遵循系统减少动态效果设置。两栏之间可拖动调宽并记住宽度，双击恢复默认，也支持方向键调整。会话以 CLI 品牌图标开头，运行期间行尾持续显示加载图标；悬停、键盘聚焦或打开菜单时切换为“更多”，提供重命名和删除操作。名称同步 CLI 实际提供的会话标题，手动重命名优先；CLI 没有提供标题时保留首条消息摘要，不额外调用模型生成名称。
-- **关于**：设置内展示 Oint Logo、软件名、当前版本、开源仓库与作者 GitHub；版本读取项目元数据，链接通过系统浏览器打开。
-- **关闭与恢复**：关闭窗口进入托盘，任务继续运行。托盘明确退出会在有任务时确认并停止受管进程。异常中断后手动发送消息继续，不自动重跑。
+Oint 会检测可执行文件和版本。自动检测失败时，在「设置 → Agent CLI」填写可执行文件或 npm 启动脚本的绝对路径，点击“保存并检测”。模型、登录与服务凭据继续由 CLI 管理。
 
-新数据保存在 `~/.oint/cli-workbench/workbench-v2.json`，使用新的会话、轮次、任务和投递结构。此次开发阶段重写不读取或迁移 `workbench-v1.json`；旧文件保留。可通过绝对路径环境变量 `OINT_HOME` 更换其父目录。只恢复从 Oint 创建的原生会话。0.1 的数据库与凭据不会被读取、迁移或删除。
+使用 npm 安装的 CLI，以及让 Antigravity / OpenCode 作为父会话派遣子代理时，需要本机可用的 Node.js。查看 Git 差异或创建独立 worktree 需要 Git。
 
-## 开发与验证
+### 从源码启动
 
-需要 Node.js 22.19.0+、npm 10+。
-
-日常开发使用 `npm run dev`。`src/`、`scripts/`、`docs/`、`public/` 和 `build/` 是维护中的源码与资源；`dist/`、`dist-electron/`、`release/`、`.vitest/`、`logs/` 是可重新生成的产物或临时数据。`build/` 保存打包图标，属于源码资源。
+需要 **Windows、macOS 或 Linux、Node.js 22.19.0+、npm 10+**。在终端中执行：
 
 ```powershell
+git clone https://github.com/qgming/oint.git
+cd oint
 npm ci
 npm run dev
 ```
 
-```powershell
-npm run lint
-npm run typecheck
-npm test
-npm run build
-npm run start
-npm run pack
+开发命令会启动 Vite 和 Electron 桌面窗口。已有本地仓库时，从仓库根目录运行 `npm ci`、`npm run dev` 即可；生成安装包见[开发与打包](#开发与打包)。开发模式不请求应用更新。
+
+### 首次使用
+
+1. 点击侧栏顶部的添加项目按钮，选择本地文件夹，按需设置名称和图标后保存。
+2. 点击项目旁的新建会话按钮，选择已检测到的 CLI。
+3. 在输入区选择模型、思考等级和可用权限，也可以保留“默认”。
+4. 发送任务，按需添加文件或图片，在对话中查看工具执行并处理审批。
+5. 需要分工时，直接要求当前 Agent 派遣子代理，在右侧查看进度与结果。
+
+CLI 选项按项目读取并在本次应用运行中缓存；更换路径或点击“重新检测”可刷新。已有会话保留自己的配置，模型与权限调整在下一轮生效。
+
+<details>
+<summary>OpenCode 登录与 Agent 配置</summary>
+
+先在终端运行 `opencode auth login`，完成所需提供商的认证。Oint 通过 `opencode acp` 读取原生模型、每个模型的思考档位，以及 `build`、`plan` 或自定义主代理。
+
+Agent 与工具权限分别管理，审批遵循 OpenCode 自身规则。安装与配置见 [OpenCode 官方文档](https://opencode.ai/docs/cli/)。
+
+</details>
+
+<details>
+<summary>Antigravity 直接启动与 Magpie 接入</summary>
+
+Antigravity 的命令名为 `agy`。直接启动时，先在终端运行 `agy` 或 `agy acp --login` 完成登录；Oint 启动 `agy acp` 复用原生认证。
+
+通过 Magpie 使用时，先在 Magpie 中连接 Antigravity CLI 并保持网关运行，再选择「设置 → Agent CLI → Antigravity CLI → 启动方式 → 通过 Magpie」。`agy` 路径仍指向实际 CLI；Magpie 路径留空会自动检测，找不到时填写 `magpie.exe` 的绝对路径。
+
+Oint 每次启动前通过 `magpie agy env` 读取网关与启动参数，无需手动复制密钥。可选模型以 ACP 实际返回值为准；切换启动方式不会扩展 CLI 尚未提供的模型。
+
+</details>
+
+## 子代理协作
+
+在会话中直接描述分工即可，例如：
+
+> 同时启动两个 Codex 子代理，一个检查后端调度，一个检查界面，完成后汇总结果。
+
+> 继续刚才的界面子会话，补充窄窗口验证。
+
+每个子会话有独立的原生上下文、工作目录和消息队列。派遣时应明确任务、必要背景、涉及文件和预期结果；完整父会话历史不会自动复制给子代理。
+
+五种 CLI 共用 `oint_delegate` 工具。下面是创建子会话的调用示例：
+
+```json
+{
+  "action": "delegate",
+  "backend": "codex",
+  "task": "检查调度与取消逻辑，说明问题和验证结果",
+  "files": ["src/main/workbench/host.ts"],
+  "workspace": "shared",
+  "mode": "async"
+}
 ```
 
-真实 CLI 验证使用单独的临时项目和新数据，不触碰已有会话，但会使用 CLI 已配置账户的模型额度：
+`send` 用于继续已有子会话；`list`、`read`、`status`、`wait`、`cancel` 和 `capabilities` 用于查询与控制。默认异步返回任务引用，完成后投递结果；等待模式默认 30 秒、最多 45 秒，超时后任务继续执行。
 
-```powershell
-npm run probe:workbench -- --detect-only
-npm run probe:workbench -- --backend antigravity
-npm run probe:workbench -- --backend opencode
-npm run probe:workbench
-npm run probe:workbench -- --delegation claude:codex
-npm run probe:workbench -- --delegation
-```
+| 工作目录模式 | 行为 |
+| --- | --- |
+| `shared` | 使用发起方的工作目录，多个会话可并发；分工时应约定修改文件或执行顺序 |
+| `worktree` | 从 Git HEAD 创建独立分支和目录；不包含未提交修改，结果需要自行检查和合并 |
 
-默认测试使用协议夹具和真实本地进程，不调用模型。若只验证本机五种协议初始化（Antigravity 仅握手，不要求登录；OpenCode 还读取原生选项）：
-
-```powershell
-$env:OINT_NATIVE_SMOKE = "1"
-npx vitest run src/main/workbench/adapters/native-smoke.test.ts
-```
-
-仅检查 OpenCode 原生选项和已配置空会话的跨进程恢复，不发送模型任务：
-
-```powershell
-$env:OINT_OPENCODE_SMOKE = "1"
-npx vitest run src/main/workbench/adapters/native-smoke.test.ts -t "installed OpenCode"
-```
-
-只验证 Magpie 配置读取、API Key 认证及完整 ACP 选项查询，不发送模型任务：
-
-```powershell
-$env:OINT_MAGPIE_SMOKE = "1"
-npx vitest run src/main/workbench/adapters/native-smoke.test.ts -t "reads Magpie configuration"
-```
-
-具体通过项、运行条件与限制见 [验证记录](docs/verification.md)。
+子代理继承创建时的权限上限，各 CLI 的原生权限与插件行为仍有差异。关闭详情标签只关闭视图；停止父会话会级联停止后代。删除会话不会删除 worktree。
 
 ## 架构
 
 ```mermaid
-flowchart LR
-  UI[React 统一对话界面] <--> IPC[白名单 IPC]
-  IPC <--> Host[会话队列 / 子任务 / 结果投递 / 持久化]
-  Host <--> Claude[Claude Agent SDK]
-  Host <--> Codex[Codex App Server]
-  Host <--> Pi[Pi RPC]
-  Host <--> Antigravity[Antigravity ACP]
-  Host <--> OpenCode[OpenCode ACP]
-  Claude --> Process[Windows 受管进程]
-  Codex --> Process
-  Pi --> Process
-  Antigravity --> Process
-  OpenCode --> Process
+flowchart TB
+  UI["React 桌面界面<br/>项目 · 对话 · 文件 · 子代理"]
+  UI <-->|"白名单 IPC"| Host
+
+  subgraph Main["Electron 主进程"]
+    Host["工作台宿主<br/>会话队列 · 审批 · 任务 · 结果投递"]
+    Adapters["原生协议适配与受管进程"]
+    Store[("本地数据<br/>配置 · 历史 · 用量 · 任务状态")]
+    Host <--> Adapters
+    Host <--> Store
+  end
+
+  Adapters <-->|"Agent SDK"| Claude["Claude Code"]
+  Adapters <-->|"App Server"| Codex["Codex"]
+  Adapters <-->|"RPC"| Pi["Pi"]
+  Adapters <-->|"ACP"| Antigravity["Antigravity CLI"]
+  Adapters <-->|"ACP"| OpenCode["OpenCode"]
 ```
 
-- `src/shared/workbench.ts`：产品数据与 IPC 契约。
-- `src/main/workbench/host.ts`：会话、审批、派遣、取消和异常恢复。
-- `src/main/workbench/adapters/`：五个后端的原生协议及 Windows Job Object 进程管理。
-- `src/renderer/workbench/`：项目侧栏、聊天、子代理和设置。
-- `src/renderer/components/ui/`：shadcn/ui `base-nova` 官方源组件，包括 AI Elements 模式使用的消息、滚动、Trace、输入与附件；`components.json` 配置安装路径和主题。
-- `src/renderer/components/markdown.tsx`、`src/renderer/hooks/use-highlighted-code.ts`、`src/renderer/lib/highlighter.tsx`：官方 Streamdown Markdown 示例与 Shiki 高亮；`ui-locale.tsx` 提供中英翻译，`shadcn-styles.css` 保存官方全局样式工具。
+模型执行循环、上下文、原生工具和模型服务连接由各 CLI 管理。Oint 将协议事件转换为统一的对话、工具与审批展示，并管理自己启动的 CLI 及其后代进程。
 
-Antigravity 和 OpenCode 使用 CLI 官方提供的 ACP 接口；各后端适配器封装在同一宿主契约后，可以继续增加后端。旧内置 Pi durable、Chord、codemode、插件系统和浏览器自动化已移除。
+当前聚焦对话与本地协作。原生终端的斜杠命令、会话分支 / 回滚、Antigravity ACP 输入表单和 Pi 完整扩展 UI 尚未接入。
 
-目前聚焦统一对话、工具、审批、输入配置与本地子代理编排。执行中追加指令已接入 Codex/Pi 的原生引导，其余后端使用持久消息队列。原生终端中的斜杠命令、分支/回滚、Antigravity ACP elicitation 表单和 Pi 完整扩展 UI 尚未接入；各后端的接口覆盖及边界见架构说明。
+## 数据与恢复
 
-代码职责和 T3 Code、Orca、Herdr 设计参考见 [架构说明](docs/architecture.md)，术语见 [GLOSSARY](GLOSSARY.md)。历史功能与重构过程见 Git 历史和 [更新日志](CHANGELOG.md)。
+默认数据目录为 `~/.oint/cli-workbench/`，Windows 下通常位于 `%USERPROFILE%\.oint\cli-workbench\`：
 
-## 子代理编排协议
-
-五种 CLI 均通过 `oint_delegate` 使用同一协议。工具描述会告诉模型可用动作；用户可以直接要求“同时启动两个 Codex 分别检查后端和界面，然后汇总”，或“继续刚才的审查子会话”。调用示例：
-
-```json
-{ "action": "delegate", "backend": "codex", "task": "检查调度与取消", "mode": "async", "workspace": "shared" }
+```text
+~/.oint/cli-workbench/
+├── workbench.json          # 项目、会话、设置、轮次、任务、结果投递与用量
+├── update-check.json       # 最近更新检查与新版本通知
+├── attachments/           # 导入的附件
+├── native/                # Pi 会话文件与各后端需要的派遣桥接文件
+├── native-usage-cache.json # 本机 CLI 历史用量的扫描缓存
+└── worktrees/             # 按需创建的子代理 Git 工作目录
 ```
 
-```json
-{ "action": "send", "childSessionId": "上次返回的子会话 ID", "task": "继续补充测试", "sendMode": "queue" }
+可通过绝对路径环境变量 `OINT_HOME` 指定数据根目录，实际数据保存到 `<OINT_HOME>/cli-workbench/`。例如，从源码启动时使用独立数据目录：
+
+```powershell
+$env:OINT_HOME = "D:\OintData"
+npm run dev
 ```
 
-`list/read/status/wait/cancel/capabilities` 用于发现、查看、等待和控制本会话的子代理及其后代。`taskId` 标识一次任务，`childSessionId` 标识可多次续接的会话。`mode: "wait"` 默认等待 30 秒、最多 45 秒；超时不取消，完成后仍回传。`freshContext: true` 在保留产品历史的同时使用新的 CLI 上下文。结果接收、任务完成和进程退出分别记录；应用重启不自动重放中断任务。
+关闭窗口后任务继续在托盘运行；从托盘明确退出时，有运行中的任务会先请求确认并停止受管进程。备份前应从托盘退出，再复制整个数据目录。原生会话与凭据仍可能位于各 CLI 自己的目录，跨机器恢复还需要保留对应 CLI 环境；Git worktree 与原仓库有关联，应由 Git 管理。
 
-实现及范围见 [编排说明](docs/orchestration.md)。参考项目的固定提交与源码依据见 [T3 Code](docs/t3code-orchestration-research.md)、[Orca](docs/orca-orchestration-research.md)、[Herdr](docs/herdr-orchestration-research.md) 调研。
+异常退出后，未完成任务会标记为已中断，等待手动发送消息继续。重构版以 `workbench.json` 作为存储起点，不迁移开发阶段的历史格式；原有文件不会被删除。Oint 只恢复从工作台创建的原生会话。
+
+## 开发与打包
+
+所有命令均从仓库根目录执行：
+
+| 命令 | 说明 |
+| --- | --- |
+| `npm run dev` | 启动 Vite 开发服务与 Electron 桌面窗口 |
+| `npm run lint` | Biome 代码检查 |
+| `npm run typecheck` | 渲染进程、主进程、preload 与构建配置的 TypeScript 检查 |
+| `npm test` | Vitest 自动化测试，默认使用协议夹具与本地进程，不调用模型 |
+| `npm run build` | 类型检查并构建渲染进程、主进程与 preload |
+| `npm run start` | 启动已构建的应用，需先执行 `npm run build` |
+| `npm run pack` | 构建当前平台的未安装应用目录，输出到 `release/` |
+| `npm run dist` | 构建当前平台安装包，输出到 `release/` |
+| `npm run dist:win` | 构建 Windows x64 NSIS 安装包 |
+| `npm run dist:mac` | 在 macOS 构建 Intel / Apple Silicon 的 DMG 和 ZIP |
+| `npm run dist:linux` | 在 Linux 构建 x64 / ARM64 的 AppImage 和 DEB |
+| `npm run release:notes` | 校验版本号与 `changelogs/<版本>.md` 发布说明 |
+| `npm run release:artifacts` | 合并各架构更新索引并校验安装包，输出 `release-assets/` |
+
+安装包命名为 `Oint-<版本>-<平台>-<架构>.<格式>`，Windows 安装程序使用 `Oint-<版本>-win-x64-setup.exe`。Linux x64 的 AppImage 文件名使用 `x86_64`，DEB 使用 `amd64`，ARM64 均使用 `arm64`。各平台应在对应系统构建；GitHub Actions `Release` 工作流使用五个原生构建任务完成全部平台和架构的打包。当前公开构建未配置平台签名证书。
+
+`CI` 工作流在 Windows、macOS 和 Linux 检查代码、测试与构建。发布时将 `package.json` 和 `package-lock.json` 更新为同一稳定版本，在 `changelogs/` 新增同名 Markdown 文件，首行写 `# <版本>`。提交后推送对应标签，例如：
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建九个安装包，合并 Intel / ARM64 的 macOS 更新索引，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
+
+```text
+src/
+├── main/workbench/        # 会话宿主、存储、CLI 发现与原生适配器
+├── preload/               # 隔离渲染进程的白名单 API
+├── renderer/workbench/    # 项目、对话、工具、子代理与设置界面
+├── renderer/components/   # shadcn/ui、AI Elements 与 Markdown 组件
+└── shared/                # 数据模型、IPC 契约与共享校验
+scripts/                   # 启动、图标生成与发布校验
+changelogs/                # 每个版本的正式发布说明
+public/                    # 前端静态资源
+build/                     # 打包图标等源码资源
+```
+
+`dist/`、`dist-electron/` 和 `release/` 是构建产物；`build/` 是需要维护的资源目录。
+
+## 文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [README](README.md) | 使用、数据、开发与发布流程 |
+| [更新日志](CHANGELOG.md) | 正式版本索引 |
+| [0.1.0 发布说明](changelogs/0.1.0.md) | 完整重构与安装更新能力 |
+
+## 许可
+
+Oint 使用 [MIT License](LICENSE)。第三方组件与资源说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

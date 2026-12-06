@@ -34,6 +34,7 @@ import {
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
+import { SidebarUpdate, useAppUpdates } from "./AppUpdates";
 import { preloadBackendOptions } from "./BackendOptions";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { Modal } from "./Modal";
@@ -91,6 +92,7 @@ type ProjectEditor = { kind: "add" } | { kind: "edit"; project: WorkbenchProject
 
 function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSnapshot }) {
   const text = strings(snapshot.settings.language);
+  const update = useAppUpdates(api);
   const reducedMotion = useMotionPreference();
   const contentHeader = useRef<HTMLDivElement>(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -571,6 +573,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                   >
                     <ChartColumn size={16} />
                   </Button>
+                  <SidebarUpdate api={api} state={update} text={text} />
                 </footer>
               </aside>
             </ResizableSidebar>
@@ -802,6 +805,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
           )}
           {settings && (
             <SettingsDialog
+              update={update}
               settings={snapshot.settings}
               backends={snapshot.backends}
               api={api}

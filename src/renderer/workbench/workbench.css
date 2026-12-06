@@ -659,6 +659,67 @@ summary {
   gap: 2px;
   padding: 8px;
 }
+.wb-sidebar-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 30px;
+  margin-left: auto;
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: var(--wb-text);
+  font-size: 11px;
+}
+.wb-sidebar-update span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-sidebar-update svg {
+  flex-shrink: 0;
+}
+.wb-sidebar-update:hover {
+  background: var(--wb-soft);
+}
+.wb-sidebar-update:focus-visible {
+  outline: 2px solid var(--wb-muted);
+  outline-offset: 2px;
+}
+.wb-sidebar-update:disabled {
+  cursor: default;
+}
+.wb-about-updates {
+  margin-top: 24px;
+}
+.wb-about-updates .wb-error {
+  overflow-wrap: anywhere;
+}
+.wb-update-progress {
+  height: 4px;
+  margin: 12px 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--wb-soft);
+}
+.wb-update-progress > div {
+  height: 100%;
+  background: var(--wb-text);
+}
+.wb-update-notes {
+  margin-top: 16px;
+  color: var(--wb-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.wb-update-notes summary {
+  cursor: pointer;
+}
+.wb-update-notes > div {
+  margin-top: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .wb-main {
   display: flex;
   position: relative;

@@ -9,6 +9,8 @@ dist-electron
 
 # 打包产物 (Electron Builder)
 release
+release-assets/
+artifacts/
 
 # 本地环境变量
 .env.local

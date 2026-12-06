@@ -20,6 +20,14 @@ files:
 asar: true
 npmRebuild: false
 
+publish:
+  provider: github
+  owner: qgming
+  repo: oint
+  releaseType: release
+
+beforePack: scripts/prepare-package.cjs
+
 win:
   target:
     - target: nsis
@@ -31,3 +39,29 @@ nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  deleteAppDataOnUninstall: false
+
+mac:
+  category: public.app-category.developer-tools
+  icon: build/icon.icns
+  identity: null
+  hardenedRuntime: false
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+    - target: zip
+      arch: [x64, arm64]
+
+dmg:
+  title: Oint ${version}
+
+linux:
+  icon: public/oint.png
+  category: Development
+  synopsis: Local Agent CLI workbench
+  target:
+    - target: AppImage
+      arch: [x64, arm64]
+    - target: deb
+      arch: [x64, arm64]

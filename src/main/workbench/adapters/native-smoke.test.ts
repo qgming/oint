@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, expect, it } from "vitest";
+import { version } from "@/shared/app-info";
 import { executableCommand, findExecutable } from "../discovery";
 import { readBackendOptions } from "../options";
 import { initializeAntigravity } from "./antigravity-protocol";
@@ -126,7 +127,7 @@ it.skipIf(!enabled)(
     processes.push(process);
     const transport = new JsonTransport(process, "jsonrpc");
     await transport.request("initialize", {
-      clientInfo: { name: "oint-test", title: "Oint test", version: "0.2.0" },
+      clientInfo: { name: "oint-test", title: "Oint test", version },
       capabilities: { experimentalApi: true },
     });
     transport.send({ method: "initialized", params: {} });

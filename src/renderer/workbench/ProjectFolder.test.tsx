@@ -19,6 +19,7 @@ function session(id: string, overrides: Partial<WorkbenchSession> = {}): Workben
     projectId: project.id,
     backend: "claude",
     title: id,
+    titleSource: "prompt",
     createdAt: 1,
     updatedAt: 1,
     status: "idle",

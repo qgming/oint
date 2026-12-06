@@ -21,7 +21,7 @@ import {
 } from "@/renderer/components/ui/select";
 import { cn } from "@/renderer/lib/utils";
 import type { BackendId, BackendOptions, Choice, WorkbenchApi } from "@/shared/workbench";
-import { permissionChoices, permissionLabel, permissionValue } from "./permissions";
+import { permissionChoices, permissionLabel } from "./permissions";
 import type { UIStrings } from "./strings";
 
 interface CatalogState {
@@ -346,11 +346,10 @@ export function PermissionSelect({
 }) {
   const choices = permissionChoices(backend, options, model);
   if (!choices.length) return null;
-  const value = permissionValue(backend, props.value || options?.defaultPermission || "");
+  const value = props.value || options?.defaultPermission || "";
   return (
     <ChoiceSelect
       {...props}
-      value={permissionValue(backend, props.value)}
       resolvedValue={value}
       includeDefault={false}
       showUnavailableChoice={false}

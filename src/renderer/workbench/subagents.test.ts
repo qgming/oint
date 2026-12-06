@@ -8,6 +8,7 @@ function session(tools: ToolActivity[], active = true): WorkbenchSession {
     projectId: "project",
     backend: "codex",
     title: "Parent",
+    titleSource: "prompt",
     createdAt: 1,
     updatedAt: 1,
     status: active ? "running" : "idle",

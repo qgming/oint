@@ -1,8 +1,12 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeImage, Tray } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeImage, shell, Tray } from "electron";
+import electronUpdater from "electron-updater";
+import { UPDATE_IPC } from "@/shared/updates";
 import { WORKBENCH_IPC } from "@/shared/workbench";
+import { MacArchiveUpdater } from "./mac-updater";
+import { UpdateService } from "./updates";
 import { createBackend } from "./workbench/adapters";
 import { detectBackends } from "./workbench/discovery";
 import { createWorkbenchHost, type WorkbenchHost } from "./workbench/host";
@@ -12,6 +16,7 @@ import { readNativeSessionTitles } from "./workbench/native-titles";
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let host: WorkbenchHost | null = null;
+let updates: UpdateService | null = null;
 let quitting = false;
 let quitPending = false;
 const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -128,6 +133,77 @@ async function requestQuit(): Promise<void> {
   }
 }
 
+async function promptUpdateInstall(): Promise<void> {
+  const state = updates?.snapshot();
+  if (state?.status !== "downloaded") return;
+  showWindow();
+  if (!mainWindow) return;
+  const chinese = host?.snapshot().settings.language !== "en-US";
+  const manual = state.installation === "manual";
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: "info",
+    title: chinese ? "更新已下载" : "Update downloaded",
+    message: chinese ? `Oint ${state.version} 已准备就绪` : `Oint ${state.version} is ready`,
+    detail: manual
+      ? chinese
+        ? "打开更新包后，退出 Oint 并将新版本拖入「应用程序」替换。"
+        : "Open the archive, quit Oint, and drag the new version into Applications to replace it."
+      : chinese
+        ? "安装将停止正在执行的任务，并重新启动 Oint。也可以稍后从侧栏安装。"
+        : "Installation will stop running tasks and restart Oint. You can also install later from the sidebar.",
+    buttons: chinese
+      ? ["稍后", manual ? "打开更新包" : "安装并重启"]
+      : ["Later", manual ? "Open update" : "Install and restart"],
+    defaultId: 1,
+    cancelId: 0,
+  });
+  if (result.response === 1) await updates?.install();
+}
+
+async function installUpdate(file: string): Promise<void> {
+  if (process.platform === "darwin") {
+    const error = await shell.openPath(file);
+    if (error) throw new Error(error);
+    return;
+  }
+  if (quitPending || quitting) return;
+  quitPending = true;
+  let resume: (() => void) | undefined;
+  try {
+    if (host?.hasActiveRuns()) {
+      const chinese = host.snapshot().settings.language !== "en-US";
+      showWindow();
+      if (!mainWindow) return;
+      const result = await dialog.showMessageBox(mainWindow, {
+        type: "question",
+        title: chinese ? "安装更新" : "Install update",
+        message: chinese
+          ? "安装需要停止正在执行的任务"
+          : "Installation needs to stop running tasks",
+        buttons: chinese
+          ? ["继续运行", "停止任务并安装"]
+          : ["Keep running", "Stop tasks and install"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (result.response !== 1) return;
+    }
+    resume = await host?.prepareForUpdate();
+    // Updater quits must bypass the normal close-to-tray and before-quit handlers.
+    quitting = true;
+    electronUpdater.autoUpdater.quitAndInstall(false, true);
+    const error = updates?.snapshot().error;
+    if (error) throw new Error(error);
+  } catch (error) {
+    quitting = false;
+    resume?.();
+    showWindow();
+    throw error;
+  } finally {
+    quitPending = false;
+  }
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -156,8 +232,26 @@ if (!app.requestSingleInstanceLock()) {
             mainWindow.webContents.send(WORKBENCH_IPC.snapshot, snapshot);
         },
       });
-      registerWorkbenchIpc(host, () => mainWindow, requestQuit);
+      const updater =
+        process.platform === "darwin" ? new MacArchiveUpdater() : electronUpdater.autoUpdater;
+      updates = new UpdateService({
+        updater,
+        currentVersion: app.getVersion(),
+        packaged: app.isPackaged,
+        directory: dataDir,
+        installation: process.platform === "darwin" ? "manual" : "restart",
+        onChange: (state) => {
+          if (mainWindow && !mainWindow.isDestroyed())
+            mainWindow.webContents.send(UPDATE_IPC.state, state);
+        },
+        onDownloaded: () => {
+          void promptUpdateInstall().catch(console.error);
+        },
+        install: installUpdate,
+      });
+      registerWorkbenchIpc(host, () => mainWindow, requestQuit, updates);
       createWindow();
+      void updates.checkOnStartup();
       try {
         tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 }));
         tray.setToolTip("Oint · CLI 工作台");

@@ -12,6 +12,7 @@ async function fixture(overrides: Partial<WorkbenchSession> = {}) {
     projectId: "project",
     backend: "pi",
     title: "Project review",
+    titleSource: "prompt",
     status: "idle",
     model: "",
     permissionMode: "",

@@ -40,6 +40,7 @@ function session(overrides: Partial<WorkbenchSession> = {}): WorkbenchSession {
     projectId: "project",
     backend: "claude",
     title: "Native conversation",
+    titleSource: "native",
     status: "idle",
     model: "",
     permissionMode: "",

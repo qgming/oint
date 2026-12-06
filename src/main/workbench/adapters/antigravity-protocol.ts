@@ -1,3 +1,4 @@
+import { version } from "@/shared/app-info";
 import type { BackendLaunchConfiguration, BackendOptions, Choice } from "@/shared/workbench";
 import { array, type JsonObject, type JsonTransport, object, string } from "./process";
 
@@ -7,7 +8,7 @@ export async function initializeAntigravity(
 ): Promise<JsonObject> {
   const result = await rpc.request("initialize", {
     protocolVersion: 1,
-    clientInfo: { name: "oint", title: "Oint CLI Workbench", version: "0.2.0" },
+    clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
     // Native tools execute inside the owned CLI; Oint does not implement a second filesystem.
     clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
   });
@@ -56,12 +57,12 @@ export function antigravityOptions(session: JsonObject): BackendOptions {
   const model = configOption(session, "model");
   const thought = configOption(session, "thought_level");
   const mode = configOption(session, "mode");
-  const legacyModels = object(session.models);
-  const legacyModes = object(session.modes);
+  const nativeModels = object(session.models);
+  const nativeModes = object(session.modes);
   const efforts = configChoices(thought).map((choice) => choice.id);
   const models = model.id
     ? configChoices(model)
-    : array(legacyModels.availableModels).map((value) => {
+    : array(nativeModels.availableModels).map((value) => {
         const item = object(value);
         return {
           id: string(item.modelId),
@@ -76,7 +77,7 @@ export function antigravityOptions(session: JsonObject): BackendOptions {
     // Only publish modes actually exposed over ACP, which can differ from the terminal UI.
     permissionModes: mode.id
       ? configChoices(mode)
-      : array(legacyModes.availableModes)
+      : array(nativeModes.availableModes)
           .map((value) => {
             const item = object(value);
             return {
@@ -86,8 +87,8 @@ export function antigravityOptions(session: JsonObject): BackendOptions {
             };
           })
           .filter((item) => item.id),
-    defaultModel: string(model.currentValue) || string(legacyModels.currentModelId),
-    defaultPermission: string(mode.currentValue) || string(legacyModes.currentModeId),
+    defaultModel: string(model.currentValue) || string(nativeModels.currentModelId),
+    defaultPermission: string(mode.currentValue) || string(nativeModes.currentModeId),
     defaultReasoningEffort: string(thought.currentValue),
   };
 }

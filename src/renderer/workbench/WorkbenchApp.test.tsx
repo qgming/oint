@@ -45,6 +45,7 @@ function session(overrides: Partial<WorkbenchSession> = {}): WorkbenchSession {
     projectId: "project",
     backend: "claude",
     title: "Review changes",
+    titleSource: "prompt",
     createdAt,
     updatedAt: createdAt,
     status: "idle",
@@ -93,6 +94,23 @@ function mockApi(initial: WorkbenchSnapshot) {
     for (const listener of listeners) listener(next);
   };
   const api: WorkbenchApi = {
+    updateState: vi.fn(async () => ({
+      status: "idle" as const,
+      currentVersion: "0.1.0",
+      installation: "restart" as const,
+    })),
+    subscribeUpdates: vi.fn(() => () => {}),
+    checkForUpdates: vi.fn(async () => ({
+      status: "up-to-date" as const,
+      currentVersion: "0.1.0",
+      installation: "restart" as const,
+    })),
+    downloadUpdate: vi.fn(async () => ({
+      status: "downloaded" as const,
+      currentVersion: "0.1.0",
+      installation: "restart" as const,
+    })),
+    installUpdate: vi.fn(async () => {}),
     listProjectFiles: vi.fn(async () => ({ entries: [], truncated: false })),
     readProjectFile: vi.fn(async (projectId, path) => ({
       path,
@@ -3452,9 +3470,9 @@ describe("CLI workbench", () => {
     await closeChoice(permission);
   });
 
-  it("uses the canonical Claude approval mode for a legacy manual new-conversation preference", async () => {
+  it("uses the selected Claude approval mode when creating a conversation", async () => {
     const initial = fixture();
-    initial.settings.backends.claude.permissionMode = "manual";
+    initial.settings.backends.claude.permissionMode = "default";
     const { api } = mockApi(initial);
     vi.mocked(api.backendOptions).mockResolvedValue({
       models: [],
@@ -3477,7 +3495,7 @@ describe("CLI workbench", () => {
         permissionMode: "default",
       }),
     );
-    expect(initial.settings.backends.claude.permissionMode).toBe("manual");
+    expect(initial.settings.backends.claude.permissionMode).toBe("default");
   });
 
   it("saves the Claude settings auto fallback together with the model change", async () => {

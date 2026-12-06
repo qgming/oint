@@ -33,6 +33,12 @@ describe("project editor keyboard navigation", () => {
       },
     };
     const api = {
+      updateState: vi.fn(async () => ({
+        status: "idle",
+        currentVersion: "0.1.0",
+        installation: "restart",
+      })),
+      subscribeUpdates: vi.fn(() => () => {}),
       snapshot: vi.fn(async () => snapshot),
       subscribe: vi.fn(() => () => {}),
       window: vi.fn(async () => {}),

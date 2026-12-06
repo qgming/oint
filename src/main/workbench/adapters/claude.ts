@@ -60,11 +60,6 @@ export async function readClaudeSessionTitle(
   }
 }
 
-function nativePermissionMode(value: string): PermissionMode {
-  // The CLI accepts "manual" as an alias; the SDK uses the canonical value.
-  return (value === "manual" ? "default" : value) as PermissionMode;
-}
-
 interface NativeTask {
   toolId: string;
   metadata: JsonObject;
@@ -295,7 +290,7 @@ export class ClaudeAdapter implements BackendAdapter {
           ...(input.reasoningEffort ? { effort: input.reasoningEffort as EffortLevel } : {}),
           ...(input.nativeSessionId ? { resume: input.nativeSessionId } : {}),
           ...(input.permissionMode
-            ? { permissionMode: nativePermissionMode(input.permissionMode) }
+            ? { permissionMode: input.permissionMode as PermissionMode }
             : {}),
           ...(input.permissionMode === "bypassPermissions"
             ? { allowDangerouslySkipPermissions: true }
@@ -448,9 +443,9 @@ export class ClaudeAdapter implements BackendAdapter {
         // Apply before releasing the prompt; these are session-only control calls.
         await active.setModel(model);
         await active.setPermissionMode(
-          nativePermissionMode(
-            input.permissionMode || settings.permissions?.defaultMode || "default",
-          ),
+          (input.permissionMode ||
+            settings.permissions?.defaultMode ||
+            "default") as PermissionMode,
         );
         await active.applyFlagSettings({
           effortLevel: (input.reasoningEffort ||

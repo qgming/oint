@@ -1,10 +1,20 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { UPDATE_IPC, type UpdateState } from "@/shared/updates";
 import { WORKBENCH_IPC, type WorkbenchApi, type WorkbenchSnapshot } from "@/shared/workbench";
 
 const invoke = (method: string, ...args: unknown[]) =>
   ipcRenderer.invoke(WORKBENCH_IPC.invoke, method, ...args);
 
 const api: WorkbenchApi = {
+  updateState: () => invoke("updateState"),
+  checkForUpdates: () => invoke("checkForUpdates"),
+  downloadUpdate: () => invoke("downloadUpdate"),
+  installUpdate: () => invoke("installUpdate"),
+  subscribeUpdates: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: UpdateState) => callback(state);
+    ipcRenderer.on(UPDATE_IPC.state, listener);
+    return () => ipcRenderer.removeListener(UPDATE_IPC.state, listener);
+  },
   snapshot: () => invoke("snapshot"),
   usageStats: (input) => invoke("usageStats", input),
   subscribe: (callback) => {

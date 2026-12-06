@@ -13,13 +13,13 @@ import {
 import { isProjectIcon } from "./project-appearance";
 
 export interface WorkbenchData {
-  version: 2;
+  version: 1;
   revision: number;
   settings: WorkbenchSettings;
   projects: WorkbenchProject[];
   sessions: StoredWorkbenchSession[];
   tasks: StoredDelegationTask[];
-  /** Additive day/session/model ledger. Older stores simply omit it. */
+  /** Additive day/session/model ledger. */
   usage: StoredUsageBucket[];
 }
 
@@ -64,7 +64,7 @@ export function defaultWorkbenchSettings(): WorkbenchSettings {
 
 export function emptyWorkbenchData(): WorkbenchData {
   return {
-    version: 2,
+    version: 1,
     revision: 0,
     settings: defaultWorkbenchSettings(),
     projects: [],
@@ -200,7 +200,7 @@ export function validateSettings(value: unknown): asserts value is WorkbenchSett
 function validateData(value: unknown): asserts value is WorkbenchData {
   if (
     !record(value) ||
-    value.version !== 2 ||
+    value.version !== 1 ||
     !Number.isSafeInteger(value.revision) ||
     Number(value.revision) < 0 ||
     !Array.isArray(value.projects) ||
@@ -231,10 +231,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       typeof session.projectId !== "string" ||
       !BACKEND_IDS.includes(session.backend as (typeof BACKEND_IDS)[number]) ||
       typeof session.title !== "string" ||
-      !(
-        session.titleSource === undefined ||
-        ["default", "prompt", "native", "manual"].includes(String(session.titleSource))
-      ) ||
+      !["default", "prompt", "native", "manual"].includes(String(session.titleSource)) ||
       ![
         "idle",
         "queued",
@@ -501,13 +498,13 @@ function validateData(value: unknown): asserts value is WorkbenchData {
   }
 }
 
-/** The new host never reads the old sessions-v1 SQLite databases. */
+/** Atomic storage for the 0.1.0 workbench schema. */
 export class WorkbenchStore {
   readonly filePath: string;
   private writes: Promise<void> = Promise.resolve();
 
   constructor(readonly directory: string) {
-    this.filePath = path.join(directory, "workbench-v2.json");
+    this.filePath = path.join(directory, "workbench.json");
   }
 
   async load(): Promise<WorkbenchData> {
@@ -521,8 +518,6 @@ export class WorkbenchStore {
     }
     try {
       const data: unknown = JSON.parse(source);
-      // The ledger is additive: stores written before usage tracking simply lack it.
-      if (record(data) && data.version === 2 && data.usage === undefined) data.usage = [];
       validateData(data);
       return data;
     } catch (error) {

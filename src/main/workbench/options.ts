@@ -3,6 +3,7 @@ import {
   query,
   resolveSettings,
 } from "@anthropic-ai/claude-agent-sdk";
+import { version } from "@/shared/app-info";
 import type {
   BackendId,
   BackendLaunchConfiguration,
@@ -165,7 +166,7 @@ async function codexOptions(executable: string, cwd: string): Promise<BackendOpt
   const rpc = new JsonTransport(process, "jsonrpc");
   try {
     await rpc.request("initialize", {
-      clientInfo: { name: "oint", title: "Oint CLI Workbench", version: "0.2.0" },
+      clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
       capabilities: { experimentalApi: true },
     });
     rpc.send({ method: "initialized", params: {} });

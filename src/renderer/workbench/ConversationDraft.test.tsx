@@ -40,6 +40,7 @@ function session(id: string, backend: WorkbenchSession["backend"]): WorkbenchSes
     projectId: "project",
     backend,
     title: `Conversation ${id}`,
+    titleSource: "prompt",
     createdAt,
     updatedAt: createdAt,
     status: "idle",
@@ -78,6 +79,23 @@ function fixture() {
     })),
   };
   const api: WorkbenchApi = {
+    updateState: vi.fn(async () => ({
+      status: "idle" as const,
+      currentVersion: "0.1.0",
+      installation: "restart" as const,
+    })),
+    subscribeUpdates: vi.fn(() => () => {}),
+    checkForUpdates: vi.fn(async () => ({
+      status: "idle" as const,
+      currentVersion: "0.1.0",
+      installation: "restart" as const,
+    })),
+    downloadUpdate: vi.fn(async () => ({
+      status: "idle" as const,
+      currentVersion: "0.1.0",
+      installation: "restart" as const,
+    })),
+    installUpdate: vi.fn(async () => {}),
     listProjectFiles: vi.fn(async () => ({ entries: [], truncated: false })),
     readProjectFile: vi.fn(async (_projectId, path) => ({
       path,

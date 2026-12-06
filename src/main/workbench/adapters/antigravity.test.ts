@@ -399,7 +399,7 @@ describe("Antigravity ACP adapter", () => {
     expect((await test.requests()).filter((m) => m.method === "session/prompt")).toHaveLength(1);
   }, 25000);
 
-  it("falls back to native legacy model/mode selectors without invented permission modes", async () => {
+  it("uses native ACP model/mode selectors without invented permission modes", async () => {
     const custom = protocol.replace(
       "reply({sessionId:'agy-native',configOptions:configs});",
       "reply({sessionId:'agy-native',models:{currentModelId:'native-model',availableModels:[{modelId:'native-model',name:'Native'},{modelId:'second-model',name:'Second'}]},modes:{currentModeId:'ask',availableModes:[{id:'ask',name:'Ask'},{id:'code',name:'Code'}]}});",

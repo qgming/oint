@@ -6,7 +6,6 @@ const labels: Record<BackendId, Record<string, keyof UIStrings>> = {
   // independent edit, plan, and pre-approved-only modes.
   claude: {
     default: "permissionStandard",
-    manual: "permissionStandard",
     acceptEdits: "permissionAcceptEdits",
     auto: "permissionAuto",
     bypassPermissions: "permissionBypass",
@@ -41,10 +40,6 @@ const labels: Record<BackendId, Record<string, keyof UIStrings>> = {
   },
   opencode: {},
 };
-
-export function permissionValue(backend: BackendId, value: string): string {
-  return backend === "claude" && value === "manual" ? "default" : value;
-}
 
 export function permissionChoices(
   backend: BackendId,

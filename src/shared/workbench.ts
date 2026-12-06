@@ -1,3 +1,5 @@
+import type { UpdateApi } from "./updates";
+
 export const BACKEND_IDS = ["claude", "codex", "pi", "antigravity", "opencode"] as const;
 export type BackendId = (typeof BACKEND_IDS)[number];
 
@@ -87,13 +89,13 @@ export type MessagePart =
   | { type: "tool"; toolId: string };
 
 export interface BackendLaunchConfiguration {
-  /** Antigravity only; missing values retain native CLI startup for existing stores. */
+  /** Antigravity launch configuration. */
   launchMode?: "direct" | "magpie";
   magpieExecutable?: string;
 }
 
 export interface BackendPreference extends BackendLaunchConfiguration {
-  /** Existing installations stay enabled when the preference is absent. */
+  /** Defaults to enabled. */
   enabled?: boolean;
   executable: string;
   model: string;
@@ -209,8 +211,8 @@ export interface WorkbenchSession {
   projectId: string;
   backend: BackendId;
   title: string;
-  /** Local renames take precedence over CLI metadata; older records may omit provenance. */
-  titleSource?: "default" | "prompt" | "native" | "manual";
+  /** Local renames take precedence over CLI metadata. */
+  titleSource: "default" | "prompt" | "native" | "manual";
   createdAt: number;
   updatedAt: number;
   status: SessionStatus;
@@ -594,7 +596,7 @@ export interface WorkspaceOpener {
   icon?: string;
 }
 
-export interface WorkbenchApi {
+export interface WorkbenchApi extends UpdateApi {
   snapshot(): Promise<WorkbenchSnapshot>;
   subscribe(callback: (snapshot: WorkbenchSnapshot) => void): () => void;
   /**

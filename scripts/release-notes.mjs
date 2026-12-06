@@ -1,30 +1,27 @@
-// 从 CHANGELOG.md 提取指定 tag 对应的版本章节，作为 GitHub Release 正文。
-//
-// 为什么不在 workflow 里写 sed/awk：章节结束条件（下一个 `## [`）和版本号归一（去掉 v）
-// 都是逻辑，单独成脚本才能本地跑一遍再发布 —— Release 正文发错了只能手改。
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
-const tag = process.argv[2] ?? process.env.GITHUB_REF_NAME;
-if (!tag) {
-  console.error("用法：node scripts/release-notes.mjs <tag>（或设置 GITHUB_REF_NAME）");
-  process.exit(1);
+const root = new URL("../", import.meta.url);
+const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+export function releaseNotes(tag) {
+  const pkg = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
+  if (!stableVersion.test(pkg.version)) throw new Error("package.json 必须使用稳定版语义版本号。");
+  if (tag !== `v${pkg.version}`)
+    throw new Error(`标签 ${tag} 与 package.json 的 v${pkg.version} 不一致。`);
+  const file = `changelogs/${pkg.version}.md`;
+  const body = readFileSync(new URL(file, root), "utf8").replace(/\r\n/g, "\n").trim();
+  if (!body.startsWith(`# ${pkg.version}\n`) || body.length < 80)
+    throw new Error(`${file} 必须以「# ${pkg.version}」开头，并包含完整发布说明。`);
+  return `${body}\n`;
 }
 
-const version = tag.replace(/^v/, "");
-const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
-const lines = changelog.split(/\r?\n/);
-const start = lines.findIndex((line) => line.startsWith(`## [${version}]`));
-if (start === -1) {
-  console.error(`CHANGELOG.md 中找不到 ${version} 的章节`);
-  process.exit(1);
-}
-
-let end = lines.length;
-for (let index = start + 1; index < lines.length; index += 1) {
-  if (lines[index]?.startsWith("## [")) {
-    end = index;
-    break;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const version = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).version;
+  try {
+    process.stdout.write(releaseNotes(process.argv[2] ?? `v${version}`));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
   }
 }
-
-process.stdout.write(`${lines.slice(start, end).join("\n").trimEnd()}\n`);

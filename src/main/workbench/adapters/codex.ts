@@ -1,3 +1,4 @@
+import { version } from "@/shared/app-info";
 import { elicitationContent, elicitationForm } from "@/shared/elicitation";
 import type { AssistantTextPhase, BackendInfo, Choice } from "@/shared/workbench";
 import {
@@ -98,7 +99,7 @@ export async function readCodexSessionTitles(
     await transport.request(
       "initialize",
       {
-        clientInfo: { name: "oint", title: "Oint CLI Workbench", version: "0.2.0" },
+        clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
         capabilities: { experimentalApi: true },
       },
       5000,
@@ -491,7 +492,7 @@ export class CodexAdapter implements BackendAdapter {
 
     try {
       await transport.request("initialize", {
-        clientInfo: { name: "oint", title: "Oint CLI Workbench", version: "0.2.0" },
+        clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
         capabilities: { experimentalApi: true },
       });
       transport.send({ method: "initialized", params: {} });

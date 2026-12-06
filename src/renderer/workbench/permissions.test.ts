@@ -49,7 +49,7 @@ describe("permission presentation", () => {
       "Read only · Ask for untrusted actions",
     );
     expect(permissionLabel("claude", "dontAsk", zh)).toBe("不询问");
-    expect(permissionLabel("claude", "manual", zh)).toBe("请求批准");
+    expect(permissionLabel("claude", "default", zh)).toBe("请求批准");
     expect(permissionLabel("codex", "", en)).toBe("Default (follow CLI)");
   });
 });

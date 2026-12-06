@@ -13,6 +13,7 @@ import {
   type WorkbenchSettings,
   type WorkspaceOpenerId,
 } from "@/shared/workbench";
+import type { UpdateService } from "../updates";
 import { detectBackends } from "./discovery";
 import type { WorkbenchHost } from "./host";
 import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
@@ -39,12 +40,21 @@ export function registerWorkbenchIpc(
   host: WorkbenchHost,
   window: () => BrowserWindow | null,
   quit: () => Promise<void>,
+  updates: UpdateService,
 ): void {
   ipcMain.handle(WORKBENCH_IPC.invoke, async (event, method: unknown, ...args: unknown[]) => {
     const win = window();
     if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
       throw new Error("无效的应用窗口。");
     switch (method) {
+      case "updateState":
+        return updates.snapshot();
+      case "checkForUpdates":
+        return updates.check();
+      case "downloadUpdate":
+        return updates.download();
+      case "installUpdate":
+        return updates.install();
       case "snapshot":
         return host.snapshot();
       case "usageStats": {

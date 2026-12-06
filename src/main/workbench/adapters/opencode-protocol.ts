@@ -1,3 +1,4 @@
+import { version } from "@/shared/app-info";
 import type { BackendOptions, Choice } from "@/shared/workbench";
 import { array, type JsonObject, type JsonTransport, object, string } from "./process";
 
@@ -5,7 +6,7 @@ import { array, type JsonObject, type JsonTransport, object, string } from "./pr
 export async function initializeOpenCode(rpc: JsonTransport): Promise<JsonObject> {
   const response = await rpc.request("initialize", {
     protocolVersion: 1,
-    clientInfo: { name: "oint", title: "Oint CLI Workbench", version: "0.2.0" },
+    clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
     clientCapabilities: {
       fs: { readTextFile: false, writeTextFile: false },
       terminal: false,
@@ -59,12 +60,12 @@ export function opencodeOptions(session: JsonObject): BackendOptions {
   const model = configOption(session, "model");
   const effort = configOption(session, "thought_level");
   const agent = configOption(session, "mode");
-  const legacyModels = object(session.models);
-  const legacyModes = object(session.modes);
-  const currentModel = string(model.currentValue) || string(legacyModels.currentModelId);
+  const nativeModels = object(session.models);
+  const nativeModes = object(session.modes);
+  const currentModel = string(model.currentValue) || string(nativeModels.currentModelId);
   const models = model.id
     ? configChoices(model)
-    : array(legacyModels.availableModels).map((value) => {
+    : array(nativeModels.availableModels).map((value) => {
         const item = object(value);
         return {
           id: string(item.modelId),
@@ -94,7 +95,7 @@ export function opencodeOptions(session: JsonObject): BackendOptions {
     defaultPermission: "",
     agentModes: agent.id
       ? configChoices(agent)
-      : array(legacyModes.availableModes)
+      : array(nativeModes.availableModes)
           .map((value) => {
             const item = object(value);
             return {
@@ -105,7 +106,7 @@ export function opencodeOptions(session: JsonObject): BackendOptions {
           })
           .filter((item) => item.id),
     defaultModel,
-    defaultAgent: string(agent.currentValue) || string(legacyModes.currentModeId),
+    defaultAgent: string(agent.currentValue) || string(nativeModes.currentModeId),
     defaultReasoningEffort,
   };
 }
@@ -145,7 +146,7 @@ export async function configureOpenCode(
       };
       return;
     }
-    const legacy = category === "model" ? object(session.models) : object(session.modes);
+    const native = category === "model" ? object(session.models) : object(session.modes);
     const options = opencodeOptions(session);
     const choices = category === "model" ? options.models : (options.agentModes ?? []);
     if (category !== "thought_level" && choices.some((choice) => choice.id === value)) {
@@ -157,7 +158,7 @@ export async function configureOpenCode(
       session = {
         ...session,
         [model ? "models" : "modes"]: {
-          ...legacy,
+          ...native,
           [model ? "currentModelId" : "currentModeId"]: value,
         },
       };

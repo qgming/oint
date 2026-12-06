@@ -24,13 +24,13 @@ const presets = [
 ] as const;
 
 const builtInProfiles = new Set([":read-only", ":workspace", ":danger-full-access"]);
-const legacySandboxes = new Set(["read-only", "workspace-write", "danger-full-access"]);
+const builtinSandboxes = new Set(["read-only", "workspace-write", "danger-full-access"]);
 
 function reviewer(value: unknown): string {
   return value === "guardian_subagent" ? "auto_review" : string(value);
 }
 
-/** Raw historic profiles/sandboxes retain their native approval inheritance. */
+/** Native profiles and sandbox settings retain their own approval inheritance. */
 export function codexPermissionOverrides(selection: string): JsonObject {
   const preset = presets.find((item) => item.id === selection);
   if (preset)
@@ -40,7 +40,7 @@ export function codexPermissionOverrides(selection: string): JsonObject {
       approvalsReviewer: preset.approvalsReviewer,
     };
   if (!selection) return {};
-  return legacySandboxes.has(selection) ? { sandbox: selection } : { permissions: selection };
+  return builtinSandboxes.has(selection) ? { sandbox: selection } : { permissions: selection };
 }
 
 function allowsProfile(requirements: JsonObject, id: string): boolean {
