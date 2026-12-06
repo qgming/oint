@@ -47,8 +47,8 @@ function fixture() {
     return target;
   };
   const win = channel("windows-x64", "latest.yml", ["win-x64-setup.exe"]);
+  channel("mac-arm64", "latest-mac.yml", ["mac-arm64.zip", "mac-arm64.dmg"]);
   for (const arch of ["x64", "arm64"]) {
-    channel(`mac-${arch}`, "latest-mac.yml", [`mac-${arch}.zip`, `mac-${arch}.dmg`]);
     channel(`linux-${arch}`, arch === "x64" ? "latest-linux.yml" : "latest-linux-arm64.yml", [
       `linux-${arch === "x64" ? "x86_64" : arch}.AppImage`,
       `linux-${arch === "x64" ? "amd64" : arch}.deb`,
@@ -68,7 +68,6 @@ describe("release publication validation", () => {
     const config = yaml.load(readFileSync(path.join(root, "electron-builder.yml"), "utf8"));
     for (const [platform, arch] of [
       [Platform.WINDOWS, Arch.x64],
-      [Platform.MAC, Arch.x64],
       [Platform.MAC, Arch.arm64],
       [Platform.LINUX, Arch.x64],
       [Platform.LINUX, Arch.arm64],
@@ -91,9 +90,9 @@ describe("release publication validation", () => {
     const config = yaml.load(readFileSync(path.join(root, "electron-builder.yml"), "utf8"));
     const cases = [
       [Platform.WINDOWS, Arch.x64, "exe", config.nsis, "win-x64-setup.exe"],
+      [Platform.MAC, Arch.arm64, "dmg", {}, "mac-arm64.dmg"],
+      [Platform.MAC, Arch.arm64, "zip", {}, "mac-arm64.zip"],
       ...[Arch.x64, Arch.arm64].flatMap((arch) => [
-        [Platform.MAC, arch, "dmg", {}, `mac-${Arch[arch]}.dmg`],
-        [Platform.MAC, arch, "zip", {}, `mac-${Arch[arch]}.zip`],
         [
           Platform.LINUX,
           arch,
@@ -117,14 +116,14 @@ describe("release publication validation", () => {
     }
   });
 
-  it("merges both macOS architectures, includes release notes and produces valid checksums", () => {
+  it("merges update channels, includes release notes and produces valid checksums", () => {
     const test = fixture();
     const result = test.run();
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const manifest = yaml.load(readFileSync(path.join(test.output, "latest-mac.yml"), "utf8"));
     expect(manifest.files.map((file) => file.url)).toEqual(
-      expect.arrayContaining([test.asset("mac-x64.zip"), test.asset("mac-arm64.zip")]),
+      expect.arrayContaining([test.asset("mac-arm64.zip")]),
     );
     expect(manifest.releaseNotes).toBe(releaseNotes(`v${version}`));
     expect(readFileSync(path.join(test.output, `Oint-${version}-release-notes.md`), "utf8")).toBe(

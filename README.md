@@ -69,7 +69,7 @@ Oint 是一个面向 **Windows、macOS 和 Linux** 的本地 Agent CLI 工作台
 | 系统 | 架构 | 格式 |
 | --- | --- | --- |
 | Windows | x64 | NSIS 安装程序 `.exe` |
-| macOS | Intel x64、Apple Silicon ARM64 | `.dmg`、`.zip` |
+| macOS | Apple Silicon ARM64 | `.dmg`、`.zip` |
 | Linux | x64、ARM64 | `.AppImage`、`.deb` |
 
 每天首次启动时，Oint 在后台检查 GitHub 最新稳定版本。也可以进入「设置 → 关于」点击“检查更新”，查看最近检查时间与版本说明。发现新版本后，左侧栏底部右侧显示更新按钮；点击下载，下载完成后提示安装。安装前会确认停止正在执行的任务。
@@ -88,7 +88,7 @@ Windows 和 Linux 使用安装器更新；当前 macOS 包未签名，下载并�
 | Antigravity CLI | `agy acp` | 1.5.24 |
 | OpenCode | `opencode acp` | 2.4.5 |
 
-Oint 会检测可执行文件和版本。自动检测失败时，在「设置 → Agent CLI」填写可执行文件或 npm 启动脚本的绝对路径，点击“保存并检测”。模型、登录与服务凭据继续由 CLI 管理。
+Oint 会检测可执行文件和版本。自动检测失败时，在「设置 → 智能体」填写可执行文件或 npm 启动脚本的绝对路径，点击“保存并检测”。模型、登录与服务凭据继续由 CLI 管理。
 
 使用 npm 安装的 CLI，以及让 Antigravity / OpenCode 作为父会话派遣子代理时，需要本机可用的 Node.js。查看 Git 差异或创建独立 worktree 需要 Git。
 
@@ -233,12 +233,12 @@ npm run dev
 | `npm run pack` | 构建当前平台的未安装应用目录，输出到 `release/` |
 | `npm run dist` | 构建当前平台安装包，输出到 `release/` |
 | `npm run dist:win` | 构建 Windows x64 NSIS 安装包 |
-| `npm run dist:mac` | 在 macOS 构建 Intel / Apple Silicon 的 DMG 和 ZIP |
+| `npm run dist:mac` | 在 macOS 构建 Apple Silicon 的 DMG 和 ZIP |
 | `npm run dist:linux` | 在 Linux 构建 x64 / ARM64 的 AppImage 和 DEB |
 | `npm run release:notes` | 校验版本号与 `changelogs/<版本>.md` 发布说明 |
 | `npm run release:artifacts` | 合并各架构更新索引并校验安装包，输出 `release-assets/` |
 
-安装包命名为 `Oint-<版本>-<平台>-<架构>.<格式>`，Windows 安装程序使用 `Oint-<版本>-win-x64-setup.exe`。Linux x64 的 AppImage 文件名使用 `x86_64`，DEB 使用 `amd64`，ARM64 均使用 `arm64`。各平台应在对应系统构建；GitHub Actions `Release` 工作流使用五个原生构建任务完成全部平台和架构的打包。当前公开构建未配置平台签名证书。
+安装包命名为 `Oint-<版本>-<平台>-<架构>.<格式>`，Windows 安装程序使用 `Oint-<版本>-win-x64-setup.exe`。Linux x64 的 AppImage 文件名使用 `x86_64`，DEB 使用 `amd64`，ARM64 均使用 `arm64`。各平台应在对应系统构建；GitHub Actions `Release` 工作流使用四个原生构建任务完成全部平台和架构的打包。当前公开构建未配置平台签名证书。
 
 `CI` 工作流在 Windows、macOS 和 Linux 检查代码、测试与构建。发布时将 `package.json` 和 `package-lock.json` 更新为同一稳定版本，在 `changelogs/` 新增同名 Markdown 文件，首行写 `# <版本>`。提交后推送对应标签，例如：
 
@@ -247,7 +247,7 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建九个安装包，合并 Intel / ARM64 的 macOS 更新索引，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
+标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建七个安装包，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
 
 ```text
 src/

@@ -55,9 +55,9 @@ walk(input);
 
 const expected = [
   `Oint-${version}-win-x64-setup.exe`,
+  `Oint-${version}-mac-arm64.dmg`,
+  `Oint-${version}-mac-arm64.zip`,
   ...["x64", "arm64"].flatMap((arch) => [
-    `Oint-${version}-mac-${arch}.dmg`,
-    `Oint-${version}-mac-${arch}.zip`,
     `Oint-${version}-linux-${arch === "x64" ? "x86_64" : arch}.AppImage`,
     `Oint-${version}-linux-${arch === "x64" ? "amd64" : arch}.deb`,
   ]),
@@ -85,7 +85,7 @@ for (const [name, info] of channels) {
     name === "latest.yml"
       ? [`Oint-${version}-win-x64-setup.exe`]
       : name === "latest-mac.yml"
-        ? ["x64", "arm64"].map((arch) => `Oint-${version}-mac-${arch}.zip`)
+        ? [`Oint-${version}-mac-arm64.zip`]
         : ["AppImage", "deb"].map((ext) => {
             const arch = name.includes("arm64") ? "arm64" : ext === "deb" ? "amd64" : "x86_64";
             return `Oint-${version}-linux-${arch}.${ext}`;
