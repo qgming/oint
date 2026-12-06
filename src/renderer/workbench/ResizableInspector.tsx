@@ -85,7 +85,7 @@ export function ResizableInspector({
       const min = Math.min(minWidth, available);
       limits.current = {
         min,
-        max: Math.min(maxWidth, Math.max(min, available - (desktop ? 360 : 64))),
+        max: Math.min(maxWidth, Math.max(min, available - 360)),
         default: desktop ? Math.min(480, Math.max(360, window.innerWidth * 0.33)) : 440,
       };
       separator.current?.setAttribute("aria-valuemin", String(min));

@@ -1,5 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
-import { FileDiff, MoreHorizontal, SquareMenu } from "lucide-react";
+import { FileDiff, GitBranch, MoreHorizontal, SquareMenu } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
@@ -54,6 +54,7 @@ export function SessionStatus({
   reportError,
   onInspect,
   onOpenDiff,
+  onOpenGit,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
   session: WorkbenchSession;
@@ -64,6 +65,7 @@ export function SessionStatus({
   reportError(error: unknown): void;
   onInspect(selection: InspectorSelection | null): void;
   onOpenDiff(): void;
+  onOpenGit(): void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -99,6 +101,28 @@ export function SessionStatus({
     return () => clearInterval(timer);
   }, [open, ticking]);
   const status = statusLabel(session.status, snapshot.settings.language);
+  const gitState = diff?.git ? diff.gitState : undefined;
+  const branchName = gitState?.branch ?? gitState?.head ?? "";
+  const sync = gitState
+    ? [
+        gitState.ahead > 0 ? `↑${gitState.ahead}` : "",
+        gitState.behind > 0 ? `↓${gitState.behind}` : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+  const gitDetail = [gitState?.upstream ?? "", sync].filter(Boolean).join(" ");
+  const branchTitle = [
+    gitState?.branch ? "" : text.detachedHead,
+    branchName,
+    gitState?.upstream ?? "",
+    sync,
+    gitState && gitState.staged > 0
+      ? text.stagedCount.replace("{count}", String(gitState.staged))
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   function inspect(selection: InspectorSelection | null) {
     setOpen(false);
     onInspect(selection);
@@ -161,6 +185,25 @@ export function SessionStatus({
                 reportError={reportError}
               />
             </div>
+            {gitState && branchName && (
+              <div className="wb-status-section">
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  className="wb-status-row wb-status-action"
+                  aria-label={`${text.branch}: ${branchName}${sync ? ` · ${sync}` : ""}`}
+                  title={branchTitle}
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenGit();
+                  }}
+                >
+                  <GitBranch size={16} />
+                  <span className="wb-status-name">{branchName}</span>
+                  <span className="wb-status-value wb-status-git">{gitDetail}</span>
+                </Button>
+              </div>
+            )}
             <section className="wb-status-section" aria-label={text.projectDiff}>
               <Button
                 variant="unstyled"

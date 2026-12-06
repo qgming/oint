@@ -2,9 +2,13 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import type {
+  GitBranch,
+  GitBranches,
+  GitRefKind,
   ProjectDiff,
   ProjectDiffFile,
   ProjectDiffStatus,
+  ProjectGitState,
   WorkbenchSnapshot,
 } from "@/shared/workbench";
 import { projectRoot, readProjectFile, validateProjectRelative } from "./project-files";
@@ -13,17 +17,31 @@ const execute = promisify(execFile);
 const maxFiles = 500;
 const maxPatchChars = 200_000;
 
-async function git(root: string, args: string[]) {
+const emptyGitState: ProjectGitState = {
+  branch: null,
+  head: null,
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  staged: 0,
+  changed: 0,
+};
+
+async function git(root: string, args: string[], timeout = 30_000) {
   try {
     const { stdout } = await execute("git", ["-C", root, ...args], {
       windowsHide: true,
-      timeout: 30_000,
+      timeout,
       maxBuffer: 16 * 1024 * 1024,
       encoding: "utf8",
     });
     return { ok: true as const, stdout };
-  } catch {
-    return { ok: false as const };
+  } catch (error) {
+    const stderr =
+      typeof error === "object" && error !== null && "stderr" in error
+        ? String((error as { stderr?: unknown }).stderr ?? "").trim()
+        : "";
+    return { ok: false as const, stdout: "", stderr };
   }
 }
 
@@ -43,12 +61,25 @@ function statusOf(code: string): ProjectDiffStatus {
   return "modified";
 }
 
+/** Parse `git status --porcelain=v1 -z -b`: one branch header, then file entries. */
 function parseStatus(output: string) {
-  const entries: { path: string; oldPath?: string; status: ProjectDiffStatus }[] = [];
+  const entries: {
+    path: string;
+    oldPath?: string;
+    status: ProjectDiffStatus;
+    index: string;
+    worktree: string;
+  }[] = [];
+  let header: string | null = null;
   const tokens = output.split("\0");
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
-    if (!token || token.length < 4) continue;
+    if (!token) continue;
+    if (token.startsWith("## ")) {
+      header = token;
+      continue;
+    }
+    if (token.length < 4) continue;
     const code = token.slice(0, 2);
     const file = token.slice(3);
     const renamed = code.includes("R") || code.includes("C");
@@ -56,9 +87,40 @@ function parseStatus(output: string) {
       path: file,
       oldPath: renamed ? tokens[++index] : undefined,
       status: statusOf(code),
+      index: code.slice(0, 1),
+      worktree: code.slice(1, 2),
     });
   }
-  return entries;
+  return { entries, header };
+}
+
+/** Read branch, upstream and divergence from the porcelain branch header. */
+function parseHead(header: string | null) {
+  const value = header?.replace(/^## /, "") ?? "";
+  const unborn = /^No commits yet on (.+)$/.exec(value);
+  if (unborn)
+    return {
+      branch: (unborn[1] ?? "").trim(),
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      detached: false,
+    };
+  if (!value || value === "HEAD (no branch)")
+    return { branch: null, upstream: null, ahead: 0, behind: 0, detached: true };
+  const marker = value.indexOf("...");
+  const local = (marker < 0 ? value : value.slice(0, marker)).trim();
+  const tracking = marker < 0 ? "" : value.slice(marker + 3);
+  const upstream = tracking.replace(/\s*\[.*\]$/, "").trim() || null;
+  const ahead = Number(/ahead (\d+)/.exec(tracking)?.[1] ?? 0);
+  const behind = Number(/behind (\d+)/.exec(tracking)?.[1] ?? 0);
+  return {
+    branch: local || null,
+    upstream,
+    ahead: Number.isFinite(ahead) ? ahead : 0,
+    behind: Number.isFinite(behind) ? behind : 0,
+    detached: false,
+  };
 }
 
 type Numstat = { added: number; removed: number; binary: boolean };
@@ -138,33 +200,76 @@ async function trackedNumstat(root: string) {
   return stats;
 }
 
+async function diffNumstat(root: string, extra: string[]) {
+  const result = await git(root, [
+    "diff",
+    "--numstat",
+    "-z",
+    "--relative",
+    "--no-ext-diff",
+    ...extra,
+  ]);
+  return result.ok ? parseNumstat(result.stdout) : new Map<string, Numstat>();
+}
+
 export async function projectDiff(
   snapshot: WorkbenchSnapshot,
   projectId: string,
 ): Promise<ProjectDiff> {
   const root = await projectRoot(snapshot, projectId);
   const top = await git(root, ["rev-parse", "--show-toplevel"]);
-  if (!top.ok) return { git: false, files: [], added: 0, removed: 0, truncated: false };
+  if (!top.ok)
+    return {
+      git: false,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+      gitState: emptyGitState,
+    };
   const status = await git(root, [
     "status",
     "--porcelain=v1",
     "-z",
+    "-b",
     "--untracked-files=all",
     "--ignore-submodules=none",
   ]);
-  if (!status.ok) return { git: false, files: [], added: 0, removed: 0, truncated: false };
+  if (!status.ok)
+    return {
+      git: false,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+      gitState: emptyGitState,
+    };
+  const { entries, header } = parseStatus(status.stdout);
+  const head = parseHead(header);
+  const detachedHead = head.detached
+    ? await git(root, ["rev-parse", "--short", "HEAD"])
+    : undefined;
   const relativeRoot = path.relative(top.stdout.trim(), root).replaceAll("\\", "/");
-  const stats = await trackedNumstat(root);
+  const [stats, stagedStats, worktreeStats] = await Promise.all([
+    trackedNumstat(root),
+    diffNumstat(root, ["--cached"]),
+    diffNumstat(root, []),
+  ]);
   const files: ProjectDiffFile[] = [];
   let truncated = false;
+  let stagedCount = 0;
+  let changedCount = 0;
   // Reading untracked files to count their lines has real I/O cost; bound it.
   let untrackedBudget = 64;
-  for (const entry of parseStatus(status.stdout)) {
+  for (const entry of entries) {
     const file = normalize(relativeRoot, entry.path);
     if (file === undefined || !file) continue;
     const oldPath =
       entry.oldPath === undefined ? undefined : normalize(relativeRoot, entry.oldPath);
+    const stagedSide = entry.index !== " " && entry.index !== "?";
+    const worktreeSide = entry.worktree !== " ";
     let stat = stats.get(file);
+    let worktreeStat: Numstat | undefined;
     if (entry.status === "untracked") {
       if (untrackedBudget <= 0) {
         truncated = true;
@@ -185,7 +290,11 @@ export async function projectDiff(
           };
         }
       }
+      worktreeStat = stat;
+    } else {
+      worktreeStat = worktreeSide ? worktreeStats.get(file) : undefined;
     }
+    const stagedStat = stagedSide ? stagedStats.get(file) : undefined;
     files.push({
       path: file,
       ...(oldPath ? { oldPath } : {}),
@@ -193,7 +302,15 @@ export async function projectDiff(
       added: stat?.added ?? 0,
       removed: stat?.removed ?? 0,
       binary: stat?.binary ?? false,
+      index: entry.index,
+      worktree: entry.worktree,
+      stagedAdded: stagedStat?.added ?? 0,
+      stagedRemoved: stagedStat?.removed ?? 0,
+      worktreeAdded: worktreeStat?.added ?? 0,
+      worktreeRemoved: worktreeStat?.removed ?? 0,
     });
+    if (stagedSide) stagedCount += 1;
+    if (worktreeSide) changedCount += 1;
     if (files.length >= maxFiles) {
       truncated = true;
       break;
@@ -210,6 +327,15 @@ export async function projectDiff(
     added: files.reduce((total, file) => total + file.added, 0),
     removed: files.reduce((total, file) => total + file.removed, 0),
     truncated,
+    gitState: {
+      branch: head.detached ? null : head.branch,
+      head: head.detached && detachedHead?.ok ? detachedHead.stdout.trim() || null : null,
+      upstream: head.detached ? null : head.upstream,
+      ahead: head.detached ? 0 : head.ahead,
+      behind: head.detached ? 0 : head.behind,
+      staged: stagedCount,
+      changed: changedCount,
+    },
   };
 }
 
@@ -219,10 +345,12 @@ export async function projectDiffPatch(
   relative: string,
   oldPath?: string,
   status?: ProjectDiffStatus,
+  staged?: boolean,
 ) {
   validateProjectRelative(relative);
   if (oldPath) validateProjectRelative(oldPath);
-  if (status === "untracked") {
+  // An unstaged untracked file has no index entry to diff against.
+  if (status === "untracked" && !staged) {
     const preview = await readProjectFile(snapshot, projectId, relative);
     if (preview.kind !== "text" || preview.content === undefined) return "";
     return contentLines(preview.content)
@@ -232,6 +360,20 @@ export async function projectDiffPatch(
   }
   const root = await projectRoot(snapshot, projectId);
   const paths = ["--", relative, ...(oldPath ? [oldPath] : [])];
+  // The Git surface asks for one side explicitly: index (staged) or worktree.
+  // Undefined keeps the combined HEAD view used by the change surface.
+  if (staged !== undefined) {
+    const result = await git(root, [
+      "diff",
+      ...(staged ? ["--cached"] : []),
+      "--no-color",
+      "--no-ext-diff",
+      "--relative",
+      ...paths,
+    ]);
+    if (result.ok) return result.stdout.slice(0, maxPatchChars);
+    throw new Error("无法读取差异。 / Could not read this diff.");
+  }
   const hasHead = await git(root, ["rev-parse", "--verify", "HEAD"]);
   if (hasHead.ok) {
     const result = await git(root, [
@@ -260,4 +402,188 @@ export async function projectDiffPatch(
     if (parts.length) return parts.join("\n").slice(0, maxPatchChars);
   }
   throw new Error("无法读取差异。 / Could not read this diff.");
+}
+
+function validatedPaths(paths: string[]) {
+  if (paths.length === 0 || paths.length > 1_000)
+    throw new Error("无效的路径列表。 / Invalid path list.");
+  for (const item of paths) validateProjectRelative(item);
+  return [...new Set(paths)];
+}
+
+export async function gitStage(
+  snapshot: WorkbenchSnapshot,
+  projectId: string,
+  paths: string[],
+): Promise<ProjectDiff> {
+  const root = await projectRoot(snapshot, projectId);
+  const result = await git(root, ["add", "-A", "--", ...validatedPaths(paths)]);
+  if (!result.ok) throw new Error(result.stderr || "无法暂存更改。 / Could not stage changes.");
+  return projectDiff(snapshot, projectId);
+}
+
+export async function gitUnstage(
+  snapshot: WorkbenchSnapshot,
+  projectId: string,
+  paths: string[],
+): Promise<ProjectDiff> {
+  const root = await projectRoot(snapshot, projectId);
+  const validated = validatedPaths(paths);
+  const hasHead = await git(root, ["rev-parse", "--verify", "HEAD"]);
+  // Unborn branches cannot restore from HEAD; drop the index entries instead.
+  const args = hasHead.ok ? ["restore", "--staged", "--"] : ["rm", "--cached", "-r", "--"];
+  const result = await git(root, [...args, ...validated]);
+  if (!result.ok) throw new Error(result.stderr || "无法取消暂存。 / Could not unstage changes.");
+  return projectDiff(snapshot, projectId);
+}
+
+export async function gitCommit(
+  snapshot: WorkbenchSnapshot,
+  projectId: string,
+  message: string,
+  amend = false,
+): Promise<ProjectDiff> {
+  const trimmed = message.trim();
+  if (!trimmed) throw new Error("请输入提交信息。 / Enter a commit message.");
+  if (trimmed.length > 10_000) throw new Error("提交信息过长。 / Commit message is too long.");
+  const root = await projectRoot(snapshot, projectId);
+  const result = await git(root, ["commit", ...(amend ? ["--amend"] : []), "-m", trimmed]);
+  if (!result.ok) throw new Error(result.stderr || "无法提交。 / Could not commit.");
+  return projectDiff(snapshot, projectId);
+}
+
+export async function gitBranches(
+  snapshot: WorkbenchSnapshot,
+  projectId: string,
+): Promise<GitBranches> {
+  const root = await projectRoot(snapshot, projectId);
+  const result = await git(root, [
+    "for-each-ref",
+    "--sort=-committerdate",
+    "--format=%(refname)%00%(refname:short)%00%(upstream:short)%00%(committerdate:unix)%00%(HEAD)%00%(symref)",
+    "refs/heads",
+    "refs/remotes",
+    "refs/tags",
+  ]);
+  if (!result.ok) return { local: [], remote: [], tags: [] };
+  const local: GitBranch[] = [];
+  const remote: GitBranch[] = [];
+  const tags: GitBranch[] = [];
+  for (const line of result.stdout.split("\n")) {
+    if (!line) continue;
+    const [refname, short, upstream, date, head, symref] = line.split("\0");
+    if (!refname || !short) continue;
+    if (refname.startsWith("refs/remotes/") && symref) continue;
+    const updatedAt = Number(date) * 1000 || undefined;
+    const entry: GitBranch = {
+      name: short,
+      ...(updatedAt ? { updatedAt } : {}),
+      ...(upstream ? { upstream } : {}),
+    };
+    if (refname.startsWith("refs/heads/")) {
+      local.push({ ...entry, ...(head === "*" ? { current: true } : {}) });
+    } else if (refname.startsWith("refs/remotes/")) {
+      remote.push(entry);
+    } else if (refname.startsWith("refs/tags/")) {
+      tags.push(entry);
+    }
+  }
+  local.sort(
+    (a, b) => (b.current ? 1 : 0) - (a.current ? 1 : 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
+  );
+  return { local, remote, tags };
+}
+
+function validatedRef(name: string) {
+  if (!name || name.startsWith("-") || /[\0\n\r]/.test(name))
+    throw new Error("无效的分支名称。 / Invalid branch name.");
+  return name;
+}
+
+export async function gitCheckout(
+  snapshot: WorkbenchSnapshot,
+  projectId: string,
+  name: string,
+  kind: GitRefKind,
+): Promise<ProjectDiff> {
+  validatedRef(name);
+  const root = await projectRoot(snapshot, projectId);
+  let args: string[];
+  let track: string | null = null;
+  if (kind === "remote") {
+    const separator = name.indexOf("/");
+    if (separator <= 0) throw new Error("无效的远程分支。 / Invalid remote branch.");
+    const localName = name.slice(separator + 1);
+    const exists = await git(root, ["rev-parse", "--verify", `refs/heads/${localName}`]);
+    if (exists.ok) args = ["switch", localName];
+    else {
+      args = ["switch", "--create", localName, name];
+      track = name;
+    }
+  } else if (kind === "tag") {
+    args = ["switch", "--detach", name];
+  } else {
+    args = ["switch", name];
+  }
+  const result = await git(root, args);
+  if (!result.ok) throw new Error(result.stderr || "无法切换分支。 / Could not switch branches.");
+  // Best effort: a bare remote ref without remote config cannot carry tracking.
+  if (track) await git(root, ["branch", `--set-upstream-to=${track}`]);
+  return projectDiff(snapshot, projectId);
+}
+
+export async function gitCreateBranch(
+  snapshot: WorkbenchSnapshot,
+  projectId: string,
+  name: string,
+): Promise<ProjectDiff> {
+  validatedRef(name);
+  const root = await projectRoot(snapshot, projectId);
+  const valid = await git(root, ["check-ref-format", "--branch", name]);
+  if (!valid.ok) throw new Error("分支名称无效。 / Invalid branch name.");
+  const result = await git(root, ["switch", "--create", name]);
+  if (!result.ok) throw new Error(result.stderr || "无法新建分支。 / Could not create a branch.");
+  return projectDiff(snapshot, projectId);
+}
+
+const networkTimeout = 120_000;
+
+export async function gitPull(
+  snapshot: WorkbenchSnapshot,
+  projectId: string,
+): Promise<ProjectDiff> {
+  const root = await projectRoot(snapshot, projectId);
+  const result = await git(root, ["pull", "--no-edit"], networkTimeout);
+  if (!result.ok) throw new Error(result.stderr || "无法拉取。 / Could not pull.");
+  return projectDiff(snapshot, projectId);
+}
+
+export async function gitPush(
+  snapshot: WorkbenchSnapshot,
+  projectId: string,
+): Promise<ProjectDiff> {
+  const root = await projectRoot(snapshot, projectId);
+  const upstream = await git(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]);
+  let args = ["push"];
+  if (!upstream.ok) {
+    // First push of a local branch: publish it to origin and track it.
+    const branch = await git(root, ["branch", "--show-current"]);
+    const remotes = await git(root, ["remote"]);
+    const name = branch.ok ? branch.stdout.trim() : "";
+    if (name && remotes.ok && remotes.stdout.split("\n").includes("origin"))
+      args = ["push", "--set-upstream", "origin", name];
+  }
+  const result = await git(root, args, networkTimeout);
+  if (!result.ok) throw new Error(result.stderr || "无法推送。 / Could not push.");
+  return projectDiff(snapshot, projectId);
+}
+
+export async function gitFetch(
+  snapshot: WorkbenchSnapshot,
+  projectId: string,
+): Promise<ProjectDiff> {
+  const root = await projectRoot(snapshot, projectId);
+  const result = await git(root, ["fetch", "--all", "--prune"], networkTimeout);
+  if (!result.ok) throw new Error(result.stderr || "无法获取。 / Could not fetch.");
+  return projectDiff(snapshot, projectId);
 }

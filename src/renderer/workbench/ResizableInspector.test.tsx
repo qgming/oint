@@ -110,7 +110,7 @@ describe("resizable right sidebar", () => {
     window.innerWidth = 390;
     vi.spyOn(root, "clientWidth", "get").mockReturnValue(390);
     fireEvent(window, new Event("resize"));
-    expect(root.style.getPropertyValue("--wb-inspector-width")).toBe("326px");
+    expect(root.style.getPropertyValue("--wb-inspector-width")).toBe("320px");
     window.innerWidth = 1440;
     vi.spyOn(root, "clientWidth", "get").mockReturnValue(1200);
     fireEvent(window, new Event("resize"));

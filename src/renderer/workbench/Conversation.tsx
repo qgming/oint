@@ -455,7 +455,7 @@ export function Conversation({
             <MessageScroller>
               <MessageScrollerViewport aria-label={text.messageHistory}>
                 <MessageScrollerContent
-                  className="mx-auto max-w-3xl px-5 py-6 sm:px-8"
+                  className="mx-auto w-full px-5 py-6 sm:px-8"
                   aria-busy={active}
                 >
                   {session.messages.length === 0 && !active && (
@@ -632,7 +632,7 @@ export function Conversation({
               <MessageScrollerButton aria-label={text.scrollToBottom} />
             </MessageScroller>
             {
-              <div className="mx-auto w-full max-w-3xl shrink-0 px-5 pb-5 sm:px-8">
+              <div className="mx-auto w-full shrink-0 px-5 pb-5 sm:px-8">
                 {(!backend?.available || !backendEnabled) && (
                   <p className="wb-composer-notice">
                     {backendEnabled ? text.backendUnavailable : text.backendDisabled}

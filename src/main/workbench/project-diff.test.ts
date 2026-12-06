@@ -5,7 +5,16 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WorkbenchSnapshot } from "@/shared/workbench";
-import { projectDiff, projectDiffPatch } from "./project-diff";
+import {
+  gitBranches,
+  gitCheckout,
+  gitCommit,
+  gitCreateBranch,
+  gitStage,
+  gitUnstage,
+  projectDiff,
+  projectDiffPatch,
+} from "./project-diff";
 
 const execute = promisify(execFile);
 const directories: string[] = [];
@@ -42,7 +51,8 @@ afterEach(async () => {
   }
 });
 
-describe("project diff", () => {
+// Each case shells out to Git several times; the full suite runs files concurrently.
+describe("project diff", { timeout: 20_000 }, () => {
   it("reports non-Git folders as unsupported", async () => {
     const { snapshot } = await fixture();
     await expect(projectDiff(snapshot, "project")).resolves.toEqual({
@@ -51,6 +61,15 @@ describe("project diff", () => {
       added: 0,
       removed: 0,
       truncated: false,
+      gitState: {
+        branch: null,
+        head: null,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        staged: 0,
+        changed: 0,
+      },
     });
   });
 
@@ -103,9 +122,130 @@ describe("project diff", () => {
     expect(diff.files).toEqual([
       expect.objectContaining({ path: "first.txt", status: "added", added: 2, removed: 0 }),
     ]);
+    expect(diff.gitState).toMatchObject({ staged: 1, changed: 0 });
     expect(await projectDiffPatch(snapshot, "project", "first.txt", undefined, "added")).toContain(
       "+one",
     );
+
+    const unstaged = await gitUnstage(snapshot, "project", ["first.txt"]);
+    expect(unstaged.files).toEqual([
+      expect.objectContaining({ path: "first.txt", status: "untracked", added: 2 }),
+    ]);
+    expect(unstaged.gitState).toMatchObject({ staged: 0, changed: 1 });
+  });
+
+  it("reports the branch, upstream divergence and staged side statistics", async () => {
+    const { snapshot, project } = await fixture();
+    await repository(project);
+    await writeFile(path.join(project, "file.txt"), "one\n");
+    await git(project, "add", ".");
+    await git(project, "commit", "-qm", "init");
+    await git(project, "branch", "upstream");
+    await git(project, "checkout", "-q", "-b", "feature");
+    await git(project, "branch", "--set-upstream-to=upstream");
+    await writeFile(path.join(project, "file.txt"), "one\ntwo\n");
+    await git(project, "commit", "-qam", "ahead");
+    await writeFile(path.join(project, "file.txt"), "one\ntwo\nthree\n");
+    await git(project, "add", "file.txt");
+    await writeFile(path.join(project, "file.txt"), "one\ntwo\nthree\nfour\n");
+
+    const diff = await projectDiff(snapshot, "project");
+    expect(diff.gitState).toMatchObject({
+      branch: "feature",
+      upstream: "upstream",
+      ahead: 1,
+      behind: 0,
+      staged: 1,
+      changed: 1,
+    });
+    expect(diff.files).toEqual([
+      expect.objectContaining({
+        path: "file.txt",
+        index: "M",
+        worktree: "M",
+        stagedAdded: 1,
+        stagedRemoved: 0,
+        worktreeAdded: 1,
+        worktreeRemoved: 0,
+      }),
+    ]);
+    expect(
+      await projectDiffPatch(snapshot, "project", "file.txt", undefined, "modified", true),
+    ).toContain("+three");
+    const unstaged = await projectDiffPatch(
+      snapshot,
+      "project",
+      "file.txt",
+      undefined,
+      "modified",
+      false,
+    );
+    expect(unstaged).toContain("+four");
+    expect(unstaged).not.toContain("+three");
+
+    await git(project, "checkout", "-q", "--detach", "HEAD");
+    const detached = await projectDiff(snapshot, "project");
+    expect(detached.gitState?.branch).toBeNull();
+    expect(detached.gitState?.head).toMatch(/^[0-9a-f]{7,}$/);
+  });
+
+  it("stages, unstages and commits workspace changes", async () => {
+    const { snapshot, project } = await fixture();
+    await repository(project);
+    await writeFile(path.join(project, "file.txt"), "one\n");
+    await git(project, "add", ".");
+    await git(project, "commit", "-qm", "init");
+    await writeFile(path.join(project, "file.txt"), "one\ntwo\n");
+
+    const staged = await gitStage(snapshot, "project", ["file.txt"]);
+    expect(staged.files).toEqual([
+      expect.objectContaining({ path: "file.txt", index: "M", worktree: " " }),
+    ]);
+    expect(staged.gitState).toMatchObject({ staged: 1, changed: 0 });
+
+    const unstaged = await gitUnstage(snapshot, "project", ["file.txt"]);
+    expect(unstaged.files).toEqual([
+      expect.objectContaining({ path: "file.txt", index: " ", worktree: "M" }),
+    ]);
+    expect(unstaged.gitState).toMatchObject({ staged: 0, changed: 1 });
+
+    await gitStage(snapshot, "project", ["file.txt"]);
+    const committed = await gitCommit(snapshot, "project", "update file");
+    expect(committed.files).toEqual([]);
+    expect(committed.gitState).toMatchObject({ staged: 0, changed: 0 });
+  });
+
+  it("lists, creates and switches branches", async () => {
+    const { snapshot, project } = await fixture();
+    await repository(project);
+    await writeFile(path.join(project, "file.txt"), "one\n");
+    await git(project, "add", ".");
+    await git(project, "commit", "-qm", "init");
+    const base = (await git(project, "branch", "--show-current")).trim();
+    await git(project, "tag", "v1.0.0");
+    await git(project, "update-ref", "refs/remotes/origin/main", "HEAD");
+
+    const branches = await gitBranches(snapshot, "project");
+    expect(branches.local).toContainEqual(expect.objectContaining({ name: base, current: true }));
+    expect(branches.tags).toContainEqual(expect.objectContaining({ name: "v1.0.0" }));
+    expect(branches.remote).toContainEqual(expect.objectContaining({ name: "origin/main" }));
+
+    const created = await gitCreateBranch(snapshot, "project", "feature");
+    expect(created.gitState?.branch).toBe("feature");
+    const listed = await gitBranches(snapshot, "project");
+    expect(listed.local).toContainEqual(
+      expect.objectContaining({ name: "feature", current: true }),
+    );
+
+    const switched = await gitCheckout(snapshot, "project", base, "local");
+    expect(switched.gitState?.branch).toBe(base);
+
+    const fromRemote = await gitCheckout(snapshot, "project", "origin/main", "remote");
+    expect(fromRemote.gitState?.branch).toBe("main");
+
+    const detached = await gitCheckout(snapshot, "project", "v1.0.0", "tag");
+    expect(detached.gitState?.branch).toBeNull();
+    expect(detached.gitState?.head).toBeTruthy();
   });
 
   it("limits a nested project to its own folder and keeps project-relative paths", async () => {

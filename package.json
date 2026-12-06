@@ -1,7 +1,7 @@
 {
   "name": "oint",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "productName": "Oint",
   "description": "Unified local CLI workbench for Claude Code, Codex, Pi, Antigravity CLI and OpenCode",
   "author": {
@@ -42,9 +42,12 @@
     "@animate-ui/react": "^2.4.6",
     "@anthropic-ai/claude-agent-sdk": "0.3.336",
     "@shadcn/react": "^0.3.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "electron-updater": "6.8.11",
     "lucide-react": "^1.43.0",
     "motion": "^14.14.0",
+    "node-pty": "^1.1.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "shiki": "^4.6.0",

@@ -1,4 +1,4 @@
-import { ArrowLeft, FileDiff, LoaderCircle, RefreshCw } from "lucide-react";
+import { ArrowLeft, LoaderCircle, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
@@ -20,16 +20,23 @@ import type {
 } from "@/shared/workbench";
 import type { UIStrings } from "./strings";
 
+function splitPath(path: string) {
+  const slash = path.lastIndexOf("/");
+  return slash < 0
+    ? { name: path, dir: "" }
+    : { name: path.slice(slash + 1), dir: path.slice(0, slash + 1) };
+}
+
 const statusLetters: Record<ProjectDiffStatus, string> = {
   modified: "M",
   added: "A",
   deleted: "D",
   renamed: "R",
-  untracked: "?",
+  untracked: "U",
   conflicted: "!",
 };
 
-function statusLabel(status: ProjectDiffStatus, text: UIStrings) {
+export function diffStatusLabel(status: ProjectDiffStatus, text: UIStrings) {
   if (status === "modified") return text.diffModified;
   if (status === "added") return text.diffAdded;
   if (status === "deleted") return text.diffDeleted;
@@ -64,16 +71,18 @@ function DiffLines({ patch }: { patch: string }) {
   );
 }
 
-function DiffPreview({
+export function DiffPreview({
   api,
   projectId,
   file,
   text,
+  staged,
 }: {
   api: WorkbenchApi;
   projectId: string;
   file: ProjectDiffFile;
   text: UIStrings;
+  staged?: boolean;
 }) {
   const [state, setState] = useState<{ data?: string; error?: string }>({});
   useEffect(() => {
@@ -83,7 +92,11 @@ function DiffPreview({
     }
     let active = true;
     setState({});
-    void api.projectDiffPatch(projectId, file.path, file.oldPath, file.status).then(
+    const patch =
+      staged === undefined
+        ? api.projectDiffPatch(projectId, file.path, file.oldPath, file.status)
+        : api.projectDiffPatch(projectId, file.path, file.oldPath, file.status, staged);
+    void patch.then(
       (data) => {
         if (active) setState({ data });
       },
@@ -94,7 +107,7 @@ function DiffPreview({
     return () => {
       active = false;
     };
-  }, [api, projectId, file.path, file.oldPath, file.status, file.binary]);
+  }, [api, projectId, file.path, file.oldPath, file.status, file.binary, staged]);
   if (state.error)
     return (
       <p className="wb-inspector-notice wb-error-text" role="alert">
@@ -220,29 +233,34 @@ export function ProjectDiff({
         {state.data?.git && state.data.files.length === 0 && (
           <p className="wb-inspector-notice">{text.noChanges}</p>
         )}
-        {state.data?.files.map((file) => (
-          <Button
-            key={`${file.status}:${file.path}`}
-            variant="ghost"
-            size="sm"
-            className="wb-file-row wb-diff-row"
-            title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-            aria-label={`${statusLabel(file.status, text)}: ${file.path}, +${file.added}, −${file.removed}`}
-            onClick={() => setSelection(file)}
-          >
-            <FileDiff />
-            <span className="wb-diff-status" data-status={file.status}>
-              {statusLetters[file.status]}
-            </span>
-            <span className="wb-diff-path">{file.path}</span>
-            <span className="wb-diff-count" data-kind="added">
-              +{file.added}
-            </span>
-            <span className="wb-diff-count" data-kind="removed">
-              −{file.removed}
-            </span>
-          </Button>
-        ))}
+        {state.data?.files.map((file) => {
+          const { name, dir } = splitPath(file.path);
+          return (
+            <Button
+              key={`${file.status}:${file.path}`}
+              variant="ghost"
+              size="sm"
+              className="wb-file-row wb-diff-row"
+              title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+              aria-label={`${diffStatusLabel(file.status, text)}: ${file.path}, +${file.added}, −${file.removed}`}
+              onClick={() => setSelection(file)}
+            >
+              <span className="wb-diff-path wb-file-label">
+                <span className="wb-file-label-name">{name}</span>
+                {dir && <span className="wb-file-label-dir">{dir}</span>}
+              </span>
+              <span className="wb-diff-count" data-kind="added">
+                +{file.added}
+              </span>
+              <span className="wb-diff-count" data-kind="removed">
+                −{file.removed}
+              </span>
+              <span className="wb-diff-status" data-status={file.status}>
+                {statusLetters[file.status]}
+              </span>
+            </Button>
+          );
+        })}
         {state.data?.truncated && <p className="wb-inspector-notice">{text.diffTruncated}</p>}
       </nav>
       {selection && (

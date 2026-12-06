@@ -1222,6 +1222,28 @@ summary {
 .wb-file-tree[hidden] {
   display: none;
 }
+.wb-terminal-panel {
+  padding: 0;
+  background: var(--wb-bg);
+}
+.wb-terminal {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  padding: 6px 8px;
+  overflow: hidden;
+}
+.wb-terminal .xterm {
+  height: 100%;
+}
+.wb-terminal .xterm-viewport {
+  background-color: transparent !important;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-scrollbar) transparent;
+}
+.wb-terminal .xterm-helper-textarea:focus {
+  outline: none;
+}
 .wb-inspector-toolbar {
   display: flex;
   align-items: center;
@@ -1378,6 +1400,397 @@ summary {
 .wb-status-diff [data-kind="removed"] {
   color: var(--wb-diff-del);
 }
+.wb-status-git {
+  color: var(--wb-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wb-git-branch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 150px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  color: var(--wb-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.wb-git-branch:hover,
+.wb-git-branch[aria-expanded="true"] {
+  background: var(--wb-soft);
+}
+.wb-git-branch > svg {
+  flex-shrink: 0;
+  color: var(--wb-muted);
+}
+.wb-git-branch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-git-divergence {
+  display: flex;
+  flex-shrink: 0;
+  gap: 5px;
+  color: var(--wb-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.wb-branch-positioner {
+  z-index: 60;
+  max-width: calc(100vw - 16px);
+  -webkit-app-region: no-drag;
+}
+.wb-branch-panel {
+  display: flex;
+  flex-direction: column;
+  width: 288px;
+  max-width: calc(100vw - 16px);
+  max-height: min(460px, var(--available-height));
+  overflow: hidden;
+  padding: 6px;
+  border: 1px solid var(--wb-line);
+  border-radius: 12px;
+  background: var(--wb-sidebar);
+  color: var(--wb-text);
+  box-shadow: 0 8px 24px #0000001a;
+  font-family: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.wb-branch-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 2px 2px 6px;
+}
+.wb-branch-search > svg {
+  position: absolute;
+  left: 10px;
+  color: var(--wb-muted);
+  pointer-events: none;
+}
+.wb-branch-input {
+  height: 30px;
+  padding-left: 28px;
+  border-color: var(--wb-line);
+  background: var(--wb-panel);
+  color: var(--wb-text);
+  font-size: 12px;
+}
+.wb-branch-input::placeholder {
+  color: var(--wb-muted);
+}
+.wb-branch-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid var(--wb-line);
+}
+.wb-branch-action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  color: var(--wb-text);
+  font-size: 12px;
+  text-align: left;
+}
+.wb-branch-action:hover {
+  background: var(--wb-soft);
+}
+.wb-branch-action > svg {
+  flex-shrink: 0;
+  color: var(--wb-muted);
+}
+.wb-branch-list {
+  overflow-y: auto;
+  min-height: 0;
+  padding-top: 4px;
+}
+.wb-branch-create {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  margin-bottom: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--wb-accent-soft);
+  color: var(--wb-accent-text);
+  font-size: 12px;
+}
+.wb-branch-create:hover {
+  background: var(--wb-soft);
+}
+.wb-branch-section + .wb-branch-section {
+  margin-top: 2px;
+}
+.wb-branch-section-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--wb-muted);
+  font-size: 11px;
+  text-align: left;
+}
+.wb-branch-section-header:hover {
+  background: var(--wb-soft);
+}
+.wb-branch-section-header > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-branch-section-count {
+  flex-shrink: 0;
+  min-width: 16px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.wb-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px 4px 20px;
+  border-radius: 6px;
+  color: var(--wb-text);
+  font-size: 12px;
+  text-align: left;
+}
+.wb-branch-row:hover {
+  background: var(--wb-soft);
+}
+.wb-branch-row > svg {
+  flex-shrink: 0;
+  color: var(--wb-muted);
+}
+.wb-branch-row > svg.wb-branch-current {
+  color: var(--wb-accent-text);
+}
+.wb-branch-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-branch-row[data-current="true"] .wb-branch-row-name {
+  font-weight: 600;
+}
+.wb-branch-row-meta {
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.wb-branch-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--wb-muted);
+  font-size: 11px;
+}
+.wb-git-list {
+  flex: 1;
+  min-height: 0;
+}
+.wb-git-group + .wb-git-group {
+  margin-top: 8px;
+}
+.wb-git-group-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 4px;
+}
+.wb-git-group-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--wb-muted);
+}
+.wb-git-group-toggle:hover {
+  background: var(--wb-soft);
+  color: var(--wb-text);
+}
+.wb-git-check {
+  width: 14px;
+  height: 14px;
+}
+.wb-git-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--wb-text);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-git-group-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--wb-soft);
+  color: var(--wb-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.wb-git-group-stats {
+  display: flex;
+  flex-shrink: 0;
+  gap: 5px;
+  color: var(--wb-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.wb-git-group-stats [data-kind="added"] {
+  color: var(--wb-diff-add);
+}
+.wb-git-group-stats [data-kind="removed"] {
+  color: var(--wb-diff-del);
+}
+.wb-git-file {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 26px;
+}
+.wb-git-file-row {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  gap: 5px;
+  padding-left: 0;
+}
+.wb-file-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+}
+.wb-file-label-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-text);
+}
+.wb-file-label-dir {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wb-muted);
+  font-size: 10.5px;
+}
+.wb-git-commit {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 6px;
+  margin: 0 10px 10px;
+  padding: 8px;
+  border: 1px solid var(--wb-line);
+  border-radius: 10px;
+  background: var(--wb-panel);
+}
+.wb-git-amend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--wb-muted);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+}
+.wb-git-amend input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--wb-accent-text);
+  cursor: pointer;
+}
+.wb-git-message {
+  min-height: 52px;
+  max-height: 120px;
+  resize: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wb-text);
+  padding: 2px 0;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.wb-git-message::placeholder {
+  color: var(--wb-muted);
+}
+.wb-git-message:focus-visible {
+  outline: none;
+}
+.wb-git-commit-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wb-git-commit-button {
+  flex: 1;
+  min-height: 28px;
+  color: var(--wb-on-accent);
+  font-size: 12px;
+}
+.wb-git-commit-push {
+  flex: 1;
+  min-height: 28px;
+  background: transparent;
+  color: var(--wb-text);
+  font-size: 12px;
+}
+.wb-git-commit-push:hover:not(:disabled) {
+  background: var(--wb-soft);
+}
 [data-slot="code-block-line"][data-variant="added"] {
   background: var(--wb-diff-add-soft);
 }
@@ -1458,25 +1871,6 @@ summary {
   }
   .wb-content-header > * {
     pointer-events: auto;
-  }
-  .wb-main[data-inspector-open="true"] .wb-content-header {
-    width: calc(100% - var(--wb-inspector-width));
-    padding-right: 12px;
-  }
-  .wb-inspector-frame {
-    position: absolute;
-    right: 0;
-    inset-block: 0;
-    z-index: 32;
-    box-shadow: -8px 0 24px #0000000a;
-  }
-  .wb-inspector-scrim:not([hidden]) {
-    display: block;
-    position: absolute;
-    inset: 0;
-    z-index: 31;
-    background: #00000030;
-    border: 0;
   }
 }
 @media (max-width: 719px) {
@@ -1578,6 +1972,7 @@ summary {
   display: flex;
   flex-direction: column;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   position: relative;
 }
@@ -2195,7 +2590,7 @@ summary {
   border-right: 1px solid var(--wb-line);
   background: var(--wb-sidebar);
 }
-.wb-settings-modal > .wb-modal-header > :where(button) {
+.wb-settings-modal > .wb-modal-header > .wb-modal-actions {
   position: absolute;
   right: 12px;
   top: 12px;

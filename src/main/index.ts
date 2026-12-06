@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeImage, shell, Tray } from "electron";
 import electronUpdater from "electron-updater";
 import { UPDATE_IPC } from "@/shared/updates";
-import { WORKBENCH_IPC } from "@/shared/workbench";
+import { TERMINAL_IPC, type TerminalEvent, WORKBENCH_IPC } from "@/shared/workbench";
 import { MacArchiveUpdater } from "./mac-updater";
 import { UpdateService } from "./updates";
 import { createBackend } from "./workbench/adapters";
@@ -12,11 +12,14 @@ import { detectBackends } from "./workbench/discovery";
 import { createWorkbenchHost, type WorkbenchHost } from "./workbench/host";
 import { registerWorkbenchIpc } from "./workbench/ipc";
 import { readNativeSessionTitles } from "./workbench/native-titles";
+import { registerTerminalIpc } from "./workbench/terminal-ipc";
+import { TerminalManager } from "./workbench/terminals";
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let host: WorkbenchHost | null = null;
 let updates: UpdateService | null = null;
+let terminals: TerminalManager | null = null;
 let quitting = false;
 let quitPending = false;
 const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -94,6 +97,7 @@ function createWindow(): void {
     else void requestQuit();
   });
   win.on("closed", () => {
+    terminals?.dispose();
     mainWindow = null;
   });
   win.once("ready-to-show", () => win.show());
@@ -117,6 +121,7 @@ async function requestQuit(): Promise<void> {
       });
       if (result.response !== 1) return;
     }
+    terminals?.dispose();
     await host?.dispose();
     quitting = true;
     tray?.destroy();
@@ -189,6 +194,7 @@ async function installUpdate(file: string): Promise<void> {
       if (result.response !== 1) return;
     }
     resume = await host?.prepareForUpdate();
+    terminals?.dispose();
     // Updater quits must bypass the normal close-to-tray and before-quit handlers.
     quitting = true;
     electronUpdater.autoUpdater.quitAndInstall(false, true);
@@ -218,6 +224,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => {
     if (!tray && !quitting) void requestQuit();
   });
+  app.on("will-quit", () => terminals?.dispose());
   void app
     .whenReady()
     .then(async () => {
@@ -250,6 +257,28 @@ if (!app.requestSingleInstanceLock()) {
         install: installUpdate,
       });
       registerWorkbenchIpc(host, () => mainWindow, requestQuit, updates);
+      terminals = new TerminalManager({
+        data: (id, data) => {
+          const win = mainWindow;
+          if (win && !win.isDestroyed())
+            win.webContents.send(TERMINAL_IPC.data, {
+              type: "data",
+              id,
+              data,
+            } satisfies TerminalEvent);
+        },
+        exit: (id, code, signal) => {
+          const win = mainWindow;
+          if (win && !win.isDestroyed())
+            win.webContents.send(TERMINAL_IPC.exit, {
+              type: "exit",
+              id,
+              code,
+              ...(signal === undefined ? {} : { signal }),
+            } satisfies TerminalEvent);
+        },
+      });
+      registerTerminalIpc(terminals, () => mainWindow);
       createWindow();
       void updates.checkOnStartup();
       try {

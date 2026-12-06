@@ -106,6 +106,8 @@ export interface BackendPreference extends BackendLaunchConfiguration {
 export interface WorkbenchSettings {
   theme: "system" | "light" | "dark";
   language: "zh-CN" | "en-US";
+  /** Agent used for new conversations. Defaults to the first enabled agent. */
+  defaultBackend?: BackendId;
   backends: Record<BackendId, BackendPreference>;
 }
 
@@ -577,6 +579,32 @@ export interface ProjectDiffFile {
   added: number;
   removed: number;
   binary: boolean;
+  /** Porcelain index (staged) status letter; " " when nothing is staged. */
+  index?: string;
+  /** Porcelain worktree status letter; "?" for untracked files. */
+  worktree?: string;
+  /** Line stats of the staged side only. */
+  stagedAdded?: number;
+  stagedRemoved?: number;
+  /** Line stats of the unstaged side only. */
+  worktreeAdded?: number;
+  worktreeRemoved?: number;
+}
+
+/** Repository-level state shared by the source-control surface and status panel. */
+export interface ProjectGitState {
+  /** Current branch; null when HEAD is detached. */
+  branch: string | null;
+  /** Short commit hash when HEAD is detached. */
+  head: string | null;
+  /** Tracked upstream branch, when the current branch has one. */
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  /** Files with staged changes. */
+  staged: number;
+  /** Files with unstaged changes, including untracked files. */
+  changed: number;
 }
 
 export interface ProjectDiff {
@@ -586,6 +614,26 @@ export interface ProjectDiff {
   added: number;
   removed: number;
   truncated: boolean;
+  /** Absent on older recordings; present for every fresh reading. */
+  gitState?: ProjectGitState;
+}
+
+export type GitRefKind = "local" | "remote" | "tag";
+
+export interface GitBranch {
+  /** Short name for local branches and tags; `origin/name` for remote branches. */
+  name: string;
+  current?: boolean;
+  /** Upstream short name for the current local branch. */
+  upstream?: string;
+  /** Last commit time in epoch milliseconds. */
+  updatedAt?: number;
+}
+
+export interface GitBranches {
+  local: GitBranch[];
+  remote: GitBranch[];
+  tags: GitBranch[];
 }
 
 export type WorkspaceOpenerId = "explorer" | "vscode" | "winc";
@@ -595,6 +643,23 @@ export interface WorkspaceOpener {
   label: string;
   icon?: string;
 }
+
+export interface TerminalCreateInput {
+  /** Absolute working directory; the host falls back to the user's home. */
+  cwd?: string;
+  cols?: number;
+  rows?: number;
+}
+
+export interface TerminalInfo {
+  id: string;
+  pid: number;
+  cwd: string;
+}
+
+export type TerminalEvent =
+  | { type: "data"; id: string; data: string }
+  | { type: "exit"; id: string; code: number; signal?: number };
 
 export interface WorkbenchApi extends UpdateApi {
   snapshot(): Promise<WorkbenchSnapshot>;
@@ -645,15 +710,43 @@ export interface WorkbenchApi extends UpdateApi {
     path: string,
     oldPath?: string,
     status?: ProjectDiffStatus,
+    staged?: boolean,
   ): Promise<string>;
+  gitStage(projectId: string, paths: string[]): Promise<ProjectDiff>;
+  gitUnstage(projectId: string, paths: string[]): Promise<ProjectDiff>;
+  gitCommit(projectId: string, message: string, amend?: boolean): Promise<ProjectDiff>;
+  gitBranches(projectId: string): Promise<GitBranches>;
+  gitCheckout(projectId: string, name: string, kind: GitRefKind): Promise<ProjectDiff>;
+  gitCreateBranch(projectId: string, name: string): Promise<ProjectDiff>;
+  gitPull(projectId: string): Promise<ProjectDiff>;
+  gitPush(projectId: string): Promise<ProjectDiff>;
+  gitFetch(projectId: string): Promise<ProjectDiff>;
   filePath(file: File): string;
   openPath(path: string): Promise<void>;
   workspaceOpeners(): Promise<WorkspaceOpener[]>;
   openWorkspace(sessionId: string, opener: WorkspaceOpenerId): Promise<void>;
+  createTerminal(input: TerminalCreateInput): Promise<TerminalInfo>;
+  /** Fire-and-forget input; the PTY echoes it back through `subscribeTerminal`. */
+  writeTerminal(id: string, data: string): void;
+  resizeTerminal(id: string, cols: number, rows: number): void;
+  closeTerminal(id: string): Promise<void>;
+  /** Flushes output buffered before the terminal view mounted. */
+  readyTerminal(id: string): void;
+  subscribeTerminal(callback: (event: TerminalEvent) => void): () => void;
   window(action: "minimize" | "maximize" | "close" | "quit"): Promise<void>;
 }
 
 export const WORKBENCH_IPC = {
   invoke: "oint:workbench:invoke",
   snapshot: "oint:workbench:snapshot",
+} as const;
+
+export const TERMINAL_IPC = {
+  create: "oint:terminal:create",
+  write: "oint:terminal:write",
+  resize: "oint:terminal:resize",
+  close: "oint:terminal:close",
+  ready: "oint:terminal:ready",
+  data: "oint:terminal:data",
+  exit: "oint:terminal:exit",
 } as const;

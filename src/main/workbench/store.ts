@@ -175,6 +175,8 @@ export function validateSettings(value: unknown): asserts value is WorkbenchSett
     !record(value) ||
     !["system", "light", "dark"].includes(String(value.theme)) ||
     !["zh-CN", "en-US"].includes(String(value.language)) ||
+    (value.defaultBackend !== undefined &&
+      !BACKEND_IDS.includes(value.defaultBackend as BackendId)) ||
     !record(value.backends)
   ) {
     throw new Error("工作台设置格式无效。");

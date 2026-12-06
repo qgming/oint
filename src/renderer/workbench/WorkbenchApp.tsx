@@ -38,7 +38,6 @@ import { SidebarUpdate, useAppUpdates } from "./AppUpdates";
 import { preloadBackendOptions } from "./BackendOptions";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { Modal } from "./Modal";
-import { NewSessionDialog } from "./NewSessionDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import { emptyProjectSessions, indexProjectSessions, ProjectFolder } from "./ProjectFolder";
 import { ResizableSidebar } from "./ResizableSidebar";
@@ -99,6 +98,10 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     readSelection("oint.workbench.session"),
   );
+  // A freshly created session renders immediately even before the host snapshot
+  // that contains it arrives; otherwise the selection effect falls back to an
+  // older conversation and the new one never opens.
+  const [pendingSession, setPendingSession] = useState<WorkbenchSession | null>(null);
   const [projectId, setProjectId] = useState<string | null>(() =>
     readSelection("oint.workbench.project"),
   );
@@ -125,7 +128,6 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   const [settings, setSettings] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [projectEditor, setProjectEditor] = useState<ProjectEditor | null>(null);
-  const [newSessionProject, setNewSessionProject] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [rename, setRename] = useState("");
   const renameInput = useRef<HTMLInputElement>(null);
@@ -135,6 +137,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   const [drafts, setDrafts] = useState<Record<string, ConversationDraft>>({});
   const session =
     snapshot.sessions.find((item) => item.id === selectedId) ??
+    (pendingSession?.id === selectedId ? pendingSession : undefined) ??
     recentSession(snapshot.sessions, projectId);
   const activeSessionId = session?.id ?? null;
   const project =
@@ -252,6 +255,25 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     });
     setInspectorOpen(true);
   }, [inspectorOwnerId]);
+  const openGit = useCallback(() => {
+    setInspectorViews((views) => {
+      const view = views[inspectorOwnerId] ?? {
+        tab: "menu",
+        surfaces: [],
+        selection: null,
+        opened: [],
+      };
+      return {
+        ...views,
+        [inspectorOwnerId]: {
+          ...view,
+          tab: "git",
+          surfaces: view.surfaces.includes("git") ? view.surfaces : [...view.surfaces, "git"],
+        },
+      };
+    });
+    setInspectorOpen(true);
+  }, [inspectorOwnerId]);
   useEffect(() => {
     try {
       localStorage.setItem("oint.workbench.inspectorOpen", String(inspectorOpen));
@@ -318,6 +340,11 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   }, [selectedId, projectId, activeSessionId, activeProjectId]);
 
   useEffect(() => {
+    if (pendingSession && snapshot.sessions.some((item) => item.id === pendingSession.id))
+      setPendingSession(null);
+  }, [pendingSession, snapshot.sessions]);
+
+  useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () =>
       document.documentElement.classList.toggle(
@@ -343,8 +370,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-      if (settings || usageOpen || confirmation || projectEditor || newSessionProject !== null)
-        return;
+      if (settings || usageOpen || confirmation || projectEditor) return;
       if (event.key === ",") {
         event.preventDefault();
         setSettings(true);
@@ -352,7 +378,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [settings, usageOpen, confirmation, projectEditor, newSessionProject]);
+  }, [settings, usageOpen, confirmation, projectEditor]);
 
   const select = useCallback(
     (id: string, createdProjectId?: string) => {
@@ -371,6 +397,63 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       if (window.innerWidth < 720) setSidebarOpen(false);
     },
     [snapshot.sessions, setSidebarOpen],
+  );
+  const creatingSession = useRef(false);
+  const newSession = useCallback(
+    async (createdProjectId?: string) => {
+      if (creatingSession.current) return;
+      const target = createdProjectId ?? projectId ?? snapshot.projects[0]?.id;
+      if (!target) return;
+      const preferred = snapshot.settings.defaultBackend;
+      const backend =
+        (preferred
+          ? snapshot.backends.find(
+              (item) =>
+                item.id === preferred &&
+                item.available &&
+                snapshot.settings.backends[item.id].enabled !== false,
+            )
+          : undefined
+        )?.id ??
+        snapshot.backends.find(
+          (item) => item.available && snapshot.settings.backends[item.id].enabled !== false,
+        )?.id;
+      if (!backend) {
+        setError(text.noAgents);
+        setSettings(true);
+        return;
+      }
+      const defaults = snapshot.settings.backends[backend];
+      // Pi, Antigravity and OpenCode do not expose native permission modes.
+      const supportsPermissions = backend === "claude" || backend === "codex";
+      creatingSession.current = true;
+      try {
+        const created = await api.createSession({
+          projectId: target,
+          backend,
+          model: defaults.model.trim(),
+          permissionMode: supportsPermissions ? defaults.permissionMode : "",
+          ...(backend === "opencode" ? { agent: defaults.agent ?? "" } : {}),
+        });
+        setPendingSession(created);
+        select(created.id, created.projectId);
+      } catch (reason) {
+        reportError(reason);
+      } finally {
+        creatingSession.current = false;
+      }
+    },
+    [
+      api,
+      projectId,
+      reportError,
+      select,
+      snapshot.backends,
+      snapshot.projects,
+      snapshot.settings.backends,
+      snapshot.settings.defaultBackend,
+      text.noAgents,
+    ],
   );
   const toggleProject = useCallback((id: string, open: boolean) => {
     setCollapsed((previous) => {
@@ -441,9 +524,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
             <ResizableSidebar
               open={sidebar}
               onOpenChange={setSidebarOpen}
-              keyboardEnabled={
-                !settings && !confirmation && !projectEditor && newSessionProject === null
-              }
+              keyboardEnabled={!settings && !confirmation && !projectEditor}
               text={text}
             >
               <aside className="wb-sidebar" aria-label={text.projects}>
@@ -529,7 +610,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                       onToggle={toggleProject}
                       onSelect={select}
                       onMenuChange={setOpenMenu}
-                      onNewSession={setNewSessionProject}
+                      onNewSession={newSession}
                       onRename={renameSession}
                       onDelete={deleteSession}
                       onOpenFolder={openFolder}
@@ -623,6 +704,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                       reportError={reportError}
                       onInspect={inspect}
                       onOpenDiff={openDiff}
+                      onOpenGit={openGit}
                     />
                   )}
                 </header>
@@ -741,7 +823,10 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                         surfaces: view.surfaces.filter((item) => item !== surface),
                         tab:
                           view.tab === surface &&
-                          (surface === "files" || surface === "diff" || !view.selection)
+                          (surface === "files" ||
+                            surface === "diff" ||
+                            surface === "git" ||
+                            !view.selection)
                             ? "menu"
                             : view.tab,
                       },
@@ -823,23 +908,6 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                 if (projectEditor.kind === "add") setProjectId(saved.id);
               }}
               onClose={() => setProjectEditor(null)}
-            />
-          )}
-          {newSessionProject !== null && !settings && (
-            <NewSessionDialog
-              snapshot={snapshot}
-              initialProjectId={newSessionProject}
-              text={text}
-              api={api}
-              onCreated={(id, createdProjectId) => {
-                setNewSessionProject(null);
-                select(id, createdProjectId);
-              }}
-              onClose={() => setNewSessionProject(null)}
-              onSettings={() => {
-                setNewSessionProject(null);
-                setSettings(true);
-              }}
             />
           )}
           {confirmation && (

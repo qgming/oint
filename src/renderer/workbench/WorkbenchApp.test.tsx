@@ -111,6 +111,12 @@ function mockApi(initial: WorkbenchSnapshot) {
       installation: "restart" as const,
     })),
     installUpdate: vi.fn(async () => {}),
+    createTerminal: vi.fn(async () => ({ id: "terminal", pid: 1, cwd: "" })),
+    writeTerminal: vi.fn(),
+    resizeTerminal: vi.fn(),
+    closeTerminal: vi.fn(async () => {}),
+    readyTerminal: vi.fn(),
+    subscribeTerminal: vi.fn(() => () => {}),
     listProjectFiles: vi.fn(async () => ({ entries: [], truncated: false })),
     readProjectFile: vi.fn(async (projectId, path) => ({
       path,
@@ -126,6 +132,63 @@ function mockApi(initial: WorkbenchSnapshot) {
       truncated: false,
     })),
     projectDiffPatch: vi.fn(async () => ""),
+    gitStage: vi.fn(async () => ({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+    })),
+    gitUnstage: vi.fn(async () => ({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+    })),
+    gitCommit: vi.fn(async () => ({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+    })),
+    gitBranches: vi.fn(async () => ({ local: [], remote: [], tags: [] })),
+    gitCheckout: vi.fn(async () => ({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+    })),
+    gitCreateBranch: vi.fn(async () => ({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+    })),
+    gitPull: vi.fn(async () => ({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+    })),
+    gitPush: vi.fn(async () => ({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+    })),
+    gitFetch: vi.fn(async () => ({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+    })),
     snapshot: vi.fn(async () => current),
     usageStats: vi.fn(async () => emptyUsageReport(createdAt)),
     subscribe: vi.fn((callback) => {
@@ -414,7 +477,8 @@ describe("CLI workbench", () => {
     const inspector = screen.getByRole("complementary", { name: text.inspector });
     fireEvent.click(within(inspector).getByRole("button", { name: text.addSurface }));
     fireEvent.click(await screen.findByRole("menuitem", { name: text.projectDiff }));
-    expect(await screen.findByText("src/app.ts")).toBeTruthy();
+    expect(await screen.findByText("app.ts")).toBeTruthy();
+    expect(screen.getByText("src/")).toBeTruthy();
     expect(api.projectDiff).toHaveBeenCalledWith("parent");
     expect(screen.getAllByText("+12").length).toBeGreaterThan(0);
     expect(screen.getAllByText("−3").length).toBeGreaterThan(0);
@@ -427,6 +491,173 @@ describe("CLI workbench", () => {
       undefined,
       "modified",
     );
+  });
+
+  it("stages, unstages and commits from the Git surface", async () => {
+    localStorage.setItem("oint.workbench.inspectorOpen", "true");
+    const { api } = mockApi(fixture());
+    const changed = {
+      path: "src/app.ts",
+      status: "modified" as const,
+      added: 1,
+      removed: 0,
+      binary: false,
+      index: " ",
+      worktree: "M",
+      stagedAdded: 0,
+      stagedRemoved: 0,
+      worktreeAdded: 1,
+      worktreeRemoved: 0,
+    };
+    vi.mocked(api.projectDiff).mockResolvedValue({
+      git: true,
+      files: [changed],
+      added: 1,
+      removed: 0,
+      truncated: false,
+      gitState: {
+        branch: "main",
+        head: null,
+        upstream: "origin/main",
+        ahead: 2,
+        behind: 0,
+        staged: 0,
+        changed: 1,
+      },
+    });
+    vi.mocked(api.gitStage).mockResolvedValue({
+      git: true,
+      files: [{ ...changed, index: "M", worktree: " ", stagedAdded: 1, worktreeAdded: 0 }],
+      added: 1,
+      removed: 0,
+      truncated: false,
+      gitState: {
+        branch: "main",
+        head: null,
+        upstream: "origin/main",
+        ahead: 2,
+        behind: 0,
+        staged: 1,
+        changed: 0,
+      },
+    });
+    vi.mocked(api.gitCommit).mockResolvedValue({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+      gitState: {
+        branch: "main",
+        head: null,
+        upstream: "origin/main",
+        ahead: 2,
+        behind: 0,
+        staged: 0,
+        changed: 0,
+      },
+    });
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("region", { name: "Review changes" });
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    fireEvent.click(within(inspector).getByRole("button", { name: text.addSurface }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: text.git }));
+    expect(await within(inspector).findByText("main")).toBeTruthy();
+    expect(within(inspector).getByText("↑2")).toBeTruthy();
+    fireEvent.click(within(inspector).getByRole("checkbox", { name: `${text.stage}: src/app.ts` }));
+    await waitFor(() => expect(api.gitStage).toHaveBeenCalledWith("parent", ["src/app.ts"]));
+    expect(
+      await within(inspector).findByRole("checkbox", { name: `${text.unstage}: src/app.ts` }),
+    ).toBeTruthy();
+    fireEvent.change(within(inspector).getByRole("textbox", { name: text.commitMessage }), {
+      target: { value: "tweak app" },
+    });
+    fireEvent.click(
+      within(inspector).getByRole("button", {
+        name: text.commitCount.replace("{count}", "1"),
+      }),
+    );
+    await waitFor(() => expect(api.gitCommit).toHaveBeenCalledWith("parent", "tweak app", false));
+  });
+
+  it("lists and switches branches from the Git surface", async () => {
+    localStorage.setItem("oint.workbench.inspectorOpen", "true");
+    const { api } = mockApi(fixture());
+    const clean = {
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+      gitState: {
+        branch: "main",
+        head: null,
+        upstream: "origin/main",
+        ahead: 0,
+        behind: 0,
+        staged: 0,
+        changed: 0,
+      },
+    };
+    vi.mocked(api.projectDiff).mockResolvedValue(clean);
+    vi.mocked(api.gitBranches).mockResolvedValue({
+      local: [
+        { name: "main", current: true, upstream: "origin/main", updatedAt: createdAt },
+        { name: "feature", updatedAt: createdAt },
+        { name: "release/1.2", updatedAt: createdAt },
+      ],
+      remote: [{ name: "origin/main", updatedAt: createdAt }],
+      tags: [{ name: "v1.0.0", updatedAt: createdAt }],
+    });
+    vi.mocked(api.gitCheckout).mockResolvedValue({
+      ...clean,
+      gitState: { ...clean.gitState, branch: "feature" },
+    });
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("region", { name: "Review changes" });
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    fireEvent.click(within(inspector).getByRole("button", { name: text.addSurface }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: text.git }));
+    fireEvent.click(await within(inspector).findByRole("button", { name: `${text.branch}: main` }));
+    const panel = await screen.findByRole("dialog", { name: text.branch });
+    expect(await within(panel).findByText(text.localBranches)).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: "feature" }));
+    await waitFor(() => expect(api.gitCheckout).toHaveBeenCalledWith("parent", "feature", "local"));
+    expect(
+      await within(inspector).findByRole("button", { name: `${text.branch}: feature` }),
+    ).toBeTruthy();
+  });
+
+  it("shows the current branch in the status card and opens the Git surface", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.projectDiff).mockResolvedValue({
+      git: true,
+      files: [],
+      added: 0,
+      removed: 0,
+      truncated: false,
+      gitState: {
+        branch: "main",
+        head: null,
+        upstream: "origin/main",
+        ahead: 1,
+        behind: 0,
+        staged: 0,
+        changed: 0,
+      },
+    });
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("region", { name: "Review changes" });
+    fireEvent.click(screen.getByRole("button", { name: text.sessionStatus }));
+    const panel = await screen.findByRole("dialog", { name: text.sessionStatus });
+    fireEvent.click(
+      await within(panel).findByRole("button", { name: `${text.branch}: main · ↑1` }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: text.sessionStatus })).toBeNull(),
+    );
+    const inspector = screen.getByRole("complementary", { name: text.inspector });
+    expect(within(inspector).getByRole("tab", { name: text.git })).toBeTruthy();
   });
 
   it("shows diff statistics in the status card and opens the change surface", async () => {
@@ -447,7 +678,8 @@ describe("CLI workbench", () => {
       expect(screen.queryByRole("dialog", { name: text.sessionStatus })).toBeNull(),
     );
     const inspector = screen.getByRole("complementary", { name: text.inspector });
-    expect(await within(inspector).findByText("src/app.ts")).toBeTruthy();
+    expect(await within(inspector).findByText("app.ts")).toBeTruthy();
+    expect(within(inspector).getByText("src/")).toBeTruthy();
     expect(within(inspector).getByRole("tab", { name: text.projectDiff })).toBeTruthy();
   });
 
@@ -646,40 +878,52 @@ describe("CLI workbench", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
-  it("opens a new conversation only from the folder action and keeps the fold and current draft on cancel", async () => {
+  it("creates a new conversation from the folder action with the default agent", async () => {
     const initial = fixture();
     initial.projects.push({ id: "other", name: "Other", path: "D:\\other", createdAt });
     const { api } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
-    const input = await screen.findByRole("textbox", { name: text.placeholder });
-    fireEvent.change(input, { target: { value: "Continue here after cancel" } });
+    await screen.findByRole("textbox", { name: text.placeholder });
     const folder = screen.getByRole("button", { name: "Other", expanded: true });
     fireEvent.click(folder);
     fireEvent.click(screen.getByRole("button", { name: "New conversation: Other" }));
-    const dialog = screen.getByRole("dialog", { name: text.newSession });
-    expect(within(dialog).getByRole("combobox", { name: text.project }).dataset.value).toBe(
-      "other",
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith({
+        projectId: "other",
+        backend: "claude",
+        model: "",
+        permissionMode: "",
+      }),
     );
-    expect(folder.getAttribute("aria-expanded")).toBe("false");
-    expect(api.createSession).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: text.cancel }));
-    expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
-    expect((input as HTMLTextAreaElement).value).toBe("Continue here after cancel");
-    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
-
-    fireEvent.click(screen.getByRole("button", { name: "New conversation: Other" }));
-    const create = within(screen.getByRole("dialog", { name: text.newSession })).getByRole(
-      "button",
-      { name: text.create },
-    );
-    await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
-    fireEvent.click(create);
     await waitFor(() => expect(localStorage.getItem("oint.workbench.session")).toBe("created"));
-    expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ projectId: "other" }));
     expect(folder.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: "New task" }).getAttribute("aria-current")).toBe(
       "page",
     );
+  });
+
+  it("opens the created conversation before its snapshot update arrives", async () => {
+    const initial = fixture();
+    const { api, publish } = mockApi(initial);
+    let created: ReturnType<typeof session> | undefined;
+    vi.mocked(api.createSession).mockImplementationOnce(async (input) => {
+      created = session({ ...input, id: "created", title: "New task" });
+      return created;
+    });
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("textbox", { name: text.placeholder });
+    fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
+    expect(await screen.findByRole("region", { name: "New task" })).toBeTruthy();
+    expect(localStorage.getItem("oint.workbench.session")).toBe("created");
+    act(() =>
+      publish({
+        ...initial,
+        revision: initial.revision + 1,
+        sessions: [...initial.sessions, created!],
+      }),
+    );
+    expect(screen.getByRole("region", { name: "New task" })).toBeTruthy();
+    expect(localStorage.getItem("oint.workbench.session")).toBe("created");
   });
 
   it.each([null, "deleted-session"])(
@@ -876,7 +1120,7 @@ describe("CLI workbench", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
-  it("preloads once and shares catalogs across settings, new conversations and saved sessions", async () => {
+  it("preloads once and shares catalogs across settings and saved sessions", async () => {
     const { api } = mockApi(
       fixture({
         sessions: [
@@ -897,23 +1141,13 @@ describe("CLI workbench", () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       fireEvent.click(screen.getByRole("button", { name: "Settings" }));
       const settings = screen.getByRole("dialog", { name: "Settings" });
-      fireEvent.click(within(settings).getByRole("tab", { name: "Agent CLI" }));
+      fireEvent.click(within(settings).getByRole("tab", { name: "Agent" }));
       const claude = within(settings).getByRole("region", { name: "Claude Code" });
       expect(within(claude).getByRole("combobox", { name: "Model" }).hasAttribute("disabled")).toBe(
         false,
       );
       expect(within(settings).queryByText(text.readingCliOptions)).toBeNull();
       fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
-
-      fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
-      const dialog = screen.getByRole("dialog", { name: "New conversation" });
-      expect(
-        within(dialog)
-          .getByRole("button", { name: "Create conversation" })
-          .hasAttribute("disabled"),
-      ).toBe(false);
-      expect(within(dialog).queryByText(text.readingCliOptions)).toBeNull();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
       fireEvent.click(screen.getByRole("button", { name: "Another task" }));
       expect(screen.getByRole("combobox", { name: "Model" }).dataset.value).toBe(
@@ -955,7 +1189,7 @@ describe("CLI workbench", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const settings = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(settings).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(settings).getByRole("tab", { name: "Agent" }));
     const claude = within(settings).getByRole("region", { name: "Claude Code" });
     fireEvent.click(within(claude).getByRole("button", { name: "Detect again" }));
     await waitFor(() =>
@@ -978,7 +1212,7 @@ describe("CLI workbench", () => {
     vi.mocked(api.backendOptions).mockRejectedValueOnce(new Error("Refresh failed"));
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const reopened = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(reopened).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(reopened).getByRole("tab", { name: "Agent" }));
     fireEvent.click(
       within(within(reopened).getByRole("region", { name: "Claude Code" })).getByRole("button", {
         name: "Detect again",
@@ -993,27 +1227,68 @@ describe("CLI workbench", () => {
     expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length + 2);
   });
 
-  it("creates a conversation with the chosen CLI, model and permission mode", async () => {
-    const { api } = mockApi(fixture());
+  it("creates a conversation with the enabled agent defaults", async () => {
+    const initial = fixture();
+    initial.settings.backends.claude.model = "claude-test-model";
+    initial.settings.backends.claude.permissionMode = "plan";
+    const { api } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
-    const dialog = screen.getByRole("dialog", { name: "New conversation" });
-    fireEvent.click(within(dialog).getByRole("radio", { name: /Codex/ }));
-    await choose(within(dialog).getByRole("combobox", { name: "Model" }), "codex-test-model");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create conversation" }));
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
         projectId: "project",
-        backend: "codex",
-        model: "codex-test-model",
+        backend: "claude",
+        model: "claude-test-model",
+        permissionMode: "plan",
+      }),
+    );
+    await screen.findByRole("region", { name: "New task" });
+  });
+
+  it("creates a conversation with the configured default agent", async () => {
+    const initial = fixture();
+    initial.settings.defaultBackend = "pi";
+    initial.settings.backends.pi.model = "pi-default-model";
+    const { api } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith({
+        projectId: "project",
+        backend: "pi",
+        model: "pi-default-model",
         permissionMode: "",
       }),
     );
     await screen.findByRole("region", { name: "New task" });
   });
 
-  it("creates and configures an Antigravity conversation using the preloaded native catalog", async () => {
-    const { api } = mockApi(fixture());
+  it("falls back to the first enabled agent when the default agent is disabled", async () => {
+    const initial = fixture();
+    initial.settings.defaultBackend = "pi";
+    initial.settings.backends.pi.enabled = false;
+    initial.settings.backends.claude.model = "claude-default-model";
+    const { api } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
+    await waitFor(() =>
+      expect(api.createSession).toHaveBeenCalledWith({
+        projectId: "project",
+        backend: "claude",
+        model: "claude-default-model",
+        permissionMode: "",
+      }),
+    );
+  });
+
+  it("creates an Antigravity conversation with its default model and no permission mode", async () => {
+    const initial = fixture();
+    initial.settings.backends.claude.enabled = false;
+    initial.settings.backends.codex.enabled = false;
+    initial.settings.backends.pi.enabled = false;
+    initial.settings.backends.antigravity.model = "antigravity-model";
+    initial.settings.backends.antigravity.permissionMode = "legacy";
+    const { api } = mockApi(initial);
     vi.mocked(api.backendOptions).mockImplementation(async (backend) => ({
       models: [
         { id: `${backend}-model`, label: `${backend} model`, reasoningEfforts: ["low", "high"] },
@@ -1024,13 +1299,9 @@ describe("CLI workbench", () => {
       defaultReasoningEffort: "high",
     }));
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledWith("antigravity", "project"));
+    const catalogCalls = vi.mocked(api.backendOptions).mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
-    const dialog = screen.getByRole("dialog", { name: "New conversation" });
-    fireEvent.click(within(dialog).getByRole("radio", { name: /Antigravity CLI/ }));
-    await choose(within(dialog).getByRole("combobox", { name: "Model" }), "antigravity-model");
-    expect(within(dialog).queryByRole("combobox", { name: "Permission mode" })).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create conversation" }));
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
         projectId: "project",
@@ -1051,11 +1322,18 @@ describe("CLI workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(screen.getByRole("combobox", { name: text.model }).textContent).toContain("Low");
-    expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
+    expect(api.backendOptions).toHaveBeenCalledTimes(catalogCalls);
   });
 
-  it("creates and configures OpenCode with native models, primary agents and reasoning variants", async () => {
-    const { api } = mockApi(fixture());
+  it("creates OpenCode with its default model and primary agent", async () => {
+    const initial = fixture();
+    initial.settings.backends.claude.enabled = false;
+    initial.settings.backends.codex.enabled = false;
+    initial.settings.backends.pi.enabled = false;
+    initial.settings.backends.antigravity.enabled = false;
+    initial.settings.backends.opencode.model = "anthropic/claude-sonnet-4-5";
+    initial.settings.backends.opencode.agent = "team-review";
+    const { api } = mockApi(initial);
     const originalCatalog = vi.mocked(api.backendOptions).getMockImplementation()!;
     vi.mocked(api.backendOptions).mockImplementation((backend, ...args) =>
       backend === "opencode"
@@ -1063,28 +1341,9 @@ describe("CLI workbench", () => {
         : originalCatalog(backend, ...args),
     );
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledWith("opencode", "project"));
+    const catalogCalls = vi.mocked(api.backendOptions).mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
-    const dialog = screen.getByRole("dialog", { name: text.newSession });
-    expect(within(dialog).getAllByRole("radio")).toHaveLength(BACKEND_IDS.length);
-    fireEvent.click(within(dialog).getByRole("radio", { name: /OpenCode/ }));
-    expect(dialog.querySelector(".wb-agent-icon-opencode svg")).toBeTruthy();
-    const agent = await within(dialog).findByRole("combobox", { name: text.agentMode });
-    expect(within(dialog).queryByRole("combobox", { name: text.permission })).toBeNull();
-    expect(within(dialog).getByText(text.delegationAgentRestricted)).toBeTruthy();
-    await choose(agent, "build");
-    expect(within(dialog).queryByText(text.delegationAgentRestricted)).toBeNull();
-    await choose(agent, "plan");
-    expect(within(dialog).getByText(text.delegationAgentRestricted)).toBeTruthy();
-    await choose(
-      within(dialog).getByRole("combobox", { name: text.model }),
-      "anthropic/claude-sonnet-4-5",
-    );
-    await choose(agent, "team-review");
-    expect(agent.textContent).toContain("Team Review");
-    expect(within(dialog).queryByText(text.delegationAgentRestricted)).toBeNull();
-    await choose(within(dialog).getByRole("combobox", { name: text.reasoningEffort }), "high");
-    fireEvent.click(within(dialog).getByRole("button", { name: text.create }));
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
         projectId: "project",
@@ -1092,7 +1351,6 @@ describe("CLI workbench", () => {
         model: "anthropic/claude-sonnet-4-5",
         permissionMode: "",
         agent: "team-review",
-        reasoningEffort: "high",
       }),
     );
     await screen.findByRole("region", { name: "New task" });
@@ -1101,7 +1359,6 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("combobox", { name: text.agentMode }).textContent).toContain(
       "Team Review",
     );
-    expect(screen.getByRole("radio", { name: "High" }).getAttribute("checked")).not.toBeNull();
     expect(screen.getByRole("radio", { name: "review-deep" })).toBeTruthy();
     await chooseReasoning("review-deep");
     await waitFor(() =>
@@ -1137,7 +1394,7 @@ describe("CLI workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
     await openComposerPicker();
     expect(screen.getByRole("combobox", { name: text.agentMode }).dataset.value).toBe("plan");
-    expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
+    expect(api.backendOptions).toHaveBeenCalledTimes(catalogCalls);
   });
 
   it("offers OpenCode settings with an executable, native model and agent defaults", async () => {
@@ -1195,44 +1452,6 @@ describe("CLI workbench", () => {
       agent: "team-review",
     });
     expect(api.configureSession).not.toHaveBeenCalled();
-  });
-
-  it("clears the OpenCode reasoning variant when switching to a project whose default model has none", async () => {
-    const initial = fixture();
-    initial.projects.push({ id: "other", name: "Other", path: "D:\\other", createdAt });
-    const { api } = mockApi(initial);
-    const originalCatalog = vi.mocked(api.backendOptions).getMockImplementation()!;
-    vi.mocked(api.backendOptions).mockImplementation((backend, projectId, refresh) =>
-      backend === "opencode"
-        ? Promise.resolve({
-            ...openCodeCatalog,
-            defaultModel: projectId === "other" ? "openai/gpt-5" : openCodeCatalog.defaultModel,
-          })
-        : originalCatalog(backend, projectId, refresh),
-    );
-    render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
-    const dialog = screen.getByRole("dialog", { name: text.newSession });
-    fireEvent.click(within(dialog).getByRole("radio", { name: /OpenCode/ }));
-    await choose(
-      await within(dialog).findByRole("combobox", { name: text.reasoningEffort }),
-      "high",
-    );
-    await choose(within(dialog).getByRole("combobox", { name: text.project }), "other");
-    const create = within(dialog).getByRole("button", { name: text.create });
-    await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
-    expect(within(dialog).queryByRole("combobox", { name: text.reasoningEffort })).toBeNull();
-    expect(within(dialog).queryByText(text.selectAvailableOptions)).toBeNull();
-    fireEvent.click(create);
-    await waitFor(() =>
-      expect(api.createSession).toHaveBeenCalledWith({
-        projectId: "other",
-        backend: "opencode",
-        model: "",
-        permissionMode: "",
-        agent: "",
-      }),
-    );
   });
 
   it("lets an existing OpenCode session clear a reasoning variant removed by a native catalog refresh", async () => {
@@ -2974,7 +3193,7 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     fireEvent.change(within(dialog).getAllByRole("textbox", { name: "Executable path" })[0]!, {
       target: { value: "D:\\tools\\claude.cmd" },
     });
@@ -2997,7 +3216,7 @@ describe("CLI workbench", () => {
       theme: "dark",
       language: "zh-CN",
     });
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "智能体" }));
     expect(
       (within(dialog).getAllByRole("textbox", { name: "可执行文件路径" })[0] as HTMLInputElement)
         .value,
@@ -3066,7 +3285,7 @@ describe("CLI workbench", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     expect(within(dialog).getAllByRole("tab")).toHaveLength(3);
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const claude = within(dialog).getByRole("region", { name: "Claude Code" });
     const permission = await within(claude).findByRole("combobox", { name: "Permission mode" });
     const list = await openChoice(permission);
@@ -3110,6 +3329,28 @@ describe("CLI workbench", () => {
     expect(within(pi).queryByText("Permission mode")).toBeNull();
   });
 
+  it("selects the default agent from enabled agents and saves it for new conversations", async () => {
+    const initial = fixture();
+    initial.settings.backends.pi.enabled = false;
+    const { api } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
+    const control = within(dialog).getByRole("combobox", { name: "Default agent" });
+    expect(control.textContent).toContain("Claude Code");
+    const list = await openChoice(control);
+    expect(within(list).queryByRole("option", { name: "Pi" })).toBeNull();
+    await closeChoice(control);
+    await choose(control, "codex");
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ defaultBackend: "codex" }),
+      ),
+    );
+    await waitFor(() => expect(control.textContent).toContain("Codex"));
+  });
+
   it("switches Antigravity through Magpie, separates launch catalogs and preserves saved session configuration", async () => {
     const initial = fixture({
       sessions: [
@@ -3146,7 +3387,7 @@ describe("CLI workbench", () => {
     await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const card = within(dialog).getByRole("region", { name: "Antigravity CLI" });
     expect(within(card).getByRole("button", { name: "Direct" }).getAttribute("aria-pressed")).toBe(
       "true",
@@ -3196,7 +3437,7 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("combobox", { name: "Model" }).dataset.value).toBe("saved-model");
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const reopened = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(reopened).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(reopened).getByRole("tab", { name: "Agent" }));
     const reopenedCard = within(reopened).getByRole("region", { name: "Antigravity CLI" });
     expect(
       within(reopenedCard).getByRole("button", { name: "Via Magpie" }).getAttribute("aria-pressed"),
@@ -3250,7 +3491,7 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(false);
   });
 
-  it("persists agent switches, disables selection, and rolls back a failed switch save", async () => {
+  it("persists agent switches and rolls back a failed switch save", async () => {
     const { api } = mockApi(fixture());
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: text.settings }));
@@ -3267,12 +3508,6 @@ describe("CLI workbench", () => {
     ).toBe(true);
     expect(within(card).getByText(text.agentDisabled)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: text.close }));
-    fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
-    const creation = screen.getByRole("dialog", { name: text.newSession });
-    expect(
-      within(creation).getByRole("radio", { name: /Codex/ }).getAttribute("aria-disabled"),
-    ).toBe("true");
-    fireEvent.click(within(creation).getByRole("button", { name: text.cancel }));
     fireEvent.click(screen.getByRole("button", { name: text.settings }));
     const reopened = screen.getByRole("dialog", { name: text.settings });
     fireEvent.click(within(reopened).getByRole("tab", { name: text.agentCli }));
@@ -3294,7 +3529,7 @@ describe("CLI workbench", () => {
     await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const card = within(dialog).getByRole("region", { name: "Antigravity CLI" });
     fireEvent.click(within(card).getByRole("button", { name: "Via Magpie" }));
     await screen.findByText("Cannot save launch preference");
@@ -3323,7 +3558,7 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const claude = within(dialog).getByRole("region", { name: "Claude Code" });
     const codex = within(dialog).getByRole("region", { name: "Codex" });
     const claudePermission = await within(claude).findByRole("combobox", {
@@ -3354,7 +3589,7 @@ describe("CLI workbench", () => {
     fireEvent.click(within(dialog).getByRole("tab", { name: "General" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "简体中文" }));
     await waitFor(() => expect(document.documentElement.lang).toBe("zh-CN"));
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "智能体" }));
     await openChoice(claudePermission);
     expect(screen.getByRole("option", { name: "请求批准" }).dataset.value).toBe("default");
     expect(screen.getByRole("option", { name: "帮我批准" }).dataset.value).toBe("auto");
@@ -3373,9 +3608,13 @@ describe("CLI workbench", () => {
     await closeChoice(codexPermission);
   });
 
-  it("hides unsupported permissions in every Pi entry point and ignores a stale creation preference", async () => {
+  it("hides unsupported permissions and ignores a stale Pi creation preference", async () => {
     const initial = fixture({ sessions: [session({ backend: "pi", permissionMode: "legacy" })] });
     initial.settings.backends.pi.permissionMode = "legacy";
+    initial.settings.backends.claude.enabled = false;
+    initial.settings.backends.codex.enabled = false;
+    initial.settings.backends.antigravity.enabled = false;
+    initial.settings.backends.opencode.enabled = false;
     const { api } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
     const composerModel = await screen.findByRole("combobox", { name: "Model" });
@@ -3384,7 +3623,7 @@ describe("CLI workbench", () => {
     expect(screen.queryByRole("combobox", { name: "Reasoning effort" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const settings = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(settings).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(settings).getByRole("tab", { name: "Agent" }));
     const pi = within(settings).getByRole("region", { name: "Pi" });
     await waitFor(() =>
       expect(within(pi).getByRole("combobox", { name: "Model" }).hasAttribute("disabled")).toBe(
@@ -3397,13 +3636,6 @@ describe("CLI workbench", () => {
     expect(api.configureSession).not.toHaveBeenCalled();
     fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
     fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
-    const dialog = screen.getByRole("dialog", { name: "New conversation" });
-    fireEvent.click(within(dialog).getByRole("radio", { name: /Pi/ }));
-    const create = within(dialog).getByRole("button", { name: "Create conversation" });
-    await waitFor(() => expect(create.hasAttribute("disabled")).toBe(false));
-    expect(within(dialog).queryByRole("combobox", { name: "Permission mode" })).toBeNull();
-    expect(within(dialog).queryByText("Permission mode")).toBeNull();
-    fireEvent.click(create);
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
         projectId: "project",
@@ -3470,23 +3702,12 @@ describe("CLI workbench", () => {
     await closeChoice(permission);
   });
 
-  it("uses the selected Claude approval mode when creating a conversation", async () => {
+  it("uses the saved Claude approval mode when creating a conversation", async () => {
     const initial = fixture();
     initial.settings.backends.claude.permissionMode = "default";
     const { api } = mockApi(initial);
-    vi.mocked(api.backendOptions).mockResolvedValue({
-      models: [],
-      permissionModes: [{ id: "default", label: "default" }],
-      defaultModel: "",
-      defaultPermission: "default",
-    });
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
-    const dialog = screen.getByRole("dialog", { name: "New conversation" });
-    const permission = await within(dialog).findByRole("combobox", { name: "Permission mode" });
-    await waitFor(() => expect(permission.getAttribute("data-value")).toBe("default"));
-    expect(permission.textContent).toContain("Ask for approval");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create conversation" }));
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
         projectId: "project",
@@ -3512,7 +3733,7 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const region = within(dialog).getByRole("region", { name: "Claude Code" });
     const permission = await within(region).findByRole("combobox", { name: "Permission mode" });
     await choose(permission, "auto");
@@ -3561,7 +3782,7 @@ describe("CLI workbench", () => {
     act(() => within(dialog).getByRole("tab", { name: "General" }).focus());
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     await waitFor(() =>
-      expect(document.activeElement).toBe(within(dialog).getByRole("tab", { name: "Agent CLI" })),
+      expect(document.activeElement).toBe(within(dialog).getByRole("tab", { name: "Agent" })),
     );
     const codex = within(dialog).getByRole("region", { name: "Codex" });
     fireEvent.change(within(codex).getByRole("textbox", { name: "Executable path" }), {
@@ -3571,7 +3792,7 @@ describe("CLI workbench", () => {
     expect(within(dialog).getByRole("tabpanel", { name: "About" })).toBeTruthy();
     expect(api.saveSettings).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("tab", { name: "General" }));
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     expect(
       (within(codex).getByRole("textbox", { name: "Executable path" }) as HTMLInputElement).value,
     ).toBe("D:\\tools\\codex.cmd");
@@ -3584,67 +3805,6 @@ describe("CLI workbench", () => {
         backends: expect.objectContaining({
           codex: expect.objectContaining({ executable: "D:\\tools\\codex.cmd" }),
         }),
-      }),
-    );
-  });
-
-  it("offers a retry without fabricated choices when a native catalog cannot be read", async () => {
-    const { api } = mockApi(fixture());
-    vi.mocked(api.backendOptions).mockRejectedValueOnce(new Error("Catalog unavailable"));
-    render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
-    const dialog = screen.getByRole("dialog", { name: "New conversation" });
-    await within(dialog).findByText(/Catalog unavailable/);
-    const model = within(dialog).getByRole("combobox", { name: "Model" });
-    const list = await openChoice(model);
-    expect(within(list).queryAllByRole("option")).toHaveLength(0);
-    expect(model.dataset.value).toBe("");
-    await closeChoice(model);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
-    await openChoice(model);
-    expect(screen.getByRole("option", { name: "Test model" })).toBeTruthy();
-    await closeChoice(model);
-  });
-
-  it("blocks an unavailable saved model and refreshes choices when the project changes", async () => {
-    const initial = fixture();
-    initial.settings.backends.claude.model = "removed-model";
-    initial.projects.push({ id: "other", name: "Other", path: "D:\\other", createdAt });
-    const { api } = mockApi(initial);
-    vi.mocked(api.backendOptions).mockImplementation(async (_backend, projectId) => ({
-      models: [{ id: projectId!, label: `Model for ${projectId}` }],
-      permissionModes: [],
-      defaultModel: "",
-      defaultPermission: "",
-    }));
-    render(<WorkbenchApp api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "New conversation: Example" }));
-    const dialog = screen.getByRole("dialog", { name: "New conversation" });
-    const model = within(dialog).getByRole("combobox", { name: "Model" });
-    await openChoice(model);
-    expect(screen.getByRole("option", { name: "Model for project" })).toBeTruthy();
-    expect(
-      screen
-        .getByRole("option", { name: "removed-model (Unavailable)" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
-    await closeChoice(model);
-    expect(
-      within(dialog).getByRole("button", { name: "Create conversation" }).hasAttribute("disabled"),
-    ).toBe(true);
-    await choose(within(dialog).getByRole("combobox", { name: "Project" }), "other");
-    await openChoice(model);
-    expect(screen.getByRole("option", { name: "Model for other" })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: "Model for project" })).toBeNull();
-    await closeChoice(model);
-    await choose(model, "other");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create conversation" }));
-    await waitFor(() =>
-      expect(api.createSession).toHaveBeenCalledWith({
-        projectId: "other",
-        backend: "claude",
-        model: "other",
-        permissionMode: "",
       }),
     );
   });
@@ -3698,7 +3858,7 @@ describe("CLI workbench", () => {
     act(() => settings.focus());
     fireEvent.click(settings);
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const claude = within(dialog).getByRole("region", { name: "Claude Code" });
     const model = within(claude).getByRole("combobox", { name: "Model" });
     await openChoice(model);
@@ -4081,7 +4241,7 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent CLI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const claude = within(dialog).getByRole("region", { name: "Claude Code" });
     const codex = within(dialog).getByRole("region", { name: "Codex" });
     await choose(within(claude).getByRole("combobox", { name: "Model" }), "claude-test-model");

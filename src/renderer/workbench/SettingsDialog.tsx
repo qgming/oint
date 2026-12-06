@@ -21,6 +21,7 @@ import { AgentIcon } from "./AgentIcon";
 import { UpdatePanel } from "./AppUpdates";
 import {
   AgentSelect,
+  ChoiceSelect,
   ModelSelect,
   PermissionSelect,
   refreshBackendOptions,
@@ -431,6 +432,17 @@ export function SettingsDialog({
   const saving = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
   const text = strings(settings.language);
+  const defaultAgentId = useId();
+  const defaultAgentChoices = BACKEND_IDS.filter(
+    (backend) =>
+      settings.backends[backend].enabled !== false &&
+      backends.find((item) => item.id === backend)?.available === true,
+  ).map((backend) => ({ id: backend, label: BACKEND_LABELS[backend] }));
+  const defaultAgent =
+    (settings.defaultBackend &&
+    defaultAgentChoices.some((choice) => choice.id === settings.defaultBackend)
+      ? settings.defaultBackend
+      : defaultAgentChoices[0]?.id) ?? "";
   useEffect(() => {
     // Host snapshots are batched. An earlier save's notification must not undo
     // a later acknowledged selection while we wait for its snapshot.
@@ -546,6 +558,28 @@ export function SettingsDialog({
               <p className="wb-settings-description">
                 {text.cliDescription} {text.newSessionDefaultsDescription}
               </p>
+              <section className="wb-settings-group">
+                <SettingsRow
+                  label={text.defaultAgent}
+                  description={text.defaultAgentDescription}
+                  htmlFor={defaultAgentId}
+                >
+                  <ChoiceSelect
+                    id={defaultAgentId}
+                    label={text.defaultAgent}
+                    className="wb-settings-input wb-settings-row-control"
+                    value={defaultAgent}
+                    choices={defaultAgentChoices}
+                    disabled={busy || defaultAgentChoices.length === 0}
+                    includeDefault={false}
+                    showUnavailableChoice={false}
+                    onChange={(value) => {
+                      if (value !== defaultAgent) void save({ defaultBackend: value as BackendId });
+                    }}
+                    text={text}
+                  />
+                </SettingsRow>
+              </section>
               {visitedCli &&
                 BACKEND_IDS.map((backend) => (
                   <CliSettings

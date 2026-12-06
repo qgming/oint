@@ -6,6 +6,7 @@ import {
   type Attachment,
   BACKEND_IDS,
   type BackendId,
+  type GitRefKind,
   type ProjectAppearance,
   type ProjectDiffStatus,
   type SendMode,
@@ -19,7 +20,19 @@ import type { WorkbenchHost } from "./host";
 import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
 import { readNativeSessionTitles } from "./native-titles";
 import { readBackendOptions } from "./options";
-import { projectDiff, projectDiffPatch } from "./project-diff";
+import {
+  gitBranches,
+  gitCheckout,
+  gitCommit,
+  gitCreateBranch,
+  gitFetch,
+  gitPull,
+  gitPush,
+  gitStage,
+  gitUnstage,
+  projectDiff,
+  projectDiffPatch,
+} from "./project-diff";
 import { listProjectFiles, readProjectFile } from "./project-files";
 import { importProjectIcon } from "./project-icon";
 import { toolImagePreview } from "./tool-image";
@@ -34,6 +47,11 @@ function object(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     throw new Error("无效的请求参数。");
   return value as Record<string, unknown>;
+}
+
+function paths(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 1_000) throw new Error("无效的路径列表。");
+  return value.map(text);
 }
 
 export function registerWorkbenchIpc(
@@ -261,7 +279,30 @@ export function registerWorkbenchIpc(
           text(args[1]),
           args[2] === undefined ? undefined : text(args[2]),
           args[3] === undefined ? undefined : (text(args[3]) as ProjectDiffStatus),
+          args[4] === true,
         );
+      case "gitStage":
+        return gitStage(host.snapshot(), text(args[0]), paths(args[1]));
+      case "gitUnstage":
+        return gitUnstage(host.snapshot(), text(args[0]), paths(args[1]));
+      case "gitCommit":
+        return gitCommit(host.snapshot(), text(args[0]), text(args[1]), args[2] === true);
+      case "gitBranches":
+        return gitBranches(host.snapshot(), text(args[0]));
+      case "gitCheckout": {
+        const kind = text(args[2]);
+        if (kind !== "local" && kind !== "remote" && kind !== "tag")
+          throw new Error("无效的分支类型。");
+        return gitCheckout(host.snapshot(), text(args[0]), text(args[1]), kind as GitRefKind);
+      }
+      case "gitCreateBranch":
+        return gitCreateBranch(host.snapshot(), text(args[0]), text(args[1]));
+      case "gitPull":
+        return gitPull(host.snapshot(), text(args[0]));
+      case "gitPush":
+        return gitPush(host.snapshot(), text(args[0]));
+      case "gitFetch":
+        return gitFetch(host.snapshot(), text(args[0]));
       case "openPath": {
         const target = text(args[0]);
         if (!path.isAbsolute(target)) throw new Error("只能打开本地绝对路径。");

@@ -5,9 +5,11 @@ import {
   ChevronRight,
   FileDiff,
   Files,
+  GitBranch,
   Images,
   Plus,
   Square,
+  TerminalSquare,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -41,6 +43,7 @@ import { AgentIcon } from "./AgentIcon";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { ProjectDiff } from "./ProjectDiff";
 import { ProjectFiles } from "./ProjectFiles";
+import { ProjectGit } from "./ProjectGit";
 import { ResizableInspector } from "./ResizableInspector";
 import { SubagentStatusDot } from "./SubagentAvatar";
 import { isActive, nativeAgentStatusLabel, statusLabel, type UIStrings } from "./strings";
@@ -51,10 +54,11 @@ import {
   nativeAgents,
   SubagentNavigationContext,
 } from "./subagents";
+import { TerminalPane } from "./TerminalPane";
 import { ToolDetails } from "./ToolDetails";
 import { isImageTool } from "./tool-details";
 
-export type InspectorSurface = "files" | "diff" | "agents";
+export type InspectorSurface = "files" | "diff" | "git" | "agents";
 export type InspectorTab = InspectorSurface | "menu";
 
 function NativeExecutionTool({
@@ -206,8 +210,18 @@ export function RightSidebar({
     : detailStatus === "unconfirmed"
       ? text.toolUnconfirmed
       : nativeAgentStatusLabel(detailStatus, text);
+  const [terminals, setTerminals] = useState<{ id: string; index: number }[]>([]);
+  const [activeTerminal, setActiveTerminal] = useState<string | null>(null);
+  const terminalSequence = useRef(0);
+  const terminalTab = activeTerminal ? `terminal:${activeTerminal}` : null;
   const activeTab =
-    tab === "menu" ? null : tab === "agents" && selection ? inspectorSelectionId(selection) : tab;
+    terminalTab ??
+    (tab === "menu" ? null : tab === "agents" && selection ? inspectorSelectionId(selection) : tab);
+  const viewingTerminal = terminalTab !== null;
+  const selectionId = selection ? inspectorSelectionId(selection) : "";
+  // External navigation (status panel, inspection) takes over from a terminal tab.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Selection identity is represented by `selectionId`.
+  useEffect(() => setActiveTerminal(null), [tab, selectionId]);
   const addButton = useRef<HTMLButtonElement>(null);
   const [surfaceMenuOpen, setSurfaceMenuOpen] = useState(false);
   const header = useRef<HTMLElement>(null);
@@ -221,6 +235,7 @@ export function RightSidebar({
   // biome-ignore lint/correctness/useExhaustiveDependencies: Close transient UI when its workspace or visibility changes.
   useEffect(() => setSurfaceMenuOpen(false), [open, session?.id]);
   function chooseSurface(surface: InspectorSurface) {
+    setActiveTerminal(null);
     onTabChange(surface);
     requestAnimationFrame(() =>
       header.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus(),
@@ -241,6 +256,33 @@ export function RightSidebar({
           : { ...previous, [fileProject.id]: fileProject },
       );
   }, [fileProject, open, tab]);
+  function createTerminal() {
+    setSurfaceMenuOpen(false);
+    const cwd = fileOwner?.cwd ?? project?.path;
+    void api
+      .createTerminal({ ...(cwd ? { cwd } : {}), cols: 80, rows: 24 })
+      .then((info) => {
+        terminalSequence.current += 1;
+        setTerminals((current) => [...current, { id: info.id, index: terminalSequence.current }]);
+        setActiveTerminal(info.id);
+        requestAnimationFrame(() =>
+          header.current
+            ?.querySelector('[aria-selected="true"]')
+            ?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+        );
+      })
+      .catch(reportError);
+  }
+  function closeTerminal(id: string) {
+    const index = terminals.findIndex((item) => item.id === id);
+    const next = terminals.filter((item) => item.id !== id);
+    setTerminals(next);
+    if (activeTerminal === id)
+      setActiveTerminal(
+        next[Math.min(Math.max(index, 0), Math.max(next.length - 1, 0))]?.id ?? null,
+      );
+    void api.closeTerminal(id).catch(reportError);
+  }
   return (
     <>
       <Button
@@ -260,7 +302,12 @@ export function RightSidebar({
           aria-hidden={!open}
           inert={!open}
           onKeyDown={(event) => {
-            if (event.key === "Escape" && !event.defaultPrevented) {
+            // Escape belongs to the shell while focus is inside a terminal.
+            if (
+              event.key === "Escape" &&
+              !event.defaultPrevented &&
+              !(event.target instanceof Element && event.target.closest(".wb-terminal"))
+            ) {
               event.preventDefault();
               onClose();
             }
@@ -269,7 +316,13 @@ export function RightSidebar({
           <Tabs.Root
             value={activeTab}
             onValueChange={(value) => {
-              if (value === "files" || value === "diff" || value === "agents") onTabChange(value);
+              if (typeof value === "string" && value.startsWith("terminal:")) {
+                setActiveTerminal(value.slice("terminal:".length));
+                return;
+              }
+              setActiveTerminal(null);
+              if (value === "files" || value === "diff" || value === "git" || value === "agents")
+                onTabChange(value);
               else {
                 const target = opened.find((item) => inspectorSelectionId(item) === value);
                 if (target) onInspect(target);
@@ -285,7 +338,9 @@ export function RightSidebar({
                       ? text.projectFiles
                       : surface === "diff"
                         ? text.projectDiff
-                        : text.subagents;
+                        : surface === "git"
+                          ? text.git
+                          : text.subagents;
                   return (
                     <div
                       className="wb-surface-tab"
@@ -298,6 +353,8 @@ export function RightSidebar({
                             <Files size={14} />
                           ) : surface === "diff" ? (
                             <FileDiff size={14} />
+                          ) : surface === "git" ? (
+                            <GitBranch size={14} />
                           ) : (
                             <Bot size={14} />
                           )}
@@ -313,6 +370,38 @@ export function RightSidebar({
                         onClick={() => {
                           addButton.current?.focus();
                           onCloseSurface(surface);
+                        }}
+                      >
+                        <X size={12} />
+                      </Button>
+                    </div>
+                  );
+                })}
+                {terminals.map((item) => {
+                  const id = `terminal:${item.id}`;
+                  const label = `${text.terminal} ${item.index}`;
+                  return (
+                    <div className="wb-surface-tab" key={id} data-active={activeTab === id}>
+                      <Tabs.Tab
+                        value={id}
+                        className="wb-surface-tab-trigger"
+                        title={label}
+                        aria-label={label}
+                      >
+                        <span className="wb-surface-tab-icon" aria-hidden="true">
+                          <TerminalSquare size={14} />
+                        </span>
+                        <span>{label}</span>
+                      </Tabs.Tab>
+                      <Button
+                        variant="unstyled"
+                        size="unstyled"
+                        className="wb-surface-tab-close"
+                        aria-label={`${text.close}: ${label}`}
+                        title={`${text.close}: ${label}`}
+                        onClick={() => {
+                          addButton.current?.focus();
+                          closeTerminal(item.id);
                         }}
                       >
                         <X size={12} />
@@ -391,14 +480,26 @@ export function RightSidebar({
                     <FileDiff size={16} />
                     {text.projectDiff}
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => chooseSurface("git")}>
+                    <GitBranch size={16} />
+                    {text.git}
+                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => chooseSurface("agents")}>
                     <Bot size={16} />
                     {text.subagents}
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={createTerminal}>
+                    <TerminalSquare size={16} />
+                    {text.terminal}
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </header>
-            <nav className="wb-surface-menu" hidden={tab !== "menu"} aria-label={text.openSurface}>
+            <nav
+              className="wb-surface-menu"
+              hidden={viewingTerminal || tab !== "menu"}
+              aria-label={text.openSurface}
+            >
               <div className="wb-surface-menu-content">
                 <h2>{text.openSurface}</h2>
                 <Button
@@ -425,11 +526,31 @@ export function RightSidebar({
                   variant="unstyled"
                   size="unstyled"
                   className="wb-surface-choice"
+                  onClick={() => chooseSurface("git")}
+                >
+                  <GitBranch size={18} />
+                  <span>{text.git}</span>
+                  <ChevronRight size={14} />
+                </Button>
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  className="wb-surface-choice"
                   onClick={() => chooseSurface("agents")}
                 >
                   <Bot size={18} />
                   <span>{text.subagents}</span>
                   <span className="wb-inspector-count">{count}</span>
+                  <ChevronRight size={14} />
+                </Button>
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  className="wb-surface-choice"
+                  onClick={createTerminal}
+                >
+                  <TerminalSquare size={18} />
+                  <span>{text.terminal}</span>
                   <ChevronRight size={14} />
                 </Button>
               </div>
@@ -464,7 +585,37 @@ export function RightSidebar({
                 <p className="wb-inspector-notice">{text.selectProjectFiles}</p>
               )}
             </Tabs.Panel>
-            {tab === "agents" && title && detailSession && (
+            <Tabs.Panel value="git" keepMounted className="wb-inspector-panel">
+              {fileProject ? (
+                <ProjectGit
+                  key={`${fileProject.id}:${fileProject.path}`}
+                  api={api}
+                  project={fileProject}
+                  text={text}
+                  language={snapshot.settings.language}
+                  visible={open && tab === "git"}
+                  reportError={reportError}
+                />
+              ) : (
+                <p className="wb-inspector-notice">{text.selectProjectFiles}</p>
+              )}
+            </Tabs.Panel>
+            {terminals.map((item) => (
+              <Tabs.Panel
+                key={`terminal:${item.id}`}
+                value={`terminal:${item.id}`}
+                keepMounted
+                className="wb-inspector-panel wb-terminal-panel"
+              >
+                <TerminalPane
+                  api={api}
+                  id={item.id}
+                  visible={open && activeTerminal === item.id}
+                  text={text}
+                />
+              </Tabs.Panel>
+            ))}
+            {!viewingTerminal && tab === "agents" && title && detailSession && (
               <div className="wb-inspector-toolbar">
                 <Button
                   variant="ghost"

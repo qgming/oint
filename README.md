@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子代理。
 
 <p>
-  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-171717?style=flat-square" />
+  <img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-171717?style=flat-square" />
   <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-62666D?style=flat-square" />
   <img alt="Electron 44" src="https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white" />
@@ -32,7 +32,7 @@
 
 Oint 是一个面向 **Windows、macOS 和 Linux** 的本地 Agent CLI 工作台，支持 **Claude Code、Codex、Pi、Antigravity CLI 和 OpenCode**。各 CLI 继续使用自己的模型、登录、工具与配置，Oint 提供统一的会话界面、进程管理和跨 CLI 子代理协作。
 
-**0.1.0 是完整重构后的版本起点**，采用新的工作台数据格式与多平台发布流程。
+**0.2.0 新增内置终端与完整 Git 操作**，并改进默认智能体、新会话流程与三栏布局。
 
 你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，在右侧查看子代理的执行过程、处理审批，再由 Claude Code 读取结果继续工作。**五种 CLI 均可作为父会话或子会话。**
 
@@ -54,6 +54,7 @@ Oint 是一个面向 **Windows、macOS 和 Linux** 的本地 Agent CLI 工作台
 | 子代理 | 并发与嵌套委派、异步结果回传、继续已有子会话；右侧查看执行、发送消息、处理审批和停止 |
 | 执行控制 | 同一会话串行、多个会话并发；执行中可排队、指定下一轮发送或立即插队；支持共享目录与 Git worktree |
 | 文件与差异 | 浏览会话实际工作目录、预览文本和图片；查看 Git 工作区变更、增删行数与单文件补丁 |
+| 终端 | 在右侧栏按需打开多个本地终端；每个终端占用一个标签，可并行运行并独立关闭 |
 | 用量统计 | Token 总量、活动热力图、7 / 30 天趋势，以及按 Agent、项目和模型汇总；可切换工作台会话与本机 CLI 历史统计 |
 | 桌面体验 | 中英双语、亮暗主题、可调宽侧栏、多标签子代理详情、关闭窗口进入托盘并继续运行任务、检查更新与下载安装 |
 
@@ -242,8 +243,8 @@ npm run dev
 `CI` 工作流在 Windows、macOS 和 Linux 检查代码、测试与构建。发布时将 `package.json` 和 `package-lock.json` 更新为同一稳定版本，在 `changelogs/` 新增同名 Markdown 文件，首行写 `# <版本>`。提交后推送对应标签，例如：
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建九个安装包，合并 Intel / ARM64 的 macOS 更新索引，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
@@ -269,6 +270,7 @@ build/                     # 打包图标等源码资源
 | --- | --- |
 | [README](README.md) | 使用、数据、开发与发布流程 |
 | [更新日志](CHANGELOG.md) | 正式版本索引 |
+| [0.2.0 发布说明](changelogs/0.2.0.md) | 内置终端、Git 操作与默认智能体 |
 | [0.1.0 发布说明](changelogs/0.1.0.md) | 完整重构与安装更新能力 |
 
 ## 许可
