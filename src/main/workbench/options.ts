@@ -18,6 +18,7 @@ import {
   configureAntigravity,
   initializeAntigravity,
 } from "./adapters/antigravity-protocol";
+import { claudeSpawnCommand } from "./adapters/claude-command";
 import { readOpenCodeOptions } from "./adapters/opencode-options";
 import {
   array,
@@ -67,8 +68,9 @@ async function claudeOptions(executable: string, cwd: string): Promise<BackendOp
       // Catalog discovery never sends a prompt or connects project MCP servers.
       extraArgs: { "strict-mcp-config": null },
       spawnClaudeCodeProcess: (options) => {
+        const spawn = claudeSpawnCommand(command, options);
         process = new OwnedProcess(
-          spawnOwned(options.command, options.args, options.cwd || cwd, {
+          spawnOwned(spawn.executable, spawn.args, options.cwd || cwd, {
             ...options.env,
             ELECTRON_RUN_AS_NODE: undefined,
           }),

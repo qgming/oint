@@ -1,5 +1,5 @@
 import { ArrowLeft, Check, ChevronDown, ChevronRight, LoaderCircle, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import { Checkbox } from "@/renderer/components/ui/checkbox";
 import { Textarea } from "@/renderer/components/ui/textarea";
@@ -48,6 +48,17 @@ function fileStats(file: ProjectDiffFile, staged: boolean) {
   return staged
     ? { added: file.stagedAdded ?? 0, removed: file.stagedRemoved ?? 0 }
     : { added: file.worktreeAdded ?? 0, removed: file.worktreeRemoved ?? 0 };
+}
+
+function selectedFile(file: ProjectDiffFile, staged: boolean) {
+  return {
+    file: {
+      ...file,
+      ...fileStats(file, staged),
+      status: codeStatus(staged ? file.index : file.worktree),
+    },
+    staged,
+  };
 }
 
 function groupStats(files: ProjectDiffFile[], staged: boolean) {
@@ -203,6 +214,8 @@ export function ProjectGit({
   const [message, setMessage] = useState("");
   const [amend, setAmend] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const generation = useRef(0);
   const [refresh, setRefresh] = useState(0);
   const [visited, setVisited] = useState(visible);
   const [collapsed, setCollapsed] = useState<Record<GroupKind, boolean>>({
@@ -211,26 +224,68 @@ export function ProjectGit({
     untracked: false,
   });
   const [state, setState] = useState<{ data?: ProjectDiff; error?: string }>({});
+  const [previewRevision, setPreviewRevision] = useState(0);
+  const applyDiff = useCallback((data: ProjectDiff) => {
+    setState({ data });
+    setPreviewRevision((revision) => revision + 1);
+    setSelectionState((current) => {
+      if (!current) return null;
+      const file = data.files.find(
+        (file) =>
+          file.path === current.file.path && (current.staged ? hasStaged(file) : hasWorktree(file)),
+      );
+      return file ? selectedFile(file, current.staged) : null;
+    });
+  }, []);
+  const mutate = useCallback(
+    async (action: (publish: (data: ProjectDiff) => void) => Promise<ProjectDiff>) => {
+      if (busyRef.current)
+        throw new Error("Git 操作正在进行中。 / Another Git operation is in progress.");
+      busyRef.current = true;
+      setBusy(true);
+      const request = ++generation.current;
+      const publish = (data: ProjectDiff) => {
+        if (request === generation.current) applyDiff(data);
+      };
+      try {
+        const data = await action(publish);
+        publish(data);
+        return data;
+      } catch (error) {
+        // The mutation invalidated any pending scan. Reload even when it
+        // fails, so an initial/loading summary does not remain pending.
+        setRefresh((value) => value + 1);
+        throw error;
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    },
+    [applyDiff],
+  );
   useEffect(() => {
     if (visible) setVisited(true);
   }, [visible]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Explicit refresh reloads the repository state.
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || busyRef.current) return;
     let active = true;
+    const request = ++generation.current;
     setState({});
     void api.projectDiff(project.id).then(
       (data) => {
-        if (active) setState({ data });
+        if (active && request === generation.current) applyDiff(data);
       },
       (error: unknown) => {
-        if (active) setState({ error: String(error instanceof Error ? error.message : error) });
+        if (!active || request !== generation.current) return;
+        setState({ error: String(error instanceof Error ? error.message : error) });
+        setSelectionState(null);
       },
     );
     return () => {
       active = false;
     };
-  }, [api, project.id, visible, refresh]);
+  }, [api, project.id, visible, refresh, applyDiff]);
   const data = state.data;
   const gitState = data?.git ? data.gitState : undefined;
   const stagedFiles = useMemo(() => data?.files.filter(hasStaged) ?? [], [data]);
@@ -261,14 +316,11 @@ export function ProjectGit({
     ] satisfies { kind: GroupKind; title: string; files: ProjectDiffFile[] }[]
   ).filter((group) => group.files.length > 0);
   async function run(action: () => Promise<ProjectDiff>) {
-    if (busy) return;
-    setBusy(true);
+    if (busyRef.current) return;
     try {
-      setState({ data: await action() });
+      await mutate(action);
     } catch (error) {
       reportError(error);
-    } finally {
-      setBusy(false);
     }
   }
   function stage(file: ProjectDiffFile) {
@@ -289,30 +341,26 @@ export function ProjectGit({
     );
   }
   async function commit() {
-    if (!canCommit || busy) return;
-    setBusy(true);
+    if (!canCommit || busyRef.current) return;
     try {
-      setState({ data: await api.gitCommit(project.id, message.trim(), amend) });
+      await mutate(() => api.gitCommit(project.id, message.trim(), amend));
       setMessage("");
       setAmend(false);
     } catch (error) {
       reportError(error);
-    } finally {
-      setBusy(false);
     }
   }
   async function commitAndPush() {
-    if (!canCommit || busy) return;
-    setBusy(true);
+    if (!canCommit || busyRef.current) return;
     try {
-      setState({ data: await api.gitCommit(project.id, message.trim(), amend) });
-      setMessage("");
-      setAmend(false);
-      setState({ data: await api.gitPush(project.id) });
+      await mutate(async (publish) => {
+        publish(await api.gitCommit(project.id, message.trim(), amend));
+        setMessage("");
+        setAmend(false);
+        return api.gitPush(project.id);
+      });
     } catch (error) {
       reportError(error);
-    } finally {
-      setBusy(false);
     }
   }
   return (
@@ -336,7 +384,7 @@ export function ProjectGit({
             text={text}
             language={language}
             disabled={busy}
-            onApplied={(next) => setState({ data: next })}
+            runMutation={(action) => mutate(action)}
             reportError={reportError}
           />
         )}
@@ -367,6 +415,7 @@ export function ProjectGit({
           size="icon-sm"
           aria-label={text.refreshDiff}
           title={text.refreshDiff}
+          disabled={busy}
           onClick={() => setRefresh(refresh + 1)}
         >
           <RefreshCw />
@@ -417,7 +466,7 @@ export function ProjectGit({
                       staged={staged}
                       text={text}
                       busy={busy}
-                      onSelect={() => setSelectionState({ file, staged })}
+                      onSelect={() => setSelectionState(selectedFile(file, staged))}
                       onToggle={() => toggleFile(file, staged)}
                     />
                   ))}
@@ -484,6 +533,7 @@ export function ProjectGit({
           file={selection.file}
           text={text}
           staged={selection.staged}
+          revision={previewRevision}
         />
       )}
     </div>

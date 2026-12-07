@@ -41,7 +41,11 @@ export async function importAttachmentData(
   };
 }
 
-export async function attachmentPreview(dataDir: string, target: string): Promise<string> {
+export async function attachmentPreview(
+  dataDir: string,
+  target: string,
+  thumbnail = false,
+): Promise<string> {
   const root = await realpath(path.join(dataDir, "attachments"));
   const canonical = await realpath(target);
   const relative = path.relative(root, canonical);
@@ -49,7 +53,24 @@ export async function attachmentPreview(dataDir: string, target: string): Promis
     throw new Error("请先导入附件。");
   const mimeType = MIME[path.extname(canonical).toLowerCase()];
   if (!mimeType?.startsWith("image/")) throw new Error("此附件不能预览。");
-  if ((await stat(canonical)).size > 20 * 1024 * 1024) throw new Error("图片超过 20 MB。");
+  const metadata = await stat(canonical);
+  if (!metadata.isFile()) throw new Error("请选择文件作为附件。");
+  if (metadata.size > 20 * 1024 * 1024) throw new Error("图片超过 20 MB。");
+  if (thumbnail) {
+    const { nativeImage } = await import("electron");
+    let image = await nativeImage.createThumbnailFromPath(canonical, { width: 480, height: 320 });
+    if (image.isEmpty()) throw new Error("此附件不能预览。");
+    // Windows scales by width only; bound portrait thumbnails as well.
+    const { width, height } = image.getSize();
+    const scale = Math.min(1, 480 / width, 320 / height);
+    if (scale < 1)
+      image = image.resize({
+        width: Math.max(1, Math.floor(width * scale)),
+        height: Math.max(1, Math.floor(height * scale)),
+        quality: "good",
+      });
+    return image.toDataURL();
+  }
   return `data:${mimeType};base64,${(await readFile(canonical)).toString("base64")}`;
 }
 

@@ -915,9 +915,3 @@ export function nativeAgentStatusLabel(status: string, text: UIStrings): string 
 export function isActive(status: SessionStatus | TaskStatus): boolean {
   return ["queued", "running", "waiting-child", "waiting-approval", "stopping"].includes(status);
 }
-
-export function fileSize(size: number): string {
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
-}

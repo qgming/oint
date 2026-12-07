@@ -6,6 +6,7 @@ import {
   BACKEND_IDS,
   type BackendId,
   type DelegationTask,
+  type NativeUsageIdentity,
   type StoredUsageBucket,
   type Team,
   type WorkbenchProject,
@@ -48,6 +49,8 @@ export interface NativeConnection {
 /** Installation identity is host-only; renderer contracts stay backend-neutral. */
 export interface StoredWorkbenchSession extends WorkbenchSession {
   nativeConnection?: NativeConnection;
+  /** Native histories retained when a conversation changes CLI or resets context. */
+  nativeUsageSessions?: NativeUsageIdentity[];
   /** Last historical message to inject into the next CLI's first native turn. */
   handoffMessageId?: string;
 }
@@ -144,6 +147,8 @@ function usageBuckets(value: unknown): boolean {
         typeof bucket.projectId === "string" &&
         BACKEND_IDS.includes(bucket.backend as BackendId) &&
         typeof bucket.model === "string" &&
+        (bucket.nativeSessionId === undefined ||
+          (typeof bucket.nativeSessionId === "string" && bucket.nativeSessionId.length > 0)) &&
         nonNegative(bucket.inputTokens) &&
         nonNegative(bucket.outputTokens) &&
         nonNegative(bucket.cachedInputTokens) &&
@@ -345,6 +350,17 @@ function validateData(value: unknown): asserts value is WorkbenchData {
         session.teamRole === undefined || ["lead", "teammate"].includes(String(session.teamRole))
       ) ||
       !optionalString(session.nativeSessionId) ||
+      !(
+        session.nativeUsageSessions === undefined ||
+        (Array.isArray(session.nativeUsageSessions) &&
+          session.nativeUsageSessions.every(
+            (identity) =>
+              record(identity) &&
+              BACKEND_IDS.includes(identity.backend as BackendId) &&
+              typeof identity.nativeSessionId === "string" &&
+              identity.nativeSessionId.length > 0,
+          ))
+      ) ||
       !optionalString(session.nativeSessionFile) ||
       !optionalString(session.handoffMessageId) ||
       !optionalString(session.activeTurnId) ||
@@ -560,7 +576,9 @@ function validateData(value: unknown): asserts value is WorkbenchData {
     let ancestor = child?.parentSessionId;
     while (ancestor && ancestor !== task.parentSessionId)
       ancestor = sessions.find((session) => session.id === ancestor)?.parentSessionId;
-    if (!child || !ancestor || child.backend !== task.backend) {
+    // A task records its own execution backend; its conversation can switch CLIs later.
+    // Older versions also wrote the previous backend on the first turn after a switch.
+    if (!child || !ancestor) {
       throw new Error("派遣任务关联的子会话无效。");
     }
   }

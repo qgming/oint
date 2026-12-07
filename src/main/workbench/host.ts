@@ -213,6 +213,7 @@ export class WorkbenchHost {
   private readonly sendCommands = new Map<string, Promise<unknown>>();
   private readonly requestedPumps = new Set<string>();
   private readonly reservedQueues = new Set<string>();
+  private readonly deletingSessions = new Set<string>();
   private readonly blockedDirectories = new Map<string, string>();
   private readonly unconfirmedAdapters = new Set<BackendAdapter>();
   private usageIndex: Map<string, StoredUsageBucket>;
@@ -237,13 +238,13 @@ export class WorkbenchHost {
     this.teams = new TeamManager({
       dataDir: options.dataDir,
       data: this.data,
-      session: (id) => this.session(id),
-      project: (id) => this.project(id),
+      session: (id) => this.availableSession(id),
+      orchestrationOwner: (id) => this.orchestrationOwner(id),
       createChildSession: (input) => this.newSession(input),
       enqueue: (session, message) => this.enqueue(session, message),
       kick: (id) => this.kick(id),
       isRunning: (id) => this.runs.has(id),
-      stop: (id) => this.stop(id),
+      stop: (id, preserveMessages) => this.stopSession(id, preserveMessages),
       commit: () => this.commit(),
       changed: () => this.changed(),
       backendInfo: (id) => this.backend(id),
@@ -390,7 +391,13 @@ export class WorkbenchHost {
   /** Scan CLI history once, unless tests or a store with nothing to map make it pointless. */
   private async nativeScan(force = false): Promise<NativeUsageScan | null> {
     if (this.options.nativeUsage === false) return null;
-    if (!force && !this.data.sessions.some((session) => session.nativeSessionId)) return null;
+    if (
+      !force &&
+      !this.data.sessions.some(
+        (session) => session.nativeSessionId || session.nativeUsageSessions?.length,
+      )
+    )
+      return null;
     return scanNativeUsage(
       {
         cacheFile: path.join(this.dataDir, "native-usage-cache.json"),
@@ -414,6 +421,7 @@ export class WorkbenchHost {
       sessionId: session.id,
       backend: session.backend,
       model: session.model,
+      ...(session.nativeSessionId ? { nativeSessionId: session.nativeSessionId } : {}),
     };
     const key = usageBucketKey(identity);
     let bucket = this.usageIndex.get(key);
@@ -720,6 +728,7 @@ export class WorkbenchHost {
     const midConversation = session.messages.length > 0;
     let notice: MessageNotice | undefined;
     if (switching) {
+      this.rememberNativeSession(session);
       notice = {
         kind: "agent",
         from: BACKEND_LABELS[previousBackend],
@@ -768,23 +777,30 @@ export class WorkbenchHost {
 
   async deleteSession(id: string): Promise<void> {
     this.assertWritable();
-    const session = this.session(id);
+    const session = this.availableSession(id);
     if (session.parentSessionId && this.runs.has(session.parentSessionId)) {
       throw new Error("父会话仍在执行，请等待它结束后再删除子会话。");
     }
     const ids = this.descendantIds(id);
+    if ([...ids].some((sessionId) => this.deletingSessions.has(sessionId)))
+      throw new Error("会话正在删除，请稍后重试。");
     if ([...ids].some((sessionId) => this.runs.has(sessionId))) {
       throw new Error("请先停止运行中的会话及其子任务。");
     }
-    for (const sessionId of ids) await this.teams.onSessionDeleted(sessionId);
-    this.data.sessions = this.data.sessions.filter((session) => !ids.has(session.id));
-    this.data.tasks = this.data.tasks.filter(
-      (task) => !ids.has(task.parentSessionId) && !ids.has(task.childSessionId),
-    );
-    // A deleted conversation takes its ledger with it, matching the visible history.
-    this.data.usage = this.data.usage.filter((bucket) => !ids.has(bucket.sessionId));
-    this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
-    await this.commit();
+    for (const sessionId of ids) this.deletingSessions.add(sessionId);
+    try {
+      for (const sessionId of ids) await this.teams.onSessionDeleted(sessionId);
+      this.data.sessions = this.data.sessions.filter((session) => !ids.has(session.id));
+      this.data.tasks = this.data.tasks.filter(
+        (task) => !ids.has(task.parentSessionId) && !ids.has(task.childSessionId),
+      );
+      // A deleted conversation takes its ledger with it, matching the visible history.
+      this.data.usage = this.data.usage.filter((bucket) => !ids.has(bucket.sessionId));
+      this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
+      await this.commit();
+    } finally {
+      for (const sessionId of ids) this.deletingSessions.delete(sessionId);
+    }
   }
 
   async teamDetail(teamId: string): Promise<TeamDetail> {
@@ -894,7 +910,7 @@ export class WorkbenchHost {
 
   private async sendMessage(input: SessionSendInput): Promise<void> {
     this.assertWritable();
-    const session = this.session(input.sessionId);
+    const session = this.availableSession(input.sessionId);
     this.assertTeamSessionSendable(session);
     if (typeof input.text !== "string") throw new Error("消息内容格式无效。");
     const attachments = structuredClone(input.attachments ?? []);
@@ -979,6 +995,7 @@ export class WorkbenchHost {
       this.runs.has(id) ||
       this.disposed ||
       this.preparingUpdate ||
+      this.deletingSessions.has(id) ||
       this.persistenceError ||
       !this.data.sessions.some((item) => item.id === id)
     )
@@ -1018,7 +1035,8 @@ export class WorkbenchHost {
       this.data.settings.backends[nextBackend].enabled === false ||
       this.reservedQueues.has(id) ||
       this.disposed ||
-      this.preparingUpdate
+      this.preparingUpdate ||
+      this.deletingSessions.has(id)
     )
       return;
     let queued = session.pendingMessages?.shift();
@@ -1058,6 +1076,7 @@ export class WorkbenchHost {
       ? this.data.tasks.find((item) => item.id === queued.taskId)
       : undefined;
     if (queued.freshContext) {
+      this.rememberNativeSession(session);
       delete session.handoffMessageId;
       delete session.nativeSessionId;
       delete session.nativeSessionFile;
@@ -1260,6 +1279,7 @@ export class WorkbenchHost {
     parentSessionId?: string;
     permissionCeiling?: 0 | 1 | 2;
   }): WorkbenchSession {
+    if (input.parentSessionId) this.availableSession(input.parentSessionId);
     const preference = this.data.settings.backends[input.backend];
     if (
       (input.model !== undefined && typeof input.model !== "string") ||
@@ -1334,7 +1354,10 @@ export class WorkbenchHost {
       status: "queued",
       createdAt: Date.now(),
     });
-    if (task) task.childTurnId = turnId;
+    if (task) {
+      task.childTurnId = turnId;
+      task.backend = session.backend;
+    }
     session.status = "queued";
     session.activeTurnId = turnId;
     session.updatedAt = Date.now();
@@ -1738,7 +1761,7 @@ export class WorkbenchHost {
       attemptId: randomUUID(),
       requestId,
       inputFingerprint,
-      backend: child.backend,
+      backend: child.pendingConfiguration?.backend ?? child.backend,
       task: prompt,
       status: "queued",
       createdAt: now,
@@ -1785,8 +1808,7 @@ export class WorkbenchHost {
     input: DelegationInput,
     serialized = false,
   ): Promise<DelegationResult> {
-    const owner = { ...this.session(parent.sessionId), ...parent.effectivePermission };
-    owner.permissionCeiling = delegationCeiling(owner);
+    const owner = this.orchestrationOwner(parent.sessionId);
     const action = input.action ?? (input.childSessionId ? "send" : "delegate");
     if (action === "send" && !input.childSessionId) throw new Error("续接需要 childSessionId。");
     if (action === "send" && input.childSessionId && !serialized)
@@ -2110,7 +2132,9 @@ export class WorkbenchHost {
       if (event.status) session.processStatus = structuredClone(event.status);
       else delete session.processStatus;
     } else if (event.type === "native-session") {
+      this.rememberNativeSession(session);
       session.nativeSessionId = event.id;
+      this.rememberNativeSession(session);
       if (event.file) session.nativeSessionFile = event.file;
     } else if (event.type === "session-title") {
       const title = normalizedTitle(event.title);
@@ -2206,7 +2230,11 @@ export class WorkbenchHost {
 
   private applyResult(run: ActiveRun, result: BackendRunResult): void {
     const session = this.session(run.sessionId);
-    if (result.nativeSessionId) session.nativeSessionId = result.nativeSessionId;
+    if (result.nativeSessionId) {
+      this.rememberNativeSession(session);
+      session.nativeSessionId = result.nativeSessionId;
+      this.rememberNativeSession(session);
+    }
     if (result.nativeSessionFile) session.nativeSessionFile = result.nativeSessionFile;
     // The adapter's final text is authoritative, not another delta to append.
     if (!run.controller.signal.aborted && result.text)
@@ -2319,6 +2347,29 @@ export class WorkbenchHost {
     const session = this.data.sessions.find((entry) => entry.id === id);
     if (!session) throw new Error("会话不存在。");
     return session;
+  }
+
+  private availableSession(id: string): StoredWorkbenchSession {
+    if (this.deletingSessions.has(id)) throw new Error("会话正在删除，请稍后重试。");
+    return this.session(id);
+  }
+
+  private orchestrationOwner(id: string): StoredWorkbenchSession {
+    const owner = { ...this.availableSession(id), ...this.runs.get(id)?.effectivePermission };
+    owner.permissionCeiling = delegationCeiling(owner);
+    return owner;
+  }
+
+  private rememberNativeSession(session: StoredWorkbenchSession): void {
+    if (!session.nativeSessionId) return;
+    const { backend, nativeSessionId } = session;
+    session.nativeUsageSessions ??= [];
+    if (
+      !session.nativeUsageSessions.some(
+        (identity) => identity.backend === backend && identity.nativeSessionId === nativeSessionId,
+      )
+    )
+      session.nativeUsageSessions.push({ backend, nativeSessionId });
   }
 
   private bindNativeConnection(session: StoredWorkbenchSession, info: BackendInfo): void {

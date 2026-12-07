@@ -242,7 +242,3 @@ export function formatGeneratedAt(at: number, language: string): string {
     minute: "2-digit",
   }).format(new Date(at));
 }
-
-export function localeOf(language: string | undefined): string {
-  return language === undefined || language === "" ? "en-US" : language;
-}

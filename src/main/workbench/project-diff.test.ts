@@ -215,6 +215,60 @@ describe("project diff", { timeout: 20_000 }, () => {
     expect(committed.gitState).toMatchObject({ staged: 0, changed: 0 });
   });
 
+  it("stages, unstages and previews bracketed filenames without matching other files", async () => {
+    const { snapshot, project } = await fixture();
+    await repository(project);
+    await writeFile(path.join(project, "file[1].txt"), "literal before\n");
+    await writeFile(path.join(project, "file1.txt"), "neighbour before\n");
+    await git(project, "add", ".");
+    await git(project, "commit", "-qm", "init");
+    await writeFile(path.join(project, "file[1].txt"), "literal after\n");
+    await writeFile(path.join(project, "file1.txt"), "neighbour after\n");
+
+    const combined = await projectDiffPatch(snapshot, "project", "file[1].txt");
+    expect(combined).toContain("+literal after");
+    expect(combined).not.toContain("neighbour");
+    const worktree = await projectDiffPatch(
+      snapshot,
+      "project",
+      "file[1].txt",
+      undefined,
+      "modified",
+      false,
+    );
+    expect(worktree).toContain("+literal after");
+    expect(worktree).not.toContain("neighbour");
+
+    await gitStage(snapshot, "project", ["file[1].txt"]);
+    expect((await git(project, "diff", "--cached", "--name-only")).trim()).toBe("file[1].txt");
+    await gitStage(snapshot, "project", ["file1.txt"]);
+    const staged = await projectDiffPatch(
+      snapshot,
+      "project",
+      "file[1].txt",
+      undefined,
+      "modified",
+      true,
+    );
+    expect(staged).toContain("+literal after");
+    expect(staged).not.toContain("neighbour");
+    await gitUnstage(snapshot, "project", ["file[1].txt"]);
+    expect((await git(project, "diff", "--cached", "--name-only")).trim()).toBe("file1.txt");
+  });
+
+  it("unstages only the literal bracketed filename before the initial commit", async () => {
+    const { snapshot, project } = await fixture();
+    await repository(project);
+    await writeFile(path.join(project, "file[1].txt"), "literal\n");
+    await writeFile(path.join(project, "file1.txt"), "neighbour\n");
+    await gitStage(snapshot, "project", ["file[1].txt", "file1.txt"]);
+    const patch = await projectDiffPatch(snapshot, "project", "file[1].txt");
+    expect(patch).toContain("+literal");
+    expect(patch).not.toContain("neighbour");
+    await gitUnstage(snapshot, "project", ["file[1].txt"]);
+    expect((await git(project, "diff", "--cached", "--name-only")).trim()).toBe("file1.txt");
+  });
+
   it("lists, creates and switches branches", async () => {
     const { snapshot, project } = await fixture();
     await repository(project);

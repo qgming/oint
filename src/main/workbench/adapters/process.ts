@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { executableCommand } from "../discovery";
+import { windowsSystemExecutable } from "../windows-system";
 
 export type JsonObject = Record<string, unknown>;
 export const object = (value: unknown): JsonObject =>
@@ -149,7 +150,7 @@ export function ownedWindowsCommand(
 ): { executable: string; args: string[]; jobName: string } {
   const jobName = `Local\\Oint-${randomUUID()}`;
   return {
-    executable: "powershell.exe",
+    executable: windowsSystemExecutable("powershell"),
     jobName,
     args: [
       "-NoLogo",
@@ -351,7 +352,7 @@ export class OwnedProcess {
       return release;
     }
     const helper = spawn(
-      "powershell.exe",
+      windowsSystemExecutable("powershell"),
       [
         "-NoLogo",
         "-NoProfile",
@@ -437,7 +438,7 @@ export class OwnedProcess {
       await timeout(
         new Promise<void>((resolve, reject) => {
           const helper = spawn(
-            "powershell.exe",
+            windowsSystemExecutable("powershell"),
             [
               "-NoLogo",
               "-NoProfile",
@@ -464,10 +465,11 @@ export class OwnedProcess {
     if (pid && !this.didExit) {
       if (process.platform === "win32") {
         const code = await new Promise<number | null>((resolve, reject) => {
-          const killer = spawn("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
-            windowsHide: true,
-            stdio: "ignore",
-          });
+          const killer = spawn(
+            windowsSystemExecutable("taskkill"),
+            ["/PID", String(pid), "/T", "/F"],
+            { windowsHide: true, stdio: "ignore" },
+          );
           killer.once("error", reject);
           killer.once("close", resolve);
         });

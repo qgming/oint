@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredUsageBucket, WorkbenchProject, WorkbenchSession } from "@/shared/workbench";
-import { buildUsageReport } from "./usage";
+import { buildUsageReport, usageBucketKey } from "./usage";
 
 const project: WorkbenchProject = {
   id: "project",
@@ -47,6 +47,14 @@ function session(id: string, overrides: Partial<WorkbenchSession> = {}): Workben
 const now = new Date(2026, 11, 6, 12).getTime();
 
 describe("build usage report", () => {
+  it("keeps native contexts separate in the ledger while preserving legacy bucket identities", () => {
+    const legacy = bucket();
+    const first = { ...legacy, nativeSessionId: "first" };
+    const second = { ...legacy, nativeSessionId: "second" };
+    expect(usageBucketKey(legacy)).toBe("2026-12-06\u0000session\u0000claude\u0000sonnet");
+    expect(new Set([legacy, first, second].map(usageBucketKey)).size).toBe(3);
+  });
+
   it("folds buckets into totals, days, models, projects and session kinds", () => {
     const report = buildUsageReport({
       buckets: [

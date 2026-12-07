@@ -99,6 +99,38 @@ afterEach(() => {
 });
 
 describe("conversation presentation", () => {
+  it("indexes native agents once when rendering a long conversation", () => {
+    let inputReads = 0;
+    const messages: WorkbenchMessage[] = Array.from({ length: 100 }, (_, index) => ({
+      id: `historical-${index}`,
+      role: "assistant",
+      text: "Historical answer",
+      outcome: "completed",
+      createdAt: createdAt + index,
+      tools: [
+        {
+          id: `read-${index}`,
+          name: "Read",
+          status: "completed",
+          get input() {
+            inputReads += 1;
+            return '{"file_path":"src/a.ts"}';
+          },
+          output: "File contents",
+        },
+      ],
+    }));
+    const current = session({ messages });
+    const view = render(<MessageFixture current={current} />);
+    // Ordinary tool presentation also reads each input. A full-session scan per
+    // answer would need at least 10,000 reads for these 100 historical answers.
+    expect(inputReads).toBeGreaterThanOrEqual(100);
+    expect(inputReads).toBeLessThan(1_000);
+    const previous = inputReads;
+    view.rerender(<MessageFixture current={session({ ...current, updatedAt: createdAt + 100 })} />);
+    expect(inputReads - previous).toBeLessThan(1_000);
+  });
+
   it("groups consecutive application and native agents without crossing text or ordinary tools", () => {
     const inspect = vi.fn();
     const current = session({

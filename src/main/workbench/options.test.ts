@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { query, resolveSettings, type Settings } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { executableCommand } from "./discovery";
 import { claudePermissionModes, piReasoningEfforts, readBackendOptions } from "./options";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
@@ -43,6 +44,66 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 `;
 
 describe("native model and permission discovery", () => {
+  it.each(["js", "mjs", "cjs", "native"])(
+    "keeps the resolved executable for Claude %s catalog discovery in a project",
+    async (extension) => {
+      const script = `
+if(process.argv.includes('--help')) process.stdout.write('  --permission-mode <mode> Mode (choices: "default", "plan")\\n  --model <model> Model');
+else {process.stdout.write(JSON.stringify({execPath:process.execPath,cwd:process.cwd()})+'\\n');setInterval(()=>{},1000);}
+`;
+      const test = await fixture(script);
+      let executable = process.execPath;
+      if (extension !== "native") {
+        executable = path.join(test.directory, `claude.${extension}`);
+        await writeFile(executable, script);
+      }
+      await copyFile(process.execPath, path.join(test.directory, "node"));
+      await copyFile(process.execPath, path.join(test.directory, "node.exe"));
+      const resolved = await executableCommand(executable, []);
+      let launched: { execPath: string; cwd: string } | undefined;
+      const closed = vi.fn();
+      vi.mocked(query).mockImplementation(({ options }) => {
+        const child = options!.spawnClaudeCodeProcess!({
+          command: extension === "native" || extension === "cjs" ? executable : "node",
+          args: extension === "native" ? ["-e", script] : extension === "cjs" ? [] : [executable],
+          cwd: options!.cwd,
+          env: process.env,
+          signal: new AbortController().signal,
+        });
+        const initialized = new Promise<{ models: [] }>((resolve, reject) => {
+          let output = "";
+          child.stdout.on("data", (chunk) => {
+            output += chunk.toString();
+            if (output.includes("\n")) {
+              launched = JSON.parse(output.trim());
+              resolve({ models: [] });
+            }
+          });
+          child.on("error", reject);
+          child.on("exit", (code) => {
+            if (!launched)
+              reject(new Error(`Catalog process exited before initialization: ${code}`));
+          });
+        });
+        return {
+          initializationResult: () => initialized,
+          close: closed,
+        } as unknown as ReturnType<typeof query>;
+      });
+      vi.mocked(resolveSettings).mockResolvedValue({
+        effective: {},
+        provenance: {},
+        sources: [],
+      });
+      await readBackendOptions("claude", executable, test.directory);
+      expect(launched).toBeDefined();
+      expect(await realpath(launched!.execPath)).toBe(await realpath(resolved.executable));
+      expect(launched!.cwd).toBe(test.directory);
+      expect(closed).toHaveBeenCalledOnce();
+    },
+    20_000,
+  );
+
   it("reuses pending and completed discoveries, scopes projects and explicitly refreshes", async () => {
     const { executable, directory } = await fixture(
       protocol.replace(

@@ -1,8 +1,11 @@
-import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
+
+const { createThumbnailFromPath } = vi.hoisted(() => ({ createThumbnailFromPath: vi.fn() }));
+vi.mock("electron", () => ({ nativeImage: { createThumbnailFromPath } }));
 
 const directories: string[] = [];
 
@@ -13,6 +16,7 @@ async function fixture(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.resetAllMocks();
   for (const directory of directories.splice(0)) {
     const resolved = path.resolve(directory);
     if (
@@ -26,6 +30,40 @@ afterEach(async () => {
 });
 
 describe("attachment imports", () => {
+  it("loads bounded thumbnails asynchronously and retains full previews for image viewing", async () => {
+    const directory = await fixture();
+    const image = await importAttachmentData(directory, "portrait.png", new Uint8Array([1, 2]));
+    const toDataURL = vi.fn(() => "data:image/png;base64,thumbnail");
+    const resize = vi.fn(() => ({ toDataURL }));
+    createThumbnailFromPath.mockResolvedValue({
+      isEmpty: () => false,
+      getSize: () => ({ width: 480, height: 960 }),
+      resize,
+      toDataURL,
+    });
+    expect(await attachmentPreview(directory, image.path, true)).toBe(
+      "data:image/png;base64,thumbnail",
+    );
+    expect(createThumbnailFromPath).toHaveBeenCalledWith(await realpath(image.path), {
+      width: 480,
+      height: 320,
+    });
+    expect(resize).toHaveBeenCalledWith({ width: 160, height: 320, quality: "good" });
+    expect(await attachmentPreview(directory, image.path)).toBe("data:image/png;base64,AQI=");
+    expect(createThumbnailFromPath).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects failed thumbnails and outside files before image decoding", async () => {
+    const directory = await fixture();
+    const image = await importAttachmentData(directory, "invalid.png", new Uint8Array([1]));
+    createThumbnailFromPath.mockResolvedValue({ isEmpty: () => true });
+    await expect(attachmentPreview(directory, image.path, true)).rejects.toThrow("不能预览");
+    const external = path.join(directory, "outside.png");
+    await writeFile(external, "outside");
+    await expect(attachmentPreview(directory, external, true)).rejects.toThrow("先导入");
+    expect(createThumbnailFromPath).toHaveBeenCalledTimes(1);
+  });
+
   it("imports pasted bytes with a safe filename and previews only imported raster images", async () => {
     const directory = await fixture();
     const dataDirectory = path.join(directory, "state");

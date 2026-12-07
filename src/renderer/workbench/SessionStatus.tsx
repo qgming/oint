@@ -22,6 +22,7 @@ import {
 import { WorkspaceOpener } from "./WorkspaceOpener";
 
 const STATUS_PANEL_GAP = 12;
+const DIFF_REFRESH_INTERVAL = 2_000;
 
 function stateColor(status: string) {
   if (["error", "failed", "errored", "notFound"].includes(status)) return "error";
@@ -71,23 +72,43 @@ export function SessionStatus({
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [diff, setDiff] = useState<ProjectDiff | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Refresh the change summary when the session updates.
+  const diffRequest = useRef<{
+    api: WorkbenchApi;
+    sessionId: string;
+    promise: Promise<ProjectDiff>;
+  } | null>(null);
   useEffect(() => {
     if (!open) return;
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     setDiff(null);
-    void api.projectDiff(session.id).then(
-      (next) => {
-        if (active) setDiff(next);
-      },
-      () => {
-        if (active) setDiff(null);
-      },
-    );
+    function refresh() {
+      // A stream snapshot can arrive every few milliseconds. Poll only while
+      // open, and reuse a pending scan when the panel is closed and reopened.
+      let request = diffRequest.current;
+      if (!request || request.api !== api || request.sessionId !== session.id) {
+        request = { api, sessionId: session.id, promise: api.projectDiff(session.id) };
+        diffRequest.current = request;
+      }
+      const current = request;
+      void current.promise
+        .then(
+          (next) => {
+            if (active) setDiff(next);
+          },
+          () => {},
+        )
+        .finally(() => {
+          if (diffRequest.current === current) diffRequest.current = null;
+          if (active) timer = setTimeout(refresh, DIFF_REFRESH_INTERVAL);
+        });
+    }
+    refresh();
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [api, open, session.id, session.updatedAt]);
+  }, [api, open, session.id]);
   const entries = useMemo(
     () => sessionAgents(session, snapshot.sessions, snapshot.tasks),
     [session, snapshot.sessions, snapshot.tasks],

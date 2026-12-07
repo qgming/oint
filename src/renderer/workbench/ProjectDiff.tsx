@@ -77,14 +77,17 @@ export function DiffPreview({
   file,
   text,
   staged,
+  revision = 0,
 }: {
   api: WorkbenchApi;
   projectId: string;
   file: ProjectDiffFile;
   text: UIStrings;
   staged?: boolean;
+  revision?: number;
 }) {
   const [state, setState] = useState<{ data?: string; error?: string }>({});
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A new summary can have identical file metadata but different patch contents.
   useEffect(() => {
     if (file.binary) {
       setState({ data: "" });
@@ -107,7 +110,7 @@ export function DiffPreview({
     return () => {
       active = false;
     };
-  }, [api, projectId, file.path, file.oldPath, file.status, file.binary, staged]);
+  }, [api, projectId, file, staged, revision]);
   if (state.error)
     return (
       <p className="wb-inspector-notice wb-error-text" role="alert">
@@ -158,6 +161,7 @@ export function ProjectDiff({
   const [refresh, setRefresh] = useState(0);
   const [visited, setVisited] = useState(visible);
   const [state, setState] = useState<{ data?: ProjectDiffSummary; error?: string }>({});
+  const [previewRevision, setPreviewRevision] = useState(0);
   useEffect(() => {
     if (visible) setVisited(true);
   }, [visible]);
@@ -168,10 +172,17 @@ export function ProjectDiff({
     setState({});
     void api.projectDiff(project.id).then(
       (data) => {
-        if (active) setState({ data });
+        if (!active) return;
+        setState({ data });
+        setPreviewRevision((revision) => revision + 1);
+        setSelection((current) =>
+          current ? (data.files.find((file) => file.path === current.path) ?? null) : null,
+        );
       },
       (error: unknown) => {
-        if (active) setState({ error: String(error instanceof Error ? error.message : error) });
+        if (!active) return;
+        setState({ error: String(error instanceof Error ? error.message : error) });
+        setSelection(null);
       },
     );
     return () => {
@@ -270,6 +281,7 @@ export function ProjectDiff({
           projectId={project.id}
           file={selection}
           text={text}
+          revision={previewRevision}
         />
       )}
     </div>

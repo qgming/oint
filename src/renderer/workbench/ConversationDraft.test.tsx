@@ -288,6 +288,7 @@ describe("conversation draft attachment restoration", () => {
     const reportError = vi.fn();
     render(<DraftFixture snapshot={snapshot} api={api} reportError={reportError} saved={saved} />);
     await waitFor(() => expect(api.attachmentPreview).toHaveBeenCalledTimes(1));
+    expect(api.attachmentPreview).toHaveBeenLastCalledWith(attachment.path, true);
     expect(draftInput().value).toBe("Send the restored image");
     expect(draftAttachment().querySelector("img")).toBeNull();
 
@@ -417,6 +418,7 @@ describe("conversation draft attachment restoration", () => {
     const dialog = await screen.findByRole("dialog", { name: attachment.name });
     const image = within(dialog).getByRole("img", { name: attachment.name });
     expect(image.getAttribute("src")).toBe(imageSource);
+    expect(api.attachmentPreview).toHaveBeenLastCalledWith(attachment.path);
     fireEvent.error(image);
     await waitFor(() =>
       expect(within(dialog).getByRole("alert").textContent).toBe(text.attachmentFailed),
@@ -426,7 +428,9 @@ describe("conversation draft attachment restoration", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(opener));
     expect(draftAttachment().getAttribute("data-attachment-id")).toBe(attachment.id);
-    expect(draftAttachment().querySelector("img")).toBeNull();
+    // Full-size decoding and the independently generated thumbnail have
+    // separate lifetimes; a usable thumbnail remains on the sendable draft.
+    expect(draftAttachment().querySelector("img")?.getAttribute("src")).toBe(imageSource);
     fireEvent.click(screen.getByRole("button", { name: text.send }));
     await waitFor(() =>
       expect(api.send).toHaveBeenCalledExactlyOnceWith({

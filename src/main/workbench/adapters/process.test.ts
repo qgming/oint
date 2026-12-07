@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,8 +11,16 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 afterEach(async () => {
   for (const process of processes.splice(0)) await process.stop().catch(() => undefined);
-  for (const directory of directories.splice(0))
+  for (const directory of directories.splice(0)) {
+    if (
+      path.dirname(path.resolve(directory)) !== path.resolve(os.tmpdir()) ||
+      !/^oint-(?:process-test|orphan-test|pause-loss|owner-loss|system-shadow)-/.test(
+        path.basename(directory),
+      )
+    )
+      throw new Error("Invalid test cleanup target");
     await rm(directory, { recursive: true, force: true });
+  }
 });
 
 describe("native process ownership", () => {
@@ -38,6 +46,23 @@ describe("native process ownership", () => {
     expect(await transport.request("hello")).toEqual({ method: "hello" });
     await expect(transport.request("exit")).rejects.toThrow("CLI 已退出");
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "ignores a powershell executable planted in the project working directory",
+    async () => {
+      const directory = await mkdtemp(path.join(os.tmpdir(), "oint-system-shadow-"));
+      directories.push(directory);
+      // A real executable in cwd used to replace our system launcher before the
+      // configured CLI or its permission settings could even be consulted.
+      await copyFile(process.execPath, path.join(directory, "powershell.exe"));
+      const script = `process.stdin.on('data',data=>{const frame=JSON.parse(String(data));process.stdout.write(JSON.stringify({id:frame.id,result:{trusted:true}})+'\\n')});`;
+      const child = await OwnedProcess.start(process.execPath, ["-e", script], directory);
+      processes.push(child);
+      const transport = new JsonTransport(child, "jsonrpc");
+      expect(await transport.request("hello")).toEqual({ trusted: true });
+    },
+    20_000,
+  );
 
   it("shares an in-flight stop but retries cleanup after a transient failure", async () => {
     const child = await OwnedProcess.start(

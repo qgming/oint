@@ -14,10 +14,9 @@ import type {
   TeamMessage,
   TeamResult,
   TeamTask,
-  WorkbenchProject,
   WorkbenchSession,
 } from "@/shared/workbench";
-import { childConfiguration } from "./orchestration-permissions";
+import { childConfiguration, delegationCeiling } from "./orchestration-permissions";
 import type { StoredWorkbenchSession, WorkbenchData } from "./store";
 
 /** The small host surface a team needs; native execution stays in WorkbenchHost. */
@@ -25,7 +24,7 @@ export interface TeamRuntime {
   readonly dataDir: string;
   readonly data: WorkbenchData;
   session(id: string): StoredWorkbenchSession;
-  project(id: string): WorkbenchProject;
+  orchestrationOwner(id: string): StoredWorkbenchSession;
   createChildSession(input: {
     projectId: string;
     backend: BackendId;
@@ -33,11 +32,12 @@ export interface TeamRuntime {
     model?: string;
     permissionMode: string;
     permissionCeiling?: 0 | 1 | 2;
+    agent?: string;
   }): WorkbenchSession;
   enqueue(session: WorkbenchSession, message: QueuedMessage): void;
   kick(id: string): void;
   isRunning(id: string): boolean;
-  stop(id: string): Promise<void>;
+  stop(id: string, preserveMessages?: boolean): Promise<void>;
   commit(): Promise<void>;
   changed(): void;
   backendInfo(id: BackendId): BackendInfo;
@@ -68,6 +68,7 @@ function time(value: number): string {
 /** Per-team task board and mailbox. Metadata lives in workbench.json. */
 export class TeamManager {
   private readonly details = new Map<string, TeamDetail>();
+  private readonly detailLoads = new Map<string, Promise<TeamDetail>>();
   private writes: Promise<void> = Promise.resolve();
 
   constructor(private readonly runtime: TeamRuntime) {}
@@ -272,6 +273,9 @@ export class TeamManager {
       (item) => item.leadSessionId === leadSession.id && item.status !== "closed",
     );
     if (!team) team = await this.create(leadSession);
+    // Creating the team persists asynchronously; the lead may have been deleted meanwhile.
+    this.runtime.session(leadSession.id);
+    this.find(team.id);
     if (team.status === "closed") throw new Error("团队已关闭，请新建团队。");
     const caller = team.members.find((member) => member.sessionId === callerSessionId);
     if (caller && caller.role !== "lead") throw new Error("只有 lead 可以创建成员。");
@@ -282,15 +286,19 @@ export class TeamManager {
     const backend = input.cli ?? leadSession.backend;
     const info = this.runtime.backendInfo(backend);
     if (!info.available || !info.path) throw new Error(info.error || `${info.label} 当前不可用。`);
-    const configuration = childConfiguration(leadSession, backend, {});
+    const configuration = childConfiguration(
+      this.runtime.orchestrationOwner(leadSession.id),
+      backend,
+      {},
+    );
     const child = this.runtime.createChildSession({
       projectId: team.projectId,
       backend,
       parentSessionId: leadSession.id,
       ...(input.model ? { model: input.model } : {}),
-      permissionMode: configuration.permissionMode,
-      permissionCeiling: configuration.permissionCeiling,
+      ...configuration,
     });
+    child.cwd = leadSession.cwd;
     child.title = name;
     child.titleSource = "manual";
     child.teamId = team.id;
@@ -471,7 +479,7 @@ export class TeamManager {
     if (team.status === "closed") throw new Error("团队已关闭。");
     const member = this.memberByName(team, text(input.name, "name"));
     if (member.role === "lead") throw new Error("不能关闭 lead。");
-    if (this.runtime.isRunning(member.sessionId)) await this.runtime.stop(member.sessionId);
+    await this.runtime.stop(member.sessionId);
     member.status = "stopped";
     member.lastActiveAt = Date.now();
     const detail = await this.load(team.id);
@@ -493,12 +501,8 @@ export class TeamManager {
       if (member.role === "lead") continue;
       const session = this.runtime.session(member.sessionId);
       session.orchestrationPaused = true;
-      if (this.runtime.isRunning(member.sessionId)) {
-        const pending = [...(session.pendingMessages ?? [])];
-        await this.runtime.stop(member.sessionId);
-        session.pendingMessages = [...pending, ...(session.pendingMessages ?? [])];
-        member.status = "idle";
-      } else if (!["offline", "stopped", "failed"].includes(member.status)) {
+      await this.runtime.stop(member.sessionId, true);
+      if (!["offline", "stopped", "failed"].includes(member.status)) {
         member.status = "idle";
       }
     }
@@ -551,10 +555,14 @@ export class TeamManager {
     if (team.status === "closed") throw new Error("团队已关闭。");
     const member = this.memberByName(team, text(input.name, "name"));
     if (member.role === "lead") throw new Error("不能重建 lead。");
-    if (this.runtime.isRunning(member.sessionId)) await this.runtime.stop(member.sessionId);
+    await this.runtime.stop(member.sessionId);
     const leadSession = this.runtime.session(team.leadSessionId);
-    const configuration = childConfiguration(leadSession, member.backend, {});
     const old = this.runtime.session(member.sessionId);
+    const owner = this.runtime.orchestrationOwner(leadSession.id);
+    // Rebuilding retains the member's delegated limit, including after a restart
+    // has discarded the lead's live mode that originally imposed that limit.
+    const permissionSource = delegationCeiling(old) <= delegationCeiling(owner) ? old : owner;
+    const configuration = childConfiguration(permissionSource, member.backend, {});
     delete old.teamId;
     delete old.teamRole;
     const child = this.runtime.createChildSession({
@@ -562,9 +570,9 @@ export class TeamManager {
       backend: member.backend,
       parentSessionId: leadSession.id,
       ...(input.model ? { model: input.model } : {}),
-      permissionMode: configuration.permissionMode,
-      permissionCeiling: configuration.permissionCeiling,
+      ...configuration,
     });
+    child.cwd = leadSession.cwd;
     child.title = member.name;
     child.titleSource = "manual";
     child.teamId = team.id;
@@ -596,7 +604,7 @@ export class TeamManager {
     this.requireLead(team, callerSessionId);
     if (team.status === "closed") throw new Error("团队已关闭。");
     for (const member of team.members) {
-      if (member.role === "lead" || !this.runtime.isRunning(member.sessionId)) continue;
+      if (member.role === "lead") continue;
       await this.runtime.stop(member.sessionId);
       member.status = "idle";
     }
@@ -765,6 +773,7 @@ export class TeamManager {
     if (team.status !== "active") return;
     if (["offline", "failed", "stopped"].includes(member.status)) return;
     if (this.runtime.isRunning(member.sessionId)) return;
+    if (this.runtime.session(member.sessionId).orchestrationPaused) return;
     const detail = await this.load(team.id);
     const pending = detail.messages.filter(
       (message) => message.to === member.name && message.deliveredAt === undefined,
@@ -853,6 +862,18 @@ export class TeamManager {
   private async load(teamId: string): Promise<TeamDetail> {
     const cached = this.details.get(teamId);
     if (cached) return cached;
+    const loading = this.detailLoads.get(teamId);
+    if (loading) return loading;
+    const pending = this.readDetail(teamId);
+    this.detailLoads.set(teamId, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.detailLoads.get(teamId) === pending) this.detailLoads.delete(teamId);
+    }
+  }
+
+  private async readDetail(teamId: string): Promise<TeamDetail> {
     const directory = path.join(this.runtime.dataDir, "teams", teamId);
     const read = async (file: string, fallback: string): Promise<string> => {
       try {
@@ -868,6 +889,7 @@ export class TeamManager {
       throw new Error("团队任务或消息文件损坏。");
     const minutes = await read("minutes.md", "");
     const detail: TeamDetail = { tasks, messages, ...(minutes ? { minutes } : {}) };
+    this.find(teamId);
     this.details.set(teamId, detail);
     return detail;
   }

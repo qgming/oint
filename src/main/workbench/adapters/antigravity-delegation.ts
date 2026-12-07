@@ -74,10 +74,6 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
 `;
 }
 
-export function antigravityBridgeSource(tools: BuiltinTools = DEFAULT_TOOLS): string {
-  return acpBridgeSource("antigravity", tools);
-}
-
 export function antigravityDelegationBridge(
   directory: string,
   hooks: BackendHooks,

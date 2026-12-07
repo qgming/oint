@@ -140,13 +140,6 @@ function isAgentTask(task: ToolNativeTask | null): boolean {
   return Boolean(task && task.taskType === "local_agent" && task.subagentType !== "main-session");
 }
 
-export function isSubagentTool(tool: ToolActivity): boolean {
-  if (tool.nativeAgent) return true;
-  const args = parseToolValue(tool.input);
-  const result = parseToolValue(tool.output);
-  return Boolean(toolSubagent(tool.name, args, result) || isAgentTask(toolNativeTask(result)));
-}
-
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -154,7 +147,13 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 /** Group native operations by real child identity, not one row per wait/tool call. */
+const nativeAgentIndexes = new WeakMap<WorkbenchSession, NativeAgentEntry[]>();
+
 export function nativeAgents(session: WorkbenchSession): NativeAgentEntry[] {
+  // IPC snapshots are immutable renderer values. Every answer, the status
+  // panel and the inspector share one index until the next snapshot arrives.
+  const cached = nativeAgentIndexes.get(session);
+  if (cached) return cached;
   const entries = new Map<string, NativeAgentEntry>();
   const current = currentAssistant(session);
   const tools = session.messages.flatMap((message) =>
@@ -254,7 +253,7 @@ export function nativeAgents(session: WorkbenchSession): NativeAgentEntry[] {
       entry.active ||= message.id === current?.id && !message.outcome && isActive(session.status);
     }
   }
-  return [...entries.values()].map((entry) => ({
+  const result = [...entries.values()].map((entry) => ({
     ...entry,
     // A completed native tool is not proof that its child has completed.
     status:
@@ -262,4 +261,6 @@ export function nativeAgents(session: WorkbenchSession): NativeAgentEntry[] {
         ? "unconfirmed"
         : entry.status || (entry.active ? "running" : "unconfirmed"),
   }));
+  nativeAgentIndexes.set(session, result);
+  return result;
 }

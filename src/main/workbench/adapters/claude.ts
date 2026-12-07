@@ -28,6 +28,7 @@ import {
   TEAM_TOOL_NAME,
 } from "../backend";
 import { executableCommand } from "../discovery";
+import { claudeSpawnCommand } from "./claude-command";
 import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
 import {
   array,
@@ -330,7 +331,8 @@ export class ClaudeAdapter implements BackendAdapter {
           ...(server ? { mcpServers: { oint: server }, allowedTools } : {}),
           hooks: { PreToolUse: [{ hooks: [preTool], onFailure: "block" }] },
           spawnClaudeCodeProcess: (options) => {
-            const child = spawnOwned(options.command, options.args, options.cwd || input.cwd, {
+            const spawn = claudeSpawnCommand(command, options);
+            const child = spawnOwned(spawn.executable, spawn.args, options.cwd || input.cwd, {
               ...options.env,
               ELECTRON_RUN_AS_NODE: undefined,
             });

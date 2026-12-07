@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BACKEND_IDS,
@@ -2101,6 +2103,52 @@ describe("WorkbenchHost", () => {
     expect(host.snapshot().tasks).toHaveLength(1);
   });
 
+  it("keeps historical task backends and reopens a delegated conversation after switching CLI", async () => {
+    let root = "";
+    const { host, session, directory, calls } = await fixture(async (input, hooks) => {
+      if (input.sessionId === root && input.prompt === "start")
+        await hooks.delegate({ task: "child", mode: "wait" });
+      return { text: "done" };
+    });
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
+    await host.waitForIdle();
+    const child = host.snapshot().sessions.find((item) => item.parentSessionId === root)!;
+    await host.configureSession(child.id, {
+      backend: "codex",
+      model: "",
+      permissionMode: "",
+      reasoningEffort: "",
+    });
+    await host.send({ sessionId: child.id, text: "continue with codex" });
+    await host.waitForIdle();
+    expect(
+      calls.find((input) => input.prompt.includes("continue with codex"))?.permissionMode,
+    ).toBe(":ask-for-approval");
+    expect(host.snapshot().tasks.map((task) => task.backend)).toEqual(["claude", "codex"]);
+    await host.dispose();
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      nativeUsage: false,
+      factory: () => {
+        throw new Error("No agent turn expected");
+      },
+    });
+    hosts.push(reopened);
+    expect(reopened.snapshot().sessions.find((item) => item.id === child.id)?.backend).toBe(
+      "codex",
+    );
+    expect(reopened.snapshot().tasks.map((task) => task.backend)).toEqual(["claude", "codex"]);
+
+    // Older versions wrote the previous CLI on the first post-switch attempt too.
+    await reopened.dispose();
+    const storePath = path.join(directory, "state", "workbench.json");
+    const affected = JSON.parse(await readFile(storePath, "utf8"));
+    affected.tasks[1].backend = "claude";
+    await writeFile(storePath, JSON.stringify(affected), "utf8");
+    expect((await new WorkbenchStore(path.join(directory, "state")).load()).tasks).toHaveLength(2);
+  });
+
   it("keeps the delegated permission ceiling across live mode changes and rejects unknown profiles", async () => {
     let root = "";
     const { host, project } = await fixture(async (input, hooks) => {
@@ -2587,6 +2635,344 @@ describe("WorkbenchHost", () => {
 });
 
 describe("agent teams", () => {
+  it("inherits the lead's live permissions for spawning and rebuilding teammates", async () => {
+    let root = "";
+    const { host, session, calls } = await fixture(async (input, hooks) => {
+      if (input.sessionId === root) {
+        if (input.prompt === "read only") {
+          hooks.event({ type: "effective-permission", permissionMode: ":read-only" });
+          await hooks.team!({ action: "spawn", cli: "codex", name: "worker", prompt: "read" });
+          await hooks.team!({
+            action: "spawn",
+            cli: "opencode",
+            name: "planner",
+            prompt: "plan",
+          });
+        } else if (input.prompt === "rebuild") {
+          hooks.event({ type: "effective-permission", permissionMode: ":read-only" });
+          await hooks.team!({ action: "respawn", name: "worker", prompt: "read again" });
+        }
+      }
+      return { text: "done" };
+    });
+    root = (await session("codex")).id;
+    await host.send({ sessionId: root, text: "read only" });
+    await host.waitForIdle();
+    await host.send({ sessionId: root, text: "rebuild" });
+    await host.waitForIdle();
+    const teammates = calls.filter((input) => input.sessionId !== root);
+    expect(teammates).toHaveLength(3);
+    expect(teammates.filter((input) => input.permissionMode === ":read-only")).toHaveLength(2);
+    expect(teammates.every((input) => input.permissionCeiling === 0)).toBe(true);
+    expect(teammates.find((input) => input.agent)).toMatchObject({ agent: "plan" });
+    expect(host.snapshot().sessions.find((item) => item.id === root)?.permissionMode).toBe("");
+  });
+
+  it.each(["codex", "opencode"] as const)(
+    "retains a %s teammate's delegated limit when resuming and rebuilding after restart",
+    async (backend) => {
+      let root = "";
+      const { host, session, directory } = await fixture(async (input, hooks) => {
+        if (input.sessionId === root) {
+          hooks.event({ type: "effective-permission", permissionMode: ":read-only" });
+          await hooks.team!({ action: "spawn", cli: backend, name: "worker", prompt: "read" });
+        } else {
+          hooks.event({
+            type: "effective-permission",
+            permissionMode: backend === "codex" ? ":full-access" : "",
+            ...(backend === "opencode" ? { agent: "build" } : {}),
+          });
+        }
+        return { text: "done" };
+      });
+      root = (await session("codex")).id;
+      await host.send({ sessionId: root, text: "create restricted teammate" });
+      await host.waitForIdle();
+      const team = host.snapshot().teams[0]!;
+      const original = team.members.find((item) => item.role === "teammate")!;
+      await host.dispose();
+
+      const calls: BackendRunInput[] = [];
+      const reopened = await createWorkbenchHost({
+        dataDir: path.join(directory, "state"),
+        nativeUsage: false,
+        factory: () => ({
+          async run(input, hooks) {
+            calls.push(input);
+            hooks.event({
+              type: "effective-permission",
+              permissionMode: backend === "codex" ? ":full-access" : "",
+              ...(backend === "opencode" ? { agent: "build" } : {}),
+            });
+            await expect(
+              hooks.delegate({ backend: "codex", task: "escape", permissionMode: ":full-access" }),
+            ).rejects.toThrow("不能高于父会话");
+            return { text: "done" };
+          },
+          async abort() {},
+          async dispose() {},
+        }),
+      });
+      hosts.push(reopened);
+      reopened.setBackends(infos);
+      expect(reopened.snapshot().teams[0]).toMatchObject({ status: "paused" });
+      expect(
+        reopened.snapshot().teams[0]?.members.find((item) => item.id === original.id),
+      ).toMatchObject({
+        status: "offline",
+      });
+      expect(reopened.snapshot().sessions.find((item) => item.id === root)).toMatchObject({
+        permissionMode: "",
+      });
+      expect(
+        reopened.snapshot().sessions.find((item) => item.id === original.sessionId),
+      ).toMatchObject({
+        permissionCeiling: 0,
+        orchestrationPaused: true,
+      });
+      await reopened.teamAction({ action: "resume", teamId: team.id });
+      await reopened.teamAction({
+        action: "send",
+        teamId: team.id,
+        to: "worker",
+        message: "read again",
+      });
+      await reopened.waitForIdle();
+      await reopened.teamAction({ action: "respawn", teamId: team.id, name: "worker" });
+      await reopened.waitForIdle();
+
+      expect(calls).toHaveLength(2);
+      expect(calls.map((input) => input.permissionCeiling)).toEqual([0, 0]);
+      expect(calls.map((input) => input.permissionMode)).toEqual(
+        backend === "codex" ? [":read-only", ":read-only"] : ["", ""],
+      );
+      if (backend === "opencode")
+        expect(calls.map((input) => input.agent)).toEqual(["plan", "plan"]);
+      const rebuilt = reopened.snapshot().teams[0]?.members.find((item) => item.id === original.id);
+      expect(rebuilt?.sessionId).not.toBe(original.sessionId);
+      expect(
+        reopened.snapshot().sessions.find((item) => item.id === rebuilt?.sessionId),
+      ).toMatchObject({
+        permissionCeiling: 0,
+      });
+    },
+  );
+
+  it.each(["pause", "shutdown", "close", "respawn"] as const)(
+    "%s waits for a waiting teammate's delegated descendants to stop",
+    async (action) => {
+      const abortGate = deferred<void>();
+      let leaf = "";
+      const { host, session, aborted } = await fixture(
+        async (input, hooks) => {
+          if (input.prompt.startsWith("任务：\nleaf")) {
+            leaf = input.sessionId;
+            await new Promise<void>((resolve) =>
+              hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+            );
+          } else if (input.prompt.startsWith("[Oint 团队 /") && input.prompt.includes("start")) {
+            await hooks.delegate({ task: "leaf" });
+          }
+          return { text: "done" };
+        },
+        {
+          abort: async (input) => {
+            if (input?.sessionId === leaf) await abortGate.promise;
+          },
+        },
+      );
+      const lead = await session();
+      const spawned = await host.teamAction({
+        action: "spawn",
+        leadSessionId: lead.id,
+        name: "worker",
+        prompt: "start",
+      });
+      const member = host.snapshot().teams[0]!.members.find((item) => item.name === "worker")!;
+      await until(
+        () =>
+          Boolean(leaf) &&
+          host.snapshot().sessions.find((item) => item.id === member.sessionId)?.status ===
+            "waiting-child",
+      );
+      let completed = false;
+      const operation = host
+        .teamAction({
+          action,
+          teamId: spawned.teamId,
+          name: "worker",
+          prompt: "replacement",
+        })
+        .then(() => {
+          completed = true;
+        });
+      try {
+        await until(() => aborted.includes(leaf));
+        expect(completed).toBe(false);
+      } finally {
+        abortGate.resolve();
+      }
+      await operation;
+      await host.waitForIdle();
+      expect(
+        host.snapshot().sessions.find((item) => item.id === leaf)?.activeTurnId,
+      ).toBeUndefined();
+      expect(host.snapshot().tasks.find((item) => item.childSessionId === leaf)?.status).toBe(
+        "cancelled",
+      );
+      expect(host.hasActiveRuns()).toBe(false);
+    },
+  );
+
+  it("keeps teammates in the lead's worktree when spawning and rebuilding", async () => {
+    let root = "";
+    const { host, session, directory, calls } = await fixture(async (input, hooks) => {
+      if (input.sessionId === root && input.prompt === "start") {
+        await hooks.delegate({ task: "team lead", workspace: "worktree", mode: "wait" });
+      } else if (input.prompt.startsWith("任务：\nteam lead")) {
+        await hooks.team!({ action: "spawn", name: "worker", prompt: "inspect" });
+      }
+      return { text: "done" };
+    });
+    const git = async (...args: string[]) =>
+      promisify(execFile)("git", ["-C", directory, ...args], { windowsHide: true });
+    await git("init");
+    await writeFile(path.join(directory, "proof.txt"), "committed");
+    await git("add", "proof.txt");
+    await git(
+      "-c",
+      "user.name=Oint Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-m",
+      "fixture",
+    );
+    root = (await session()).id;
+    await host.send({ sessionId: root, text: "start" });
+    await host.waitForIdle();
+    const team = host.snapshot().teams[0]!;
+    const lead = host.snapshot().sessions.find((item) => item.id === team.leadSessionId)!;
+    const previous = team.members.find((item) => item.name === "worker")!;
+    expect(lead.cwd).not.toBe(directory);
+    expect(calls.find((input) => input.sessionId === previous.sessionId)?.cwd).toBe(lead.cwd);
+    await host.teamAction({ action: "respawn", teamId: team.id, name: "worker" });
+    await host.waitForIdle();
+    const replacement = host.snapshot().teams[0]!.members.find((item) => item.name === "worker")!;
+    expect(replacement.sessionId).not.toBe(previous.sessionId);
+    expect(calls.find((input) => input.sessionId === replacement.sessionId)?.cwd).toBe(lead.cwd);
+  });
+
+  it("retains concurrent task creations on the first team read after reopening", async () => {
+    const { host, session, directory } = await fixture(async () => ({ text: "done" }));
+    const lead = await session();
+    const { teamId } = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      prompt: "inspect",
+    });
+    await host.waitForIdle();
+    await host.dispose();
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      nativeUsage: false,
+      factory: () => {
+        throw new Error("No agent turn expected");
+      },
+    });
+    hosts.push(reopened);
+    await Promise.all([
+      reopened.teamAction({ action: "task_create", teamId, subject: "first" }),
+      reopened.teamAction({ action: "task_create", teamId, subject: "second" }),
+    ]);
+    expect((await reopened.teamDetail(teamId)).tasks.map((item) => item.subject).sort()).toEqual([
+      "first",
+      "second",
+    ]);
+    const disk = JSON.parse(
+      await readFile(path.join(directory, "state", "teams", teamId, "tasks.json"), "utf8"),
+    );
+    expect(disk).toHaveLength(2);
+  });
+
+  it("rejects spawning into a lead that is being deleted without orphaning its store", async () => {
+    const { host, session, directory } = await fixture(async () => ({ text: "done" }));
+    const lead = await session();
+    await host.teamAction({ action: "spawn", leadSessionId: lead.id, prompt: "inspect" });
+    await host.waitForIdle();
+    const deletion = host.deleteSession(lead.id);
+    await expect(
+      host.teamAction({ action: "spawn", leadSessionId: lead.id, prompt: "too late" }),
+    ).rejects.toThrow("删除");
+    await deletion;
+    const loaded = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(loaded.sessions).toEqual([]);
+    expect(loaded.teams).toEqual([]);
+  });
+
+  it("does not recreate a deleted lead when its first team creation is still being saved", async () => {
+    const { host, session, directory } = await fixture(async () => ({ text: "done" }));
+    const lead = await session();
+    const created = host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      prompt: "too late",
+    });
+    const rejected = expect(created).rejects.toThrow(/删除|不存在/);
+    await host.deleteSession(lead.id);
+    await rejected;
+    const loaded = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(loaded.sessions).toEqual([]);
+    expect(loaded.teams).toEqual([]);
+  });
+
+  it("does not confirm a team shutdown when a descendant's cleanup fails", async () => {
+    let leaf = "";
+    let failCleanup = true;
+    const { host, session } = await fixture(
+      async (input, hooks) => {
+        if (input.prompt.startsWith("任务：\nleaf")) {
+          leaf = input.sessionId;
+          await new Promise<void>((resolve) =>
+            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        } else if (input.prompt.startsWith("[Oint 团队 /")) {
+          await hooks.delegate({ task: "leaf" });
+        }
+        return { text: "done" };
+      },
+      {
+        abort: async (input) => {
+          if (input?.sessionId === leaf && failCleanup) throw new Error("cleanup unconfirmed");
+        },
+      },
+    );
+    const lead = await session();
+    const { teamId } = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      prompt: "start",
+    });
+    const worker = host.snapshot().teams[0]!.members.find((item) => item.name === "worker")!;
+    await until(
+      () =>
+        Boolean(leaf) &&
+        host.snapshot().sessions.find((item) => item.id === worker.sessionId)?.status ===
+          "waiting-child",
+    );
+    try {
+      await expect(host.teamAction({ action: "close", teamId })).rejects.toThrow(
+        "cleanup unconfirmed",
+      );
+      expect(host.snapshot().teams[0]?.status).toBe("active");
+      expect(host.snapshot().teams[0]?.minutes).toBeUndefined();
+    } finally {
+      failCleanup = false;
+    }
+    await host.waitForIdle();
+  });
+
   it("spawns a teammate, shares the task board, delivers mail and closes with minutes", async () => {
     const { host, session, calls } = await fixture(async () => ({ text: "teammate done" }));
     const settings = host.snapshot().settings;

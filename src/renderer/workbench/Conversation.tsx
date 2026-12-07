@@ -4,23 +4,19 @@ import {
   Check,
   CircleAlert,
   Copy,
-  FileText,
-  ImageIcon,
   LoaderCircle,
   Plus,
   Square,
   X,
 } from "lucide-react";
-import { type DragEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AttachmentAction,
   AttachmentActions,
   Attachment as AttachmentCard,
   AttachmentContent,
-  AttachmentGroup,
   AttachmentMedia,
   AttachmentTitle,
-  AttachmentTrigger,
 } from "@/renderer/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/renderer/components/ui/bubble";
 import { Button } from "@/renderer/components/ui/button";
@@ -54,7 +50,9 @@ import type {
   WorkbenchSnapshot,
 } from "@/shared/workbench";
 import { ApprovalCard } from "./ApprovalCard";
+import { AttachmentPreviews } from "./attachment-previews";
 import { ComposerConfiguration } from "./ComposerConfiguration";
+import { NativeAttachments } from "./ConversationAttachments";
 import { ConversationNotice } from "./ConversationNotice";
 import {
   ConversationRunStatus,
@@ -132,68 +130,6 @@ function MessageCopy({
   );
 }
 
-function NativeAttachments({
-  attachments,
-  previews,
-  previewErrors,
-  text,
-  onView,
-  onImageError,
-  onRemove,
-}: {
-  attachments: Attachment[];
-  previews: ReadonlyMap<string, string>;
-  previewErrors: ReadonlySet<string>;
-  text: UIStrings;
-  onView(attachment: Attachment): void;
-  onImageError(path: string): void;
-  onRemove?(id: string): void;
-}) {
-  return (
-    <AttachmentGroup>
-      {attachments.map((attachment) => {
-        const source = !previewErrors.has(attachment.path) && previews.get(attachment.path);
-        const image = attachment.mimeType.startsWith("image/");
-        return (
-          <AttachmentCard key={attachment.id} data-attachment-id={attachment.id} size="sm">
-            <AttachmentMedia variant={image ? "image" : "icon"}>
-              {source ? (
-                <img
-                  src={source}
-                  alt={attachment.name}
-                  onError={() => onImageError(attachment.path)}
-                />
-              ) : image ? (
-                <ImageIcon />
-              ) : (
-                <FileText />
-              )}
-            </AttachmentMedia>
-            <AttachmentContent>
-              <AttachmentTitle>{attachment.name}</AttachmentTitle>
-            </AttachmentContent>
-            <AttachmentTrigger
-              aria-label={`${text.viewAttachment}: ${attachment.name}`}
-              onClick={() => onView(attachment)}
-            />
-            {onRemove && (
-              <AttachmentActions>
-                <AttachmentAction
-                  type="button"
-                  aria-label={`${text.removeAttachment}: ${attachment.name}`}
-                  onClick={() => onRemove(attachment.id)}
-                >
-                  <X />
-                </AttachmentAction>
-              </AttachmentActions>
-            )}
-          </AttachmentCard>
-        );
-      })}
-    </AttachmentGroup>
-  );
-}
-
 export function Conversation({
   session,
   snapshot,
@@ -226,10 +162,9 @@ export function Conversation({
   const [stopping, setStopping] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<ReadonlyMap<string, File>>(new Map());
   const imports = useRef(new Map<string, File>());
-  const [previews, setPreviews] = useState<ReadonlyMap<string, string>>(new Map());
-  const [previewErrors, setPreviewErrors] = useState<ReadonlySet<string>>(new Set());
-  const previewRequests = useRef(new Map<string, Promise<string | undefined>>());
+  const previews = useMemo(() => new AttachmentPreviews(api), [api]);
   const [viewing, setViewing] = useState<Attachment>();
+  const [viewer, setViewer] = useState<{ source?: string; failed?: boolean }>({});
   const formRef = useRef<HTMLFormElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const active = isActive(session.status);
@@ -271,34 +206,22 @@ export function Conversation({
     }
   }, [initialDraft]);
 
-  const preview = useCallback(
-    (attachment: Attachment) => {
-      if (!attachment.mimeType.startsWith("image/")) return Promise.resolve(undefined);
-      let request = previewRequests.current.get(attachment.path);
-      if (!request) {
-        request = api.attachmentPreview(attachment.path).then(
-          (source) => {
-            if (mounted.current)
-              setPreviews((previous) => new Map(previous).set(attachment.path, source));
-            return source;
-          },
-          () => {
-            if (mounted.current)
-              setPreviewErrors((previous) => new Set(previous).add(attachment.path));
-            return undefined;
-          },
-        );
-        previewRequests.current.set(attachment.path, request);
-      }
-      return request;
-    },
-    [api],
-  );
   useEffect(() => {
-    for (const attachment of draft.attachments) void preview(attachment);
-    for (const message of session.messages)
-      for (const attachment of message.attachments ?? []) void preview(attachment);
-  }, [draft.attachments, session.messages, preview]);
+    setViewer({});
+    if (!viewing) return;
+    let active = true;
+    void api.attachmentPreview(viewing.path).then(
+      (source) => {
+        if (active) setViewer({ source });
+      },
+      () => {
+        if (active) setViewer({ failed: true });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, viewing]);
 
   async function importFiles(files: File[]) {
     if (sendingRef.current || configuring || !files.length) return;
@@ -323,7 +246,6 @@ export function Conversation({
           if (!imports.current.has(id)) return;
           if (mounted.current) {
             saveDraft(mergeDraft(latestDraft.current, { text: "", attachments }));
-            for (const attachment of attachments) void preview(attachment);
           } else {
             onDraftChange(session.id, { text: "", attachments }, true);
           }
@@ -381,12 +303,9 @@ export function Conversation({
   }
   function view(attachment: Attachment) {
     if (attachment.mimeType.startsWith("image/")) {
+      setViewer({});
       setViewing(attachment);
-      void preview(attachment);
     } else void api.openPath(attachment.path).catch(reportError);
-  }
-  function imageError(path: string) {
-    setPreviewErrors((previous) => new Set(previous).add(path));
   }
   const delegatedTasks = snapshot.tasks.filter((task) => task.parentSessionId === session.id);
   const linkedTaskIds = new Set(
@@ -521,10 +440,8 @@ export function Conversation({
                               <NativeAttachments
                                 attachments={message.attachments}
                                 previews={previews}
-                                previewErrors={previewErrors}
                                 text={text}
                                 onView={view}
-                                onImageError={imageError}
                               />
                             )}
                             {user ? (
@@ -674,10 +591,9 @@ export function Conversation({
                           <NativeAttachments
                             attachments={draft.attachments}
                             previews={previews}
-                            previewErrors={previewErrors}
+                            eager
                             text={text}
                             onView={view}
-                            onImageError={imageError}
                             onRemove={(id) =>
                               saveDraft({
                                 ...latestDraft.current,
@@ -809,15 +725,15 @@ export function Conversation({
           <DialogContent className="sm:max-w-3xl" aria-describedby={undefined}>
             <DialogTitle>{viewing?.name}</DialogTitle>
             {viewing &&
-              (previewErrors.has(viewing.path) ? (
+              (viewer.failed ? (
                 <p role="alert" className="text-muted-foreground">
                   {text.attachmentFailed}
                 </p>
-              ) : previews.get(viewing.path) ? (
+              ) : viewer.source ? (
                 <img
-                  src={previews.get(viewing.path)}
+                  src={viewer.source}
                   alt={viewing.name}
-                  onError={() => imageError(viewing.path)}
+                  onError={() => setViewer({ failed: true })}
                   className="max-h-[75vh] w-full object-contain"
                 />
               ) : (

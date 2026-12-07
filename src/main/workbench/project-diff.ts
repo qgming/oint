@@ -29,7 +29,8 @@ const emptyGitState: ProjectGitState = {
 
 async function git(root: string, args: string[], timeout = 30_000) {
   try {
-    const { stdout } = await execute("git", ["-C", root, ...args], {
+    // All file arguments come from directory/status entries, never pathspec patterns.
+    const { stdout } = await execute("git", ["--literal-pathspecs", "-C", root, ...args], {
       windowsHide: true,
       timeout,
       maxBuffer: 16 * 1024 * 1024,

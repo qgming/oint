@@ -13,11 +13,12 @@ import type {
   WorkbenchProject,
 } from "@/shared/workbench";
 
-/** Stable bucket identity: one local day + conversation + backend + model. */
+/** Stable bucket identity: one local day + conversation + backend + model + native execution. */
 export function usageBucketKey(
-  bucket: Pick<StoredUsageBucket, "date" | "sessionId" | "backend" | "model">,
+  bucket: Pick<StoredUsageBucket, "date" | "sessionId" | "backend" | "model" | "nativeSessionId">,
 ): string {
-  return `${bucket.date}\u0000${bucket.sessionId}\u0000${bucket.backend}\u0000${bucket.model}`;
+  const key = `${bucket.date}\u0000${bucket.sessionId}\u0000${bucket.backend}\u0000${bucket.model}`;
+  return bucket.nativeSessionId === undefined ? key : `${key}\u0000${bucket.nativeSessionId}`;
 }
 
 /** Stable model key shared by the trend chart and the donut legend. */

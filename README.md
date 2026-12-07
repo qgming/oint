@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子代理。
 
 <p>
-  <img alt="Version 0.3.1" src="https://img.shields.io/badge/version-0.3.1-171717?style=flat-square" />
+  <img alt="Version 0.3.2" src="https://img.shields.io/badge/version-0.3.2-171717?style=flat-square" />
   <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-62666D?style=flat-square" />
   <img alt="Electron 44" src="https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white" />
@@ -33,7 +33,7 @@
 
 Oint 是一个面向 **Windows** 的本地 Agent CLI 工作台，支持 **Claude Code、Codex、Pi、Antigravity CLI 和 OpenCode**。各 CLI 继续使用自己的模型、登录、工具与配置，Oint 提供统一的会话界面、进程管理和跨 CLI 子代理协作。
 
-**0.3.1 起仅发布 Windows x64 版本**：内置工具与 Agent 团队默认开启；「关于」中的更新日志改为独立 Markdown 弹窗查看。
+**0.3.2** 加固 Windows 进程启动，修复团队权限与停止行为，改进 Git 刷新、用量统计和历史图片加载。详见 [0.3.2 发布说明](changelogs/0.3.2.md)。当前仅发布 Windows x64 版本，内置工具与 Agent 团队默认开启。
 
 你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，在右侧查看子代理的执行过程、处理审批，再由 Claude Code 读取结果继续工作。**五种 CLI 均可作为父会话或子会话。**
 
@@ -176,12 +176,12 @@ Agent 团队默认开启（可在「设置 → 工具」关闭）。lead 会话�
 - `spawn` 创建成员，`send` 发送一对一消息，`task_create` / `task_update` / `task_list` / `task_get` 管理共享任务板。
 - 任务支持负责人、状态和 `blockedBy` 前置依赖；Oint 会拒绝自依赖和依赖环，并拦截提前完成。
 - 消息在收件人下一轮对话开始时送达，不会打断正在执行的任务。
-- lead 可以暂停、恢复、重建或停止成员，也可以关闭整个团队；暂停会保留未送达消息，关闭会生成纪要草稿。
+- lead 可以暂停、恢复、重建或停止成员，也可以关闭整个团队；暂停会保留未送达消息，关闭会生成纪要草稿。停止会等待成员及其委派后代退出，清理失败时会明确报错。
 - 右侧团队面板显示成员状态、消息和纪要；应用重启后团队默认暂停、队友离线，等待 lead 恢复或重建。
 - 关闭团队后 lead 仍可继续普通对话；队友不能再接收消息，暂停或重建等团队操作会明确报错。
 - Codex 已有会话在创建时固定动态工具列表，需要新建会话才能获得团队工具。
 
-团队只共享任务板与邮箱，不会自动复制完整父会话历史。需要完整上下文时，应在任务或消息中写清楚背景、涉及文件和预期结果。
+队友共享 lead 的实际工作目录；lead 在独立 worktree 中时，队友也在该 worktree 中执行。创建或重建成员时，权限以 lead 当前生效的权限和委派上限为准。团队只共享任务板与邮箱，不会自动复制完整父会话历史。需要完整上下文时，应在任务或消息中写清楚背景、涉及文件和预期结果。
 
 ## 架构
 
@@ -233,7 +233,7 @@ npm run dev
 
 关闭窗口后任务继续在托盘运行；从托盘明确退出时，有运行中的任务会先请求确认并停止受管进程。备份前应从托盘退出，再复制整个数据目录。原生会话与凭据仍可能位于各 CLI 自己的目录，跨机器恢复还需要保留对应 CLI 环境；Git worktree 与原仓库有关联，应由 Git 管理。
 
-异常退出后，未完成任务会标记为已中断，等待手动发送消息继续。重构版以 `workbench.json` 作为存储起点，不迁移开发阶段的历史格式；原有文件不会被删除。Oint 只恢复从工作台创建的原生会话。
+异常退出后，未完成任务会标记为已中断，等待手动发送消息继续。已有会话切换 CLI 时保留历史任务及原生用量归属，下一轮使用新配置；缓存升级会自动重新扫描，不修改 CLI 原始历史。Oint 只恢复从工作台创建的原生会话。工作台数据损坏或版本不受支持时会明确报错，原文件保留，避免静默重置历史。
 
 ## 开发与打包
 
@@ -257,8 +257,8 @@ npm run dev
 `CI` 工作流在 Windows 上检查代码、测试与构建。发布时将 `package.json` 和 `package-lock.json` 更新为同一稳定版本，在 `changelogs/` 新增同名 Markdown 文件，首行写 `# <版本>`。提交后推送对应标签，例如：
 
 ```sh
-git tag v0.3.1
-git push origin v0.3.1
+git tag -a v0.3.2 -m "Oint 0.3.2"
+git push --atomic origin main v0.3.2
 ```
 
 标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建 Windows 安装包，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
@@ -278,11 +278,15 @@ build/                     # 打包图标等源码资源
 
 `dist/`、`dist-electron/` 和 `release/` 是构建产物；`build/` 是需要维护的资源目录。
 
+Electron 默认从官方源下载。如需使用镜像，可在执行 `npm ci` 前设置 `ELECTRON_MIRROR` 环境变量；不要把 Electron 专用参数写成 npm 配置。
+
 ## 文档
 
 | 文档 | 内容 |
 | --- | --- |
 | [README](README.md) | 使用、数据、开发与发布流程 |
+| [工程审查与验证](docs/engineering-review-2026-12-07.md) | 安全、稳定性、性能与体验问题的修复、验证及剩余限制 |
+| [0.3.2 发布说明](changelogs/0.3.2.md) | Windows 执行安全、团队可靠性、Git、用量与图片性能修复 |
 | [更新日志](CHANGELOG.md) | 正式版本索引 |
 | [0.3.1 发布说明](changelogs/0.3.1.md) | 仅发布 Windows、默认开启工具与 Markdown 更新日志 |
 | [0.3.0 发布说明](changelogs/0.3.0.md) | Agent 团队、内置工具开关与生命周期修复 |

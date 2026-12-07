@@ -532,8 +532,13 @@ export interface WorkbenchSnapshot {
   settings: WorkbenchSettings;
 }
 
+export interface NativeUsageIdentity {
+  backend: BackendId;
+  nativeSessionId: string;
+}
+
 /**
- * Usage accumulated by the host for one local day, conversation, backend and
+ * Usage accumulated by the host for one local day, conversation, native execution, backend and
  * model. Buckets are additive: every usage reading is folded into the bucket of
  * the moment it was reported, so the ledger survives restarts without keeping
  * one record per model call.
@@ -545,6 +550,8 @@ export interface StoredUsageBucket {
   projectId: string;
   backend: BackendId;
   model: string;
+  /** Native execution identity; absent in ledgers written by older versions. */
+  nativeSessionId?: string;
   /** All input tokens processed, including cache reads. */
   inputTokens: number;
   outputTokens: number;
@@ -847,7 +854,7 @@ export interface WorkbenchApi extends UpdateApi {
   pickAttachments(): Promise<Attachment[]>;
   importAttachments(paths: string[]): Promise<Attachment[]>;
   importAttachmentData(name: string, data: Uint8Array): Promise<Attachment>;
-  attachmentPreview(path: string): Promise<string>;
+  attachmentPreview(path: string, thumbnail?: boolean): Promise<string>;
   toolImagePreview(sessionId: string, toolId: string): Promise<string>;
   listProjectFiles(projectId: string, directory?: string): Promise<ProjectDirectory>;
   readProjectFile(projectId: string, path: string): Promise<ProjectFilePreview>;

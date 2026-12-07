@@ -5,6 +5,7 @@ import readline from "node:readline";
 import { dayKeyOf } from "@/shared/local-day";
 import type {
   BackendId,
+  NativeUsageIdentity,
   StoredUsageBucket,
   UsageSessionRecord,
   WorkbenchProject,
@@ -261,12 +262,22 @@ async function scanClaudeFile(file: string): Promise<FileScan> {
 
 /* ── Codex ───────────────────────────────────────────────────────────────── */
 
+interface CodexUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  reasoning_output_tokens: number;
+  total_tokens: number;
+}
+
 async function scanCodexFile(file: string): Promise<FileScan> {
   const readings: Reading[] = [];
   let sessionId = "";
+  let parentSessionId: string | undefined;
   let cwd: string | undefined;
   let model = "unknown";
-  let previousTotal = 0;
+  let previous: CodexUsage | undefined;
+  const seen = new Set<string>();
   let index = 0;
   await forEachLine(file, (line) => {
     if (
@@ -280,6 +291,7 @@ async function scanCodexFile(file: string): Promise<FileScan> {
     const payload = (entry.payload ?? {}) as Record<string, unknown>;
     if (entry.type === "session_meta") {
       sessionId = str(payload.session_id) || str(payload.id) || sessionId;
+      if (str(payload.parent_thread_id)) parentSessionId = `codex:${str(payload.parent_thread_id)}`;
       if (str(payload.cwd)) cwd = str(payload.cwd);
       return;
     }
@@ -291,24 +303,54 @@ async function scanCodexFile(file: string): Promise<FileScan> {
     if (entry.type !== "event_msg" || payload.type !== "token_count") return;
     const info = payload.info as Record<string, unknown> | undefined;
     if (!info) return;
-    const last = info.last_token_usage as Record<string, unknown> | undefined;
-    const total = info.total_token_usage as Record<string, unknown> | undefined;
-    let delta = last;
-    if (!delta && total) {
-      const value = num(total.total_tokens);
-      const difference = value - previousTotal;
-      if (difference > 0)
-        delta = {
-          input_tokens: 0,
-          output_tokens: difference,
-          cached_input_tokens: 0,
-          reasoning_output_tokens: 0,
-        };
-      previousTotal = Math.max(previousTotal, value);
-    }
-    if (!delta) return;
     const at = atOf(entry.timestamp) || atOf(payload.timestamp);
     if (!at) return;
+    const last = info.last_token_usage as Record<string, unknown> | undefined;
+    const total = info.total_token_usage as Record<string, unknown> | undefined;
+    const fields = [
+      "input_tokens",
+      "output_tokens",
+      "cached_input_tokens",
+      "reasoning_output_tokens",
+    ] as const;
+    let delta: Record<string, unknown> | undefined = last;
+    if (total) {
+      const current: CodexUsage = {
+        input_tokens: num(total.input_tokens),
+        output_tokens: num(total.output_tokens),
+        cached_input_tokens: num(total.cached_input_tokens),
+        reasoning_output_tokens: num(total.reasoning_output_tokens),
+        total_tokens: num(total.total_tokens) || num(total.input_tokens) + num(total.output_tokens),
+      };
+      // token_count is also emitted for context/status changes. An unchanged
+      // cumulative snapshot is a replay, even when last_token_usage is present.
+      const reset = previous !== undefined && current.total_tokens < previous.total_tokens;
+      if (previous && current.total_tokens === previous.total_tokens) {
+        previous = current;
+        return;
+      }
+      delta = Object.fromEntries(
+        fields.map((field) => [
+          field,
+          reset
+            ? num((last ?? total)[field])
+            : Math.max(0, current[field] - (previous?.[field] ?? 0)),
+        ]),
+      );
+      // Some older histories only expose total_tokens. Keep that usage as
+      // output rather than dropping it, without mixing cumulative and last.
+      if (total.input_tokens === undefined && total.output_tokens === undefined)
+        delta.output_tokens = reset
+          ? num(last?.total_tokens) || current.total_tokens
+          : current.total_tokens - (previous?.total_tokens ?? 0);
+      previous = current;
+    } else if (last) {
+      const key = JSON.stringify([at, model, last]);
+      if (seen.has(key)) return;
+      seen.add(key);
+    }
+    if (!delta) return;
+    if (!fields.some((field) => num(delta[field]) > 0)) return;
     const owner = `codex:${sessionId || path.basename(file, ".jsonl")}`;
     index += 1;
     readings.push({
@@ -326,7 +368,9 @@ async function scanCodexFile(file: string): Promise<FileScan> {
   });
   return {
     buckets: foldReadings(readings),
-    sessions: sessionId ? [{ id: `codex:${sessionId}` }] : [],
+    sessions: sessionId
+      ? [{ id: `codex:${sessionId}`, ...(parentSessionId ? { parentSessionId } : {}) }]
+      : [],
     cwd,
   };
 }
@@ -504,7 +548,7 @@ function roots(options: NativeUsageOptions): Required<Omit<NativeUsageOptions, "
 }
 
 interface CacheDocument {
-  version: 1;
+  version: 2;
   files: Record<string, { size: number; mtimeMs: number; scan: FileScan }>;
 }
 
@@ -513,7 +557,7 @@ async function loadCache(file: string | undefined): Promise<void> {
   loadedCacheFile = file;
   try {
     const document = JSON.parse(await fs.readFile(file, "utf8")) as CacheDocument;
-    if (document.version !== 1) return;
+    if (document.version !== 2) return;
     for (const [target, entry] of Object.entries(document.files)) {
       if (!FILE_CACHE.has(target))
         FILE_CACHE.set(target, { size: entry.size, mtimeMs: entry.mtimeMs, scan: entry.scan });
@@ -531,7 +575,7 @@ async function saveCache(file: string | undefined, seen: ReadonlySet<string>): P
       files[target] = { size: entry.size, mtimeMs: entry.mtimeMs, scan: entry.scan };
   const temporary = `${file}.tmp`;
   try {
-    await fs.writeFile(temporary, JSON.stringify({ version: 1, files } satisfies CacheDocument));
+    await fs.writeFile(temporary, JSON.stringify({ version: 2, files } satisfies CacheDocument));
     await fs.rename(temporary, file);
   } catch {
     await fs.rm(temporary, { force: true }).catch(() => undefined);
@@ -654,6 +698,7 @@ export interface OintUsageSession {
   projectId: string;
   backend: BackendId;
   nativeSessionId?: string;
+  nativeUsageSessions?: NativeUsageIdentity[];
   parentSessionId?: string;
   title?: string;
 }
@@ -677,22 +722,39 @@ export interface OintUsageFold {
  * A native file is matched by the session id Oint recorded when it launched
  * the conversation; sessions the user ran directly in the same project
  * directory are someone else's history and stay out. Native history is the
- * source of truth for any session it covers, so the live ledger is kept only
- * for sessions the scan did not cover (Antigravity, or a CLI whose file was
- * removed). That keeps a counted turn from appearing twice while still
+ * source of truth for each native execution/day it covers, so the live ledger
+ * remains for other backends, previous contexts and missing history files.
+ * That keeps a counted turn from appearing twice while still
  * backfilling everything the app recorded before the ledger existed.
  */
 export function foldOintUsage(input: OintUsageFoldInput): OintUsageFold {
   const owners = new Map<string, OintUsageSession>();
   for (const session of input.sessions) {
-    if (!session.nativeSessionId) continue;
-    owners.set(`${session.backend}:${session.nativeSessionId}`, session);
+    for (const identity of session.nativeUsageSessions ?? [])
+      owners.set(`${identity.backend}:${identity.nativeSessionId}`, session);
+    if (session.nativeSessionId)
+      owners.set(`${session.backend}:${session.nativeSessionId}`, session);
   }
-  const resolve = (nativeSessionId: string): OintUsageSession[] => {
+  const identityCounts = new Map<string, number>();
+  for (const [identity, owner] of owners) {
+    const key = `${owner.id}\u0000${identity.slice(0, identity.indexOf(":"))}`;
+    identityCounts.set(key, (identityCounts.get(key) ?? 0) + 1);
+  }
+  const nativeParents = new Map(
+    input.scan.sessions
+      .filter((session) => session.parentSessionId)
+      .map((session) => [session.id, session.parentSessionId as string]),
+  );
+  const resolve = (nativeSessionId: string, seen = new Set<string>()): OintUsageSession[] => {
+    if (seen.has(nativeSessionId)) return [];
+    seen.add(nativeSessionId);
     const direct = owners.get(nativeSessionId);
     if (direct) return [direct];
     const marker = nativeSessionId.indexOf(":agent:");
-    if (marker < 0) return [];
+    if (marker < 0) {
+      const parent = nativeParents.get(nativeSessionId);
+      return parent ? resolve(parent, seen) : [];
+    }
     const parentKey = nativeSessionId.slice(0, marker);
     const parent = owners.get(parentKey);
     const backend = parentKey.slice(0, parentKey.indexOf(":"));
@@ -701,17 +763,37 @@ export function foldOintUsage(input: OintUsageFoldInput): OintUsageFold {
   };
 
   const covered = new Set<string>();
+  const legacyCovered = new Set<string>();
+  const coverageKey = (sessionId: string, backend: BackendId, date: string, nativeId?: string) =>
+    JSON.stringify([sessionId, backend, date, nativeId]);
   const nativeBuckets: StoredUsageBucket[] = [];
   for (const bucket of input.scan.buckets) {
     const appSessions = resolve(bucket.sessionId);
     if (appSessions.length === 0) continue;
-    for (const app of appSessions) covered.add(app.id);
+    const marker = bucket.sessionId.indexOf(":agent:");
+    const identity =
+      marker < 0 ? bucket.sessionId : `${bucket.backend}:${bucket.sessionId.slice(marker + 7)}`;
+    for (const app of appSessions) {
+      // A native subagent belongs to its parent's project, but must not
+      // suppress the parent's own ledger if the parent history is missing.
+      if (owners.get(identity) !== app) continue;
+      covered.add(
+        coverageKey(app.id, bucket.backend, bucket.date, identity.slice(bucket.backend.length + 1)),
+      );
+      // Pre-identity ledgers cannot be split across native contexts. Only
+      // replace them when the backend has one unambiguous execution identity.
+      if (identityCounts.get(`${app.id}\u0000${bucket.backend}`) === 1)
+        legacyCovered.add(coverageKey(app.id, bucket.backend, bucket.date));
+    }
     // Worktrees scan under their own directory; attribute them to the app
     // project the session actually belongs to.
     nativeBuckets.push({ ...bucket, projectId: appSessions[0]?.projectId ?? bucket.projectId });
   }
 
-  const ledger = input.ledger.filter((bucket) => !covered.has(bucket.sessionId));
+  const ledger = input.ledger.filter((bucket) => {
+    const key = coverageKey(bucket.sessionId, bucket.backend, bucket.date, bucket.nativeSessionId);
+    return !(bucket.nativeSessionId === undefined ? legacyCovered : covered).has(key);
+  });
   const keep = (bucket: StoredUsageBucket) =>
     input.projectId === undefined || bucket.projectId === input.projectId;
   const buckets = [...nativeBuckets, ...ledger].filter(keep);
@@ -720,7 +802,20 @@ export function foldOintUsage(input: OintUsageFoldInput): OintUsageFold {
   return {
     buckets,
     sessions: [
-      ...input.scan.sessions,
+      ...input.scan.sessions.map((session) => {
+        const owner = owners.get(session.id);
+        if (!owner) return session;
+        // Oint starts delegated sessions as independent native conversations.
+        // Keep their app parent marker when native usage replaces the ledger;
+        // descendants without a direct owner retain their native parent links.
+        return {
+          ...session,
+          ...(owner.parentSessionId === undefined
+            ? {}
+            : { parentSessionId: owner.parentSessionId }),
+          ...(owner.title === undefined ? {} : { title: owner.title }),
+        };
+      }),
       ...input.sessions
         .filter((session) => ledgerIds.has(session.id))
         .map(({ id, parentSessionId, title }) => ({

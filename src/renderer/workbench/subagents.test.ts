@@ -39,6 +39,40 @@ function tool(id: string, input: unknown, output: unknown, name = "spawn_agent")
 }
 
 describe("native subagent index", () => {
+  it("reuses one index for every consumer of a snapshot and rebuilds for the next snapshot", () => {
+    let inputReads = 0;
+    const native = tool("review", { prompt: "Inspect the project" }, "Done", "Agent");
+    const input = native.input;
+    Object.defineProperty(native, "input", {
+      get() {
+        inputReads += 1;
+        return input;
+      },
+    });
+    const current = session([native]);
+    const first = nativeAgents(current);
+    const reads = inputReads;
+    for (let consumer = 0; consumer < 100; consumer++) expect(nativeAgents(current)).toBe(first);
+    expect(inputReads).toBe(reads);
+
+    const next = {
+      ...current,
+      messages: [
+        {
+          ...current.messages[0]!,
+          tools: [
+            tool("review", { prompt: "Inspect the project" }, "Done", "Agent"),
+            tool("second", { prompt: "Inspect the changes" }, "Done", "Agent"),
+          ],
+        },
+      ],
+    };
+    const updated = nativeAgents(next);
+    expect(updated).not.toBe(first);
+    expect(updated).toHaveLength(2);
+    expect(first).toHaveLength(1);
+  });
+
   it("keeps the full dispatch instruction separately from a native child's short title", () => {
     const entries = nativeAgents(
       session([

@@ -55,6 +55,11 @@ function paths(value: unknown): string[] {
   return value.map(text);
 }
 
+function optionalBoolean(value: unknown): boolean | undefined {
+  if (value === undefined || typeof value === "boolean") return value;
+  throw new Error("无效的布尔参数。");
+}
+
 export function registerWorkbenchIpc(
   host: WorkbenchHost,
   window: () => BrowserWindow | null,
@@ -264,7 +269,7 @@ export function registerWorkbenchIpc(
       case "importAttachmentData":
         return importAttachmentData(host.dataDir, text(args[0]), args[1] as Uint8Array);
       case "attachmentPreview":
-        return attachmentPreview(host.dataDir, text(args[0]));
+        return attachmentPreview(host.dataDir, text(args[0]), optionalBoolean(args[1]));
       case "toolImagePreview":
         return toolImagePreview(host.snapshot(), host.dataDir, text(args[0]), text(args[1]));
       case "listProjectFiles":
@@ -284,7 +289,7 @@ export function registerWorkbenchIpc(
           text(args[1]),
           args[2] === undefined ? undefined : text(args[2]),
           args[3] === undefined ? undefined : (text(args[3]) as ProjectDiffStatus),
-          args[4] === true,
+          optionalBoolean(args[4]),
         );
       case "gitStage":
         return gitStage(host.snapshot(), text(args[0]), paths(args[1]));

@@ -108,7 +108,7 @@ export function GitBranchMenu({
   text,
   language,
   disabled,
-  onApplied,
+  runMutation,
   reportError,
 }: {
   api: WorkbenchApi;
@@ -117,7 +117,7 @@ export function GitBranchMenu({
   text: UIStrings;
   language: string;
   disabled: boolean;
-  onApplied: (diff: ProjectDiff) => void;
+  runMutation(action: () => Promise<ProjectDiff>): Promise<ProjectDiff>;
   reportError: (error: unknown) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -166,7 +166,7 @@ export function GitBranchMenu({
     if (busy || disabled) return;
     setBusy(true);
     try {
-      onApplied(await action());
+      await runMutation(action);
       setOpen(false);
       setQuery("");
     } catch (reason) {

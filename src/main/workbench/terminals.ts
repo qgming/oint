@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { type IPty, spawn } from "node-pty";
 import type { TerminalCreateInput, TerminalInfo } from "@/shared/workbench";
+import { windowsSystemExecutable } from "./windows-system";
 
 const maxBufferedOutput = 1024 * 1024;
 
@@ -39,10 +40,9 @@ function resolveWorkingDirectory(value: unknown): string {
 
 function shellCommand(): { file: string; args: string[] } {
   if (process.platform === "win32") {
-    const root = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
-    const powershell = path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const powershell = windowsSystemExecutable("powershell");
     if (existsSync(powershell)) return { file: powershell, args: ["-NoLogo"] };
-    return { file: process.env.ComSpec ?? "cmd.exe", args: [] };
+    return { file: windowsSystemExecutable("cmd"), args: [] };
   }
   return { file: process.env.SHELL || "/bin/bash", args: [] };
 }

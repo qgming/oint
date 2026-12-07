@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialElicitationAnswers } from "@/shared/elicitation";
 import type { BackendInfo } from "@/shared/workbench";
 import type { BackendEvent, BackendHooks, BackendRunInput } from "../backend";
+import { executableCommand } from "../discovery";
 
 const sdk = vi.hoisted(() => ({
   options: undefined as Options | undefined,
@@ -38,6 +39,8 @@ const sdk = vi.hoisted(() => ({
   filterEscalatingDefaultMode: vi.fn((resolved: ResolvedSettings) => resolved.effective),
   parallelCalls: false,
   messages: [] as unknown[],
+  spawnCommand: undefined as { command: string; args: string[] } | undefined,
+  stdout: "",
 }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   resolveSettings: sdk.resolveSettings,
@@ -56,11 +59,16 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
     sdk.options = options;
     sdk.prompt = prompt;
     const child = options.spawnClaudeCodeProcess!({
-      command: process.execPath,
-      args: ["-e", "setInterval(()=>{},1000)"],
+      ...(sdk.spawnCommand ?? {
+        command: process.execPath,
+        args: ["-e", "setInterval(()=>{},1000)"],
+      }),
       cwd: options.cwd,
       env: process.env,
       signal: new AbortController().signal,
+    });
+    child.stdout.on("data", (chunk) => {
+      sdk.stdout += chunk.toString();
     });
     const generate = async function* (): AsyncGenerator<unknown> {
       await new Promise((resolve) => child.on("spawn" as "exit", resolve));
@@ -151,6 +159,8 @@ afterEach(async () => {
   sdk.nativePermission = undefined;
   sdk.messages = [];
   sdk.parallelCalls = false;
+  sdk.spawnCommand = undefined;
+  sdk.stdout = "";
 });
 
 async function fixture() {
@@ -191,6 +201,34 @@ async function fixture() {
 }
 
 describe("Claude SDK bridge", () => {
+  it.each(["js", "mjs", "cjs"])(
+    "runs a .%s installation with the resolved Node instead of a project executable",
+    async (extension) => {
+      const test = await fixture();
+      const entry = path.join(test.input.cwd, `claude.${extension}`);
+      await writeFile(
+        entry,
+        "process.stdout.write(JSON.stringify({execPath:process.execPath,cwd:process.cwd()}));setInterval(()=>{},1000);",
+      );
+      // Windows CreateProcessW accepts an extensionless PE named node in cwd.
+      await copyFile(process.execPath, path.join(test.input.cwd, "node"));
+      await copyFile(process.execPath, path.join(test.input.cwd, "node.exe"));
+      test.info.path = entry;
+      test.input.allowDelegation = false;
+      sdk.spawnCommand = {
+        command: extension === "cjs" ? entry : "node",
+        args: extension === "cjs" ? [] : [entry],
+      };
+      const resolved = await executableCommand(entry, []);
+      await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+      const launched = JSON.parse(sdk.stdout);
+      expect(await realpath(launched.execPath)).toBe(await realpath(resolved.executable));
+      expect(launched.cwd).toBe(test.input.cwd);
+      expect(sdk.options?.pathToClaudeCodeExecutable).toBe(entry);
+    },
+    20_000,
+  );
+
   it("handles concurrent MCP calls independently with stable request identities", async () => {
     const test = await fixture();
     sdk.parallelCalls = true;
