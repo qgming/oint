@@ -38,50 +38,27 @@ jobs:
           fi
 
   package:
-    name: Build (${{ matrix.name }})
+    name: Build (Windows x64)
     needs: validate
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows-x64
-            os: windows-latest
-            command: npx electron-builder --win --x64 --publish never
-          - name: mac-arm64
-            os: macos-15
-            command: npx electron-builder --mac --arm64 --publish never
-          - name: linux-x64
-            os: ubuntu-24.04
-            command: npx electron-builder --linux --x64 --publish never
-          - name: linux-arm64
-            os: ubuntu-24.04-arm
-            command: npx electron-builder --linux --arm64 --publish never
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22.22.0
           cache: npm
-      - name: Install Linux packaging dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libarchive-tools rpm
       - run: npm ci
       - run: npm run lint
       - run: npm test
       - run: npm run build
       - name: Package installers and update metadata
-        run: ${{ matrix.command }}
+        run: npx electron-builder --win --x64 --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: oint-${{ matrix.name }}
+          name: oint-windows-x64
           path: |
             release/*.exe
-            release/*.dmg
-            release/*.zip
-            release/*.AppImage
-            release/*.deb
             release/*.blockmap
             release/latest*.yml
           if-no-files-found: error

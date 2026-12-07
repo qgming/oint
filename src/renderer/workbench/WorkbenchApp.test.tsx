@@ -98,18 +98,15 @@ function mockApi(initial: WorkbenchSnapshot) {
     updateState: vi.fn(async () => ({
       status: "idle" as const,
       currentVersion: "0.1.0",
-      installation: "restart" as const,
     })),
     subscribeUpdates: vi.fn(() => () => {}),
     checkForUpdates: vi.fn(async () => ({
       status: "up-to-date" as const,
       currentVersion: "0.1.0",
-      installation: "restart" as const,
     })),
     downloadUpdate: vi.fn(async () => ({
       status: "downloaded" as const,
       currentVersion: "0.1.0",
-      installation: "restart" as const,
     })),
     installUpdate: vi.fn(async () => {}),
     createTerminal: vi.fn(async () => ({ id: "terminal", pid: 1, cwd: "" })),
@@ -3595,9 +3592,8 @@ describe("CLI workbench", () => {
     const { api } = mockApi(fixture());
     vi.mocked(api.updateState).mockResolvedValue({
       status: "available",
-      currentVersion: "0.3.0",
+      currentVersion: "0.3.1",
       version: "0.3.1",
-      installation: "restart",
       releaseNotes: "# Fixed release\n\n- Teams stay enabled",
     });
     render(<WorkbenchApp api={api} />);

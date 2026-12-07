@@ -19,7 +19,6 @@ const state: UpdateState = {
   status: "available",
   currentVersion: "0.1.0",
   version: "0.2.0",
-  installation: "restart",
   releaseNotes: [
     "# A new release",
     "",
@@ -78,7 +77,7 @@ describe("update controls", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("checks manually from About, renders Markdown notes in a dialog and explains the macOS installation action", () => {
+  it("checks manually from About and renders Markdown notes in a dialog", () => {
     const { api } = fixture();
     const view = render(
       <UpdatePanel
@@ -93,12 +92,11 @@ describe("update controls", () => {
     view.rerender(
       <UpdatePanel
         api={api}
-        state={{ ...state, installation: "manual", status: "downloaded" }}
+        state={{ ...state, status: "downloaded" }}
         text={text}
         language="en-US"
       />,
     );
-    expect(screen.getByText(text.manualUpdateDescription)).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: text.releaseNotes })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: text.viewReleaseNotes }));
     const notes = screen.getByRole("dialog", { name: text.releaseNotes });
@@ -111,7 +109,7 @@ describe("update controls", () => {
     ).toEqual(["Faster startup", "Better teams"]);
     fireEvent.click(within(notes).getByRole("button", { name: text.close }));
     expect(screen.queryByRole("dialog", { name: text.releaseNotes })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: text.openUpdate }));
+    fireEvent.click(screen.getByRole("button", { name: text.installUpdate }));
     expect(api.installUpdate).toHaveBeenCalledTimes(1);
   });
 

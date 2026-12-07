@@ -56,11 +56,10 @@ async function fixture(
     directory: target,
     packaged: true,
     currentVersion: "0.1.0",
-    installation: "restart" as const,
     now: () => time,
     onChange: vi.fn(),
     onDownloaded: vi.fn(),
-    install: vi.fn(async (_file: string) => {}),
+    install: vi.fn(async () => {}),
     ...overrides,
   };
   return {
@@ -150,7 +149,7 @@ describe("application updates", () => {
     expect(test.updater.allowPrerelease).toBe(false);
     expect(test.updater.allowDowngrade).toBe(false);
     await Promise.all([test.service.install(), test.service.install()]);
-    expect(test.options.install).toHaveBeenCalledExactlyOnceWith("verified-update.exe");
+    expect(test.options.install).toHaveBeenCalledOnce();
   });
 
   it("does not download a retracted update restored from the notification cache", async () => {

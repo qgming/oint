@@ -1,11 +1,10 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeImage, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeImage, Tray } from "electron";
 import electronUpdater from "electron-updater";
 import { UPDATE_IPC } from "@/shared/updates";
 import { TERMINAL_IPC, type TerminalEvent, WORKBENCH_IPC } from "@/shared/workbench";
-import { MacArchiveUpdater } from "./mac-updater";
 import { UpdateService } from "./updates";
 import { createBackend } from "./workbench/adapters";
 import { detectBackends } from "./workbench/discovery";
@@ -144,33 +143,21 @@ async function promptUpdateInstall(): Promise<void> {
   showWindow();
   if (!mainWindow) return;
   const chinese = host?.snapshot().settings.language !== "en-US";
-  const manual = state.installation === "manual";
   const result = await dialog.showMessageBox(mainWindow, {
     type: "info",
     title: chinese ? "更新已下载" : "Update downloaded",
     message: chinese ? `Oint ${state.version} 已准备就绪` : `Oint ${state.version} is ready`,
-    detail: manual
-      ? chinese
-        ? "打开更新包后，退出 Oint 并将新版本拖入「应用程序」替换。"
-        : "Open the archive, quit Oint, and drag the new version into Applications to replace it."
-      : chinese
-        ? "安装将停止正在执行的任务，并重新启动 Oint。也可以稍后从侧栏安装。"
-        : "Installation will stop running tasks and restart Oint. You can also install later from the sidebar.",
-    buttons: chinese
-      ? ["稍后", manual ? "打开更新包" : "安装并重启"]
-      : ["Later", manual ? "Open update" : "Install and restart"],
+    detail: chinese
+      ? "安装将停止正在执行的任务，并重新启动 Oint。也可以稍后从侧栏安装。"
+      : "Installation will stop running tasks and restart Oint. You can also install later from the sidebar.",
+    buttons: chinese ? ["稍后", "安装并重启"] : ["Later", "Install and restart"],
     defaultId: 1,
     cancelId: 0,
   });
   if (result.response === 1) await updates?.install();
 }
 
-async function installUpdate(file: string): Promise<void> {
-  if (process.platform === "darwin") {
-    const error = await shell.openPath(file);
-    if (error) throw new Error(error);
-    return;
-  }
+async function installUpdate(): Promise<void> {
   if (quitPending || quitting) return;
   quitPending = true;
   let resume: (() => void) | undefined;
@@ -239,14 +226,11 @@ if (!app.requestSingleInstanceLock()) {
             mainWindow.webContents.send(WORKBENCH_IPC.snapshot, snapshot);
         },
       });
-      const updater =
-        process.platform === "darwin" ? new MacArchiveUpdater() : electronUpdater.autoUpdater;
       updates = new UpdateService({
-        updater,
+        updater: electronUpdater.autoUpdater,
         currentVersion: app.getVersion(),
         packaged: app.isPackaged,
         directory: dataDir,
-        installation: process.platform === "darwin" ? "manual" : "restart",
         onChange: (state) => {
           if (mainWindow && !mainWindow.isDestroyed())
             mainWindow.webContents.send(UPDATE_IPC.state, state);

@@ -12,7 +12,6 @@ export function useAppUpdates(api: WorkbenchApi): UpdateState {
   const [state, setState] = useState<UpdateState>({
     status: "idle",
     currentVersion: version,
-    installation: "restart",
   });
   useEffect(() => {
     let active = true;
@@ -43,8 +42,7 @@ function updateLabel(state: UpdateState, text: UIStrings): string {
   if (state.status === "downloading")
     return `${text.downloadingUpdate} ${Math.floor(state.progress ?? 0)}%`;
   if (state.status === "installing") return text.installingUpdate;
-  if (state.status === "downloaded")
-    return state.installation === "manual" ? text.openUpdate : text.installUpdate;
+  if (state.status === "downloaded") return text.installUpdate;
   if (state.status === "error") return text.retry;
   if (state.status === "available") return `${text.newUpdate} ${state.version}`;
   return text.checkForUpdates;
@@ -153,9 +151,6 @@ export function UpdatePanel(props: {
         <p className="wb-error" role="alert">
           {state.error}
         </p>
-      )}
-      {state.version && state.installation === "manual" && (
-        <p className="wb-settings-description">{text.manualUpdateDescription}</p>
       )}
       {state.releaseNotes && <ReleaseNotesDialog markdown={state.releaseNotes} text={text} />}
     </section>

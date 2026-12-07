@@ -1,7 +1,7 @@
 {
   "name": "oint",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "productName": "Oint",
   "description": "Unified local CLI workbench for Claude Code, Codex, Pi, Antigravity CLI and OpenCode",
   "author": {
@@ -32,10 +32,7 @@
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "pack": "npm run build && electron-builder --dir --publish never",
-    "dist": "npm run build && electron-builder --publish never",
-    "dist:win": "npm run build && electron-builder --win --x64 --publish never",
-    "dist:mac": "npm run build && electron-builder --mac --arm64 --publish never",
-    "dist:linux": "npm run build && electron-builder --linux --x64 --arm64 --publish never",
+    "dist": "npm run build && electron-builder --win --x64 --publish never",
     "preview": "vite preview --config vite.renderer.config.ts"
   },
   "dependencies": {

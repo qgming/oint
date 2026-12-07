@@ -23,10 +23,9 @@ interface UpdateOptions {
   currentVersion: string;
   packaged: boolean;
   directory: string;
-  installation: UpdateState["installation"];
   onChange: (state: UpdateState) => void;
   onDownloaded: () => void;
-  install: (file: string) => Promise<void>;
+  install: () => Promise<void>;
   now?: () => number;
 }
 
@@ -53,7 +52,6 @@ export class UpdateService {
     this.state = {
       status: options.packaged ? "idle" : "disabled",
       currentVersion: options.currentVersion,
-      installation: options.installation,
     };
     const updater = options.updater;
     updater.autoDownload = false;
@@ -239,7 +237,7 @@ export class UpdateService {
     this.installPending = true;
     this.set({ status: "installing" });
     try {
-      await this.options.install(this.downloadedFile);
+      await this.options.install();
       if (this.state.status === "installing") this.set({ status: "downloaded" });
     } catch (error) {
       this.installFailed(error);

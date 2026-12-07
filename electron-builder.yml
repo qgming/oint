@@ -39,19 +39,3 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   deleteAppDataOnUninstall: false
-
-mac:
-  category: public.app-category.developer-tools
-  icon: build/icon.icns
-  identity: null
-  hardenedRuntime: false
-  target: [dmg, zip]
-
-dmg:
-  title: Oint ${version}
-
-linux:
-  icon: public/oint.png
-  category: Development
-  synopsis: Local Agent CLI workbench
-  target: [AppImage, deb]

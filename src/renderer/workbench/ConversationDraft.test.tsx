@@ -83,18 +83,15 @@ function fixture() {
     updateState: vi.fn(async () => ({
       status: "idle" as const,
       currentVersion: "0.1.0",
-      installation: "restart" as const,
     })),
     subscribeUpdates: vi.fn(() => () => {}),
     checkForUpdates: vi.fn(async () => ({
       status: "idle" as const,
       currentVersion: "0.1.0",
-      installation: "restart" as const,
     })),
     downloadUpdate: vi.fn(async () => ({
       status: "idle" as const,
       currentVersion: "0.1.0",
-      installation: "restart" as const,
     })),
     installUpdate: vi.fn(async () => {}),
     teamDetail: vi.fn(async () => ({ tasks: [], messages: [] })),

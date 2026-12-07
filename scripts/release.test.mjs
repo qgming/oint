@@ -47,13 +47,6 @@ function fixture() {
     return target;
   };
   const win = channel("windows-x64", "latest.yml", ["win-x64-setup.exe"]);
-  channel("mac-arm64", "latest-mac.yml", ["mac-arm64.zip", "mac-arm64.dmg"]);
-  for (const arch of ["x64", "arm64"]) {
-    channel(`linux-${arch}`, arch === "x64" ? "latest-linux.yml" : "latest-linux-arm64.yml", [
-      `linux-${arch === "x64" ? "x86_64" : arch}.AppImage`,
-      `linux-${arch === "x64" ? "amd64" : arch}.deb`,
-    ]);
-  }
   const run = (tag = `v${version}`) =>
     spawnSync(
       process.execPath,
@@ -64,56 +57,32 @@ function fixture() {
 }
 
 describe("release publication validation", () => {
-  it("builds only the architecture requested by each native release job", () => {
+  it("builds only the Windows x64 target", () => {
     const config = yaml.load(readFileSync(path.join(root, "electron-builder.yml"), "utf8"));
-    for (const [platform, arch] of [
-      [Platform.WINDOWS, Arch.x64],
-      [Platform.MAC, Arch.arm64],
-      [Platform.LINUX, Arch.x64],
-      [Platform.LINUX, Arch.arm64],
-    ]) {
-      const options = normalizeOptions({
-        [platform.buildConfigurationKey]: [],
-        [Arch[arch]]: true,
-      });
-      const target = config[platform.buildConfigurationKey];
-      const resolved = computeArchToTargetNamesMap(
-        options.targets.get(platform),
-        { platformSpecificBuildOptions: target, defaultTarget: target.target },
-        platform,
-      );
-      expect([...resolved]).toEqual([[arch, target.target]]);
-    }
+    const options = normalizeOptions({
+      [Platform.WINDOWS.buildConfigurationKey]: [],
+      [Arch[Arch.x64]]: true,
+    });
+    const target = config.win;
+    const resolved = computeArchToTargetNamesMap(
+      options.targets.get(Platform.WINDOWS),
+      { platformSpecificBuildOptions: target, defaultTarget: target.target },
+      Platform.WINDOWS,
+    );
+    expect([...resolved]).toEqual([[Arch.x64, target.target]]);
   });
 
-  it("uses the actual electron-builder artifact names for every platform and architecture", () => {
+  it("uses the actual electron-builder artifact name for Windows x64", () => {
     const config = yaml.load(readFileSync(path.join(root, "electron-builder.yml"), "utf8"));
-    const cases = [
-      [Platform.WINDOWS, Arch.x64, "exe", config.nsis, "win-x64-setup.exe"],
-      [Platform.MAC, Arch.arm64, "dmg", {}, "mac-arm64.dmg"],
-      [Platform.MAC, Arch.arm64, "zip", {}, "mac-arm64.zip"],
-      ...[Arch.x64, Arch.arm64].flatMap((arch) => [
-        [
-          Platform.LINUX,
-          arch,
-          "AppImage",
-          {},
-          `linux-${arch === Arch.x64 ? "x86_64" : "arm64"}.AppImage`,
-        ],
-        [Platform.LINUX, arch, "deb", {}, `linux-${arch === Arch.x64 ? "amd64" : "arm64"}.deb`],
-      ]),
-    ];
-    for (const [platform, arch, extension, target, suffix] of cases) {
-      const packager = Object.assign(Object.create(PlatformPackager.prototype), {
-        info: { config },
-        appInfo: { sanitizedProductName: "Oint", version },
-        platform,
-        platformSpecificBuildOptions: config[platform.buildConfigurationKey],
-      });
-      expect(packager.expandArtifactNamePattern(target, extension, arch)).toBe(
-        `Oint-${version}-${suffix}`,
-      );
-    }
+    const packager = Object.assign(Object.create(PlatformPackager.prototype), {
+      info: { config },
+      appInfo: { sanitizedProductName: "Oint", version },
+      platform: Platform.WINDOWS,
+      platformSpecificBuildOptions: config.win,
+    });
+    expect(packager.expandArtifactNamePattern(config.nsis, "exe", Arch.x64)).toBe(
+      `Oint-${version}-win-x64-setup.exe`,
+    );
   });
 
   it("merges update channels, includes release notes and produces valid checksums", () => {
@@ -121,9 +90,9 @@ describe("release publication validation", () => {
     const result = test.run();
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    const manifest = yaml.load(readFileSync(path.join(test.output, "latest-mac.yml"), "utf8"));
+    const manifest = yaml.load(readFileSync(path.join(test.output, "latest.yml"), "utf8"));
     expect(manifest.files.map((file) => file.url)).toEqual(
-      expect.arrayContaining([test.asset("mac-arm64.zip")]),
+      expect.arrayContaining([test.asset("win-x64-setup.exe")]),
     );
     expect(manifest.releaseNotes).toBe(releaseNotes(`v${version}`));
     expect(readFileSync(path.join(test.output, `Oint-${version}-release-notes.md`), "utf8")).toBe(
@@ -159,12 +128,26 @@ describe("release publication validation", () => {
     expect(result.stderr).toContain("SHA512 mismatch");
   });
 
-  it("rejects a channel that points to an installer for the wrong platform", () => {
+  it("rejects a channel that omits the required Windows installer", () => {
     const test = fixture();
-    const linux = yaml.load(
-      readFileSync(path.join(test.input, "linux-arm64/latest-linux-arm64.yml"), "utf8"),
+    const wrong = test.asset("win-arm64-setup.exe");
+    const contents = Buffer.from("wrong architecture");
+    writeFileSync(path.join(test.win, wrong), contents);
+    writeFileSync(
+      path.join(test.win, "latest.yml"),
+      yaml.dump({
+        version,
+        files: [
+          {
+            url: wrong,
+            size: contents.length,
+            sha512: createHash("sha512").update(contents).digest("base64"),
+          },
+        ],
+        path: wrong,
+        sha512: createHash("sha512").update(contents).digest("base64"),
+      }),
     );
-    writeFileSync(path.join(test.win, "latest.yml"), yaml.dump(linux));
     const result = test.run();
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("latest.yml is missing update asset");

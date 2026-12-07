@@ -9,8 +9,8 @@
 连接本机 CLI，统一管理项目、对话、工具与子代理。
 
 <p>
-  <img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-171717?style=flat-square" />
-  <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-62666D?style=flat-square" />
+  <img alt="Version 0.3.1" src="https://img.shields.io/badge/version-0.3.1-171717?style=flat-square" />
+  <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-62666D?style=flat-square" />
   <img alt="Electron 44" src="https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white" />
   <img alt="TypeScript 7" src="https://img.shields.io/badge/TypeScript-7-3178C6?style=flat-square&logo=typescript&logoColor=white" />
@@ -31,9 +31,9 @@
 
 ---
 
-Oint 是一个面向 **Windows、macOS 和 Linux** 的本地 Agent CLI 工作台，支持 **Claude Code、Codex、Pi、Antigravity CLI 和 OpenCode**。各 CLI 继续使用自己的模型、登录、工具与配置，Oint 提供统一的会话界面、进程管理和跨 CLI 子代理协作。
+Oint 是一个面向 **Windows** 的本地 Agent CLI 工作台，支持 **Claude Code、Codex、Pi、Antigravity CLI 和 OpenCode**。各 CLI 继续使用自己的模型、登录、工具与配置，Oint 提供统一的会话界面、进程管理和跨 CLI 子代理协作。
 
-**0.3.0 新增 Agent 团队协作**：lead 可以创建跨 CLI 的命名队友，共享任务板与一对一邮箱，并统一控制暂停、恢复、重建和关闭。
+**0.3.1 起仅发布 Windows x64 版本**：内置工具与 Agent 团队默认开启；「关于」中的更新日志改为独立 Markdown 弹窗查看。
 
 你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，在右侧查看子代理的执行过程、处理审批，再由 Claude Code 读取结果继续工作。**五种 CLI 均可作为父会话或子会话。**
 
@@ -71,12 +71,10 @@ Oint 是一个面向 **Windows、macOS 和 Linux** 的本地 Agent CLI 工作台
 | 系统 | 架构 | 格式 |
 | --- | --- | --- |
 | Windows | x64 | NSIS 安装程序 `.exe` |
-| macOS | Apple Silicon ARM64 | `.dmg`、`.zip` |
-| Linux | x64、ARM64 | `.AppImage`、`.deb` |
 
 每天首次启动时，Oint 在后台检查 GitHub 最新稳定版本。也可以进入「设置 → 关于」点击“检查更新”，查看最近检查时间与版本说明。发现新版本后，左侧栏底部右侧显示更新按钮；点击下载，下载完成后提示安装。安装前会确认停止正在执行的任务。
 
-Windows 和 Linux 使用安装器更新；当前 macOS 包未签名，下载并校验 ZIP 后会打开更新包，需要退出 Oint，再将新版本移入「应用程序」替换。安装包本身包含桌面运行环境，各 Agent CLI 需要自行安装。
+Oint 目前仅提供 Windows x64 安装包，并通过安装器完成更新。安装包本身包含桌面运行环境，各 Agent CLI 需要自行安装。
 
 ### 准备 CLI
 
@@ -96,7 +94,7 @@ Oint 会检测可执行文件和版本。自动检测失败时，在「设置 �
 
 ### 从源码启动
 
-需要 **Windows、macOS 或 Linux、Node.js 22.19.0+、npm 10+**。在终端中执行：
+需要 **Windows 10/11、Node.js 22.19.0+、npm 10+**。在终端中执行：
 
 ```powershell
 git clone https://github.com/qgming/oint.git
@@ -249,24 +247,21 @@ npm run dev
 | `npm test` | Vitest 自动化测试，默认使用协议夹具与本地进程，不调用模型 |
 | `npm run build` | 类型检查并构建渲染进程、主进程与 preload |
 | `npm run start` | 启动已构建的应用，需先执行 `npm run build` |
-| `npm run pack` | 构建当前平台的未安装应用目录，输出到 `release/` |
-| `npm run dist` | 构建当前平台安装包，输出到 `release/` |
-| `npm run dist:win` | 构建 Windows x64 NSIS 安装包 |
-| `npm run dist:mac` | 在 macOS 构建 Apple Silicon 的 DMG 和 ZIP |
-| `npm run dist:linux` | 在 Linux 构建 x64 / ARM64 的 AppImage 和 DEB |
+| `npm run pack` | 构建未安装的应用目录，输出到 `release/` |
+| `npm run dist` | 构建 Windows x64 NSIS 安装包，输出到 `release/` |
 | `npm run release:notes` | 校验版本号与 `changelogs/<版本>.md` 发布说明 |
-| `npm run release:artifacts` | 合并各架构更新索引并校验安装包，输出 `release-assets/` |
+| `npm run release:artifacts` | 校验安装包与更新索引，输出 `release-assets/` |
 
-安装包命名为 `Oint-<版本>-<平台>-<架构>.<格式>`，Windows 安装程序使用 `Oint-<版本>-win-x64-setup.exe`。Linux x64 的 AppImage 文件名使用 `x86_64`，DEB 使用 `amd64`，ARM64 均使用 `arm64`。各平台应在对应系统构建；GitHub Actions `Release` 工作流使用四个原生构建任务完成全部平台和架构的打包。当前公开构建未配置平台签名证书。
+安装包命名为 `Oint-<版本>-win-x64-setup.exe`。GitHub Actions `Release` 工作流在 Windows 上完成打包。当前公开构建未配置代码签名证书。
 
-`CI` 工作流在 Windows、macOS 和 Linux 检查代码、测试与构建。发布时将 `package.json` 和 `package-lock.json` 更新为同一稳定版本，在 `changelogs/` 新增同名 Markdown 文件，首行写 `# <版本>`。提交后推送对应标签，例如：
+`CI` 工作流在 Windows 上检查代码、测试与构建。发布时将 `package.json` 和 `package-lock.json` 更新为同一稳定版本，在 `changelogs/` 新增同名 Markdown 文件，首行写 `# <版本>`。提交后推送对应标签，例如：
 
 ```sh
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.3.1
+git push origin v0.3.1
 ```
 
-标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建七个安装包，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
+标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建 Windows 安装包，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
 
 ```text
 src/
@@ -289,6 +284,7 @@ build/                     # 打包图标等源码资源
 | --- | --- |
 | [README](README.md) | 使用、数据、开发与发布流程 |
 | [更新日志](CHANGELOG.md) | 正式版本索引 |
+| [0.3.1 发布说明](changelogs/0.3.1.md) | 仅发布 Windows、默认开启工具与 Markdown 更新日志 |
 | [0.3.0 发布说明](changelogs/0.3.0.md) | Agent 团队、内置工具开关与生命周期修复 |
 | [0.2.0 发布说明](changelogs/0.2.0.md) | 内置终端、Git 操作与默认智能体 |
 | [0.1.0 发布说明](changelogs/0.1.0.md) | 完整重构与安装更新能力 |

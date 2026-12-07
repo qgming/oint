@@ -31,7 +31,7 @@ const walk = (directory) => {
       walk(source);
       continue;
     }
-    if (/^latest(?:-mac|-linux(?:-arm64)?)?\.yml$/.test(item.name)) {
+    if (item.name === "latest.yml") {
       const info = yaml.load(readFileSync(source, "utf8"));
       if (info.version !== version || !Array.isArray(info.files) || !info.files.length)
         throw new Error(`Invalid update metadata: ${source}`);
@@ -43,7 +43,7 @@ const walk = (directory) => {
       });
       continue;
     }
-    if (!/\.(exe|dmg|zip|AppImage|deb|blockmap)$/.test(item.name)) continue;
+    if (!/\.(exe|blockmap)$/.test(item.name)) continue;
     if (!item.name.startsWith(`Oint-${version}-`))
       throw new Error(`Unexpected asset: ${item.name}`);
     if (assetNames.has(item.name)) throw new Error(`Duplicate asset: ${item.name}`);
@@ -53,19 +53,10 @@ const walk = (directory) => {
 };
 walk(input);
 
-const expected = [
-  `Oint-${version}-win-x64-setup.exe`,
-  `Oint-${version}-mac-arm64.dmg`,
-  `Oint-${version}-mac-arm64.zip`,
-  ...["x64", "arm64"].flatMap((arch) => [
-    `Oint-${version}-linux-${arch === "x64" ? "x86_64" : arch}.AppImage`,
-    `Oint-${version}-linux-${arch === "x64" ? "amd64" : arch}.deb`,
-  ]),
-];
+const expected = [`Oint-${version}-win-x64-setup.exe`];
 for (const name of expected)
   if (!assetNames.has(name)) throw new Error(`Missing installer: ${name}`);
-for (const name of ["latest.yml", "latest-mac.yml", "latest-linux.yml", "latest-linux-arm64.yml"])
-  if (!channels.has(name)) throw new Error(`Missing update channel: ${name}`);
+if (!channels.has("latest.yml")) throw new Error("Missing update channel: latest.yml");
 
 for (const [name, info] of channels) {
   const files = new Map();
@@ -81,16 +72,7 @@ for (const [name, info] of channels) {
       throw new Error(`Size mismatch: ${file.url}`);
     files.set(file.url, file);
   }
-  const required =
-    name === "latest.yml"
-      ? [`Oint-${version}-win-x64-setup.exe`]
-      : name === "latest-mac.yml"
-        ? [`Oint-${version}-mac-arm64.zip`]
-        : ["AppImage", "deb"].map((ext) => {
-            const arch = name.includes("arm64") ? "arm64" : ext === "deb" ? "amd64" : "x86_64";
-            return `Oint-${version}-linux-${arch}.${ext}`;
-          });
-  for (const asset of required)
+  for (const asset of expected)
     if (!files.has(asset)) throw new Error(`${name} is missing update asset: ${asset}`);
   const entries = [...files.values()];
   writeFileSync(

@@ -19,8 +19,6 @@ export interface UpdateState {
   total?: number;
   bytesPerSecond?: number;
   error?: string;
-  /** Unsigned macOS distributions open the downloaded archive for installation. */
-  installation: "restart" | "manual";
 }
 
 export interface UpdateApi {
