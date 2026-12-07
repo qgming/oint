@@ -10,6 +10,7 @@ import {
   type ProjectAppearance,
   type ProjectDiffStatus,
   type SendMode,
+  type TeamInput,
   WORKBENCH_IPC,
   type WorkbenchSettings,
   type WorkspaceOpenerId,
@@ -240,6 +241,10 @@ export function registerWorkbenchIpc(
       }
       case "stop":
         return host.stop(text(args[0]));
+      case "teamDetail":
+        return host.teamDetail(text(args[0]));
+      case "teamAction":
+        return host.teamAction(object(args[0]) as unknown as TeamInput);
       case "respondApproval": {
         const answer = object(args[1]);
         text(answer.choice);

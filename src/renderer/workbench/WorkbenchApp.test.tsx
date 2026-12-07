@@ -62,6 +62,7 @@ function fixture(overrides: Partial<WorkbenchSnapshot> = {}): WorkbenchSnapshot 
     projects: [{ id: "project", name: "Example", path: "D:\\work\\example", createdAt }],
     sessions: [session()],
     tasks: [],
+    teams: [],
     approvals: [],
     settings: {
       language: "en-US",
@@ -294,6 +295,8 @@ function mockApi(initial: WorkbenchSnapshot) {
         sessions: current.sessions.filter((session) => session.id !== id),
       });
     }),
+    teamDetail: vi.fn(async () => ({ tasks: [], messages: [] })),
+    teamAction: vi.fn(async () => ({ teamId: "team", text: "" })),
     send: vi.fn(async () => {}),
     sendQueuedMessage: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
@@ -3284,7 +3287,7 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    expect(within(dialog).getAllByRole("tab")).toHaveLength(3);
+    expect(within(dialog).getAllByRole("tab")).toHaveLength(4);
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const claude = within(dialog).getByRole("region", { name: "Claude Code" });
     const permission = await within(claude).findByRole("combobox", { name: "Permission mode" });
@@ -3539,6 +3542,37 @@ describe("CLI workbench", () => {
     expect(within(card).queryByRole("textbox", { name: "Magpie executable path" })).toBeNull();
     expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
     expect(api.configureSession).not.toHaveBeenCalled();
+  });
+
+  it("toggles the subagent collaboration group from the tools page", async () => {
+    const { api } = mockApi(fixture());
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: text.settings }));
+    const dialog = screen.getByRole("dialog", { name: text.settings });
+    fireEvent.click(within(dialog).getByRole("tab", { name: text.builtinTools }));
+    expect(within(dialog).getByText("oint_delegate")).toBeTruthy();
+    const toggle = within(dialog).getByRole("switch", {
+      name: `${text.enableAgent} ${text.subagentTools}`,
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ tools: { delegation: false } }),
+      ),
+    );
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    expect((await api.snapshot()).settings.tools?.delegation).toBe(false);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: text.close }));
+    fireEvent.click(screen.getByRole("button", { name: text.settings }));
+    const reopened = screen.getByRole("dialog", { name: text.settings });
+    fireEvent.click(within(reopened).getByRole("tab", { name: text.builtinTools }));
+    expect(
+      within(reopened)
+        .getByRole("switch", { name: `${text.enableAgent} ${text.subagentTools}` })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
   });
 
   it("uses the same approval names in English and Chinese while preserving native behaviors", async () => {

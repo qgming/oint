@@ -193,6 +193,39 @@ describe("agent enable preferences", () => {
     Object.assign(settings.backends.claude, { enabled: "false" });
     await expect(host.saveSettings(settings)).rejects.toThrow("设置格式无效");
     expect(host.snapshot().settings.backends.claude.enabled).toBeUndefined();
+    delete settings.backends.claude.enabled;
+    Object.assign(settings, { tools: { delegation: "false" } });
+    await expect(host.saveSettings(settings)).rejects.toThrow("设置格式无效");
+  });
+});
+
+describe("built-in tools", () => {
+  it("withholds subagent delegation when disabled and restores it from the next turn", async () => {
+    const { host, session, calls } = await fixture(async () => ({ text: "done" }));
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: false };
+    await host.saveSettings(settings);
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "without delegation" });
+    await host.waitForIdle();
+    expect(calls[0]).toMatchObject({ allowDelegation: false, registerDelegation: false });
+
+    settings.tools = { delegation: true };
+    await host.saveSettings(settings);
+    await host.send({ sessionId: current.id, text: "with delegation" });
+    await host.waitForIdle();
+    expect(calls[1]).toMatchObject({ allowDelegation: true, registerDelegation: true });
+  });
+
+  it("defaults older settings without a tools block to enabled", async () => {
+    const { host, session, calls } = await fixture(async () => ({ text: "done" }));
+    const settings = host.snapshot().settings;
+    delete settings.tools;
+    await host.saveSettings(settings);
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "delegate" });
+    await host.waitForIdle();
+    expect(calls[0]).toMatchObject({ allowDelegation: true, registerDelegation: true });
   });
 });
 
@@ -2520,5 +2553,385 @@ describe("WorkbenchHost", () => {
     await host.send({ sessionId: second.id, text: "steal" });
     await host.waitForIdle();
     expect(host.snapshot().tasks).toHaveLength(1);
+  });
+});
+
+describe("agent teams", () => {
+  it("spawns a teammate, shares the task board, delivers mail and closes with minutes", async () => {
+    const { host, session, calls } = await fixture(async () => ({ text: "teammate done" }));
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: true, teams: true };
+    await host.saveSettings(settings);
+    const lead = await session("claude");
+    const spawned = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "pi-1",
+      cli: "pi",
+      prompt: "Inspect the parser",
+    });
+    const team = host.snapshot().teams.find((item) => item.id === spawned.teamId);
+    expect(team?.members.map((member) => member.name)).toEqual(["lead", "pi-1"]);
+    const member = team?.members.find((item) => item.name === "pi-1");
+    expect(member?.backend).toBe("pi");
+    const child = host.snapshot().sessions.find((item) => item.id === member?.sessionId);
+    expect(child?.parentSessionId).toBe(lead.id);
+    expect(child?.teamRole).toBe("teammate");
+    await until(() => calls.some((input) => input.sessionId === child?.id));
+    expect(calls.find((input) => input.sessionId === child?.id)?.prompt).toContain(
+      "Inspect the parser",
+    );
+
+    const created = await host.teamAction({
+      action: "task_create",
+      teamId: spawned.teamId,
+      subject: "Read parser tests",
+      description: "Report failures",
+      owner: "pi-1",
+    });
+    const task = (await host.teamDetail(spawned.teamId)).tasks[0];
+    expect(task?.subject).toBe("Read parser tests");
+    expect(task?.owner).toBe(member?.id);
+    expect(created.text).toContain("Read parser tests");
+
+    await host.teamAction({
+      action: "send",
+      teamId: spawned.teamId,
+      to: "pi-1",
+      message: "Focus on the lexer first",
+    });
+    await until(() =>
+      Boolean(
+        host
+          .snapshot()
+          .sessions.find((item) => item.id === child?.id)
+          ?.messages.some((message) => message.text.includes("Focus on the lexer first")),
+      ),
+    );
+    expect((await host.teamDetail(spawned.teamId)).messages[0]?.deliveredAt).toBeTypeOf("number");
+
+    const closed = await host.teamAction({ action: "close", teamId: spawned.teamId });
+    expect(closed.text).toContain("纪要");
+    const detail = await host.teamDetail(spawned.teamId);
+    expect(detail.minutes).toContain("Read parser tests");
+    expect(host.snapshot().teams.find((item) => item.id === spawned.teamId)?.status).toBe("closed");
+  });
+
+  it("pauses without losing queued mail and resumes delivery", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { host, session } = await fixture(async (input, hooks) => {
+      if (input.prompt.includes("block"))
+        await Promise.race([
+          gate,
+          new Promise<void>((resolve) =>
+            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+          ),
+        ]);
+      return { text: "done" };
+    });
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: true, teams: true };
+    await host.saveSettings(settings);
+    const lead = await session();
+    const spawned = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      cli: "codex",
+      prompt: "block",
+    });
+    const team = host.snapshot().teams.find((item) => item.id === spawned.teamId)!;
+    const member = team.members.find((item) => item.name === "worker")!;
+    await until(
+      () =>
+        host.snapshot().sessions.find((item) => item.id === member.sessionId)?.status === "running",
+    );
+    await host.teamAction({
+      action: "send",
+      teamId: spawned.teamId,
+      to: "worker",
+      message: "queued while running",
+    });
+    await host.teamAction({ action: "pause", teamId: spawned.teamId });
+    expect(host.snapshot().teams.find((item) => item.id === spawned.teamId)?.status).toBe("paused");
+    release();
+    await host.waitForIdle();
+    const pausedDetail = await host.teamDetail(spawned.teamId);
+    expect(pausedDetail.messages[0]?.deliveredAt).toBeUndefined();
+    await host.teamAction({ action: "resume", teamId: spawned.teamId });
+    await until(() =>
+      Boolean(
+        host
+          .snapshot()
+          .sessions.find((item) => item.id === member.sessionId)
+          ?.messages.some((message) => message.text.includes("queued while running")),
+      ),
+    );
+  });
+
+  it("lets the lead keep talking after its team closes and rejects closed-team actions", async () => {
+    const { host, session, calls } = await fixture(async () => ({ text: "done" }));
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: true, teams: true };
+    await host.saveSettings(settings);
+    const lead = await session();
+    const spawned = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      cli: "codex",
+      prompt: "work",
+    });
+    await host.waitForIdle();
+    await host.teamAction({ action: "close", teamId: spawned.teamId });
+
+    await host.send({ sessionId: lead.id, text: "after close", attachments: [] });
+    await host.waitForIdle();
+    expect(
+      calls.some((input) => input.sessionId === lead.id && input.prompt === "after close"),
+    ).toBe(true);
+    await expect(host.teamAction({ action: "pause", teamId: spawned.teamId })).rejects.toThrow(
+      "团队已关闭",
+    );
+    await expect(
+      host.teamAction({ action: "respawn", teamId: spawned.teamId, name: "worker" }),
+    ).rejects.toThrow("团队已关闭");
+  });
+
+  it("lets the lead retry after a failed turn", async () => {
+    const { host, session, calls } = await fixture(async (input) => {
+      if (input.prompt === "fail") throw new Error("lead failed");
+      return { text: "done" };
+    });
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: true, teams: true };
+    await host.saveSettings(settings);
+    const lead = await session();
+    await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      cli: "codex",
+      prompt: "work",
+    });
+    await host.waitForIdle();
+
+    await host.send({ sessionId: lead.id, text: "fail", attachments: [] });
+    await host.waitForIdle();
+    expect(host.snapshot().sessions.find((item) => item.id === lead.id)?.status).toBe("error");
+    const team = host.snapshot().teams.find((item) => item.leadSessionId === lead.id);
+    expect(team?.members.find((member) => member.role === "lead")?.status).toBe("failed");
+
+    await host.send({ sessionId: lead.id, text: "retry", attachments: [] });
+    await host.waitForIdle();
+    expect(calls.some((input) => input.sessionId === lead.id && input.prompt === "retry")).toBe(
+      true,
+    );
+  });
+
+  it("does not let queued messages bypass a paused team", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { host, session } = await fixture(async (input, hooks) => {
+      if (input.prompt.includes("block"))
+        await Promise.race([
+          gate,
+          new Promise<void>((resolve) =>
+            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+          ),
+        ]);
+      return { text: "done" };
+    });
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: true, teams: true };
+    await host.saveSettings(settings);
+    const lead = await session();
+    const spawned = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      cli: "codex",
+      prompt: "block",
+    });
+    const team = host.snapshot().teams.find((item) => item.id === spawned.teamId)!;
+    const member = team.members.find((item) => item.name === "worker")!;
+    await until(
+      () =>
+        host.snapshot().sessions.find((item) => item.id === member.sessionId)?.status === "running",
+    );
+    await host.send({
+      sessionId: member.sessionId,
+      text: "queued while paused",
+      attachments: [],
+      mode: "queue",
+    });
+    const queued = host
+      .snapshot()
+      .sessions.find((item) => item.id === member.sessionId)
+      ?.pendingMessages?.find((item) => item.text === "queued while paused");
+    expect(queued).toBeDefined();
+    await host.teamAction({ action: "pause", teamId: spawned.teamId });
+    release();
+    await host.waitForIdle();
+
+    await expect(host.sendQueuedMessage(member.sessionId, queued!.id, "next")).rejects.toThrow(
+      "团队已暂停",
+    );
+  });
+
+  it("removes every team led by a deleted session so a restart validates", async () => {
+    const { host, session, directory } = await fixture(async () => ({ text: "done" }));
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: true, teams: true };
+    await host.saveSettings(settings);
+    const lead = await session();
+    const first = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "first",
+      cli: "codex",
+      prompt: "work",
+    });
+    await host.waitForIdle();
+    await host.teamAction({ action: "close", teamId: first.teamId });
+    await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "second",
+      cli: "codex",
+      prompt: "work",
+    });
+    await host.waitForIdle();
+    await host.deleteSession(lead.id);
+    await host.dispose();
+
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      nativeUsage: false,
+      factory: () => {
+        throw new Error("unexpected launch");
+      },
+    });
+    hosts.push(reopened);
+    expect(reopened.snapshot().teams).toEqual([]);
+    expect(reopened.snapshot().sessions.some((item) => item.id === lead.id)).toBe(false);
+  });
+
+  it("reactivates a paused team on send and refuses a single-member resume", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { host, session, calls } = await fixture(async (input, hooks) => {
+      if (input.prompt.includes("block"))
+        await Promise.race([
+          gate,
+          new Promise<void>((resolve) =>
+            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+          ),
+        ]);
+      return { text: "done" };
+    });
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: true, teams: true };
+    await host.saveSettings(settings);
+    const lead = await session();
+    const spawned = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      cli: "codex",
+      prompt: "block",
+    });
+    const team = host.snapshot().teams.find((item) => item.id === spawned.teamId)!;
+    const member = team.members.find((item) => item.name === "worker")!;
+    await until(
+      () =>
+        host.snapshot().sessions.find((item) => item.id === member.sessionId)?.status === "running",
+    );
+    await host.teamAction({ action: "pause", teamId: spawned.teamId });
+    release();
+    await host.waitForIdle();
+
+    await expect(
+      host.teamAction({ action: "resume", teamId: spawned.teamId, name: "worker" }),
+    ).rejects.toThrow("请先恢复整个团队");
+    expect(host.snapshot().teams.find((item) => item.id === spawned.teamId)?.status).toBe("paused");
+
+    const before = calls.length;
+    await host.teamAction({
+      action: "send",
+      teamId: spawned.teamId,
+      to: "worker",
+      message: "wake up",
+    });
+    expect(host.snapshot().teams.find((item) => item.id === spawned.teamId)?.status).toBe("active");
+    await until(
+      () =>
+        calls.length > before &&
+        Boolean(
+          calls.find(
+            (input) => input.sessionId === member.sessionId && input.prompt.includes("wake up"),
+          ),
+        ),
+    );
+    await host.waitForIdle();
+  });
+
+  it("rejects self dependencies, cycles and premature completion", async () => {
+    const { host, session } = await fixture(async () => ({ text: "done" }));
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: true, teams: true };
+    await host.saveSettings(settings);
+    const lead = await session();
+    const spawned = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      cli: "codex",
+      prompt: "work",
+    });
+    await host.waitForIdle();
+    const teamId = spawned.teamId;
+    const create = (subject: string, blockedBy?: string[]) =>
+      host.teamAction({
+        action: "task_create",
+        teamId,
+        subject,
+        ...(blockedBy ? { blockedBy } : {}),
+      });
+    await create("a");
+    await create("b");
+    const tasks = async () => (await host.teamDetail(teamId)).tasks;
+    const a = (await tasks()).find((task) => task.subject === "a")!;
+    const b = (await tasks()).find((task) => task.subject === "b")!;
+
+    await expect(
+      host.teamAction({ action: "task_update", teamId, taskId: a.id, addBlockedBy: [a.id] }),
+    ).rejects.toThrow("不能依赖自身");
+    await host.teamAction({ action: "task_update", teamId, taskId: a.id, addBlockedBy: [b.id] });
+    await expect(
+      host.teamAction({ action: "task_update", teamId, taskId: b.id, addBlockedBy: [a.id] }),
+    ).rejects.toThrow("不能形成环");
+
+    await expect(
+      host.teamAction({ action: "task_update", teamId, taskId: a.id, status: "in_progress" }),
+    ).rejects.toThrow("前置任务");
+    await create("c", [b.id]);
+    const c = (await tasks()).find((task) => task.subject === "c")!;
+    await expect(
+      host.teamAction({ action: "task_update", teamId, taskId: c.id, status: "completed" }),
+    ).rejects.toThrow("前置任务");
+
+    await host.teamAction({ action: "task_update", teamId, taskId: b.id, status: "completed" });
+    await host.teamAction({ action: "task_update", teamId, taskId: a.id, status: "in_progress" });
+    await host.teamAction({ action: "task_update", teamId, taskId: c.id, status: "completed" });
+    expect((await tasks()).find((task) => task.id === c.id)?.status).toBe("completed");
+    expect((await tasks()).find((task) => task.id === b.id)?.blockedBy).toEqual([]);
   });
 });

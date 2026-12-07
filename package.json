@@ -1,7 +1,7 @@
 {
   "name": "oint",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "productName": "Oint",
   "description": "Unified local CLI workbench for Claude Code, Codex, Pi, Antigravity CLI and OpenCode",
   "author": {

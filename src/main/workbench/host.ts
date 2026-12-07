@@ -23,6 +23,9 @@ import {
   type SessionSendInput,
   type StoredUsageBucket,
   type TaskStatus,
+  type TeamDetail,
+  type TeamInput,
+  type TeamResult,
   type UsageStatsInput,
   type UsageStatsReport,
   type WorkbenchMessage,
@@ -61,6 +64,7 @@ import {
   type WorkbenchData,
   WorkbenchStore,
 } from "./store";
+import { TeamManager } from "./teams";
 import { buildUsageReport, usageBucketKey } from "./usage";
 
 export interface WorkbenchHostOptions {
@@ -212,6 +216,8 @@ export class WorkbenchHost {
   private readonly unconfirmedAdapters = new Set<BackendAdapter>();
   private usageIndex: Map<string, StoredUsageBucket>;
   private backends: BackendInfo[] = [];
+  private readonly teams: TeamManager;
+  private idleTimer?: ReturnType<typeof setInterval>;
   private emitTimer?: ReturnType<typeof setTimeout>;
   private saveTimer?: ReturnType<typeof setTimeout>;
   private persistenceError?: Error;
@@ -227,6 +233,30 @@ export class WorkbenchHost {
   ) {
     this.dataDir = options.dataDir;
     this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
+    this.teams = new TeamManager({
+      dataDir: options.dataDir,
+      data: this.data,
+      session: (id) => this.session(id),
+      project: (id) => this.project(id),
+      createChildSession: (input) => this.newSession(input),
+      enqueue: (session, message) => this.enqueue(session, message),
+      kick: (id) => this.kick(id),
+      isRunning: (id) => this.runs.has(id),
+      stop: (id) => this.stop(id),
+      commit: () => this.commit(),
+      changed: () => this.changed(),
+      backendInfo: (id) => this.backend(id),
+    });
+    this.idleTimer = setInterval(() => {
+      if (this.disposed) return;
+      try {
+        if (this.teams.checkIdle())
+          void this.commit().catch((error) => this.recordPersistenceFailure(error));
+      } catch {
+        // Idle checks must never break the host.
+      }
+    }, 60_000);
+    this.idleTimer.unref?.();
   }
 
   async recover(): Promise<void> {
@@ -285,6 +315,8 @@ export class WorkbenchHost {
           this.data.tasks.some((task) => task.id === message.taskId && task.status === "queued"),
       );
     }
+    if (this.teams.recover()) changed = true;
+    if (await this.teams.prune()) changed = true;
     if (changed) await this.commit();
   }
 
@@ -414,6 +446,7 @@ export class WorkbenchHost {
       projects: this.data.projects,
       sessions: this.data.sessions.map(publicSession),
       tasks: this.data.tasks,
+      teams: this.teams.snapshot(),
       approvals: [...this.approvals.values()].map(({ request }) => request),
       backends: this.backends.map((info) => ({
         ...info,
@@ -742,6 +775,7 @@ export class WorkbenchHost {
     if ([...ids].some((sessionId) => this.runs.has(sessionId))) {
       throw new Error("请先停止运行中的会话及其子任务。");
     }
+    for (const sessionId of ids) await this.teams.onSessionDeleted(sessionId);
     this.data.sessions = this.data.sessions.filter((session) => !ids.has(session.id));
     this.data.tasks = this.data.tasks.filter(
       (task) => !ids.has(task.parentSessionId) && !ids.has(task.childSessionId),
@@ -750,6 +784,15 @@ export class WorkbenchHost {
     this.data.usage = this.data.usage.filter((bucket) => !ids.has(bucket.sessionId));
     this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
     await this.commit();
+  }
+
+  async teamDetail(teamId: string): Promise<TeamDetail> {
+    return this.teams.detail(teamId);
+  }
+
+  async teamAction(input: TeamInput): Promise<TeamResult> {
+    this.assertWritable();
+    return structuredClone(await this.teams.action(input));
   }
 
   send(input: SessionSendInput): Promise<void> {
@@ -761,6 +804,7 @@ export class WorkbenchHost {
       this.assertWritable();
       if (action !== "now" && action !== "next") throw new Error("消息发送模式无效。");
       const session = this.session(sessionId);
+      this.assertTeamSessionSendable(session);
       this.assertBackendEnabled(session.pendingConfiguration?.backend ?? session.backend);
       const message = session.pendingMessages?.find(
         (item) => item.id === messageId && !internalInputSource(item),
@@ -849,6 +893,7 @@ export class WorkbenchHost {
   private async sendMessage(input: SessionSendInput): Promise<void> {
     this.assertWritable();
     const session = this.session(input.sessionId);
+    this.assertTeamSessionSendable(session);
     if (typeof input.text !== "string") throw new Error("消息内容格式无效。");
     const attachments = structuredClone(input.attachments ?? []);
     if (!input.text.trim() && !attachments.length) throw new Error("请输入消息或添加附件。");
@@ -900,6 +945,17 @@ export class WorkbenchHost {
     });
     await this.commit();
     this.kick(session.id);
+  }
+
+  private assertTeamSessionSendable(session: WorkbenchSession): void {
+    if (session.teamRole !== "teammate" || !session.teamId) return;
+    const team = this.data.teams.find((item) => item.id === session.teamId);
+    if (!team) return;
+    if (team.status === "closed") throw new Error("团队已关闭，不能再给成员发送消息。");
+    if (team.status === "paused") throw new Error("团队已暂停，请先在团队面板恢复。");
+    const member = team.members.find((item) => item.sessionId === session.id);
+    if (member && ["offline", "stopped", "failed"].includes(member.status))
+      throw new Error("成员当前不可用，请先在团队面板恢复或重建。");
   }
 
   private enqueue(session: WorkbenchSession, message: QueuedMessage): void {
@@ -1185,6 +1241,8 @@ export class WorkbenchHost {
       await adapter.dispose();
       this.unconfirmedAdapters.delete(adapter);
     }
+    if (this.idleTimer) clearInterval(this.idleTimer);
+    this.idleTimer = undefined;
     if (this.emitTimer) clearTimeout(this.emitTimer);
     this.emitTimer = undefined;
     await this.store.flush();
@@ -1339,6 +1397,11 @@ export class WorkbenchHost {
       this.bindNativeConnection(session, info);
       if (session.nativeSessionId && !info.capabilities.resume)
         throw new Error("此后端版本不支持恢复原生会话。");
+      // Built-in tools are injected per turn, so a settings change applies to the
+      // next turn while already running children still settle and report.
+      const delegationEnabled =
+        info.capabilities.delegation && this.data.settings.tools?.delegation !== false;
+      const teamsEnabled = info.capabilities.delegation && this.data.settings.tools?.teams === true;
       run.adapter = this.options.factory(session.backend, info);
       this.setRunStatus(run, "running");
       const turn = session.turns?.find((item) => item.id === run.turnId);
@@ -1364,8 +1427,10 @@ export class WorkbenchHost {
           attachments: run.attachments.filter((attachment) =>
             attachment.mimeType.startsWith("image/"),
           ),
-          allowDelegation: info.capabilities.delegation,
-          registerDelegation: info.capabilities.delegation,
+          allowDelegation: delegationEnabled,
+          registerDelegation: delegationEnabled,
+          allowTeams: teamsEnabled,
+          registerTeams: teamsEnabled,
           dataDir: this.dataDir,
         },
         {
@@ -1373,6 +1438,7 @@ export class WorkbenchHost {
           event: (event) => this.applyEvent(run, event),
           approve: (request) => this.requestApproval(run, request),
           delegate: (input) => this.delegate(run, input),
+          team: (input) => this.team(run, input),
         },
       );
       this.applyResult(run, result);
@@ -1554,6 +1620,7 @@ export class WorkbenchHost {
     } finally {
       this.runs.delete(session.id);
       run.resolveDone();
+      void this.teams.onSessionFinished(session.id).catch(() => undefined);
       for (const key of this.requests.keys())
         if (key.startsWith(`${run.turnId}:`)) this.requests.delete(key);
       if (outcome.status === "completed") this.settleWaitingTasks(session);
@@ -1678,6 +1745,13 @@ export class WorkbenchHost {
     };
     this.data.tasks.push(task);
     return task;
+  }
+
+  private async team(run: ActiveRun, input: TeamInput): Promise<TeamResult> {
+    this.assertWritable();
+    if (!this.isCurrent(run) || run.controller.signal.aborted) throw cancelledError();
+    if (this.data.settings.tools?.teams !== true) throw new Error("团队工具未启用。");
+    return this.teams.action(input, run.sessionId);
   }
 
   private delegate(parent: ActiveRun, rawInput: DelegationInput): Promise<DelegationResult> {
@@ -2215,6 +2289,7 @@ export class WorkbenchHost {
     const session = this.session(run.sessionId);
     session.status = status;
     session.updatedAt = Date.now();
+    this.teams.onSessionStatus(run.sessionId, status);
     if (run.task && ["queued", "running", "waiting-approval", "stopping"].includes(status)) {
       run.task.status = status as "queued" | "running" | "waiting-approval" | "stopping";
       run.task.updatedAt = Date.now();

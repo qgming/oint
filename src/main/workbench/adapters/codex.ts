@@ -9,9 +9,12 @@ import {
   DELEGATION_DESCRIPTION,
   DELEGATION_SCHEMA,
   DELEGATION_TOOL_NAME,
+  TEAM_DESCRIPTION,
+  TEAM_SCHEMA,
+  TEAM_TOOL_NAME,
 } from "../backend";
 import { codexPermissionOverrides } from "../codex-permissions";
-import { delegationInput, dispatchOrchestration } from "./delegation";
+import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
 import {
   array,
   cancelled,
@@ -216,14 +219,15 @@ export class CodexAdapter implements BackendAdapter {
     };
 
     const delegate = async (params: JsonObject): Promise<JsonObject> => {
-      if (params.tool !== DELEGATION_TOOL_NAME || !input.allowDelegation)
-        throw new Error("此会话没有派遣权限。");
       const callId = string(params.callId);
       if (!callId) throw new Error("Codex 未提供工具调用 ID。");
       let result = delegated.get(callId);
       if (!result) {
-        const request = delegationInput(params.arguments, callId);
-        result = dispatchOrchestration(hooks, request);
+        if (params.tool === DELEGATION_TOOL_NAME && input.allowDelegation)
+          result = dispatchOrchestration(hooks, delegationInput(params.arguments, callId));
+        else if (params.tool === TEAM_TOOL_NAME && input.allowTeams)
+          result = dispatchTeam(hooks, teamInput(params.arguments));
+        else throw new Error("此会话没有派遣权限，或团队工具未启用。");
         delegated.set(callId, result);
       }
       try {
@@ -553,15 +557,30 @@ export class CodexAdapter implements BackendAdapter {
             {
               ...options,
               ephemeral: false,
-              ...((input.registerDelegation ?? input.allowDelegation)
+              ...((input.registerDelegation ?? input.allowDelegation) ||
+              (input.registerTeams ?? input.allowTeams)
                 ? {
                     dynamicTools: [
-                      {
-                        type: "function",
-                        name: DELEGATION_TOOL_NAME,
-                        description: DELEGATION_DESCRIPTION,
-                        inputSchema: DELEGATION_SCHEMA,
-                      },
+                      ...((input.registerDelegation ?? input.allowDelegation)
+                        ? [
+                            {
+                              type: "function",
+                              name: DELEGATION_TOOL_NAME,
+                              description: DELEGATION_DESCRIPTION,
+                              inputSchema: DELEGATION_SCHEMA,
+                            },
+                          ]
+                        : []),
+                      ...((input.registerTeams ?? input.allowTeams)
+                        ? [
+                            {
+                              type: "function",
+                              name: TEAM_TOOL_NAME,
+                              description: TEAM_DESCRIPTION,
+                              inputSchema: TEAM_SCHEMA,
+                            },
+                          ]
+                        : []),
                     ],
                   }
                 : {}),

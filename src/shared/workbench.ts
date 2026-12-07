@@ -109,6 +109,16 @@ export interface WorkbenchSettings {
   /** Agent used for new conversations. Defaults to the first enabled agent. */
   defaultBackend?: BackendId;
   backends: Record<BackendId, BackendPreference>;
+  /**
+   * Built-in tools Oint injects into agent CLI sessions. Each tool has its own
+   * default and absent settings keep that default.
+   */
+  tools?: {
+    /** The oint_delegate tool: dispatch, inspect and continue child sessions. */
+    delegation?: boolean;
+    /** The oint_team tool: lead/teammate collaboration with tasks and mailboxes. */
+    teams?: boolean;
+  };
 }
 
 export interface WorkbenchProject {
@@ -219,6 +229,9 @@ export interface WorkbenchSession {
   updatedAt: number;
   status: SessionStatus;
   parentSessionId?: string;
+  /** Team membership for native team tools; absent outside a team. */
+  teamId?: string;
+  teamRole?: "lead" | "teammate";
   /** Actual execution directory; worktrees keep their own root. */
   cwd?: string;
   workspace?: { mode: "shared" | "worktree"; branch?: string; baseCommit?: string };
@@ -336,6 +349,127 @@ export interface DelegationTask {
   notifyParent?: boolean;
 }
 
+export type TeamStatus = "active" | "paused" | "closed";
+
+export type TeamMemberStatus =
+  | "starting"
+  | "idle"
+  | "running"
+  | "waiting"
+  | "offline"
+  | "failed"
+  | "stopped";
+
+export type TeamTaskStatus = "pending" | "in_progress" | "completed";
+
+export interface TeamTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface TeamMember {
+  id: string;
+  sessionId: string;
+  name: string;
+  role: "lead" | "teammate";
+  backend: BackendId;
+  model: string;
+  status: TeamMemberStatus;
+  joinedAt: number;
+  lastActiveAt: number;
+  tokenUsage?: TeamTokenUsage;
+}
+
+export interface Team {
+  id: string;
+  projectId: string;
+  leadSessionId: string;
+  name: string;
+  status: TeamStatus;
+  createdAt: number;
+  updatedAt: number;
+  members: TeamMember[];
+  minutes?: string;
+}
+
+export interface TeamTask {
+  id: string;
+  teamId: string;
+  subject: string;
+  description: string;
+  status: TeamTaskStatus;
+  owner?: string;
+  blockedBy: string[];
+  createdBy: string;
+  result?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type TeamMessageKind = "text" | "task" | "system" | "shutdown";
+
+export interface TeamMessage {
+  id: string;
+  teamId: string;
+  from: string;
+  to: string;
+  kind: TeamMessageKind;
+  text: string;
+  summary?: string;
+  createdAt: number;
+  deliveredAt?: number;
+}
+
+/** Task board and mailbox are loaded on demand; the snapshot carries team metadata. */
+export interface TeamDetail {
+  tasks: TeamTask[];
+  messages: TeamMessage[];
+  minutes?: string;
+}
+
+export type TeamAction =
+  | "spawn"
+  | "send"
+  | "task_create"
+  | "task_update"
+  | "task_list"
+  | "task_get"
+  | "shutdown"
+  | "pause"
+  | "resume"
+  | "respawn"
+  | "close"
+  | "status";
+
+export interface TeamInput {
+  /** Renderer actions address a team directly; native tools resolve it from the caller. */
+  teamId?: string;
+  /** Renderer actions can start a team from a lead session; native tools resolve it. */
+  leadSessionId?: string;
+  action: TeamAction;
+  name?: string;
+  cli?: BackendId;
+  model?: string;
+  prompt?: string;
+  to?: string | string[];
+  message?: string;
+  summary?: string;
+  taskId?: string;
+  subject?: string;
+  description?: string;
+  owner?: string;
+  blockedBy?: string[];
+  addBlockedBy?: string[];
+  status?: TeamTaskStatus;
+}
+
+export interface TeamResult {
+  teamId: string;
+  text: string;
+  data?: unknown;
+}
+
 export interface ApprovalQuestion {
   id: string;
   label: string;
@@ -384,6 +518,7 @@ export interface WorkbenchSnapshot {
   projects: WorkbenchProject[];
   sessions: WorkbenchSession[];
   tasks: DelegationTask[];
+  teams: Team[];
   approvals: ApprovalRequest[];
   backends: BackendInfo[];
   settings: WorkbenchSettings;
@@ -693,6 +828,10 @@ export interface WorkbenchApi extends UpdateApi {
   renameSession(id: string, title: string): Promise<void>;
   configureSession(id: string, configuration: SessionConfiguration): Promise<WorkbenchSession>;
   deleteSession(id: string): Promise<void>;
+  /** Task board and mailbox are loaded on demand for one team. */
+  teamDetail(teamId: string): Promise<TeamDetail>;
+  /** Renderer-side team operations (tasks, messages, pause/resume/close). */
+  teamAction(input: TeamInput): Promise<TeamResult>;
   send(input: SessionSendInput): Promise<void>;
   sendQueuedMessage(sessionId: string, messageId: string, action: "now" | "next"): Promise<void>;
   stop(sessionId: string): Promise<void>;

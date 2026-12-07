@@ -7,12 +7,16 @@ import {
   type BackendHooks,
   type BackendRunInput,
   type BackendRunResult,
+  type BuiltinTools,
   DELEGATION_DESCRIPTION,
   DELEGATION_SCHEMA,
   DELEGATION_TOOL_NAME,
+  TEAM_DESCRIPTION,
+  TEAM_SCHEMA,
+  TEAM_TOOL_NAME,
 } from "../backend";
 import { readPiDefaults } from "../options";
-import { delegationInput, dispatchOrchestration } from "./delegation";
+import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
 import {
   array,
   cancelled,
@@ -27,20 +31,8 @@ import {
 } from "./process";
 import { toolOutput } from "./tool-output";
 
-/** Loaded by the user's Pi, not by Oint. No Pi runtime is embedded in Oint. */
-export function piBridgeSource(token: string, permissionMode = ""): string {
-  return `export default function (pi) {
-  const policy = ${JSON.stringify(permissionMode)};
-  if (policy === "oint-ask" || policy === "oint-read-only") pi.on("tool_call", async (event, ctx) => {
-    if (event.toolName === ${JSON.stringify(DELEGATION_TOOL_NAME)}) return;
-    if (policy === "oint-read-only") {
-      if (!["read", "grep", "find", "ls"].includes(event.toolName)) return { block: true, reason: "Parent delegated a read-only task." };
-      return;
-    }
-    const allowed = await ctx.ui.confirm("Pi tool permission: " + event.toolName, JSON.stringify(event.input));
-    if (!allowed) return { block: true, reason: "User denied this tool." };
-  });
-  pi.registerTool({
+function piDelegationTool(token: string): string {
+  return `  pi.registerTool({
     name: ${JSON.stringify(DELEGATION_TOOL_NAME)},
     label: "Delegate to a CLI", description: ${JSON.stringify(DELEGATION_DESCRIPTION)},
     parameters: ${JSON.stringify(DELEGATION_SCHEMA)},
@@ -52,7 +44,49 @@ export function piBridgeSource(token: string, permissionMode = ""): string {
       const result = JSON.parse(value);
       return { content: [{ type: "text", text: value }], details: result, isError: result.status === "failed" };
     }
+  });`;
+}
+
+function piTeamTool(token: string): string {
+  return `  pi.registerTool({
+    name: ${JSON.stringify(TEAM_TOOL_NAME)},
+    label: "Team collaboration", description: ${JSON.stringify(TEAM_DESCRIPTION)},
+    parameters: ${JSON.stringify(TEAM_SCHEMA)},
+    executionMode: "parallel",
+    async execute(toolCallId, params, signal, onUpdate, ctx) {
+      if (signal?.aborted) throw new Error("Team action cancelled");
+      const value = await ctx.ui.input(${JSON.stringify(`OINT_TEAM:${token}`)}, JSON.stringify(params));
+      if (value === undefined) throw new Error("Team action cancelled");
+      const result = JSON.parse(value);
+      return { content: [{ type: "text", text: value }], details: result, isError: false };
+    }
+  });`;
+}
+
+/** Loaded by the user's Pi, not by Oint. No Pi runtime is embedded in Oint. */
+export function piBridgeSource(
+  token: string,
+  permissionMode = "",
+  tools: BuiltinTools = { delegation: true, teams: false },
+): string {
+  const exempt = [
+    tools.delegation ? JSON.stringify(DELEGATION_TOOL_NAME) : "",
+    tools.teams ? JSON.stringify(TEAM_TOOL_NAME) : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return `export default function (pi) {
+  const policy = ${JSON.stringify(permissionMode)};
+  if (policy === "oint-ask" || policy === "oint-read-only") pi.on("tool_call", async (event, ctx) => {
+    if ([${exempt}].includes(event.toolName)) return;
+    if (policy === "oint-read-only") {
+      if (!["read", "grep", "find", "ls"].includes(event.toolName)) return { block: true, reason: "Parent delegated a read-only task." };
+      return;
+    }
+    const allowed = await ctx.ui.confirm("Pi tool permission: " + event.toolName, JSON.stringify(event.input));
+    if (!allowed) return { block: true, reason: "User denied this tool." };
   });
+${tools.delegation ? `\n${piDelegationTool(token)}\n` : ""}${tools.teams ? `\n${piTeamTool(token)}\n` : ""}
 }
 `;
 }
@@ -140,9 +174,16 @@ export class PiAdapter implements BackendAdapter {
       throw new Error("无法读取 Pi 默认模型与思考强度。 / Could not resolve Pi defaults.");
     if (model) args.push("--model", model);
     if (effort) args.push("--thinking", effort);
-    if (input.allowDelegation || input.permissionMode.startsWith("oint-")) {
+    if (input.allowDelegation || input.allowTeams || input.permissionMode.startsWith("oint-")) {
       const bridge = path.join(sessionDir, "oint-delegate.mjs");
-      await writeFile(bridge, piBridgeSource(token, input.permissionMode), "utf8");
+      await writeFile(
+        bridge,
+        piBridgeSource(token, input.permissionMode, {
+          delegation: input.allowDelegation,
+          teams: Boolean(input.allowTeams),
+        }),
+        "utf8",
+      );
       args.push("--extension", bridge);
     }
     hooks.signal.throwIfAborted();
@@ -420,6 +461,22 @@ export class PiAdapter implements BackendAdapter {
       const request = delegationInput(payload, string(object(payload).requestId));
       try {
         const result = await dispatchOrchestration(hooks, request);
+        transport.send({ type: "extension_ui_response", id: message.id, value: result });
+      } catch (error) {
+        if (hooks.signal.aborted) return;
+        transport.send({
+          type: "extension_ui_response",
+          id: message.id,
+          value: JSON.stringify({ status: "failed", text: messageOf(error) }),
+        });
+      }
+      return;
+    }
+    if (message.method === "input" && message.title === `OINT_TEAM:${token}`) {
+      if (!input.allowTeams) throw new Error("团队工具未启用。");
+      const payload: unknown = JSON.parse(string(message.placeholder));
+      try {
+        const result = await dispatchTeam(hooks, teamInput(payload));
         transport.send({ type: "extension_ui_response", id: message.id, value: result });
       } catch (error) {
         if (hooks.signal.aborted) return;

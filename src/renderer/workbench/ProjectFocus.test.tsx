@@ -18,6 +18,7 @@ describe("project editor keyboard navigation", () => {
       projects: [{ id: "project", name: "Example", path: "D:\\work\\example", createdAt: 1 }],
       sessions: [],
       tasks: [],
+      teams: [],
       approvals: [],
       backends: [],
       settings: {

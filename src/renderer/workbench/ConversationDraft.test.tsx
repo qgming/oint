@@ -57,6 +57,7 @@ function fixture() {
     projects: [{ id: "project", name: "Example", path: "D:\\example", createdAt }],
     sessions,
     tasks: [],
+    teams: [],
     approvals: [],
     settings: {
       language: "en-US",
@@ -96,6 +97,8 @@ function fixture() {
       installation: "restart" as const,
     })),
     installUpdate: vi.fn(async () => {}),
+    teamDetail: vi.fn(async () => ({ tasks: [], messages: [] })),
+    teamAction: vi.fn(async () => ({ teamId: "team", text: "" })),
     createTerminal: vi.fn(async () => ({ id: "terminal", pid: 1, cwd: "" })),
     writeTerminal: vi.fn(),
     resizeTerminal: vi.fn(),

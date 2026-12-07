@@ -14,6 +14,8 @@ import {
   type NativeAgentMessage,
   type NoticeTopic,
   type SessionProcessStatus,
+  type TeamInput,
+  type TeamResult,
   type ToolActivity,
 } from "@/shared/workbench";
 
@@ -81,7 +83,16 @@ export interface BackendRunInput {
   allowDelegation: boolean;
   /** Codex registers dynamic tools at thread creation; later permission changes still gate execution. */
   registerDelegation?: boolean;
+  /** The oint_team tool: lead/teammate collaboration with tasks and mailboxes. */
+  allowTeams?: boolean;
+  /** Codex registers dynamic tools at thread creation; later permission changes still gate execution. */
+  registerTeams?: boolean;
   dataDir: string;
+}
+
+export interface BuiltinTools {
+  delegation: boolean;
+  teams: boolean;
 }
 
 export interface BackendHooks {
@@ -90,6 +101,8 @@ export interface BackendHooks {
   approve(request: BackendApproval): Promise<ApprovalAnswer>;
   /** Orchestration is host-owned; independent sessions may execute concurrently. */
   delegate(input: DelegationInput): Promise<DelegationResult>;
+  /** Team actions are host-owned; the caller's session decides the role. */
+  team?(input: TeamInput): Promise<TeamResult>;
 }
 
 export interface BackendRunResult {
@@ -146,3 +159,51 @@ export const ORCHESTRATION_INPUT = z.object({
   agent: z.string().optional(),
 });
 export const DELEGATION_SCHEMA = z.toJSONSchema(ORCHESTRATION_INPUT);
+
+export const TEAM_TOOL_NAME = "oint_team";
+export const TEAM_DESCRIPTION =
+  "Coordinate a small team of independent agent sessions. The calling conversation is the team lead; " +
+  "action=spawn creates a named teammate (any installed CLI, up to 10) and starts it with a prompt. " +
+  "Members share a task board (task_create/task_update/task_list/task_get) with owners and blockedBy dependencies. " +
+  "Members exchange 1:1 messages with action=send; messages are queued and delivered at the recipient's turn boundary, " +
+  "and every member can message the lead or any other member. There is no broadcast channel in this version. " +
+  "action=status reports members, tasks and unread counts. The lead can pause/resume the whole team, resume a member, " +
+  "respawn a member with its open tasks, shutdown one member (action=shutdown), and close the team (action=close). " +
+  "Closing produces a draft minutes file; write the final minutes in your reply. " +
+  "Only the lead may spawn, pause, resume, respawn, shutdown or close; teammates may create/claim tasks and send messages. " +
+  "Use concise messages and keep the shared task board current so everyone can see the plan and progress.";
+
+export const TEAM_INPUT = z.object({
+  action: z.enum([
+    "spawn",
+    "send",
+    "task_create",
+    "task_update",
+    "task_list",
+    "task_get",
+    "shutdown",
+    "pause",
+    "resume",
+    "respawn",
+    "close",
+    "status",
+  ]),
+  /** Renderer actions address a team directly; native tools resolve it from the caller. */
+  teamId: z.string().optional(),
+  leadSessionId: z.string().optional(),
+  name: z.string().max(64).optional(),
+  cli: z.enum(BACKEND_IDS).optional(),
+  model: z.string().optional(),
+  prompt: z.string().max(1_000_000).optional(),
+  to: z.union([z.string(), z.array(z.string())]).optional(),
+  message: z.string().max(1_000_000).optional(),
+  summary: z.string().max(2_000).optional(),
+  taskId: z.string().optional(),
+  subject: z.string().max(500).optional(),
+  description: z.string().max(100_000).optional(),
+  owner: z.string().optional(),
+  blockedBy: z.array(z.string()).optional(),
+  addBlockedBy: z.array(z.string()).optional(),
+  status: z.enum(["pending", "in_progress", "completed"]).optional(),
+});
+export const TEAM_SCHEMA = z.toJSONSchema(TEAM_INPUT);

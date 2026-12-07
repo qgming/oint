@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子代理。
 
 <p>
-  <img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-171717?style=flat-square" />
+  <img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-171717?style=flat-square" />
   <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-62666D?style=flat-square" />
   <img alt="Electron 44" src="https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white" />
@@ -21,6 +21,7 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="#核心能力">核心能力</a> ·
   <a href="#子代理协作">子代理协作</a> ·
+  <a href="#agent-团队">Agent 团队</a> ·
   <a href="#数据与恢复">数据与恢复</a> ·
   <a href="#开发与打包">开发与打包</a> ·
   <a href="#文档">文档</a>
@@ -32,7 +33,7 @@
 
 Oint 是一个面向 **Windows、macOS 和 Linux** 的本地 Agent CLI 工作台，支持 **Claude Code、Codex、Pi、Antigravity CLI 和 OpenCode**。各 CLI 继续使用自己的模型、登录、工具与配置，Oint 提供统一的会话界面、进程管理和跨 CLI 子代理协作。
 
-**0.2.0 新增内置终端与完整 Git 操作**，并改进默认智能体、新会话流程与三栏布局。
+**0.3.0 新增 Agent 团队协作**：lead 可以创建跨 CLI 的命名队友，共享任务板与一对一邮箱，并统一控制暂停、恢复、重建和关闭。
 
 你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，在右侧查看子代理的执行过程、处理审批，再由 Claude Code 读取结果继续工作。**五种 CLI 均可作为父会话或子会话。**
 
@@ -40,7 +41,7 @@ Oint 是一个面向 **Windows、macOS 和 Linux** 的本地 Agent CLI 工作台
 
 - **沿用已有 CLI 环境**：连接本机已安装、已配置的 Agent，保留各自的模型服务、工具、Skills 和 MCP 配置。
 - **在一个项目里组织工作**：统一查看不同 CLI 的会话、工具输出、文件与 Git 差异；空闲会话可以切换 CLI，并衔接已有对话。
-- **让 Agent 分工协作**：支持同 CLI、跨 CLI、多个并发子代理及嵌套委派，结果回到发起方，已有子会话可以继续使用。
+- **让 Agent 分工协作**：支持同 CLI、跨 CLI、多个并发子代理及嵌套委派；Agent 团队让 lead 组织共享任务板和邮箱的队友，结果回到发起方。
 - **执行过程可见、可控**：流式展示思考、计划、工具与真实审批；支持消息排队、插队、停止和中断后手动继续。
 
 ## 核心能力
@@ -52,6 +53,7 @@ Oint 是一个面向 **Windows、macOS 和 Linux** 的本地 Agent CLI 工作台
 | 模型与配置 | 按项目读取原生模型、思考档位与可用权限；OpenCode 支持独立 Agent 选择，选择“默认”时跟随 CLI 配置 |
 | 工具与审批 | 终端输出、计划、搜索来源、代码 diff、工具图片与原始输入输出；按后端能力展示工具审批、MCP 表单和授权链接 |
 | 子代理 | 并发与嵌套委派、异步结果回传、继续已有子会话；右侧查看执行、发送消息、处理审批和停止 |
+| Agent 团队 | 由 lead 创建最多 10 名跨 CLI 队友，共享任务板与一对一邮箱；支持暂停、恢复、重建、关闭和纪要 |
 | 执行控制 | 同一会话串行、多个会话并发；执行中可排队、指定下一轮发送或立即插队；支持共享目录与 Git worktree |
 | 文件与差异 | 浏览会话实际工作目录、预览文本和图片；查看 Git 工作区变更、增删行数与单文件补丁 |
 | 终端 | 在右侧栏按需打开多个本地终端；每个终端占用一个标签，可并行运行并独立关闭 |
@@ -111,7 +113,7 @@ npm run dev
 2. 点击项目旁的新建会话按钮，选择已检测到的 CLI。
 3. 在输入区选择模型、思考等级和可用权限，也可以保留“默认”。
 4. 发送任务，按需添加文件或图片，在对话中查看工具执行并处理审批。
-5. 需要分工时，直接要求当前 Agent 派遣子代理，在右侧查看进度与结果。
+5. 需要分工时，直接要求当前 Agent 派遣子代理；需要多人协作时，在「设置 → 工具」开启 Agent 团队，再让 lead 创建队友。
 
 CLI 选项按项目读取并在本次应用运行中缓存；更换路径或点击“重新检测”可刷新。已有会话保留自己的配置，模型与权限调整在下一轮生效。
 
@@ -167,6 +169,22 @@ Oint 每次启动前通过 `magpie agy env` 读取网关与启动参数，无需
 
 子代理继承创建时的权限上限，各 CLI 的原生权限与插件行为仍有差异。关闭详情标签只关闭视图；停止父会话会级联停止后代。删除会话不会删除 worktree。
 
+## Agent 团队
+
+Agent 团队默认关闭。在「设置 → 工具」开启后，lead 会话可以使用 `oint_team` 创建命名队友，并在五种 CLI 之间混合组队：
+
+> 创建两个队友：Codex 负责后端，Pi 负责界面；先建任务板，再并行推进。
+
+- `spawn` 创建成员，`send` 发送一对一消息，`task_create` / `task_update` / `task_list` / `task_get` 管理共享任务板。
+- 任务支持负责人、状态和 `blockedBy` 前置依赖；Oint 会拒绝自依赖和依赖环，并拦截提前完成。
+- 消息在收件人下一轮对话开始时送达，不会打断正在执行的任务。
+- lead 可以暂停、恢复、重建或停止成员，也可以关闭整个团队；暂停会保留未送达消息，关闭会生成纪要草稿。
+- 右侧团队面板显示成员状态、消息和纪要；应用重启后团队默认暂停、队友离线，等待 lead 恢复或重建。
+- 关闭团队后 lead 仍可继续普通对话；队友不能再接收消息，暂停或重建等团队操作会明确报错。
+- Codex 已有会话在创建时固定动态工具列表，需要新建会话才能获得团队工具。
+
+团队只共享任务板与邮箱，不会自动复制完整父会话历史。需要完整上下文时，应在任务或消息中写清楚背景、涉及文件和预期结果。
+
 ## 架构
 
 ```mermaid
@@ -199,11 +217,12 @@ flowchart TB
 
 ```text
 ~/.oint/cli-workbench/
-├── workbench.json          # 项目、会话、设置、轮次、任务、结果投递与用量
+├── workbench.json          # 项目、会话、设置、轮次、任务、团队、结果投递与用量
 ├── update-check.json       # 最近更新检查与新版本通知
 ├── attachments/           # 导入的附件
 ├── native/                # Pi 会话文件与各后端需要的派遣桥接文件
 ├── native-usage-cache.json # 本机 CLI 历史用量的扫描缓存
+├── teams/                 # 每个团队的任务板、邮箱与纪要
 └── worktrees/             # 按需创建的子代理 Git 工作目录
 ```
 
@@ -243,8 +262,8 @@ npm run dev
 `CI` 工作流在 Windows、macOS 和 Linux 检查代码、测试与构建。发布时将 `package.json` 和 `package-lock.json` 更新为同一稳定版本，在 `changelogs/` 新增同名 Markdown 文件，首行写 `# <版本>`。提交后推送对应标签，例如：
 
 ```sh
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建七个安装包，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
@@ -270,6 +289,7 @@ build/                     # 打包图标等源码资源
 | --- | --- |
 | [README](README.md) | 使用、数据、开发与发布流程 |
 | [更新日志](CHANGELOG.md) | 正式版本索引 |
+| [0.3.0 发布说明](changelogs/0.3.0.md) | Agent 团队、内置工具开关与生命周期修复 |
 | [0.2.0 发布说明](changelogs/0.2.0.md) | 内置终端、Git 操作与默认智能体 |
 | [0.1.0 发布说明](changelogs/0.1.0.md) | 完整重构与安装更新能力 |
 

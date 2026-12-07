@@ -95,17 +95,20 @@ export class AntigravityAdapter implements BackendAdapter {
     let bridge: Awaited<ReturnType<typeof antigravityDelegationBridge>> | undefined;
     let completed = false;
     let delegationAllowed = false;
+    let teamsAllowed = false;
     const abort = () => {
       void this.abort().catch(() => undefined);
     };
     hooks.signal.addEventListener("abort", abort, { once: true });
     try {
-      if (input.allowDelegation)
+      if (input.allowDelegation || input.allowTeams)
         bridge = await antigravityDelegationBridge(
           path.join(input.dataDir, "native", "antigravity", input.sessionId),
           hooks,
           () => this.process,
           () => delegationAllowed,
+          () => teamsAllowed,
+          { delegation: input.allowDelegation, teams: Boolean(input.allowTeams) },
         );
       hooks.signal.throwIfAborted();
       const process = await startAntigravity(this.info.path, input.cwd, this.info);
@@ -233,12 +236,14 @@ export class AntigravityAdapter implements BackendAdapter {
             break;
           case "config_option_update": {
             delegationAllowed = input.allowDelegation;
+            teamsAllowed = Boolean(input.allowTeams);
             const permissionMode = antigravityOptions(update).defaultPermission;
             if (permissionMode) hooks.event({ type: "effective-permission", permissionMode });
             break;
           }
           case "current_mode_update":
             delegationAllowed = input.allowDelegation;
+            teamsAllowed = Boolean(input.allowTeams);
             if (string(update.currentModeId))
               hooks.event({
                 type: "effective-permission",
@@ -311,6 +316,7 @@ export class AntigravityAdapter implements BackendAdapter {
           (defaultModel ? defaultModel.defaultReasoningEffort : defaults?.defaultReasoningEffort),
       });
       delegationAllowed = input.allowDelegation;
+      teamsAllowed = Boolean(input.allowTeams);
       const permissionMode = antigravityOptions(configured).defaultPermission;
       if (permissionMode) hooks.event({ type: "effective-permission", permissionMode });
       hooks.signal.throwIfAborted();

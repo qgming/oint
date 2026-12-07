@@ -27,6 +27,7 @@ async function fixture(overrides: Partial<WorkbenchSession> = {}) {
     projects: [{ id: "project", name: "Example", path: "D:\\example", createdAt: 1 }],
     sessions: [session],
     tasks: [],
+    teams: [],
     approvals: [],
     backends: [
       {

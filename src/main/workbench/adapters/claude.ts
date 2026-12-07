@@ -23,9 +23,12 @@ import {
   DELEGATION_DESCRIPTION,
   DELEGATION_TOOL_NAME,
   ORCHESTRATION_INPUT,
+  TEAM_DESCRIPTION,
+  TEAM_INPUT,
+  TEAM_TOOL_NAME,
 } from "../backend";
 import { executableCommand } from "../discovery";
-import { delegationInput, dispatchOrchestration } from "./delegation";
+import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
 import {
   array,
   deferred,
@@ -40,6 +43,7 @@ import {
 import { toolOutput } from "./tool-output";
 
 const mcpToolName = `mcp__oint__${DELEGATION_TOOL_NAME}`;
+const mcpTeamToolName = `mcp__oint__${TEAM_TOOL_NAME}`;
 
 /** Read the CLI's actual custom/AI title, never its prompt-based summary fallback. */
 export async function readClaudeSessionTitle(
@@ -217,31 +221,56 @@ export class ClaudeAdapter implements BackendAdapter {
         hooks.event({ type: "effective-permission", permissionMode: event.permission_mode });
       return {};
     };
-    const server = input.allowDelegation
+    const allowedTools: string[] = [];
+    if (input.allowDelegation) allowedTools.push(mcpToolName);
+    if (input.allowTeams) allowedTools.push(mcpTeamToolName);
+    const server = allowedTools.length
       ? createSdkMcpServer({
           name: "oint",
           version: "2.0.0",
           alwaysLoad: true,
           timeout: 60_000,
           tools: [
-            tool(
-              DELEGATION_TOOL_NAME,
-              DELEGATION_DESCRIPTION,
-              ORCHESTRATION_INPUT.shape,
-              async (args, extra) => {
-                try {
-                  // MCP supplies per-request identity; never use one shared PreToolUse slot.
-                  const requestId = String(object(extra).requestId ?? randomUUID());
-                  const text = await dispatchOrchestration(hooks, delegationInput(args, requestId));
-                  return { content: [{ type: "text" as const, text }] };
-                } catch (error) {
-                  return {
-                    content: [{ type: "text" as const, text: messageOf(error) }],
-                    isError: true,
-                  };
-                }
-              },
-            ),
+            ...(input.allowDelegation
+              ? [
+                  tool(
+                    DELEGATION_TOOL_NAME,
+                    DELEGATION_DESCRIPTION,
+                    ORCHESTRATION_INPUT.shape,
+                    async (args, extra) => {
+                      try {
+                        // MCP supplies per-request identity; never use one shared PreToolUse slot.
+                        const requestId = String(object(extra).requestId ?? randomUUID());
+                        const text = await dispatchOrchestration(
+                          hooks,
+                          delegationInput(args, requestId),
+                        );
+                        return { content: [{ type: "text" as const, text }] };
+                      } catch (error) {
+                        return {
+                          content: [{ type: "text" as const, text: messageOf(error) }],
+                          isError: true,
+                        };
+                      }
+                    },
+                  ),
+                ]
+              : []),
+            ...(input.allowTeams
+              ? [
+                  tool(TEAM_TOOL_NAME, TEAM_DESCRIPTION, TEAM_INPUT.shape, async (args) => {
+                    try {
+                      const text = await dispatchTeam(hooks, teamInput(args));
+                      return { content: [{ type: "text" as const, text }] };
+                    } catch (error) {
+                      return {
+                        content: [{ type: "text" as const, text: messageOf(error) }],
+                        isError: true,
+                      };
+                    }
+                  }),
+                ]
+              : []),
           ],
         })
       : undefined;
@@ -298,7 +327,7 @@ export class ClaudeAdapter implements BackendAdapter {
           settingSources: ["user", "project", "local"],
           includePartialMessages: true,
           abortController: controller,
-          ...(server ? { mcpServers: { oint: server }, allowedTools: [mcpToolName] } : {}),
+          ...(server ? { mcpServers: { oint: server }, allowedTools } : {}),
           hooks: { PreToolUse: [{ hooks: [preTool], onFailure: "block" }] },
           spawnClaudeCodeProcess: (options) => {
             const child = spawnOwned(options.command, options.args, options.cwd || input.cwd, {

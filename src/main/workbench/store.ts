@@ -7,6 +7,7 @@ import {
   type BackendId,
   type DelegationTask,
   type StoredUsageBucket,
+  type Team,
   type WorkbenchProject,
   type WorkbenchSession,
   type WorkbenchSettings,
@@ -20,6 +21,8 @@ export interface WorkbenchData {
   projects: WorkbenchProject[];
   sessions: StoredWorkbenchSession[];
   tasks: StoredDelegationTask[];
+  /** Team metadata only; task boards and mailboxes live in per-team files. */
+  teams: Team[];
   /** Additive day/session/model ledger. */
   usage: StoredUsageBucket[];
 }
@@ -60,6 +63,7 @@ export function defaultWorkbenchSettings(): WorkbenchSettings {
       antigravity: { executable: "", model: "", permissionMode: "" },
       opencode: { executable: "", model: "", permissionMode: "", agent: "" },
     },
+    tools: { delegation: true, teams: false },
   };
 }
 
@@ -71,6 +75,7 @@ export function emptyWorkbenchData(): WorkbenchData {
     projects: [],
     sessions: [],
     tasks: [],
+    teams: [],
     usage: [],
   };
 }
@@ -177,6 +182,10 @@ export function validateSettings(value: unknown): asserts value is WorkbenchSett
     !["zh-CN", "en-US"].includes(String(value.language)) ||
     (value.defaultBackend !== undefined &&
       !BACKEND_IDS.includes(value.defaultBackend as BackendId)) ||
+    (value.tools !== undefined &&
+      (!record(value.tools) ||
+        (value.tools.delegation !== undefined && typeof value.tools.delegation !== "boolean") ||
+        (value.tools.teams !== undefined && typeof value.tools.teams !== "boolean"))) ||
     !record(value.backends)
   ) {
     throw new Error("工作台设置格式无效。");
@@ -209,6 +218,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
     !Array.isArray(value.projects) ||
     !Array.isArray(value.sessions) ||
     !Array.isArray(value.tasks) ||
+    !Array.isArray(value.teams) ||
     !usageBuckets(value.usage)
   ) {
     throw new Error("工作台数据格式或版本不受支持。");
@@ -330,6 +340,10 @@ function validateData(value: unknown): asserts value is WorkbenchData {
           ))
       ) ||
       !optionalString(session.parentSessionId) ||
+      !optionalString(session.teamId) ||
+      !(
+        session.teamRole === undefined || ["lead", "teammate"].includes(String(session.teamRole))
+      ) ||
       !optionalString(session.nativeSessionId) ||
       !optionalString(session.nativeSessionFile) ||
       !optionalString(session.handoffMessageId) ||
@@ -462,13 +476,56 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       throw new Error("派遣任务记录损坏。");
     }
   }
+  for (const team of value.teams) {
+    if (
+      !record(team) ||
+      typeof team.id !== "string" ||
+      typeof team.projectId !== "string" ||
+      typeof team.leadSessionId !== "string" ||
+      typeof team.name !== "string" ||
+      !["active", "paused", "closed"].includes(String(team.status)) ||
+      !Number.isFinite(team.createdAt) ||
+      !Number.isFinite(team.updatedAt) ||
+      !Array.isArray(team.members) ||
+      !optionalString(team.minutes)
+    ) {
+      throw new Error("团队记录损坏。");
+    }
+    for (const member of team.members) {
+      if (
+        !record(member) ||
+        typeof member.id !== "string" ||
+        typeof member.sessionId !== "string" ||
+        typeof member.name !== "string" ||
+        !["lead", "teammate"].includes(String(member.role)) ||
+        !BACKEND_IDS.includes(member.backend as BackendId) ||
+        typeof member.model !== "string" ||
+        !["starting", "idle", "running", "waiting", "offline", "failed", "stopped"].includes(
+          String(member.status),
+        ) ||
+        !Number.isFinite(member.joinedAt) ||
+        !Number.isFinite(member.lastActiveAt) ||
+        !(
+          member.tokenUsage === undefined ||
+          (record(member.tokenUsage) &&
+            nonNegative(member.tokenUsage.inputTokens) &&
+            nonNegative(member.tokenUsage.outputTokens) &&
+            nonNegative(member.tokenUsage.totalTokens))
+        )
+      ) {
+        throw new Error("团队成员记录损坏。");
+      }
+    }
+  }
   const projects = value.projects as WorkbenchProject[];
   const sessions = value.sessions as StoredWorkbenchSession[];
   const tasks = value.tasks as StoredDelegationTask[];
+  const teams = value.teams as Team[];
   if (
     new Set(projects.map((project) => project.id)).size !== projects.length ||
     new Set(sessions.map((session) => session.id)).size !== sessions.length ||
-    new Set(tasks.map((task) => task.id)).size !== tasks.length
+    new Set(tasks.map((task) => task.id)).size !== tasks.length ||
+    new Set(teams.map((team) => team.id)).size !== teams.length
   ) {
     throw new Error("工作台记录标识重复。");
   }
@@ -477,6 +534,14 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       throw new Error("原生会话的后端标识无效。");
     if (!projects.some((project) => project.id === session.projectId))
       throw new Error("会话关联的项目不存在。");
+    if (session.teamId) {
+      const team = teams.find((item) => item.id === session.teamId);
+      const member = team?.members.find((item) => item.sessionId === session.id);
+      if (!team || !member || member.role !== session.teamRole)
+        throw new Error("会话关联的团队无效。");
+    } else if (session.teamRole) {
+      throw new Error("会话的团队角色缺少团队。");
+    }
     const lineage = new Set([session.id]);
     let ancestor = session.parentSessionId;
     while (ancestor) {
@@ -497,6 +562,19 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       ancestor = sessions.find((session) => session.id === ancestor)?.parentSessionId;
     if (!child || !ancestor || child.backend !== task.backend) {
       throw new Error("派遣任务关联的子会话无效。");
+    }
+  }
+  for (const team of teams) {
+    const lead = sessions.find((session) => session.id === team.leadSessionId);
+    if (!lead || lead.projectId !== team.projectId) throw new Error("团队关联的 lead 会话无效。");
+    if (!team.members.some((member) => member.role === "lead" && member.sessionId === lead.id))
+      throw new Error("团队缺少 lead 成员。");
+    if (new Set(team.members.map((member) => member.name)).size !== team.members.length)
+      throw new Error("团队成员名称重复。");
+    for (const member of team.members) {
+      const session = sessions.find((item) => item.id === member.sessionId);
+      if (!session || session.projectId !== team.projectId)
+        throw new Error("团队成员关联的会话无效。");
     }
   }
 }
@@ -521,6 +599,8 @@ export class WorkbenchStore {
     }
     try {
       const data: unknown = JSON.parse(source);
+      // Older stores predate teams; an empty team list is a lossless migration.
+      if (record(data) && data.teams === undefined) data.teams = [];
       validateData(data);
       return data;
     } catch (error) {

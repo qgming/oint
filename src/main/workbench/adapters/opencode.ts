@@ -133,19 +133,22 @@ export class OpenCodeAdapter implements BackendAdapter {
     let completed = false;
     let live = false;
     let delegationAllowed = false;
+    let teamsAllowed = false;
     let hasProcessStatus = false;
     const abort = () => {
       void this.abort().catch(() => undefined);
     };
     hooks.signal.addEventListener("abort", abort, { once: true });
     try {
-      if (input.allowDelegation)
+      if (input.allowDelegation || input.allowTeams)
         bridge = await acpDelegationBridge(
           "opencode",
           path.join(input.dataDir, "native", "opencode", input.sessionId),
           hooks,
           () => this.process,
           () => delegationAllowed,
+          () => teamsAllowed,
+          { delegation: input.allowDelegation, teams: Boolean(input.allowTeams) },
         );
       hooks.signal.throwIfAborted();
       this.process = await OwnedProcess.start(
@@ -399,12 +402,14 @@ export class OpenCodeAdapter implements BackendAdapter {
             const mode = opencodeOptions(update).defaultAgent;
             if (mode) {
               delegationAllowed = input.allowDelegation;
+              teamsAllowed = Boolean(input.allowTeams);
               hooks.event({ type: "effective-permission", permissionMode: "", agent: mode });
             }
             break;
           }
           case "current_mode_update":
             delegationAllowed = input.allowDelegation;
+            teamsAllowed = Boolean(input.allowTeams);
             hooks.event({
               type: "effective-permission",
               permissionMode: "",
@@ -479,6 +484,7 @@ export class OpenCodeAdapter implements BackendAdapter {
         defaults,
       );
       delegationAllowed = input.allowDelegation;
+      teamsAllowed = Boolean(input.allowTeams);
       hooks.event({
         type: "effective-permission",
         permissionMode: "",

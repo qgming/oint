@@ -51,6 +51,7 @@ import {
   nativeAgents,
   SubagentNavigationContext,
 } from "./subagents";
+import { TeamStatus } from "./TeamStatus";
 import { UsageStatsDialog } from "./UsageStats";
 import { WindowControls } from "./WindowControls";
 import "./workbench.css";
@@ -685,6 +686,18 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                       </>
                     )}
                   </div>
+                  {session && (
+                    <TeamStatus
+                      key={`team:${session.id}`}
+                      anchorRef={contentHeader}
+                      session={session}
+                      snapshot={snapshot}
+                      text={text}
+                      api={api}
+                      onSelect={select}
+                      reportError={reportError}
+                    />
+                  )}
                   {session && (
                     <SessionStatus
                       key={session.id}

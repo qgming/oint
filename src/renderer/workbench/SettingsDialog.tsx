@@ -1,4 +1,4 @@
-import { ArrowUpRight, Info, RefreshCw, Settings2, TerminalSquare } from "lucide-react";
+import { ArrowUpRight, Blocks, Info, RefreshCw, Settings2, TerminalSquare } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/renderer/components/ui/button";
@@ -31,7 +31,7 @@ import { Modal } from "./Modal";
 import { permissionAfterModelChange, permissionChoices } from "./permissions";
 import { strings, type UIStrings } from "./strings";
 
-const SETTINGS_PAGES = ["general", "cli", "about"] as const;
+const SETTINGS_PAGES = ["general", "cli", "tools", "about"] as const;
 const sourceUrl = repository.url.replace(/\.git$/, "");
 type SettingsPage = (typeof SETTINGS_PAGES)[number];
 type SettingsPatch =
@@ -443,6 +443,14 @@ export function SettingsDialog({
     defaultAgentChoices.some((choice) => choice.id === settings.defaultBackend)
       ? settings.defaultBackend
       : defaultAgentChoices[0]?.id) ?? "";
+  const delegationEnabled = settings.tools?.delegation !== false;
+  const teamsEnabled = settings.tools?.teams === true;
+  const pageEntries: Record<SettingsPage, { label: string; icon: typeof Settings2 }> = {
+    general: { label: text.general, icon: Settings2 },
+    cli: { label: text.agentCli, icon: TerminalSquare },
+    tools: { label: text.builtinTools, icon: Blocks },
+    about: { label: text.about, icon: Info },
+  };
   useEffect(() => {
     // Host snapshots are batched. An earlier save's notification must not undo
     // a later acknowledged selection while we wait for its snapshot.
@@ -501,17 +509,11 @@ export function SettingsDialog({
         <aside className="wb-settings-sidebar">
           <TabsList aria-label={text.settings} className="wb-settings-nav" activateOnFocus>
             {SETTINGS_PAGES.map((item) => {
-              const Icon = item === "general" ? Settings2 : item === "cli" ? TerminalSquare : Info;
+              const { label, icon: Icon } = pageEntries[item];
               return (
                 <TabsTrigger key={item} type="button" value={item} className="wb-settings-nav-item">
                   <Icon size={16} aria-hidden="true" />
-                  <span>
-                    {item === "general"
-                      ? text.general
-                      : item === "cli"
-                        ? text.agentCli
-                        : text.about}
-                  </span>
+                  <span>{label}</span>
                 </TabsTrigger>
               );
             })}
@@ -594,6 +596,74 @@ export function SettingsDialog({
                     busy={busy}
                   />
                 ))}
+            </TabsContent>
+            <TabsContent value="tools" keepMounted className="wb-settings-page">
+              <h3 className="wb-settings-page-title">{text.builtinTools}</h3>
+              <p className="wb-settings-description">{text.builtinToolsDescription}</p>
+              <section
+                className="wb-settings-tool-group"
+                aria-label={text.subagentTools}
+                data-disabled={!delegationEnabled}
+              >
+                <div className="wb-settings-tool-group-heading">
+                  <div>
+                    <h4>{text.subagentTools}</h4>
+                    <p className="wb-settings-description">{text.subagentToolsDescription}</p>
+                  </div>
+                  <Switch
+                    aria-label={`${text.enableAgent} ${text.subagentTools}`}
+                    checked={delegationEnabled}
+                    disabled={busy}
+                    onCheckedChange={(next) =>
+                      void save((current) => ({
+                        ...current,
+                        tools: { ...current.tools, delegation: next },
+                      }))
+                    }
+                  />
+                </div>
+                <ul className="wb-settings-tool-list">
+                  <li className="wb-settings-tool-item">
+                    <span className="wb-settings-tool-name">
+                      {text.delegationTool}
+                      <code className="wb-settings-tool-id">oint_delegate</code>
+                    </span>
+                    <p>{text.delegationToolDescription}</p>
+                  </li>
+                </ul>
+              </section>
+              <section
+                className="wb-settings-tool-group"
+                aria-label={text.teamTools}
+                data-disabled={!teamsEnabled}
+              >
+                <div className="wb-settings-tool-group-heading">
+                  <div>
+                    <h4>{text.teamTools}</h4>
+                    <p className="wb-settings-description">{text.teamToolsDescription}</p>
+                  </div>
+                  <Switch
+                    aria-label={`${text.enableAgent} ${text.teamTools}`}
+                    checked={teamsEnabled}
+                    disabled={busy}
+                    onCheckedChange={(next) =>
+                      void save((current) => ({
+                        ...current,
+                        tools: { ...current.tools, teams: next },
+                      }))
+                    }
+                  />
+                </div>
+                <ul className="wb-settings-tool-list">
+                  <li className="wb-settings-tool-item">
+                    <span className="wb-settings-tool-name">
+                      {text.teamTool}
+                      <code className="wb-settings-tool-id">oint_team</code>
+                    </span>
+                    <p>{text.teamToolDescription}</p>
+                  </li>
+                </ul>
+              </section>
             </TabsContent>
             <TabsContent value="about" className="wb-settings-page">
               <h3 className="wb-settings-page-title">{text.about}</h3>
