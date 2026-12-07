@@ -7,6 +7,7 @@ import { UPDATE_IPC } from "@/shared/updates";
 import { TERMINAL_IPC, type TerminalEvent, WORKBENCH_IPC } from "@/shared/workbench";
 import { UpdateService } from "./updates";
 import { createBackend } from "./workbench/adapters";
+import { subscribeBackendCommands, syncBackendCommandSources } from "./workbench/commands";
 import { detectBackends } from "./workbench/discovery";
 import { createWorkbenchHost, type WorkbenchHost } from "./workbench/host";
 import { registerWorkbenchIpc } from "./workbench/ipc";
@@ -21,6 +22,7 @@ let updates: UpdateService | null = null;
 let terminals: TerminalManager | null = null;
 let quitting = false;
 let quitPending = false;
+let unsubscribeCommands: (() => void) | undefined;
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 const distDir = path.join(import.meta.dirname, "../dist");
 const iconPath = path.join(import.meta.dirname, devUrl ? "../public/oint.png" : "../dist/oint.png");
@@ -211,7 +213,10 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => {
     if (!tray && !quitting) void requestQuit();
   });
-  app.on("will-quit", () => terminals?.dispose());
+  app.on("will-quit", () => {
+    terminals?.dispose();
+    unsubscribeCommands?.();
+  });
   void app
     .whenReady()
     .then(async () => {
@@ -222,6 +227,7 @@ if (!app.requestSingleInstanceLock()) {
         dataDir,
         factory: createBackend,
         onChange: (snapshot) => {
+          syncBackendCommandSources(snapshot);
           if (mainWindow && !mainWindow.isDestroyed())
             mainWindow.webContents.send(WORKBENCH_IPC.snapshot, snapshot);
         },
@@ -241,6 +247,11 @@ if (!app.requestSingleInstanceLock()) {
         install: installUpdate,
       });
       registerWorkbenchIpc(host, () => mainWindow, requestQuit, updates);
+      unsubscribeCommands = subscribeBackendCommands((update) => {
+        host?.updateCommandCatalog(update);
+        if (mainWindow && !mainWindow.isDestroyed())
+          mainWindow.webContents.send(WORKBENCH_IPC.commands, update);
+      });
       terminals = new TerminalManager({
         data: (id, data) => {
           const win = mainWindow;

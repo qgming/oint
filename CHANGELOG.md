@@ -2,6 +2,7 @@
 
 每个正式版本的发布说明保存在 [changelogs/](changelogs/) 中。GitHub Actions 使用对应文件生成 Release 正文、独立日志附件及应用内更新说明。
 
+- [0.3.3](changelogs/0.3.3.md)：保留原生 CLI 请求身份，接入五种 Agent 的原生命令与后台预加载，优化会话提示及命令菜单，精简低贡献测试。
 - [0.3.2](changelogs/0.3.2.md)：Windows 执行安全、团队生命周期与权限修复，改进 Git 刷新、用量统计和图片性能。
 - [0.3.1](changelogs/0.3.1.md)：仅发布 Windows、内置工具默认开启与 Markdown 更新日志弹窗。
 - [0.3.0](changelogs/0.3.0.md)：Agent 团队、内置工具开关与团队生命周期修复。

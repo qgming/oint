@@ -1,17 +1,24 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { StoredUsageBucket, WorkbenchProject } from "@/shared/workbench";
 import { foldOintUsage, type OintUsageSession, scanNativeUsage } from "./native-usage";
 import { buildUsageReport } from "./usage";
 
 const now = new Date(2026, 11, 6, 12).getTime();
 const cwd = "D:\\work\\example";
+const temporaryRoots: string[] = [];
+
+afterEach(async () => {
+  for (const directory of temporaryRoots.splice(0))
+    await rm(directory, { recursive: true, force: true });
+});
 
 async function fixtureRoots(prefix: string) {
   const home = await mkdtemp(path.join(os.tmpdir(), `${prefix}-`));
+  temporaryRoots.push(home);
   const roots = {
     home,
     claudeRoot: path.join(home, "claude"),

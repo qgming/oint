@@ -110,6 +110,17 @@ function attachments(value: unknown): boolean {
   );
 }
 
+function commandReference(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (record(value) &&
+      BACKEND_IDS.includes(value.backend as BackendId) &&
+      typeof value.invocation === "string" &&
+      /^[/$][^\s]+$/u.test(value.invocation) &&
+      optionalString(value.path))
+  );
+}
+
 function tools(value: unknown): boolean {
   return (
     value === undefined ||
@@ -320,6 +331,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
               typeof item.text === "string" &&
               Number.isFinite(item.createdAt) &&
               attachments(item.attachments) &&
+              commandReference(item.command) &&
               optionalString(item.taskId) &&
               optionalString(item.approvalId) &&
               (item.freshContext === undefined || typeof item.freshContext === "boolean") &&

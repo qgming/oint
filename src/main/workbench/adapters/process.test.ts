@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ const processes: OwnedProcess[] = [];
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const process of processes.splice(0)) await process.stop().catch(() => undefined);
   for (const directory of directories.splice(0)) {
     if (
@@ -24,6 +25,40 @@ afterEach(async () => {
 });
 
 describe("native process ownership", () => {
+  it("passes CLI arguments and provider environments intact through the owned process", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "oint-process-test-"));
+    directories.push(directory);
+    const environment = {
+      ANTHROPIC_BASE_URL: "http://127.0.0.1:3164/claude",
+      ANTHROPIC_CUSTOM_HEADERS: "X-Native: fixture",
+      OPENAI_BASE_URL: "http://127.0.0.1:3164/codex",
+      GEMINI_API_KEY: "fixture-key",
+      GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:3164/gemini",
+      PI_CODING_AGENT_DIR: path.join(directory, "pi-config"),
+      OPENCODE_CONFIG_CONTENT:
+        '{"provider":{"fixture":{"options":{"headers":{"X-Native":"fixture"}}}}}',
+      HTTPS_PROXY: "http://127.0.0.1:8080",
+      NO_PROXY: "localhost,127.0.0.1",
+    };
+    for (const [name, value] of Object.entries(environment)) vi.stubEnv(name, value);
+    vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
+    const executable = path.join(directory, "cli.cjs");
+    await writeFile(
+      executable,
+      `const names=${JSON.stringify(Object.keys(environment))};require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);console.log(JSON.stringify({id:m.id,result:{args:process.argv.slice(2),env:Object.fromEntries(names.map(name=>[name,process.env[name]])),electron:process.env.ELECTRON_RUN_AS_NODE??null}}));});`,
+    );
+    for (const args of [["app-server", "--listen", "stdio://"], ["--mode", "rpc"], ["acp"]]) {
+      const child = await OwnedProcess.start(executable, args, directory);
+      processes.push(child);
+      expect(await new JsonTransport(child, "jsonrpc").request("environment")).toEqual({
+        args,
+        env: environment,
+        electron: null,
+      });
+      await child.stop();
+    }
+  }, 20_000);
+
   it("splits only LF and preserves fragmented unicode and multiple messages", () => {
     const messages: unknown[] = [];
     const invalid: string[] = [];

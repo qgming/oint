@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  type AgentCommandCatalog,
+  type AgentCommandReference,
   type ApprovalAnswer,
   type ApprovalQuestion,
   type AssistantTextPhase,
@@ -20,6 +22,7 @@ import {
 } from "@/shared/workbench";
 
 export type BackendEvent =
+  | ({ type: "commands" } & AgentCommandCatalog)
   | { type: "effective-permission"; permissionMode: string; agent?: string }
   | ({ type: "native-message"; replace?: boolean } & Omit<NativeAgentMessage, "createdAt">)
   | { type: "usage"; usage: ContextUsage }
@@ -72,6 +75,7 @@ export interface BackendRunInput {
   turnId: string;
   cwd: string;
   prompt: string;
+  command?: AgentCommandReference;
   model: string;
   permissionMode: string;
   permissionCeiling?: 0 | 1 | 2;

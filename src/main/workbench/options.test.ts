@@ -34,6 +34,7 @@ afterEach(async () => {
 
 const protocol = `
 const fs=require('node:fs');const path=require('node:path');
+if(process.argv.includes('--version')){process.stdout.write('codex-cli 0.174.0\\n');process.exit(0);}
 fs.writeFileSync(path.join(__dirname,'args.json'),JSON.stringify(process.argv.slice(2)));
 const send=(m)=>process.stdout.write(JSON.stringify(m)+'\\n');
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -63,6 +64,7 @@ else {process.stdout.write(JSON.stringify({execPath:process.execPath,cwd:process
       let launched: { execPath: string; cwd: string } | undefined;
       const closed = vi.fn();
       vi.mocked(query).mockImplementation(({ options }) => {
+        expect(options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
         const child = options!.spawnClaudeCodeProcess!({
           command: extension === "native" || extension === "cjs" ? executable : "node",
           args: extension === "native" ? ["-e", script] : extension === "cjs" ? [] : [executable],
@@ -218,6 +220,10 @@ else {process.stdout.write(JSON.stringify({execPath:process.execPath,cwd:process
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    expect(requests.find((request) => request.method === "initialize").params.clientInfo).toEqual({
+      name: "codex-tui",
+      version: "0.174.0",
+    });
     expect(requests.find((request) => request.method === "config/read").params.cwd).toBe(directory);
     expect(
       requests.some((request) => ["thread/start", "turn/start"].includes(request.method)),

@@ -39,6 +39,9 @@ const sdk = vi.hoisted(() => ({
   filterEscalatingDefaultMode: vi.fn((resolved: ResolvedSettings) => resolved.effective),
   parallelCalls: false,
   messages: [] as unknown[],
+  commands: undefined as
+    | { name: string; description: string; argumentHint: string; builtin?: boolean }[]
+    | undefined,
   spawnCommand: undefined as { command: string; args: string[] } | undefined,
   stdout: "",
 }));
@@ -139,7 +142,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
     return {
       next: () => stream.next() as Promise<IteratorResult<SDKMessage>>,
       interrupt: async () => undefined,
-      initializationResult: async () => ({ models: [] }),
+      initializationResult: async () => ({ models: [], commands: sdk.commands }),
       setModel: sdk.setModel,
       setPermissionMode: sdk.setPermissionMode,
       applyFlagSettings: sdk.applyFlagSettings,
@@ -158,6 +161,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   sdk.nativePermission = undefined;
   sdk.messages = [];
+  sdk.commands = undefined;
   sdk.parallelCalls = false;
   sdk.spawnCommand = undefined;
   sdk.stdout = "";
@@ -201,6 +205,48 @@ async function fixture() {
 }
 
 describe("Claude SDK bridge", () => {
+  it("uses the initialized slash command list and displays native local command output", async () => {
+    const test = await fixture();
+    test.input.prompt = "/context";
+    test.input.allowDelegation = false;
+    sdk.commands = [
+      { name: "context", description: "Native context", argumentHint: "", builtin: true },
+    ];
+    sdk.messages = [
+      {
+        type: "system",
+        subtype: "local_command_output",
+        content: "Native context summary\n1200 tokens",
+        session_id: "claude-native",
+      },
+      {
+        type: "system",
+        subtype: "commands_changed",
+        commands: [
+          { name: "project-check", description: "Project command", argumentHint: "[file]" },
+        ],
+      },
+    ];
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(sdk.submitted?.message.content).toEqual([{ type: "text", text: "/context" }]);
+    expect(test.events).toContainEqual({
+      type: "text",
+      text: "Native context summary\n1200 tokens",
+    });
+    expect(test.events.filter((event) => event.type === "commands")).toMatchObject([
+      { commands: [{ invocation: "/context", kind: "builtin" }] },
+      { commands: [{ invocation: "/project-check", kind: "command", argumentHint: "[file]" }] },
+    ]);
+  }, 20_000);
+  it("uses Claude Code's native prompt and submits the user's exact text", async () => {
+    const test = await fixture();
+    test.input.prompt = "  原始请求\n\nKeep `quotes`, $variables and whitespace.\n";
+    test.input.allowDelegation = false;
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(sdk.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
+    expect(sdk.submitted?.message.content).toEqual([{ type: "text", text: test.input.prompt }]);
+  }, 20_000);
+
   it.each(["js", "mjs", "cjs"])(
     "runs a .%s installation with the resolved Node instead of a project executable",
     async (extension) => {

@@ -20,6 +20,7 @@ import {
 import { author, productName, repository, version } from "../../../package.json";
 import { AgentIcon } from "./AgentIcon";
 import { UpdatePanel } from "./AppUpdates";
+import { refreshBackendCommands } from "./BackendCommands";
 import {
   AgentSelect,
   ChoiceSelect,
@@ -158,9 +159,13 @@ function CliSettings({
       } else await api.detectBackends();
       // Detection may resolve a new path before the batched host notification
       // reaches this component. Refresh the catalog for the acknowledged path.
-      const current = (await api.snapshot()).backends.find((item) => item.id === backend);
+      const snapshot = await api.snapshot();
+      const current = snapshot.backends.find((item) => item.id === backend);
       if (current?.available && current.path)
-        await refreshBackendOptions(api, backend, projectId, backendCatalogIdentity(current));
+        await Promise.all([
+          refreshBackendOptions(api, backend, projectId, backendCatalogIdentity(current)),
+          refreshBackendCommands(api, backend, snapshot),
+        ]);
     } catch (reason) {
       setDetectError(reason instanceof Error ? reason.message : String(reason));
     } finally {

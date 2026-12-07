@@ -28,6 +28,7 @@ import {
 import { UILocaleProvider } from "@/renderer/lib/ui-locale";
 import {
   backendCatalogIdentity,
+  backendCommandCatalogIdentity,
   type WorkbenchApi,
   type WorkbenchProject,
   type WorkbenchSession,
@@ -35,6 +36,11 @@ import {
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
 import { SidebarUpdate, useAppUpdates } from "./AppUpdates";
+import {
+  preloadBackendCommands,
+  syncBackendCommands,
+  updateBackendCommands,
+} from "./BackendCommands";
 import { preloadBackendOptions } from "./BackendOptions";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { Modal } from "./Modal";
@@ -288,9 +294,25 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
         backend.available &&
         backend.path &&
         snapshot.settings.backends[backend.id].enabled !== false
-      )
+      ) {
         void preloadBackendOptions(api, backend.id, project?.id, backendCatalogIdentity(backend));
-  }, [api, project?.id, snapshot.backends, snapshot.settings.backends]);
+        if (project?.id)
+          void preloadBackendCommands(
+            api,
+            backend.id,
+            session?.id ?? project?.id,
+            backendCommandCatalogIdentity(backend, session?.cwd ?? project?.path),
+          );
+      }
+  }, [
+    api,
+    project?.id,
+    project?.path,
+    session?.id,
+    session?.cwd,
+    snapshot.backends,
+    snapshot.settings.backends,
+  ]);
   const reportError = useCallback((reason: unknown) => setError(errorMessage(reason)), []);
   const saveDraft = useCallback((id: string, draft: ConversationDraft, recover = false) => {
     setDrafts((previous) => {
@@ -1023,15 +1045,20 @@ export function WorkbenchApp({ api = window.oint }: { api?: WorkbenchApi }) {
     setError("");
     const receive = (incoming: WorkbenchSnapshot) => {
       if (active)
-        setSnapshot((current) =>
-          !current || incoming.revision >= current.revision ? incoming : current,
-        );
+        setSnapshot((current) => {
+          if (current && incoming.revision < current.revision) return current;
+          syncBackendCommands(api, incoming);
+          return incoming;
+        });
     };
     if (!api?.snapshot || !api?.subscribe) {
       setError("请在 Oint 桌面应用中打开工作台。 / Open the workspace in the Oint desktop app.");
       return;
     }
     const unsubscribe = api.subscribe(receive);
+    const unsubscribeCommands = api.subscribeBackendCommands((update) =>
+      updateBackendCommands(api, update),
+    );
     void api
       .snapshot()
       .then(receive)
@@ -1041,6 +1068,7 @@ export function WorkbenchApp({ api = window.oint }: { api?: WorkbenchApi }) {
     return () => {
       active = false;
       unsubscribe();
+      unsubscribeCommands();
     };
   }, [api, attempt]);
   if (snapshot)

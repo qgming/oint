@@ -6,6 +6,8 @@ import {
   type Attachment,
   BACKEND_IDS,
   type BackendId,
+  backendCatalogIdentity,
+  backendCommandCatalogIdentity,
   type GitRefKind,
   type ProjectAppearance,
   type ProjectDiffStatus,
@@ -16,6 +18,7 @@ import {
   type WorkspaceOpenerId,
 } from "@/shared/workbench";
 import type { UpdateService } from "../updates";
+import { observeBackendCommands, readBackendCommands } from "./commands";
 import { detectBackends } from "./discovery";
 import type { WorkbenchHost } from "./host";
 import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
@@ -123,6 +126,40 @@ export function registerWorkbenchIpc(
           args[2] === true,
           backend,
         );
+      }
+      case "backendCommands": {
+        const snapshot = host.snapshot();
+        const backend = snapshot.backends.find((item) => item.id === text(args[0]));
+        if (
+          !backend?.available ||
+          !backend.path ||
+          snapshot.settings.backends[backend.id].enabled === false
+        )
+          throw new Error("CLI 不可用。 / CLI unavailable.");
+        const contextId = args[1] === undefined ? undefined : text(args[1]);
+        const session = snapshot.sessions.find((item) => item.id === contextId);
+        const project = snapshot.projects.find(
+          (item) => item.id === (session?.projectId ?? contextId),
+        );
+        if (contextId !== undefined && !project) throw new Error("项目或会话不存在。");
+        const cwd = session?.cwd ?? project?.path ?? homedir();
+        if (
+          args[2] !== true &&
+          session?.nativeCommands?.backend === backend.id &&
+          session.nativeCommands.identity === backendCatalogIdentity(backend)
+        ) {
+          const catalog = { commands: session.nativeCommands.commands };
+          await observeBackendCommands(backend.id, backend, cwd, catalog);
+          return catalog;
+        }
+        const catalog = await readBackendCommands(backend.id, backend, cwd, args[2] === true);
+        if (args[2] === true)
+          host.updateCommandCatalog({
+            backend: backend.id,
+            identity: backendCommandCatalogIdentity(backend, cwd),
+            catalog,
+          });
+        return catalog;
       }
       case "saveSettings": {
         const previous = host.snapshot().settings;
@@ -242,6 +279,17 @@ export function registerWorkbenchIpc(
           attachments,
           mode: input.mode === undefined ? undefined : (text(input.mode) as SendMode),
           freshContext: input.freshContext === true,
+          ...(input.command !== undefined
+            ? {
+                command: {
+                  backend: text(object(input.command).backend) as BackendId,
+                  invocation: text(object(input.command).invocation),
+                  ...(object(input.command).path !== undefined
+                    ? { path: text(object(input.command).path) }
+                    : {}),
+                },
+              }
+            : {}),
         });
       }
       case "stop":

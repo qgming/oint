@@ -8,6 +8,7 @@ import {
   BACKEND_IDS,
   type BackendId,
   type BackendInfo,
+  backendCommandCatalogIdentity,
   type ProjectAppearance,
   type WorkbenchSession,
 } from "@/shared/workbench";
@@ -262,6 +263,112 @@ describe("built-in tools", () => {
 });
 
 describe("WorkbenchHost", () => {
+  it("updates commands only for matching CLI identity and directory without running a model or reordering sessions", async () => {
+    const { host, session, directory, calls } = await fixture(async () => ({ text: "unexpected" }));
+    const codex = await session("codex");
+    const claude = await session("claude");
+    const worktree = path.join(directory, "worktree");
+    await mkdir(worktree);
+    const otherProject = await host.addProject(worktree);
+    const other = await host.createSession({ projectId: otherProject.id, backend: "codex" });
+    const info = infos.find((item) => item.id === "codex")!;
+    const catalog = {
+      commands: [
+        { name: "updated", invocation: "$updated", description: "Native", kind: "skill" as const },
+      ],
+    };
+    const update = {
+      backend: "codex" as const,
+      identity: backendCommandCatalogIdentity(info, directory),
+      catalog,
+    };
+    const before = host.snapshot();
+    host.updateCommandCatalog({
+      ...update,
+      identity: backendCommandCatalogIdentity({ ...info, version: "old" }, directory),
+    });
+    expect(host.snapshot().revision).toBe(before.revision);
+    host.updateCommandCatalog(update);
+    const changed = host.snapshot();
+    expect(changed.sessions.find((item) => item.id === codex.id)).toMatchObject({
+      nativeCommands: { backend: "codex", identity: info.path, commands: catalog.commands },
+      updatedAt: codex.updatedAt,
+    });
+    for (const id of [claude.id, other.id])
+      expect(changed.sessions.find((item) => item.id === id)?.nativeCommands).toBeUndefined();
+    host.updateCommandCatalog(update);
+    expect(host.snapshot().revision).toBe(changed.revision);
+    const settings = changed.settings;
+    settings.backends.codex.enabled = false;
+    await host.saveSettings(settings);
+    const disabled = host.snapshot().revision;
+    host.updateCommandCatalog({ ...update, catalog: { commands: [] } });
+    expect(host.snapshot().revision).toBe(disabled);
+    expect(calls).toHaveLength(0);
+  });
+  it("keeps a native command intact after switching agents and hands history to the next ordinary message", async () => {
+    const { host, session, calls } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "native-session", id: "native-test" });
+      return { text: "done", nativeSessionId: "native-test" };
+    });
+    const current = await session("claude");
+    await host.send({ sessionId: current.id, text: "Keep the previous acceptance requirements" });
+    await host.waitForIdle();
+    await host.configureSession(current.id, {
+      backend: "codex",
+      model: "",
+      permissionMode: "",
+      reasoningEffort: "",
+    });
+    const command = { backend: "codex" as const, invocation: "/review" };
+    await host.send({ sessionId: current.id, text: "/review inspect actual changes", command });
+    await host.waitForIdle();
+    expect(calls[1]).toMatchObject({
+      prompt: "/review inspect actual changes",
+      command,
+      nativeSessionId: undefined,
+    });
+    await host.send({ sessionId: current.id, text: "Continue the task" });
+    await host.waitForIdle();
+    expect(calls[2]?.prompt).toContain("Keep the previous acceptance requirements");
+    expect(calls[2]?.prompt).toContain("Continue the task");
+    await host.send({ sessionId: current.id, text: "One last detail" });
+    await host.waitForIdle();
+    expect(calls[3]?.prompt).toBe("One last detail");
+  });
+
+  it("rejects stale command selection and queues native commands instead of steering them as text", async () => {
+    const pending = deferred<BackendRunResult>();
+    const steer = vi.fn(async () => true);
+    const { host, session, calls } = await fixture(
+      async () => (calls.length === 1 ? pending.promise : { text: "command done" }),
+      { steer },
+    );
+    const current = await session("codex");
+    await expect(
+      host.send({
+        sessionId: current.id,
+        text: "$test",
+        command: { backend: "pi", invocation: "$test" },
+      }),
+    ).rejects.toThrow("命令");
+    await expect(
+      host.send({
+        sessionId: current.id,
+        text: "different",
+        command: { backend: "codex", invocation: "$test" },
+      }),
+    ).rejects.toThrow("命令");
+    await host.send({ sessionId: current.id, text: "Start" });
+    await until(() => calls.length === 1);
+    const command = { backend: "codex" as const, invocation: "$test", path: "D:/project/SKILL.md" };
+    await host.send({ sessionId: current.id, text: "$test check everything", command });
+    expect(steer).not.toHaveBeenCalled();
+    expect(host.snapshot().sessions[0]?.pendingMessages?.[0]?.command).toEqual(command);
+    pending.resolve({ text: "done" });
+    await host.waitForIdle();
+    expect(calls[1]).toMatchObject({ prompt: "$test check everything", command });
+  });
   it("stops and flushes tasks before an update, then accepts work again if installation fails", async () => {
     const { host, session, calls, aborted } = await fixture(async (_input, hooks) => {
       if (calls.length === 1)

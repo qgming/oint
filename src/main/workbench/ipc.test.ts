@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WORKBENCH_IPC } from "@/shared/workbench";
+import { observeBackendCommands, readBackendCommands } from "./commands";
 import { attachmentPreview } from "./io";
 import { registerWorkbenchIpc } from "./ipc";
 import { projectDiffPatch } from "./project-diff";
@@ -22,11 +23,22 @@ vi.mock("./io", () => ({
   importAttachmentData: vi.fn(),
   importAttachments: vi.fn(),
 }));
+vi.mock("./commands", () => ({
+  observeBackendCommands: vi.fn(),
+  readBackendCommands: vi.fn(async () => ({
+    commands: [{ name: "fresh", invocation: "/fresh", description: "Fresh", kind: "command" }],
+  })),
+}));
 
-function setup() {
+function setup(snapshot: unknown = {}, overrides: Record<string, unknown> = {}) {
   const frame = {};
   const contents = { mainFrame: frame };
-  const host = { dataDir: "D:\\oint-data", snapshot: () => ({}) };
+  const host = {
+    dataDir: "D:\\oint-data",
+    snapshot: () => snapshot,
+    updateCommandCatalog: vi.fn(),
+    ...overrides,
+  };
   registerWorkbenchIpc(
     host as never,
     () => ({ webContents: contents }) as never,
@@ -40,6 +52,113 @@ function setup() {
 }
 
 beforeEach(() => vi.clearAllMocks());
+
+describe("native command IPC", () => {
+  function snapshot() {
+    return {
+      projects: [{ id: "project", path: "D:/project" }],
+      sessions: [
+        {
+          id: "session",
+          projectId: "project",
+          backend: "codex",
+          cwd: "D:/worktree",
+          nativeCommands: {
+            backend: "codex",
+            identity: "codex.exe",
+            commands: [
+              {
+                name: "review",
+                invocation: "/review",
+                kind: "builtin",
+                description: "Native review",
+              },
+            ],
+          },
+        },
+      ],
+      backends: [
+        { id: "codex", path: "codex.exe", version: "test", available: true },
+        { id: "pi", path: "pi.exe", available: true },
+      ],
+      settings: { backends: { codex: { enabled: true }, pi: { enabled: true } } },
+    };
+  }
+  it("uses the session's live list and forces a fresh native read on refresh", async () => {
+    const current = snapshot();
+    const updateCommandCatalog = vi.fn();
+    const invoke = setup(current, { updateCommandCatalog });
+    expect(await invoke("backendCommands", "codex", "session")).toEqual({
+      commands: current.sessions[0]!.nativeCommands.commands,
+    });
+    expect(readBackendCommands).not.toHaveBeenCalled();
+    expect(observeBackendCommands).toHaveBeenCalledExactlyOnceWith(
+      "codex",
+      current.backends[0],
+      "D:/worktree",
+      { commands: current.sessions[0]!.nativeCommands.commands },
+    );
+    await invoke("backendCommands", "codex", "session", true);
+    expect(readBackendCommands).toHaveBeenCalledExactlyOnceWith(
+      "codex",
+      current.backends[0],
+      "D:/worktree",
+      true,
+    );
+    expect(updateCommandCatalog).toHaveBeenCalledWith({
+      backend: "codex",
+      identity: JSON.stringify(["codex.exe", "test", "D:/worktree"]),
+      catalog: expect.objectContaining({ commands: expect.any(Array) }),
+    });
+    await invoke("backendCommands", "pi", "session");
+    expect(readBackendCommands).toHaveBeenLastCalledWith(
+      "pi",
+      current.backends[1],
+      "D:/worktree",
+      false,
+    );
+    await expect(invoke("backendCommands", "codex", "missing")).rejects.toThrow("不存在");
+  });
+  it("preloads every enabled backend for a project before any session exists", async () => {
+    const current = snapshot();
+    current.sessions = [];
+    const invoke = setup(current);
+    await invoke("backendCommands", "pi", "project");
+    expect(readBackendCommands).toHaveBeenCalledExactlyOnceWith(
+      "pi",
+      current.backends[1],
+      "D:/project",
+      false,
+    );
+    await expect(invoke("backendCommands", "pi", "missing")).rejects.toThrow("不存在");
+  });
+  it("uses a pending agent and rejects a disabled CLI before launching a probe", async () => {
+    const current = snapshot();
+    Object.assign(current.sessions[0]!, { pendingConfiguration: { backend: "pi" } });
+    const invoke = setup(current);
+    await invoke("backendCommands", "pi", "session");
+    expect(readBackendCommands).toHaveBeenCalledExactlyOnceWith(
+      "pi",
+      current.backends[1],
+      "D:/worktree",
+      false,
+    );
+    current.settings.backends.pi.enabled = false;
+    await expect(invoke("backendCommands", "pi", "session")).rejects.toThrow("不可用");
+  });
+  it("preserves selected native skill identity through the send boundary", async () => {
+    const send = vi.fn(async () => {});
+    const command = {
+      backend: "codex",
+      invocation: "$test",
+      path: "D:/project/.agents/skills/test/SKILL.md",
+    };
+    await setup({}, { send })("send", { sessionId: "session", text: "$test verify", command });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "session", text: "$test verify", command }),
+    );
+  });
+});
 
 describe("optional IPC booleans", () => {
   it.each([undefined, true, false])("preserves the %s diff side", async (staged) => {

@@ -17,6 +17,36 @@ export interface Choice {
   description?: string;
 }
 
+/** Commands reported by the installed CLI; invocation retains its native sigil. */
+export interface AgentCommand {
+  name: string;
+  invocation: string;
+  description: string;
+  kind: "builtin" | "command" | "skill" | "prompt" | "extension";
+  shortDescription?: string;
+  argumentHint?: string;
+  aliases?: string[];
+  scope?: "user" | "project" | "system" | "temporary";
+  path?: string;
+}
+
+export interface AgentCommandCatalog {
+  commands: AgentCommand[];
+}
+
+export interface AgentCommandReference {
+  backend: BackendId;
+  invocation: string;
+  /** Native skill identity, needed when two skills have the same name. */
+  path?: string;
+}
+
+export interface AgentCommandCatalogUpdate {
+  backend: BackendId;
+  identity: string;
+  catalog: AgentCommandCatalog;
+}
+
 export interface BackendInfo {
   id: BackendId;
   label: string;
@@ -34,6 +64,10 @@ export function backendCatalogIdentity(info?: BackendInfo): string {
   return info?.launchMode === "magpie"
     ? JSON.stringify([info.path, "magpie", info.magpieExecutable ?? ""])
     : (info?.path ?? "");
+}
+
+export function backendCommandCatalogIdentity(info: BackendInfo | undefined, directory?: string) {
+  return JSON.stringify([backendCatalogIdentity(info), info?.version, directory]);
 }
 
 export interface BackendOptions {
@@ -199,7 +233,7 @@ export type NoticeTopic = "compaction" | "retry" | "extension" | "warning" | "in
 
 export interface MessageNotice {
   kind: ConversationNoticeKind;
-  /** Native or diagnostic detail shown beneath the notice label. */
+  /** Original native or diagnostic detail revealed from the notice's info icon. */
   detail?: string;
   /** Display labels for the previous value of a configuration switch. */
   from?: string;
@@ -260,6 +294,8 @@ export interface WorkbenchSession {
   contextUsage?: ContextUsage;
   processStatus?: SessionProcessStatus;
   activeTurnId?: string;
+  /** Latest command list pushed by this session's own CLI. */
+  nativeCommands?: AgentCommandCatalog & { backend: BackendId; identity: string };
   error?: string;
   messages: WorkbenchMessage[];
 }
@@ -284,6 +320,7 @@ export interface QueuedMessage {
   createdAt: number;
   taskId?: string;
   freshContext?: boolean;
+  command?: AgentCommandReference;
   receiptTaskIds?: string[];
   approvalId?: string;
 }
@@ -304,6 +341,7 @@ export interface SessionSendInput {
   attachments?: Attachment[];
   mode?: SendMode;
   freshContext?: boolean;
+  command?: AgentCommandReference;
 }
 
 /** One consistent tool protocol across SDK, app-server, RPC and ACP backends. */
@@ -825,6 +863,12 @@ export interface WorkbenchApi extends UpdateApi {
     projectOrSessionId?: string,
     refresh?: boolean,
   ): Promise<BackendOptions>;
+  backendCommands(
+    backend: BackendId,
+    projectOrSessionId?: string,
+    refresh?: boolean,
+  ): Promise<AgentCommandCatalog>;
+  subscribeBackendCommands(callback: (update: AgentCommandCatalogUpdate) => void): () => void;
   saveSettings(settings: WorkbenchSettings): Promise<void>;
   pickProject(): Promise<WorkbenchProject | null>;
   pickProjectDirectory(): Promise<string | null>;
@@ -893,6 +937,7 @@ export interface WorkbenchApi extends UpdateApi {
 export const WORKBENCH_IPC = {
   invoke: "oint:workbench:invoke",
   snapshot: "oint:workbench:snapshot",
+  commands: "oint:workbench:commands",
 } as const;
 
 export const TERMINAL_IPC = {

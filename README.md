@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子代理。
 
 <p>
-  <img alt="Version 0.3.2" src="https://img.shields.io/badge/version-0.3.2-171717?style=flat-square" />
+  <img alt="Version 0.3.3" src="https://img.shields.io/badge/version-0.3.3-171717?style=flat-square" />
   <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-62666D?style=flat-square" />
   <img alt="Electron 44" src="https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white" />
@@ -33,7 +33,7 @@
 
 Oint 是一个面向 **Windows** 的本地 Agent CLI 工作台，支持 **Claude Code、Codex、Pi、Antigravity CLI 和 OpenCode**。各 CLI 继续使用自己的模型、登录、工具与配置，Oint 提供统一的会话界面、进程管理和跨 CLI 子代理协作。
 
-**0.3.2** 加固 Windows 进程启动，修复团队权限与停止行为，改进 Git 刷新、用量统计和历史图片加载。详见 [0.3.2 发布说明](changelogs/0.3.2.md)。当前仅发布 Windows x64 版本，内置工具与 Agent 团队默认开启。
+**0.3.3** 保留原生 CLI 请求身份，接入五种 CLI 的原生命令与后台预加载，优化会话提示和命令菜单，并完成测试贡献审查。详见 [0.3.3 发布说明](changelogs/0.3.3.md)。当前仅发布 Windows x64 版本，内置工具与 Agent 团队默认开启。
 
 你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，在右侧查看子代理的执行过程、处理审批，再由 Claude Code 读取结果继续工作。**五种 CLI 均可作为父会话或子会话。**
 
@@ -51,6 +51,7 @@ Oint 是一个面向 **Windows** 的本地 Agent CLI 工作台，支持 **Claude
 | 项目与会话 | 添加本地目录、自定义名称与图标、搜索会话、同步原生标题、手动重命名、恢复上次打开的会话 |
 | 对话与附件 | 流式 Markdown、代码高亮、思考与工具过程折叠；图片选择、粘贴、拖放与预览，单个附件最多 20 MB、每条消息最多 12 个 |
 | 模型与配置 | 按项目读取原生模型、思考档位与可用权限；OpenCode 支持独立 Agent 选择，选择“默认”时跟随 CLI 配置 |
+| CLI 命令 | 输入 `/` 自动显示当前 CLI 的命令，Codex 同时支持 `$` 技能选择；后台预加载并在变更后更新，区分内置命令、技能、提示模板、扩展及来源范围，支持搜索和键盘填入 |
 | 工具与审批 | 终端输出、计划、搜索来源、代码 diff、工具图片与原始输入输出；按后端能力展示工具审批、MCP 表单和授权链接 |
 | 子代理 | 并发与嵌套委派、异步结果回传、继续已有子会话；右侧查看执行、发送消息、处理审批和停止 |
 | Agent 团队 | 由 lead 创建最多 10 名跨 CLI 队友，共享任务板与一对一邮箱；支持暂停、恢复、重建、关闭和纪要 |
@@ -61,6 +62,8 @@ Oint 是一个面向 **Windows** 的本地 Agent CLI 工作台，支持 **Claude
 | 桌面体验 | 中英双语、亮暗主题、可调宽侧栏、多标签子代理详情、关闭窗口进入托盘并继续运行任务、检查更新与下载安装 |
 
 用量统计的“全部”范围只读扫描 Claude Code、Codex、Pi 和 OpenCode 的本地历史；Antigravity 的用量来自工作台收到的原生事件。统计外部历史不会将这些会话导入 Oint。
+
+命令列表由本机 CLI 的 SDK、RPC、app-server 或 ACP 接口读取，选中后填入输入框，由发送操作执行。Codex 技能使用原生 `$技能名` 并携带准确的技能路径，`/review` 和 `/compact` 使用对应 app-server 方法；Pi 模板与扩展由 Pi 自己解析，`/compact` 使用原生 RPC。CLI 未向这些接口开放的终端界面操作不列入可执行菜单，可以在右侧终端直接使用原生 CLI。
 
 ## 快速开始
 
@@ -207,6 +210,8 @@ flowchart TB
 
 模型执行循环、上下文、原生工具和模型服务连接由各 CLI 管理。Oint 将协议事件转换为统一的对话、工具与审批展示，并管理自己启动的 CLI 及其后代进程。
 
+提供商请求的 User-Agent、认证、代理和自定义请求头由原生 CLI 及其配置生成。Codex 使用本机 CLI 版本对应的 `codex-tui` 身份；Claude Code 使用原生系统提示词和启动环境，不附加 Agent SDK 的客户端身份；ACP 初始化不注入 Oint 客户端标识。Oint 不代理或重写模型 HTTP 请求。协议运行模式、用户选择的模型与权限，以及开启的派遣 / 团队工具仍会影响 CLI 生成的请求；网关自身的转换与请求头策略继续由网关配置决定。
+
 当前聚焦对话与本地协作。原生终端的斜杠命令、会话分支 / 回滚、Antigravity ACP 输入表单和 Pi 完整扩展 UI 尚未接入。
 
 ## 数据与恢复
@@ -254,11 +259,13 @@ npm run dev
 
 安装包命名为 `Oint-<版本>-win-x64-setup.exe`。GitHub Actions `Release` 工作流在 Windows 上完成打包。当前公开构建未配置代码签名证书。
 
+原生请求身份回归可在本机设置 `OINT_NATIVE_IDENTITY_SMOKE=1` 后运行 `src/main/workbench/adapters/native-identity.test.ts`。测试使用已安装的 Codex / Claude Code、临时配置目录和本地 HTTP 服务，检查实际 User-Agent、自定义请求头、用户文本及 Claude 原生系统指令，不调用远端模型。Claude 原生非交互模式会自行使用 `sdk-cli` 入口，与交互终端的 `cli` 不同；Oint 保留这一原生行为。
+
 `CI` 工作流在 Windows 上检查代码、测试与构建。发布时将 `package.json` 和 `package-lock.json` 更新为同一稳定版本，在 `changelogs/` 新增同名 Markdown 文件，首行写 `# <版本>`。提交后推送对应标签，例如：
 
 ```sh
-git tag -a v0.3.2 -m "Oint 0.3.2"
-git push --atomic origin main v0.3.2
+git tag -a v0.3.3 -m "Oint 0.3.3"
+git push --atomic origin main v0.3.3
 ```
 
 标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建 Windows 安装包，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
@@ -286,6 +293,8 @@ Electron 默认从官方源下载。如需使用镜像，可在执行 `npm ci` �
 | --- | --- |
 | [README](README.md) | 使用、数据、开发与发布流程 |
 | [工程审查与验证](docs/engineering-review-2026-12-07.md) | 安全、稳定性、性能与体验问题的修复、验证及剩余限制 |
+| [测试贡献审查](docs/test-audit-2026-12-07.md) | 66 个测试文件的逐一评价、精简依据、回归证据和验证范围 |
+| [0.3.3 发布说明](changelogs/0.3.3.md) | 原生 CLI 请求身份与命令接入、预加载、提示和测试精简 |
 | [0.3.2 发布说明](changelogs/0.3.2.md) | Windows 执行安全、团队可靠性、Git、用量与图片性能修复 |
 | [更新日志](CHANGELOG.md) | 正式版本索引 |
 | [0.3.1 发布说明](changelogs/0.3.1.md) | 仅发布 Windows、默认开启工具与 Markdown 更新日志 |

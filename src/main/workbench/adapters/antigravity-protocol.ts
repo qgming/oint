@@ -1,4 +1,3 @@
-import { version } from "@/shared/app-info";
 import type { BackendLaunchConfiguration, BackendOptions, Choice } from "@/shared/workbench";
 import { array, type JsonObject, type JsonTransport, object, string } from "./process";
 
@@ -8,7 +7,6 @@ export async function initializeAntigravity(
 ): Promise<JsonObject> {
   const result = await rpc.request("initialize", {
     protocolVersion: 1,
-    clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
     // Native tools execute inside the owned CLI; Oint does not implement a second filesystem.
     clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
   });

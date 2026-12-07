@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialElicitationAnswers } from "@/shared/elicitation";
 import type { BackendId, BackendInfo, DelegationInput } from "@/shared/workbench";
 import type { BackendEvent, BackendHooks, BackendRunInput } from "../backend";
+import { acpBridgeSource } from "./antigravity-delegation";
 import { CodexAdapter } from "./codex";
 import { delegationInput } from "./delegation";
-import { PiAdapter } from "./pi";
+import { PiAdapter, piBridgeSource } from "./pi";
+import { JsonTransport, OwnedProcess } from "./process";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -57,6 +59,7 @@ async function fixture(id: BackendId, script: string) {
 
 const codexMock = `
 const fs=require('node:fs');const path=require('node:path');
+if(process.argv.includes('--version')){process.stdout.write('codex-cli 0.174.0\\n');process.exit(0);}
 const send=(m)=>process.stdout.write(JSON.stringify(m)+'\\n');
 let buffer='';
 process.stdin.on('data',chunk=>{buffer+=chunk;let end;while((end=buffer.indexOf('\\n'))>=0){let m=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);handle(m)}});
@@ -119,6 +122,210 @@ function handle(m){
 `;
 
 describe("native adapter protocol contracts", () => {
+  const toolSelections = [
+    { delegation: false, teams: false },
+    { delegation: true, teams: false },
+    { delegation: false, teams: true },
+    { delegation: true, teams: true },
+  ];
+
+  for (const backend of ["antigravity", "opencode"] as const) {
+    it.each(toolSelections)(
+      `${backend} MCP advertises only enabled tools and rejects disabled calls: %j`,
+      async (tools) => {
+        const test = await fixture(backend, acpBridgeSource(backend, tools));
+        const owned = await OwnedProcess.start(test.info.path!, [], test.input.cwd);
+        const transport = new JsonTransport(owned, "acp");
+        try {
+          const result = await transport.request("tools/list");
+          expect(result.tools).toEqual(
+            [
+              ...(tools.delegation ? ["oint_delegate"] : []),
+              ...(tools.teams ? ["oint_team"] : []),
+            ].map((name) => expect.objectContaining({ name, inputSchema: expect.any(Object) })),
+          );
+          for (const name of [
+            ...(!tools.delegation ? ["oint_delegate"] : []),
+            ...(!tools.teams ? ["oint_team"] : []),
+            "unknown_tool",
+          ])
+            await expect(transport.request("tools/call", { name, arguments: {} })).rejects.toThrow(
+              "Method not found",
+            );
+        } finally {
+          await owned.stop();
+        }
+      },
+      20_000,
+    );
+  }
+
+  it.each(toolSelections)(
+    "Pi executes the generated extension with enabled tools only: %j",
+    (tools) => {
+      const registerTool = vi.fn();
+      const extension = new Function(
+        `return (${piBridgeSource("test-token", "", tools).replace("export default ", "")})`,
+      )();
+      extension({ registerTool });
+      expect(registerTool.mock.calls.map(([tool]) => tool.name)).toEqual([
+        ...(tools.delegation ? ["oint_delegate"] : []),
+        ...(tools.teams ? ["oint_team"] : []),
+      ]);
+    },
+  );
+
+  it.each(["/compact", "/review", "/review inspect edge cases"])(
+    "Codex executes %s through its real app-server method",
+    async (prompt) => {
+      const script = codexMock.replace(
+        "function handle(m){",
+        `function handle(m){
+      if(m.method==='thread/compact/start'||m.method==='review/start'){
+        fs.appendFileSync(path.join(__dirname,'requests.jsonl'),JSON.stringify(m)+'\\n');
+        send({id:m.id,result:{turn:{id:'command-turn'}}});
+        send({method:'turn/started',params:{threadId:'native-thread',turn:{id:'command-turn'}}});
+        if(m.method==='review/start'){
+          send({method:'item/started',params:{threadId:'native-thread',item:{id:'review-enter',type:'enteredReviewMode',review:'current changes'}}});
+          send({method:'item/completed',params:{threadId:'native-thread',item:{id:'review-result',type:'exitedReviewMode',review:'Native review findings'}}});
+        }
+        setTimeout(()=>send({method:'turn/completed',params:{threadId:'native-thread',turn:{id:'command-turn',status:'completed'}}}),60);
+        return;
+      }
+    `,
+      );
+      const test = await fixture("codex", script);
+      test.input.prompt = prompt;
+      const result = await new CodexAdapter(test.info).run(test.input, test.hooks);
+      if (prompt.startsWith("/review")) {
+        expect(result.text).toBe("Native review findings");
+        expect(test.events).toContainEqual({
+          type: "text",
+          sourceId: "review-result",
+          text: "Native review findings",
+          replace: true,
+          phase: "final_answer",
+        });
+      }
+      const requests = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(requests.some((request) => request.method === "turn/start")).toBe(false);
+      const command = requests.find(
+        (request) =>
+          request.method === (prompt === "/compact" ? "thread/compact/start" : "review/start"),
+      );
+      expect(command.params).toEqual(
+        prompt === "/compact"
+          ? { threadId: "native-thread" }
+          : {
+              threadId: "native-thread",
+              delivery: "inline",
+              target:
+                prompt === "/review"
+                  ? { type: "uncommittedChanges" }
+                  : { type: "custom", instructions: "inspect edge cases" },
+            },
+      );
+    },
+    20_000,
+  );
+
+  it("Codex binds a same-named skill to the selected native path without expanding it", async () => {
+    const script = codexMock.replace(
+      "function handle(m){",
+      `function handle(m){if(m.method==='skills/list'){
+      send({id:m.id,result:{data:[{skills:[{name:'test',path:'D:/repo/SKILL.md',enabled:true},{name:'test',path:'D:/user/SKILL.md',enabled:true}]}]}});return;}`,
+    );
+    const test = await fixture("codex", script);
+    test.input.prompt = "$test check the whole project";
+    test.input.command = { backend: "codex", invocation: "$test", path: "D:/user/SKILL.md" };
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    const requests = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(requests.find((request) => request.method === "turn/start").params.input).toEqual([
+      { type: "text", text: "$test check the whole project", text_elements: [] },
+      { type: "skill", name: "test", path: "D:/user/SKILL.md" },
+    ]);
+  }, 20_000);
+
+  it("Codex refreshes native skills when the app-server reports a change without altering the active prompt", async () => {
+    const script = codexMock.replace(
+      "function handle(m){",
+      `function handle(m){
+      if(m.method==='turn/start'){
+        fs.appendFileSync(path.join(__dirname,'requests.jsonl'),JSON.stringify(m)+'\\n');
+        send({id:m.id,result:{turn:{id:'native-turn'}}});
+        send({method:'skills/changed',params:{}});
+        send({method:'skills/changed',params:{}});
+        return;
+      }
+      if(m.method==='skills/list'){
+        fs.appendFileSync(path.join(__dirname,'requests.jsonl'),JSON.stringify(m)+'\\n');
+        send({id:m.id,result:{data:[{skills:[{name:'updated',path:'D:/native/SKILL.md',enabled:true}]}]}});
+        setTimeout(()=>send({method:'turn/completed',params:{threadId:'native-thread',turn:{id:'native-turn',status:'completed'}}}),100);
+        return;
+      }
+    `,
+    );
+    const test = await fixture("codex", script);
+    await new CodexAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events).toContainEqual({
+      type: "commands",
+      commands: expect.arrayContaining([
+        expect.objectContaining({ invocation: "$updated", path: "D:/native/SKILL.md" }),
+      ]),
+    });
+    const requests = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(requests.filter((request) => request.method === "turn/start")).toHaveLength(1);
+    expect(requests.find((request) => request.method === "turn/start").params.input).toEqual([
+      { type: "text", text: "test", text_elements: [] },
+    ]);
+    expect(
+      requests.filter((request) => request.method === "skills/list").length,
+    ).toBeLessThanOrEqual(2);
+  }, 20_000);
+
+  it("Pi executes an extension command natively and accepts handled without waiting for a model turn", async () => {
+    const script = piMock.replace(
+      "function handle(m){",
+      `function handle(m){
+      if(m.type==='get_commands'){send({id:m.id,type:'response',success:true,data:{commands:[{name:'check',source:'extension',description:'Native check'}]}});return;}
+      if(m.type==='prompt'){if(m.message!=='/check exact native args')throw new Error('Prompt changed');send({id:m.id,type:'response',success:true,data:{disposition:'handled'}});return;}
+    `,
+    );
+    const test = await fixture("pi", script);
+    test.input.prompt = "/check exact native args";
+    await new PiAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events).toContainEqual({
+      type: "commands",
+      commands: expect.arrayContaining([
+        expect.objectContaining({ invocation: "/check", kind: "extension" }),
+      ]),
+    });
+  }, 20_000);
+
+  it("Pi maps /compact arguments to the documented native RPC", async () => {
+    const script = piMock.replace(
+      "function handle(m){",
+      `function handle(m){
+      if(m.type==='get_commands'){send({id:m.id,type:'response',success:true,data:{commands:[]}});return;}
+      if(m.type==='compact'){if(m.customInstructions!=='keep code details')throw new Error('Instructions changed');send({id:m.id,type:'response',success:true,data:{summary:'Native summary'}});return;}
+      if(m.type==='prompt')throw new Error('Compact must not be sent to prompt');
+    `,
+    );
+    const test = await fixture("pi", script);
+    test.input.prompt = "/compact keep code details";
+    expect((await new PiAdapter(test.info).run(test.input, test.hooks)).text).toBe(
+      "Native summary",
+    );
+  }, 20_000);
   it.each([false, true])(
     "Codex steering uses the live turn identity and only falls back for an unsupported RPC (%s)",
     async (unsupported) => {

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { UPDATE_IPC, type UpdateState } from "@/shared/updates";
 import {
+  type AgentCommandCatalogUpdate,
   TERMINAL_IPC,
   type TerminalEvent,
   WORKBENCH_IPC,
@@ -32,6 +33,14 @@ const api: WorkbenchApi = {
   detectBackends: () => invoke("detectBackends"),
   backendOptions: (backend, projectId, refresh) =>
     invoke("backendOptions", backend, projectId, refresh),
+  backendCommands: (backend, contextId, refresh) =>
+    invoke("backendCommands", backend, contextId, refresh),
+  subscribeBackendCommands: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, update: AgentCommandCatalogUpdate) =>
+      callback(update);
+    ipcRenderer.on(WORKBENCH_IPC.commands, listener);
+    return () => ipcRenderer.removeListener(WORKBENCH_IPC.commands, listener);
+  },
   saveSettings: (settings) => invoke("saveSettings", settings),
   pickProject: () => invoke("pickProject"),
   pickProjectDirectory: () => invoke("pickProjectDirectory"),

@@ -178,6 +178,8 @@ function fixture() {
     usageStats: vi.fn(async () => emptyUsageReport()),
     subscribe: vi.fn(() => () => {}),
     detectBackends: vi.fn(async () => snapshot.backends),
+    backendCommands: vi.fn(async () => ({ commands: [] })),
+    subscribeBackendCommands: vi.fn(() => () => {}),
     backendOptions: vi.fn(async () => ({
       models: [],
       permissionModes: [],
@@ -277,6 +279,86 @@ afterEach(() => {
 });
 
 describe("conversation draft attachment restoration", () => {
+  it("copies the original user message from a control inside its visible message box", async () => {
+    const { snapshot, api } = fixture();
+    const content = "  原始请求\nKeep whitespace and `quotes`.\n";
+    snapshot.sessions[0]!.messages = [{ id: "user", role: "user", text: content, createdAt }];
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const { container } = render(
+        <Conversation
+          session={snapshot.sessions[0]!}
+          snapshot={snapshot}
+          text={strings("en-US")}
+          api={api}
+          onSelect={vi.fn()}
+          reportError={vi.fn()}
+          onDraftChange={vi.fn()}
+        />,
+      );
+      await act(async () => {});
+      const copy = screen.getByRole("button", { name: strings("en-US").copy });
+      expect(
+        container
+          .querySelector("[data-user-copy]")
+          ?.closest("[data-slot=message-content]")
+          ?.contains(copy),
+      ).toBe(true);
+      fireEvent.click(copy);
+      await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(content));
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("keeps a selected native skill and exact path in the draft and send request", async () => {
+    const { snapshot, api } = fixture();
+    snapshot.sessions[0]!.backend = "codex";
+    vi.mocked(api.backendCommands).mockResolvedValue({
+      commands: [
+        {
+          name: "test",
+          invocation: "$test",
+          description: "Native skill",
+          kind: "skill",
+          path: "D:/project/SKILL.md",
+          scope: "project",
+        },
+      ],
+    });
+    render(
+      <Conversation
+        session={snapshot.sessions[0]!}
+        snapshot={snapshot}
+        text={strings("en-US")}
+        api={api}
+        onSelect={vi.fn()}
+        reportError={vi.fn()}
+        onDraftChange={vi.fn()}
+      />,
+    );
+    const input = draftInput();
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "$test" } });
+    const option = await screen.findByRole("option", { name: /Native skill/ });
+    fireEvent.mouseDown(option);
+    fireEvent.click(option);
+    expect(input.value).toBe("$test ");
+    expect(api.send).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "$test verify all" } });
+    fireEvent.click(screen.getByRole("button", { name: strings("en-US").send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledExactlyOnceWith({
+        sessionId: "A",
+        text: "$test verify all",
+        attachments: [],
+        command: { backend: "codex", invocation: "$test", path: "D:/project/SKILL.md" },
+      }),
+    );
+  });
   it("keeps native image identity through A → B → A while previews are pending, with no duplicate restore", async () => {
     const { snapshot, api } = fixture();
     const firstPreview = deferred<string>();

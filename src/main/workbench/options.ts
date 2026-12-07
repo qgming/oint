@@ -1,9 +1,4 @@
-import {
-  filterEscalatingDefaultMode,
-  query,
-  resolveSettings,
-} from "@anthropic-ai/claude-agent-sdk";
-import { version } from "@/shared/app-info";
+import { filterEscalatingDefaultMode, resolveSettings } from "@anthropic-ai/claude-agent-sdk";
 import type {
   BackendId,
   BackendLaunchConfiguration,
@@ -18,7 +13,8 @@ import {
   configureAntigravity,
   initializeAntigravity,
 } from "./adapters/antigravity-protocol";
-import { claudeSpawnCommand } from "./adapters/claude-command";
+import { claudeQuery, claudeSpawnCommand, claudeSpawnEnvironment } from "./adapters/claude-command";
+import { initializeCodex } from "./adapters/codex-protocol";
 import { readOpenCodeOptions } from "./adapters/opencode-options";
 import {
   array,
@@ -58,10 +54,11 @@ async function claudeOptions(executable: string, cwd: string): Promise<BackendOp
     await inputClosed.promise;
     yield* [];
   }
-  const active = query({
+  const active = claudeQuery({
     prompt: prompt(),
     options: {
       cwd,
+      env: command.env,
       pathToClaudeCodeExecutable: command.args[0] || command.executable,
       persistSession: false,
       settingSources: ["user", "project", "local"],
@@ -70,10 +67,12 @@ async function claudeOptions(executable: string, cwd: string): Promise<BackendOp
       spawnClaudeCodeProcess: (options) => {
         const spawn = claudeSpawnCommand(command, options);
         process = new OwnedProcess(
-          spawnOwned(spawn.executable, spawn.args, options.cwd || cwd, {
-            ...options.env,
-            ELECTRON_RUN_AS_NODE: undefined,
-          }),
+          spawnOwned(
+            spawn.executable,
+            spawn.args,
+            options.cwd || cwd,
+            claudeSpawnEnvironment(command, options),
+          ),
         );
         return process.child;
       },
@@ -167,10 +166,7 @@ async function codexOptions(executable: string, cwd: string): Promise<BackendOpt
   const process = await OwnedProcess.start(executable, ["app-server", "--listen", "stdio://"], cwd);
   const rpc = new JsonTransport(process, "jsonrpc");
   try {
-    await rpc.request("initialize", {
-      clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
-      capabilities: { experimentalApi: true },
-    });
+    await initializeCodex(rpc, executable, cwd);
     rpc.send({ method: "initialized", params: {} });
     const [models, permissions, response, requirements, features] = await Promise.all([
       pages(rpc, "model/list", {}),

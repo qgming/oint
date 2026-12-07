@@ -1,4 +1,3 @@
-import { version } from "@/shared/app-info";
 import { elicitationContent, elicitationForm } from "@/shared/elicitation";
 import type { AssistantTextPhase, BackendInfo, Choice } from "@/shared/workbench";
 import {
@@ -14,6 +13,8 @@ import {
   TEAM_TOOL_NAME,
 } from "../backend";
 import { codexPermissionOverrides } from "../codex-permissions";
+import { initializeCodex } from "./codex-protocol";
+import { codexCommands, slashCommand } from "./commands";
 import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
 import {
   array,
@@ -99,14 +100,7 @@ export async function readCodexSessionTitles(
   const process = await OwnedProcess.start(executable, ["app-server", "--listen", "stdio://"], cwd);
   const transport = new JsonTransport(process, "jsonrpc");
   try {
-    await transport.request(
-      "initialize",
-      {
-        clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
-        capabilities: { experimentalApi: true },
-      },
-      5000,
-    );
+    await initializeCodex(transport, executable, cwd, 5000);
     transport.send({ method: "initialized", params: {} });
     await Promise.all(
       requested.map(async (id) => {
@@ -136,6 +130,12 @@ export class CodexAdapter implements BackendAdapter {
     if (!this.info.path) throw new Error("未找到 Codex CLI。");
     if (this.process) throw new Error("Codex 会话已在执行。");
     hooks.signal.throwIfAborted();
+    const command = slashCommand(input.prompt);
+    const compact = command?.name === "compact";
+    if (command && !["compact", "review"].includes(command.name))
+      throw new Error(
+        `/${command.name} 是 Codex 终端界面命令，app-server 未提供对应执行接口。请使用输入框的 Agent、模型或权限设置。 / This Codex TUI command is unavailable through app-server.`,
+      );
     const process = await OwnedProcess.start(
       this.info.path,
       ["app-server", "--listen", "stdio://"],
@@ -173,6 +173,26 @@ export class CodexAdapter implements BackendAdapter {
     let readOnly = ["read-only", ":read-only"].includes(input.permissionMode);
     let text = "";
     let completed = false;
+    let closing = false;
+    let refreshingSkills = false;
+    let skillsChanged = false;
+    const refreshSkills = async () => {
+      skillsChanged = true;
+      if (refreshingSkills) return;
+      refreshingSkills = true;
+      try {
+        while (skillsChanged && !closing && !hooks.signal.aborted) {
+          skillsChanged = false;
+          const skills = await transport.request("skills/list", { cwds: [input.cwd] }, 10_000);
+          if (!skillsChanged && !closing && !hooks.signal.aborted)
+            hooks.event({ type: "commands", ...codexCommands(skills) });
+        }
+      } catch {
+        // Command metadata must not fail a running native turn.
+      } finally {
+        refreshingSkills = false;
+      }
+    };
     let nativeSessionFile = input.nativeSessionFile;
     let resolvingDefaults = false;
     const ignoredThreads = new Set<string>();
@@ -249,6 +269,10 @@ export class CodexAdapter implements BackendAdapter {
       if (hooks.signal.aborted) return;
       const method = string(message.method);
       const params = object(message.params);
+      if (method === "skills/changed") {
+        void refreshSkills();
+        return;
+      }
       if (resolvingDefaults && message.id === undefined) return;
       if (ignoredThreads.has(string(params.threadId) || string(object(params.thread).id))) return;
       if (message.id !== undefined) {
@@ -400,12 +424,12 @@ export class CodexAdapter implements BackendAdapter {
               reasoningPart(id, channel, index, string(value), false);
             });
             finishedReasoning.add(id);
-          } else if (item.type === "agentMessage") {
-            const phase = textPhase(item.phase);
+          } else if (item.type === "agentMessage" || item.type === "exitedReviewMode") {
+            const phase = item.type === "exitedReviewMode" ? "final_answer" : textPhase(item.phase);
             if (phase) messagePhases.set(id, phase);
             const previous = messages.get(id) ?? "";
             if (complete) {
-              const body = string(item.text);
+              const body = string(item.type === "exitedReviewMode" ? item.review : item.text);
               messages.set(id, body);
               if (body !== previous) {
                 const index = messageSegments.findIndex((segment) => segment.id === id);
@@ -465,6 +489,9 @@ export class CodexAdapter implements BackendAdapter {
           }
           break;
         }
+        case "thread/compacted":
+          if (compact) done.resolve();
+          break;
         case "turn/completed": {
           const turn = object(params.turn);
           if (turn.status === "failed")
@@ -495,11 +522,27 @@ export class CodexAdapter implements BackendAdapter {
     };
 
     try {
-      await transport.request("initialize", {
-        clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
-        capabilities: { experimentalApi: true },
-      });
+      await initializeCodex(transport, this.info.path, input.cwd);
       transport.send({ method: "initialized", params: {} });
+      const skillRequested = input.command?.path !== undefined || /^\$[^\s]+/u.test(input.prompt);
+      const skills = skillRequested
+        ? await transport.request("skills/list", { cwds: [input.cwd] }, 10_000)
+        : undefined;
+      const catalog = codexCommands(skills ?? {});
+      if (skills) hooks.event({ type: "commands", ...catalog });
+      const skillName = /^\$([^\s]+)/u.exec(input.prompt)?.[1];
+      const matchingSkills = catalog.commands.filter(
+        (item) => item.kind === "skill" && item.name === skillName,
+      );
+      const skill = input.command?.path
+        ? matchingSkills.find((item) => item.path === input.command?.path)
+        : matchingSkills.length === 1
+          ? matchingSkills[0]
+          : undefined;
+      if (skillRequested && !skill)
+        throw new Error(
+          "技能不存在、已停用或名称重复，请刷新命令列表后重新选择。 / Refresh the command list and select an available skill.",
+        );
       const options: JsonObject = {
         cwd: input.cwd,
         ...codexPermissionOverrides(input.permissionMode),
@@ -609,25 +652,54 @@ export class CodexAdapter implements BackendAdapter {
       threadName(this.threadId, pendingThreadNames.get(this.threadId) ?? thread.name);
       pendingThreadNames.clear();
       hooks.signal.throwIfAborted();
-      const turnResponse = await transport.request(
-        "turn/start",
-        {
-          threadId: this.threadId,
-          input: [
-            { type: "text", text: input.prompt, text_elements: [] },
-            ...input.attachments.map((attachment) => ({
-              type: "localImage",
-              path: attachment.path,
-            })),
-          ],
-          ...(input.model ? { model: input.model } : {}),
-          ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}),
-        },
-        60_000,
-      );
-      this.turnId = string(object(turnResponse.turn).id) || this.turnId;
+      if (compact) {
+        if (command.arguments || input.attachments.length)
+          throw new Error(
+            "Codex /compact 不接受参数或图片附件。 / Codex /compact does not accept arguments or attachments.",
+          );
+        hooks.event({ type: "process-status", status: { phase: "compacting" } });
+        await transport.request("thread/compact/start", { threadId: this.threadId }, 60_000);
+      } else if (command?.name === "review") {
+        if (input.attachments.length)
+          throw new Error("/review 不接受图片附件。 / /review does not accept image attachments.");
+        const review = await transport.request(
+          "review/start",
+          {
+            threadId: this.threadId,
+            target: command.arguments
+              ? { type: "custom", instructions: command.arguments }
+              : { type: "uncommittedChanges" },
+            delivery: "inline",
+          },
+          60_000,
+        );
+        this.turnId = string(object(review.turn).id) || this.turnId;
+      } else {
+        const turnResponse = await transport.request(
+          "turn/start",
+          {
+            threadId: this.threadId,
+            input: [
+              { type: "text", text: input.prompt, text_elements: [] },
+              ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []),
+              ...input.attachments.map((attachment) => ({
+                type: "localImage",
+                path: attachment.path,
+              })),
+            ],
+            ...(input.model ? { model: input.model } : {}),
+            ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}),
+          },
+          60_000,
+        );
+        this.turnId = string(object(turnResponse.turn).id) || this.turnId;
+      }
       await Promise.race([done.promise, transport.failed.promise]);
       hooks.signal.throwIfAborted();
+      if (compact) {
+        hooks.event({ type: "process-status", status: null });
+        hooks.event({ type: "notice", topic: "info", text: "Codex /compact completed." });
+      }
       // Native managed terminals are cleaned before the process tree is killed.
       // Older app-servers can lack this method; the owned tree kill still applies.
       await transport
@@ -636,6 +708,7 @@ export class CodexAdapter implements BackendAdapter {
       completed = true;
       return { text, nativeSessionId: this.threadId, nativeSessionFile };
     } finally {
+      closing = true;
       hooks.signal.removeEventListener("abort", abort);
       if (completed) await process.finish();
       else await process.stop();

@@ -16,6 +16,7 @@ import {
   TEAM_TOOL_NAME,
 } from "../backend";
 import { readPiDefaults } from "../options";
+import { piCommands, slashCommand } from "./commands";
 import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
 import {
   array,
@@ -403,6 +404,17 @@ export class PiAdapter implements BackendAdapter {
       if (nativeSessionId)
         hooks.event({ type: "native-session", id: nativeSessionId, file: nativeSessionFile });
       receiveSessionTitle(state.sessionName);
+      const command = slashCommand(input.prompt);
+      const commands = command ? await transport.request("get_commands", {}, 10_000) : undefined;
+      if (commands) hooks.event({ type: "commands", ...piCommands(commands.commands) });
+      if (
+        command &&
+        command.name !== "compact" &&
+        !array(commands?.commands).some((value) => object(value).name === command.name)
+      )
+        throw new Error(
+          `/${command.name} 未在 Pi RPC 的可用命令列表中。终端界面命令请在 Pi 终端中使用。 / This command is not available through Pi RPC.`,
+        );
       const images = await Promise.all(
         input.attachments.map(async (attachment) => ({
           type: "image",
@@ -411,13 +423,31 @@ export class PiAdapter implements BackendAdapter {
         })),
       );
       hooks.signal.throwIfAborted();
-      const response = await transport.request(
-        "prompt",
-        { message: input.prompt, ...(images.length ? { images } : {}) },
-        60_000,
-      );
-      if (response.disposition !== "handled")
-        await Promise.race([done.promise, transport.failed.promise]);
+      if (
+        command?.name === "compact" &&
+        !array(commands?.commands).some((value) => object(value).name === "compact")
+      ) {
+        if (images.length) throw new Error("/compact 不接受图片附件。");
+        hooks.event({ type: "process-status", status: { phase: "compacting" } });
+        const result = await transport.request(
+          "compact",
+          command.arguments ? { customInstructions: command.arguments } : {},
+          300_000,
+        );
+        hooks.event({ type: "process-status", status: null });
+        if (string(result.summary)) {
+          text = string(result.summary);
+          hooks.event({ type: "text", text });
+        }
+      } else {
+        const response = await transport.request(
+          "prompt",
+          { message: input.prompt, ...(images.length ? { images } : {}) },
+          60_000,
+        );
+        if (response.disposition !== "handled")
+          await Promise.race([done.promise, transport.failed.promise]);
+      }
       hooks.signal.throwIfAborted();
       if (error) throw new Error(error);
       const finalState = await transport.request("get_state");

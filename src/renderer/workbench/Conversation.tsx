@@ -42,15 +42,19 @@ import {
 } from "@/renderer/components/ui/message-scroller";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/renderer/components/ui/tooltip";
 import { UILocaleProvider } from "@/renderer/lib/ui-locale";
-import type {
-  Attachment,
-  WorkbenchApi,
-  WorkbenchMessage,
-  WorkbenchSession,
-  WorkbenchSnapshot,
+import {
+  type AgentCommandReference,
+  type Attachment,
+  backendCatalogIdentity,
+  backendCommandCatalogIdentity,
+  type WorkbenchApi,
+  type WorkbenchMessage,
+  type WorkbenchSession,
+  type WorkbenchSnapshot,
 } from "@/shared/workbench";
 import { ApprovalCard } from "./ApprovalCard";
 import { AttachmentPreviews } from "./attachment-previews";
+import { useComposerCommands } from "./ComposerCommands";
 import { ComposerConfiguration } from "./ComposerConfiguration";
 import { NativeAttachments } from "./ConversationAttachments";
 import { ConversationNotice } from "./ConversationNotice";
@@ -73,6 +77,7 @@ import { DelegationTasksContext, delegatedToolTasks } from "./subagents";
 export interface ConversationDraft {
   text: string;
   attachments: Attachment[];
+  command?: AgentCommandReference;
 }
 
 function mergeDraft(current: ConversationDraft, recovered: ConversationDraft): ConversationDraft {
@@ -86,6 +91,7 @@ function mergeDraft(current: ConversationDraft, recovered: ConversationDraft): C
         [...current.attachments, ...recovered.attachments].map((item) => [item.id, item]),
       ).values(),
     ],
+    command: current.text ? current.command : recovered.command,
   };
 }
 
@@ -167,6 +173,7 @@ export function Conversation({
   const [viewer, setViewer] = useState<{ source?: string; failed?: boolean }>({});
   const formRef = useRef<HTMLFormElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const active = isActive(session.status);
   const child = Boolean(session.parentSessionId);
   const activeBackendId = session.pendingConfiguration?.backend ?? session.backend;
@@ -196,6 +203,21 @@ export function Conversation({
     },
     [onDraftChange, session.id],
   );
+  const commands = useComposerCommands({
+    api,
+    session,
+    backend: activeBackendId,
+    executable: backendCatalogIdentity(backend),
+    catalogIdentity: backendCommandCatalogIdentity(
+      backend,
+      session.cwd ?? snapshot.projects.find((item) => item.id === session.projectId)?.path,
+    ),
+    enabled: Boolean(backend?.available) && backendEnabled && !configuring,
+    value: draft.text,
+    textarea: textareaRef,
+    text,
+    onSelect: (value, command) => saveDraft({ ...latestDraft.current, text: value, command }),
+  });
 
   // Late imports and failed submissions may be recovered by the parent after
   // this session has been reopened. Native attachment identity survives that.
@@ -266,6 +288,10 @@ export function Conversation({
     const submitted = {
       text: latestDraft.current.text.trim(),
       attachments: latestDraft.current.attachments,
+      ...(latestDraft.current.command?.backend === activeBackendId &&
+      latestDraft.current.text.trim().split(/\s/u)[0] === latestDraft.current.command.invocation
+        ? { command: latestDraft.current.command }
+        : {}),
     };
     saveDraft({ text: "", attachments: [] });
     try {
@@ -396,6 +422,7 @@ export function Conversation({
                             notice={message.notice}
                             fallback={message.text}
                             text={text}
+                            reportError={reportError}
                             alert={Boolean(
                               session.error && message.notice?.detail === session.error,
                             )}
@@ -533,6 +560,7 @@ export function Conversation({
                         notice={{ kind: "interrupted" }}
                         detail={text.taskInterruptedDetail}
                         text={text}
+                        reportError={reportError}
                       />
                     </MessageScrollerItem>
                   )}
@@ -566,11 +594,13 @@ export function Conversation({
                 <form
                   ref={formRef}
                   data-slot="prompt-input"
+                  className="wb-composer-form"
                   onSubmit={(event) => {
                     event.preventDefault();
                     void send();
                   }}
                 >
+                  {commands.popup}
                   <input
                     ref={fileRef}
                     type="file"
@@ -632,6 +662,8 @@ export function Conversation({
                       </InputGroupAddon>
                     )}
                     <InputGroupTextarea
+                      ref={textareaRef}
+                      {...commands.textareaProps}
                       value={draft.text}
                       placeholder={text.placeholder}
                       aria-label={text.placeholder}
@@ -641,6 +673,7 @@ export function Conversation({
                         saveDraft({ ...latestDraft.current, text: event.target.value })
                       }
                       onKeyDown={(event) => {
+                        if (commands.onKeyDown(event)) return;
                         if (
                           event.key === "Enter" &&
                           !event.shiftKey &&

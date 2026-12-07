@@ -141,6 +141,35 @@ async function fixture(prompt = ordinaryPrompt, request = "", custom = protocol)
 }
 
 describe("Antigravity ACP adapter", () => {
+  it("keeps ACP command updates separate from history and submits the native slash prompt unchanged", async () => {
+    const custom = protocol.replace(
+      "reply({sessionId:'agy-native',configOptions:configs});",
+      `
+      update({sessionUpdate:'available_commands_update',availableCommands:[{name:'review',description:'Native review',input:{hint:'[instructions]'}}]});
+      reply({sessionId:'agy-native',configOptions:configs});
+    `,
+    );
+    const test = await fixture(
+      `
+      update({sessionUpdate:'available_commands_update',availableCommands:[{name:'next',description:'New list'}]});
+      send({method:'session/update',params:{sessionId:'foreign',update:{sessionUpdate:'available_commands_update',availableCommands:[{name:'foreign'}]}}});
+      update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Native command response'}});
+      reply({stopReason:'end_turn'});
+    `,
+      "",
+      custom,
+    );
+    test.input.prompt = "/review exact arguments";
+    await new AntigravityAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.filter((event) => event.type === "commands")).toMatchObject([
+      { commands: [{ invocation: "/review", argumentHint: "[instructions]" }] },
+      { commands: [{ invocation: "/next" }] },
+    ]);
+    expect(
+      (await test.requests()).find((request) => request.method === "session/prompt").params
+        .prompt[0],
+    ).toEqual({ type: "text", text: "/review exact arguments" });
+  }, 20_000);
   it("uses Magpie for discovery and execution with API-key authentication, literal args and isolated caches", async () => {
     const test = await fixture(
       ordinaryPrompt,
@@ -175,6 +204,8 @@ describe("Antigravity ACP adapter", () => {
     );
     const requests = await test.requests();
     expect(requests.filter((m) => m.method === "initialize")).toHaveLength(3);
+    for (const message of requests.filter((m) => m.method === "initialize"))
+      expect(message.params).not.toHaveProperty("clientInfo");
     expect(requests.filter((m) => m.method === "authenticate")).toHaveLength(2);
     expect(
       requests

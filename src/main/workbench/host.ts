@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { dayKeyOf } from "@/shared/local-day";
 import {
+  type AgentCommandCatalogUpdate,
   type ApprovalAnswer,
   type ApprovalRequest,
   type AssistantTextPhase,
@@ -10,6 +11,8 @@ import {
   BACKEND_LABELS,
   type BackendId,
   type BackendInfo,
+  backendCatalogIdentity,
+  backendCommandCatalogIdentity,
   builtinToolEnabled,
   type ContextUsage,
   type DelegationInput,
@@ -87,6 +90,7 @@ interface ActiveRun {
   cwd: string;
   key: string;
   prompt: string;
+  command?: SessionSendInput["command"];
   attachments: Attachment[];
   controller: AbortController;
   adapter?: BackendAdapter;
@@ -466,9 +470,41 @@ export class WorkbenchHost {
   }
 
   setBackends(backends: BackendInfo[]): void {
+    for (const session of this.data.sessions) {
+      const previous = this.backends.find((info) => info.id === session.backend);
+      const next = backends.find((info) => info.id === session.backend);
+      if (
+        backendCatalogIdentity(previous) !== backendCatalogIdentity(next) ||
+        previous?.version !== next?.version
+      )
+        delete session.nativeCommands;
+    }
     this.backends = structuredClone(backends);
     this.data.revision++;
     this.publish();
+  }
+
+  /** Resource edits refresh the stored live list as well as the renderer cache. */
+  updateCommandCatalog(update: AgentCommandCatalogUpdate): void {
+    if (this.disposed) return;
+    const info = this.backends.find((item) => item.id === update.backend);
+    if (!info?.available || this.data.settings.backends[update.backend].enabled === false) return;
+    let changed = false;
+    for (const session of this.data.sessions) {
+      if (session.backend !== update.backend) continue;
+      const cwd =
+        session.cwd ?? this.data.projects.find((item) => item.id === session.projectId)?.path;
+      if (backendCommandCatalogIdentity(info, cwd) !== update.identity) continue;
+      const next = {
+        backend: update.backend,
+        identity: backendCatalogIdentity(info),
+        commands: structuredClone(update.catalog.commands),
+      };
+      if (JSON.stringify(session.nativeCommands) === JSON.stringify(next)) continue;
+      session.nativeCommands = next;
+      changed = true;
+    }
+    if (changed) this.changed();
   }
 
   /** Metadata-only refresh: never starts/resumes a conversation or requests a model turn. */
@@ -768,6 +804,7 @@ export class WorkbenchHost {
       delete session.agent;
       delete session.error;
       delete session.processStatus;
+      delete session.nativeCommands;
     } else if (previousModel !== configuration.model) {
       delete session.contextUsage;
     }
@@ -917,7 +954,24 @@ export class WorkbenchHost {
     if (!input.text.trim() && !attachments.length) throw new Error("请输入消息或添加附件。");
     // A staged agent switch makes this send target the new CLI.
     const sendBackend = session.pendingConfiguration?.backend ?? session.backend;
+    if (
+      input.command &&
+      (input.command.backend !== sendBackend ||
+        !/^[/$][^\s]+$/u.test(input.command.invocation) ||
+        input.text.trim().split(/\s/u)[0] !== input.command.invocation ||
+        (input.command.path !== undefined && typeof input.command.path !== "string"))
+    )
+      throw new Error(
+        "命令与当前 Agent 或输入内容不一致，请重新选择。 / Select the command again for the current agent.",
+      );
     this.validateAttachments(attachments, this.backend(sendBackend));
+    if (
+      /^[/$]\S/u.test(input.text.trim()) &&
+      attachments.some((attachment) => !attachment.mimeType.startsWith("image/"))
+    )
+      throw new Error(
+        "原生命令不接受文件路径附件，请移除附件后在命令参数中指定文件。 / Remove file attachments and specify files in the command arguments.",
+      );
     const mode = input.mode ?? "auto";
     if (!["auto", "queue", "steer", "restart"].includes(mode))
       throw new Error("消息发送模式无效。");
@@ -929,7 +983,8 @@ export class WorkbenchHost {
       current &&
       (mode === "auto" || mode === "steer") &&
       !attachments.length &&
-      !input.freshContext
+      !input.freshContext &&
+      !/^[/$]\S/u.test(input.text.trim())
     ) {
       if (await current.adapter?.steer?.(input.text.trim())) {
         session.messages.push({
@@ -960,6 +1015,7 @@ export class WorkbenchHost {
       createdAt: Date.now(),
       taskId: task?.id,
       freshContext: input.freshContext,
+      ...(input.command ? { command: structuredClone(input.command) } : {}),
     });
     await this.commit();
     this.kick(session.id);
@@ -1338,6 +1394,7 @@ export class WorkbenchHost {
       cwd,
       key: directoryKey(cwd),
       prompt: input.text,
+      command: input.command,
       attachments: input.attachments,
       receiptTaskIds: input.receiptTaskIds,
       controller: new AbortController(),
@@ -1434,15 +1491,20 @@ export class WorkbenchHost {
       if (turn) turn.status = "running";
       await this.commit();
       if (run.controller.signal.aborted) throw cancelledError();
+      if (run.command && run.command.backend !== session.backend)
+        throw new Error(
+          "待发送命令的 Agent 已改变，请在当前 Agent 下重新选择。 / The queued command belongs to a different agent.",
+        );
+      const nativeCommand = /^[/$]\S/u.test(run.prompt);
       const result = await run.adapter.run(
         {
           sessionId: session.id,
           turnId: run.turnId,
           cwd: run.cwd,
-          prompt: promptWithFiles(
-            this.handoffPrompt(session, run.prompt, run.turnId),
-            run.attachments,
-          ),
+          prompt: nativeCommand
+            ? run.prompt
+            : promptWithFiles(this.handoffPrompt(session, run.prompt, run.turnId), run.attachments),
+          command: run.command,
           model: session.model,
           permissionMode: session.permissionMode,
           permissionCeiling: session.permissionCeiling,
@@ -1468,7 +1530,8 @@ export class WorkbenchHost {
         },
       );
       this.applyResult(run, result);
-      if (session.nativeSessionId || session.nativeSessionFile) delete session.handoffMessageId;
+      if (!nativeCommand && (session.nativeSessionId || session.nativeSessionFile))
+        delete session.handoffMessageId;
       outcome = {
         status: run.controller.signal.aborted ? "cancelled" : "completed",
         text: result.text || run.assistant?.text || "任务完成。",
@@ -2113,7 +2176,13 @@ export class WorkbenchHost {
     if (!this.isCurrent(run) || (run.controller.signal.aborted && event.type !== "native-session"))
       return;
     const session = this.session(run.sessionId);
-    if (event.type === "effective-permission") {
+    if (event.type === "commands") {
+      session.nativeCommands = {
+        backend: session.backend,
+        identity: backendCatalogIdentity(this.backends.find((info) => info.id === session.backend)),
+        commands: structuredClone(event.commands),
+      };
+    } else if (event.type === "effective-permission") {
       run.effectivePermission = {
         permissionMode: event.permissionMode,
         ...(event.agent !== undefined ? { agent: event.agent } : {}),

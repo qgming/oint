@@ -179,6 +179,35 @@ async function fixture(prompt = ordinaryPrompt, request = "", custom = protocol)
 }
 
 describe("OpenCode ACP adapter", () => {
+  it("publishes early and replacement native command lists while keeping slash arguments untouched", async () => {
+    const custom = protocol.replace(
+      "reply({sessionId:'ses_native',configOptions:configs});",
+      `
+      update({sessionUpdate:'available_commands_update',availableCommands:[{name:'review',description:'Native review',input:{hint:'[instructions]'}}]});
+      reply({sessionId:'ses_native',configOptions:configs});
+    `,
+    );
+    const test = await fixture(
+      `
+      update({sessionUpdate:'available_commands_update',availableCommands:[{name:'next',description:'New list'}]});
+      send({method:'session/update',params:{sessionId:'foreign',update:{sessionUpdate:'available_commands_update',availableCommands:[{name:'foreign'}]}}});
+      update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Native command response'}});
+      reply({stopReason:'end_turn'});
+    `,
+      "",
+      custom,
+    );
+    test.input.prompt = "/review exact arguments";
+    await new OpenCodeAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.filter((event) => event.type === "commands")).toMatchObject([
+      { commands: [{ invocation: "/review", argumentHint: "[instructions]" }] },
+      { commands: [{ invocation: "/next" }] },
+    ]);
+    expect(
+      (await test.requests()).find((request) => request.method === "session/prompt").params
+        .prompt[0],
+    ).toEqual({ type: "text", text: "/review exact arguments" });
+  }, 20_000);
   it("streams native text/reasoning, titles, diff/image tools, plans and usage with ACP initialization", async () => {
     const test = await fixture();
     const result = await new OpenCodeAdapter(test.info).run(test.input, test.hooks);
@@ -216,6 +245,7 @@ describe("OpenCode ACP adapter", () => {
       method: "initialize",
       params: { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } } },
     });
+    expect(requests[0].params).not.toHaveProperty("clientInfo");
     expect(requests.some((message) => message.method === "authenticate")).toBe(false);
     expect(requests.some((message) => message.method === "session/close")).toBe(true);
     expect((await readFile(path.join(test.directory, "args.jsonl"), "utf8")).trim()).toBe(

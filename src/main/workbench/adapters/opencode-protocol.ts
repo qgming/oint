@@ -1,4 +1,3 @@
-import { version } from "@/shared/app-info";
 import type { BackendOptions, Choice } from "@/shared/workbench";
 import { array, type JsonObject, type JsonTransport, object, string } from "./process";
 
@@ -6,7 +5,6 @@ import { array, type JsonObject, type JsonTransport, object, string } from "./pr
 export async function initializeOpenCode(rpc: JsonTransport): Promise<JsonObject> {
   const response = await rpc.request("initialize", {
     protocolVersion: 1,
-    clientInfo: { name: "oint", title: "Oint CLI Workbench", version },
     clientCapabilities: {
       fs: { readTextFile: false, writeTextFile: false },
       terminal: false,

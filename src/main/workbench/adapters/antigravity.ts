@@ -12,6 +12,7 @@ import {
   configureAntigravity,
   initializeAntigravity,
 } from "./antigravity-protocol";
+import { acpCommands, slashCommand } from "./commands";
 import {
   array,
   cancelled,
@@ -119,6 +120,8 @@ export class AntigravityAdapter implements BackendAdapter {
       this.transport = rpc;
       const failed = deferred<never>();
       const tools = new Map<string, JsonObject>();
+      const commandUpdates = new Map<string, unknown>();
+      const commandReady = deferred<unknown>();
       let live = false;
       let text = "";
       let segment = 0;
@@ -199,6 +202,14 @@ export class AntigravityAdapter implements BackendAdapter {
         }
         if (message.method !== "session/update") return;
         const update = object(params.update);
+        if (update.sessionUpdate === "available_commands_update") {
+          commandUpdates.set(string(params.sessionId), update.availableCommands);
+          if (params.sessionId === this.nativeSessionId) {
+            commandReady.resolve(update.availableCommands);
+            hooks.event({ type: "commands", ...acpCommands(update.availableCommands) });
+          }
+          return;
+        }
         if (
           !live ||
           params.sessionId !== this.nativeSessionId ||
@@ -296,6 +307,8 @@ export class AntigravityAdapter implements BackendAdapter {
       this.nativeSessionId = input.nativeSessionId || string(session.sessionId);
       if (!this.nativeSessionId) throw new Error("Antigravity CLI 未返回原生会话 ID。");
       hooks.event({ type: "native-session", id: this.nativeSessionId });
+      const commands = commandUpdates.get(this.nativeSessionId) ?? session.availableCommands;
+      if (commands !== undefined) hooks.event({ type: "commands", ...acpCommands(commands) });
       // Oint already owns history. Replay during session/load must not enter the new turn.
       const nativeOptions = antigravityOptions(session);
       const defaults =
@@ -321,6 +334,23 @@ export class AntigravityAdapter implements BackendAdapter {
       if (permissionMode) hooks.event({ type: "effective-permission", permissionMode });
       hooks.signal.throwIfAborted();
       if (this.stopped) throw cancelled();
+      const selectedCommand = slashCommand(input.prompt);
+      if (selectedCommand) {
+        const available =
+          commandUpdates.get(this.nativeSessionId) ??
+          session.availableCommands ??
+          (await timeout(
+            Promise.race([commandReady.promise, rpc.failed.promise]),
+            5000,
+            "CLI 未提供命令列表，请刷新后重试。 / Refresh the native command list.",
+          ));
+        if (
+          !acpCommands(available).commands.some((command) => command.name === selectedCommand.name)
+        )
+          throw new Error(
+            `/${selectedCommand.name} 不在 Antigravity 当前会话的可用命令中。 / This command is unavailable for the current Antigravity session.`,
+          );
+      }
       const prompt = await promptBlocks(input, capabilities);
       hooks.signal.throwIfAborted();
       live = true;

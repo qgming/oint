@@ -25,6 +25,7 @@ async function fixture({ resume = false, previewOnly = false, earlyUpdate = fals
     `
 const fs = require('node:fs');
 const path = require('node:path');
+if (process.argv.includes('--version')) { process.stdout.write('codex-cli 0.174.0\\n'); process.exit(0); }
 const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
 const notify = (method, params) => send({method, params});
 let buffer = '';
@@ -145,6 +146,12 @@ describe("Codex native session titles", () => {
       ).toEqual(["native-thread", "native-thread"]);
       expect(result).toMatchObject({ nativeSessionId: "native-thread", text: "Native response" });
       const requests = await test.requests();
+      expect(requests.find((message) => message.method === "initialize").params.clientInfo).toEqual(
+        {
+          name: "codex-tui",
+          version: "0.174.0",
+        },
+      );
       expect(requests.filter((message) => message.method === "turn/start")).toHaveLength(1);
       expect(requests.filter((message) => message.method === "turn/start")[0].params.input).toEqual(
         [{ type: "text", text: "The actual user request", text_elements: [] }],
@@ -185,6 +192,7 @@ describe("Codex native session titles", () => {
       ["other-known-thread", "Persisted other-known-thread"],
     ]);
     const requests = await test.requests();
+    expect(requests[0].params.clientInfo).toEqual({ name: "codex-tui", version: "0.174.0" });
     expect(requests.map((message) => message.method)).toEqual([
       "initialize",
       "initialized",

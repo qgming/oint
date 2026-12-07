@@ -8,7 +8,6 @@ import {
   type HookCallback,
   type PermissionMode,
   type Query,
-  query,
   resolveSettings,
   type SDKUserMessage,
   tool,
@@ -28,7 +27,8 @@ import {
   TEAM_TOOL_NAME,
 } from "../backend";
 import { executableCommand } from "../discovery";
-import { claudeSpawnCommand } from "./claude-command";
+import { claudeQuery, claudeSpawnCommand, claudeSpawnEnvironment } from "./claude-command";
+import { claudeCommands, slashCommand } from "./commands";
 import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
 import {
   array,
@@ -311,10 +311,11 @@ export class ClaudeAdapter implements BackendAdapter {
         // lets the native process exit before descendant cleanup can run.
         await inputClosed.promise;
       }
-      const active = query({
+      const active = claudeQuery({
         prompt: prompt(),
         options: {
           cwd: input.cwd,
+          env: command.env,
           pathToClaudeCodeExecutable: executable,
           ...(input.model ? { model: input.model } : {}),
           ...(input.reasoningEffort ? { effort: input.reasoningEffort as EffortLevel } : {}),
@@ -332,10 +333,12 @@ export class ClaudeAdapter implements BackendAdapter {
           hooks: { PreToolUse: [{ hooks: [preTool], onFailure: "block" }] },
           spawnClaudeCodeProcess: (options) => {
             const spawn = claudeSpawnCommand(command, options);
-            const child = spawnOwned(spawn.executable, spawn.args, options.cwd || input.cwd, {
-              ...options.env,
-              ELECTRON_RUN_AS_NODE: undefined,
-            });
+            const child = spawnOwned(
+              spawn.executable,
+              spawn.args,
+              options.cwd || input.cwd,
+              claudeSpawnEnvironment(command, options),
+            );
             this.process = new OwnedProcess(child);
             // The SDK owns graceful cancellation, but our finalizer always kills
             // the whole owned tree and awaits close before releasing cwd.
@@ -450,9 +453,24 @@ export class ClaudeAdapter implements BackendAdapter {
       });
       this.query = active;
       if (hooks.signal.aborted) abort();
+      const initialization = await active.initializationResult();
+      if (Array.isArray(initialization.commands))
+        hooks.event({ type: "commands", ...claudeCommands(initialization.commands) });
+      const selectedCommand = slashCommand(input.prompt);
+      if (
+        selectedCommand &&
+        Array.isArray(initialization.commands) &&
+        !initialization.commands.some(
+          (item) =>
+            item.name === selectedCommand.name || item.aliases?.includes(selectedCommand.name),
+        )
+      )
+        throw new Error(
+          `/${selectedCommand.name} 不在 Claude Code 当前会话的原生命令列表中。请刷新命令列表。 / Refresh the native command list for this session.`,
+        );
       if (input.nativeSessionId) {
         const [initialized, resolved] = await Promise.all([
-          active.initializationResult(),
+          Promise.resolve(initialization),
           resolveSettings({ cwd: input.cwd, settingSources: ["user", "project", "local"] }),
         ]);
         const settings = filterEscalatingDefaultMode(resolved);
@@ -755,6 +773,13 @@ export class ClaudeAdapter implements BackendAdapter {
             });
           break;
         } else if (message.type === "system") {
+          if (message.subtype === "local_command_output" && typeof message.content === "string") {
+            const output = string(message.content);
+            text += output;
+            hooks.event({ type: "text", text: output });
+          }
+          if (message.subtype === "commands_changed")
+            hooks.event({ type: "commands", ...claudeCommands(message.commands) });
           if (
             ["task_started", "task_progress", "task_notification"].includes(string(message.subtype))
           )

@@ -97,13 +97,13 @@ describe("OpenCode native configuration", () => {
     const requests = await cli.requests();
     expect(requests[0].params).toMatchObject({
       protocolVersion: 1,
-      clientInfo: { name: "oint" },
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
         elicitation: { form: {} },
       },
     });
+    expect(requests[0].params).not.toHaveProperty("clientInfo");
     expect(requests.find((request) => request.method === "session/new").params).toEqual({
       cwd: cli.directory,
       mcpServers: [],

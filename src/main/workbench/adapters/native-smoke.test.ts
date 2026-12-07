@@ -1,12 +1,12 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, expect, it } from "vitest";
-import { version } from "@/shared/app-info";
 import { executableCommand, findExecutable } from "../discovery";
 import { readBackendOptions } from "../options";
 import { initializeAntigravity } from "./antigravity-protocol";
+import { claudeQuery, claudeSpawnCommand, claudeSpawnEnvironment } from "./claude-command";
+import { initializeCodex } from "./codex-protocol";
 import { readOpenCodeOptions } from "./opencode-options";
 import { configureOpenCode, initializeOpenCode, opencodeOptions } from "./opencode-protocol";
 import { piBridgeSource } from "./pi";
@@ -126,10 +126,9 @@ it.skipIf(!enabled)(
     );
     processes.push(process);
     const transport = new JsonTransport(process, "jsonrpc");
-    await transport.request("initialize", {
-      clientInfo: { name: "oint-test", title: "Oint test", version },
-      capabilities: { experimentalApi: true },
-    });
+    const initialized = await initializeCodex(transport, target!, os.tmpdir());
+    expect(string(initialized.userAgent)).toMatch(/^codex-tui\//);
+    expect(string(initialized.userAgent)).not.toMatch(/oint/i);
     transport.send({ method: "initialized", params: {} });
     const response = await transport.request("thread/start", {
       cwd: os.tmpdir(),
@@ -196,17 +195,24 @@ it.skipIf(!enabled)(
       await hold;
       yield* [];
     }
-    const active = query({
+    const active = claudeQuery({
       prompt: prompt(),
       options: {
         cwd: os.tmpdir(),
+        env: command.env,
         pathToClaudeCodeExecutable: command.args[0] || command.executable,
         settingSources: ["user", "project", "local"],
         persistSession: false,
         extraArgs: { "strict-mcp-config": null },
         spawnClaudeCodeProcess: (options) => {
+          const spawn = claudeSpawnCommand(command, options);
           const owned = new OwnedProcess(
-            spawnOwned(options.command, options.args, options.cwd || os.tmpdir(), options.env),
+            spawnOwned(
+              spawn.executable,
+              spawn.args,
+              options.cwd || os.tmpdir(),
+              claudeSpawnEnvironment(command, options),
+            ),
           );
           processes.push(owned);
           return owned.child;

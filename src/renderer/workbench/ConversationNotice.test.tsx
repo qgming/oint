@@ -1,11 +1,21 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkbenchApi, WorkbenchSession, WorkbenchSnapshot } from "@/shared/workbench";
 import { Conversation } from "./Conversation";
 import { strings } from "./strings";
 
 const text = strings("zh-CN");
 const recoveryError = "上次执行已中断。请确认项目状态后发送消息继续；不会自动重跑。";
+const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+const writeText = vi.fn<(content: string) => Promise<void>>();
+
+beforeEach(() => {
+  writeText.mockReset().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+});
 
 async function fixture(overrides: Partial<WorkbenchSession> = {}) {
   const session: WorkbenchSession = {
@@ -52,6 +62,7 @@ async function fixture(overrides: Partial<WorkbenchSession> = {}) {
     },
   };
   const api = {
+    backendCommands: vi.fn(async () => ({ commands: [] })),
     backendOptions: vi.fn(async () => ({
       models: [],
       permissionModes: [],
@@ -73,11 +84,19 @@ async function fixture(overrides: Partial<WorkbenchSession> = {}) {
   await act(async () => {});
   return {
     ...view,
+    reportError: callbacks.reportError,
     update: (next: Partial<WorkbenchSession>) => view.rerender(content({ ...session, ...next })),
   };
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  if (clipboardDescriptor) {
+    Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+  } else {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
 
 describe("conversation notices", () => {
   it("shows the detailed recovery notice once instead of also showing the generic interruption notice", async () => {
@@ -91,10 +110,12 @@ describe("conversation notices", () => {
   it("shows the localized interruption notice when an interrupted session has no detailed error", async () => {
     const { container } = await fixture();
     expect(screen.getByText(text.taskInterrupted)).toBeTruthy();
-    expect(screen.getByText(text.taskInterruptedDetail)).toBeTruthy();
+    expect(screen.queryByText(text.taskInterruptedDetail)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(container.querySelectorAll(".wb-notice, .wb-session-error")).toHaveLength(1);
     expect(container.querySelector(".wb-notice")?.querySelector("svg")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: text.noticeDetails }));
+    expect(await screen.findByText(text.taskInterruptedDetail)).toBeTruthy();
   });
 
   it("preserves a concrete shutdown error on an interrupted session", async () => {
@@ -150,10 +171,12 @@ describe("conversation notices", () => {
         },
       ],
     });
-    expect(screen.getByRole("alert").textContent).toBe(`${text.noticeFailed}${error}`);
-    expect(screen.getAllByText(error)).toHaveLength(1);
+    expect(screen.getByRole("alert").textContent).toBe(text.noticeFailed);
+    expect(screen.queryByText(error)).toBeNull();
     expect(container.querySelector(".wb-session-error")).toBeNull();
     expect(container.querySelector(".wb-notice")?.getAttribute("data-kind")).toBe("failed");
+    fireEvent.click(screen.getByRole("button", { name: text.noticeDetails }));
+    expect(await screen.findAllByText(error)).toHaveLength(1);
   });
 
   it("renders model and agent switches with a pointer between the labels", async () => {
@@ -178,6 +201,7 @@ describe("conversation notices", () => {
     });
     expect(screen.getByText("模型已切换 · Opus → Sonnet")).toBeTruthy();
     expect(screen.getByText("Agent 已切换 · Claude Code → Codex")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: text.noticeDetails })).toBeNull();
   });
 
   it("labels native CLI notices with the same wording and their source", async () => {
@@ -194,7 +218,45 @@ describe("conversation notices", () => {
       ],
     });
     expect(screen.getByText("Codex · 警告")).toBeTruthy();
-    expect(screen.getByText("Native warning")).toBeTruthy();
+    expect(screen.queryByText("Native warning")).toBeNull();
     expect(container.querySelector(".wb-notice")?.getAttribute("data-kind")).toBe("warning");
+    fireEvent.click(screen.getByRole("button", { name: text.noticeDetails }));
+    expect(await screen.findByText("Native warning")).toBeTruthy();
+  });
+
+  it("copies the exact original detail from the icon and the open detail", async () => {
+    const detail = "  Native diagnostic\nRequest ID: 42\n末尾保留换行\n";
+    await fixture({
+      status: "idle",
+      messages: [
+        {
+          id: "detail",
+          role: "system",
+          text: detail,
+          createdAt: 1,
+          notice: { kind: "info", detail },
+        },
+      ],
+    });
+    fireEvent.click(screen.getByRole("button", { name: text.noticeDetails }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(detail));
+    const popup = await screen.findByRole("dialog", { name: text.noticeDetails });
+    expect(popup.textContent).toContain(detail);
+    expect(await screen.findByText(text.copied)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: text.noticeDetails }));
+    expect(screen.getByRole("dialog", { name: text.noticeDetails })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: text.noticeCopyDetails }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(3));
+    expect(writeText).toHaveBeenLastCalledWith(detail);
+  });
+
+  it("reports a copy failure without claiming that the detail was copied", async () => {
+    const error = new Error("Clipboard unavailable");
+    writeText.mockRejectedValue(error);
+    const { reportError } = await fixture();
+    fireEvent.click(screen.getByRole("button", { name: text.noticeDetails }));
+    await waitFor(() => expect(reportError).toHaveBeenCalledWith(error));
+    expect(screen.queryByText(text.copied)).toBeNull();
+    expect(screen.getByRole("dialog").textContent).toContain(text.taskInterruptedDetail);
   });
 });

@@ -6,6 +6,7 @@ import type { BackendInfo, SessionProcessStatus } from "@/shared/workbench";
 import type { BackendAdapter, BackendHooks, BackendRunInput, BackendRunResult } from "../backend";
 import { readBackendOptions } from "../options";
 import { acpDelegationBridge } from "./antigravity-delegation";
+import { acpCommands, slashCommand } from "./commands";
 import {
   configureOpenCode,
   initializeOpenCode,
@@ -135,6 +136,8 @@ export class OpenCodeAdapter implements BackendAdapter {
     let delegationAllowed = false;
     let teamsAllowed = false;
     let hasProcessStatus = false;
+    const commandUpdates = new Map<string, unknown>();
+    const commandReady = deferred<unknown>();
     const abort = () => {
       void this.abort().catch(() => undefined);
     };
@@ -310,6 +313,15 @@ export class OpenCodeAdapter implements BackendAdapter {
           return;
         }
         if (message.method !== "session/update") return;
+        const update = object(params.update);
+        if (update.sessionUpdate === "available_commands_update") {
+          commandUpdates.set(string(params.sessionId), update.availableCommands);
+          if (params.sessionId === this.nativeSessionId) {
+            commandReady.resolve(update.availableCommands);
+            hooks.event({ type: "commands", ...acpCommands(update.availableCommands) });
+          }
+          return;
+        }
         if (
           !live ||
           params.sessionId !== this.nativeSessionId ||
@@ -317,7 +329,6 @@ export class OpenCodeAdapter implements BackendAdapter {
           hooks.signal.aborted
         )
           return;
-        const update = object(params.update);
         const child = rememberChild(update);
         // Native child tools remain visible, but child messages, titles, model/mode
         // changes, lifecycle and token counts never replace the parent's answer.
@@ -462,6 +473,10 @@ export class OpenCodeAdapter implements BackendAdapter {
       });
       this.nativeSessionId = input.nativeSessionId || string(session.sessionId);
       if (!this.nativeSessionId) throw new Error("OpenCode CLI 未返回原生会话 ID。");
+      const availableCommands =
+        commandUpdates.get(this.nativeSessionId) ?? session.availableCommands;
+      if (Array.isArray(availableCommands))
+        hooks.event({ type: "commands", ...acpCommands(availableCommands) });
       // session/load history and configuration notifications are deliberately
       // excluded until the new prompt starts. Oint already has its own transcript.
       const nativeOptions = opencodeOptions(session);
@@ -492,6 +507,23 @@ export class OpenCodeAdapter implements BackendAdapter {
       });
       hooks.signal.throwIfAborted();
       if (this.stopped) throw cancelled();
+      const selectedCommand = slashCommand(input.prompt);
+      if (selectedCommand) {
+        const available =
+          commandUpdates.get(this.nativeSessionId) ??
+          session.availableCommands ??
+          (await timeout(
+            Promise.race([commandReady.promise, rpc.failed.promise]),
+            5000,
+            "CLI 未提供命令列表，请刷新后重试。 / Refresh the native command list.",
+          ));
+        if (
+          !acpCommands(available).commands.some((command) => command.name === selectedCommand.name)
+        )
+          throw new Error(
+            `/${selectedCommand.name} 不在 OpenCode 当前会话的可用命令中。 / This command is unavailable for the current OpenCode session.`,
+          );
+      }
       const prompt = await promptBlocks(input, capabilities);
       hooks.signal.throwIfAborted();
       // Empty OpenCode sessions may not survive detachment. Persist a newly
