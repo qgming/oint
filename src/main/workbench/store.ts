@@ -63,7 +63,7 @@ export function defaultWorkbenchSettings(): WorkbenchSettings {
       antigravity: { executable: "", model: "", permissionMode: "" },
       opencode: { executable: "", model: "", permissionMode: "", agent: "" },
     },
-    tools: { delegation: true, teams: false },
+    tools: { delegation: true, teams: true },
   };
 }
 

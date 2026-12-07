@@ -10,6 +10,7 @@ import {
   BACKEND_LABELS,
   type BackendId,
   type BackendInfo,
+  builtinToolEnabled,
   type ContextUsage,
   type DelegationInput,
   type DelegationResult,
@@ -792,6 +793,7 @@ export class WorkbenchHost {
 
   async teamAction(input: TeamInput): Promise<TeamResult> {
     this.assertWritable();
+    if (!builtinToolEnabled(this.data.settings.tools, "teams")) throw new Error("团队工具未启用。");
     return structuredClone(await this.teams.action(input));
   }
 
@@ -1400,8 +1402,9 @@ export class WorkbenchHost {
       // Built-in tools are injected per turn, so a settings change applies to the
       // next turn while already running children still settle and report.
       const delegationEnabled =
-        info.capabilities.delegation && this.data.settings.tools?.delegation !== false;
-      const teamsEnabled = info.capabilities.delegation && this.data.settings.tools?.teams === true;
+        info.capabilities.delegation && builtinToolEnabled(this.data.settings.tools, "delegation");
+      const teamsEnabled =
+        info.capabilities.delegation && builtinToolEnabled(this.data.settings.tools, "teams");
       run.adapter = this.options.factory(session.backend, info);
       this.setRunStatus(run, "running");
       const turn = session.turns?.find((item) => item.id === run.turnId);
@@ -1750,7 +1753,7 @@ export class WorkbenchHost {
   private async team(run: ActiveRun, input: TeamInput): Promise<TeamResult> {
     this.assertWritable();
     if (!this.isCurrent(run) || run.controller.signal.aborted) throw cancelledError();
-    if (this.data.settings.tools?.teams !== true) throw new Error("团队工具未启用。");
+    if (!builtinToolEnabled(this.data.settings.tools, "teams")) throw new Error("团队工具未启用。");
     return this.teams.action(input, run.sessionId);
   }
 

@@ -229,7 +229,7 @@ const zh = {
     "注入 oint_delegate 工具，让 Agent 创建独立子会话、继续已有子会话，并在运行中补充或纠正任务。支持实时引导的 CLI 会立即生效，否则在下一轮送达；子会话完成后结果作为内部回执自动返回发起会话。",
   teamTools: "Agent 团队",
   teamToolsDescription:
-    "让 lead 会话创建有名字的队友，共享任务板并通过一对一邮箱协作；支持混合使用不同 CLI。默认关闭。",
+    "让 lead 会话创建有名字的队友，共享任务板并通过一对一邮箱协作；支持混合使用不同 CLI。",
   teamTool: "团队协作",
   teamToolDescription:
     "注入 oint_team 工具。lead 可以创建、暂停、恢复、重建和关闭成员；成员可以认领任务、更新进度并互相私信。消息在收件人的下一轮对话开始时送达，不会打断正在执行的任务。",
@@ -267,6 +267,7 @@ const zh = {
   updatesDevelopment: "开发模式下不检查更新。",
   lastUpdateCheck: "上次检查：",
   releaseNotes: "更新日志",
+  viewReleaseNotes: "查看日志",
   manualUpdateDescription: "下载完成后打开更新包，退出 Oint，再将新版本拖入「应用程序」替换。",
   appVersion: "版本",
   sourceCode: "开源地址",
@@ -662,7 +663,7 @@ const en: UIStrings = {
     "Injects the oint_delegate tool, letting agents create independent child conversations, continue existing ones, and add to or correct a task while it runs. CLIs with live steering apply changes immediately; others deliver them on the next turn. Results return to the parent as an internal receipt when a child finishes.",
   teamTools: "Agent teams",
   teamToolsDescription:
-    "Lets a lead conversation create named teammates, share a task board, and collaborate through one-to-one mailboxes across different CLIs. Off by default.",
+    "Lets a lead conversation create named teammates, share a task board, and collaborate through one-to-one mailboxes across different CLIs.",
   teamTool: "Team collaboration",
   teamToolDescription:
     "Injects the oint_team tool. The lead can create, pause, resume, respawn, and close members; members claim tasks, update progress, and message one another. Messages are delivered when the recipient starts its next turn and never interrupt a running task.",
@@ -701,6 +702,7 @@ const en: UIStrings = {
   updatesDevelopment: "Update checks are disabled in development.",
   lastUpdateCheck: "Last checked:",
   releaseNotes: "Release notes",
+  viewReleaseNotes: "View release notes",
   manualUpdateDescription:
     "After downloading, open the archive, quit Oint, and drag the new version into Applications to replace it.",
   appVersion: "Version",

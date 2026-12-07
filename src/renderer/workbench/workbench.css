@@ -706,19 +706,55 @@ summary {
   height: 100%;
   background: var(--wb-text);
 }
-.wb-update-notes {
+.wb-release-notes-link {
   margin-top: 16px;
-  color: var(--wb-muted);
-  font-size: 12px;
+}
+.wb-release-notes {
+  flex: 1;
+  min-height: 0;
+  padding: 23px;
+  overflow-y: auto;
+  font-size: 13px;
   line-height: 1.7;
 }
-.wb-update-notes summary {
-  cursor: pointer;
+.wb-release-notes > :first-child {
+  margin-top: 0;
 }
-.wb-update-notes > div {
-  margin-top: 10px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.wb-release-notes > :last-child {
+  margin-bottom: 0;
+}
+.wb-release-notes :where(h1, h2, h3) {
+  color: var(--wb-text);
+  font-weight: 600;
+}
+.wb-release-notes h1 {
+  margin: 0 0 14px;
+  font-size: 19px;
+}
+.wb-release-notes h2 {
+  margin: 22px 0 10px;
+  font-size: 16px;
+}
+.wb-release-notes h3 {
+  margin: 18px 0 8px;
+  font-size: 14px;
+}
+.wb-release-notes :where(p, ul, ol, pre, blockquote) {
+  margin-block: 8px;
+}
+.wb-release-notes :where(ul, ol) {
+  padding-left: 20px;
+}
+.wb-release-notes ul {
+  list-style: disc;
+}
+.wb-release-notes ol {
+  list-style: decimal;
+}
+.wb-release-notes a {
+  color: var(--wb-live);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .wb-main {
   display: flex;
@@ -2352,6 +2388,13 @@ summary {
   height: min(720px, calc(100dvh - 70px));
   overflow: hidden;
 }
+.wb-release-notes-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, calc(100vw - 44px));
+  height: min(720px, calc(100dvh - 70px));
+  overflow: hidden;
+}
 .wb-usage-body {
   display: flex;
   flex: 1;
@@ -2420,6 +2463,10 @@ summary {
   z-index: 2;
 }
 .wb-usage-modal > .wb-modal-header {
+  position: static;
+  flex: 0 0 auto;
+}
+.wb-release-notes-modal > .wb-modal-header {
   position: static;
   flex: 0 0 auto;
 }

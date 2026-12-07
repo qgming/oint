@@ -67,7 +67,7 @@ function piTeamTool(token: string): string {
 export function piBridgeSource(
   token: string,
   permissionMode = "",
-  tools: BuiltinTools = { delegation: true, teams: false },
+  tools: BuiltinTools = { delegation: true, teams: true },
 ): string {
   const exempt = [
     tools.delegation ? JSON.stringify(DELEGATION_TOOL_NAME) : "",

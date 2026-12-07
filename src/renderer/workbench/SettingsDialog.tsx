@@ -13,6 +13,7 @@ import {
   type BackendId,
   type BackendInfo,
   backendCatalogIdentity,
+  builtinToolEnabled,
   type WorkbenchApi,
   type WorkbenchSettings,
 } from "@/shared/workbench";
@@ -443,8 +444,8 @@ export function SettingsDialog({
     defaultAgentChoices.some((choice) => choice.id === settings.defaultBackend)
       ? settings.defaultBackend
       : defaultAgentChoices[0]?.id) ?? "";
-  const delegationEnabled = settings.tools?.delegation !== false;
-  const teamsEnabled = settings.tools?.teams === true;
+  const delegationEnabled = builtinToolEnabled(settings.tools, "delegation");
+  const teamsEnabled = builtinToolEnabled(settings.tools, "teams");
   const pageEntries: Record<SettingsPage, { label: string; icon: typeof Settings2 }> = {
     general: { label: text.general, icon: Settings2 },
     cli: { label: text.agentCli, icon: TerminalSquare },

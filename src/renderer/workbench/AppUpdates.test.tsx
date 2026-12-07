@@ -1,4 +1,12 @@
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UpdateState } from "@/shared/updates";
 import type { WorkbenchApi } from "@/shared/workbench";
@@ -12,7 +20,14 @@ const state: UpdateState = {
   currentVersion: "0.1.0",
   version: "0.2.0",
   installation: "restart",
-  releaseNotes: "A new release",
+  releaseNotes: [
+    "# A new release",
+    "",
+    "This is **important**.",
+    "",
+    "- Faster startup",
+    "- Better teams",
+  ].join("\n"),
 };
 
 function fixture() {
@@ -63,7 +78,7 @@ describe("update controls", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("checks manually from About, shows notes and explains the macOS installation action", () => {
+  it("checks manually from About, renders Markdown notes in a dialog and explains the macOS installation action", () => {
     const { api } = fixture();
     const view = render(
       <UpdatePanel
@@ -84,7 +99,18 @@ describe("update controls", () => {
       />,
     );
     expect(screen.getByText(text.manualUpdateDescription)).toBeTruthy();
-    expect(screen.getByText("A new release")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: text.releaseNotes })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: text.viewReleaseNotes }));
+    const notes = screen.getByRole("dialog", { name: text.releaseNotes });
+    expect(within(notes).getByRole("heading", { name: "A new release" })).toBeTruthy();
+    expect(within(notes).getByText("important").getAttribute("data-streamdown")).toBe("strong");
+    expect(
+      within(notes)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Faster startup", "Better teams"]);
+    fireEvent.click(within(notes).getByRole("button", { name: text.close }));
+    expect(screen.queryByRole("dialog", { name: text.releaseNotes })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: text.openUpdate }));
     expect(api.installUpdate).toHaveBeenCalledTimes(1);
   });

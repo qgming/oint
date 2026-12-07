@@ -121,6 +121,14 @@ export interface WorkbenchSettings {
   };
 }
 
+/** Built-in tools default to enabled; only an explicit false turns one off. */
+export function builtinToolEnabled(
+  tools: WorkbenchSettings["tools"],
+  tool: "delegation" | "teams",
+): boolean {
+  return tools?.[tool] !== false;
+}
+
 export interface WorkbenchProject {
   id: string;
   name: string;

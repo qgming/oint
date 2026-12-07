@@ -16,7 +16,7 @@ import { findExecutable } from "../discovery";
 import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
 import { type JsonObject, messageOf, type OwnedProcess, object } from "./process";
 
-const DEFAULT_TOOLS: BuiltinTools = { delegation: true, teams: false };
+const DEFAULT_TOOLS: BuiltinTools = { delegation: true, teams: true };
 
 /** The native CLI owns this stdio MCP helper; only its authenticated loopback request reaches Oint. */
 export function acpBridgeSource(

@@ -223,9 +223,39 @@ describe("built-in tools", () => {
     delete settings.tools;
     await host.saveSettings(settings);
     const current = await session();
-    await host.send({ sessionId: current.id, text: "delegate" });
+    await host.send({ sessionId: current.id, text: "enabled by default" });
     await host.waitForIdle();
-    expect(calls[0]).toMatchObject({ allowDelegation: true, registerDelegation: true });
+    expect(calls[0]).toMatchObject({
+      allowDelegation: true,
+      registerDelegation: true,
+      allowTeams: true,
+      registerTeams: true,
+    });
+  });
+
+  it("keeps both tools off when the user explicitly disabled them", async () => {
+    const { host, session, calls } = await fixture(async () => ({ text: "done" }));
+    const settings = host.snapshot().settings;
+    settings.tools = { delegation: false, teams: false };
+    await host.saveSettings(settings);
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "explicitly disabled" });
+    await host.waitForIdle();
+    expect(calls[0]).toMatchObject({
+      allowDelegation: false,
+      registerDelegation: false,
+      allowTeams: false,
+      registerTeams: false,
+    });
+    await expect(
+      host.teamAction({
+        action: "spawn",
+        leadSessionId: current.id,
+        name: "blocked",
+        cli: "pi",
+        prompt: "Should not start",
+      }),
+    ).rejects.toThrow("团队工具未启用");
   });
 });
 

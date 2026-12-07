@@ -10,6 +10,7 @@ import type {
   WorkbenchSession,
   WorkbenchSnapshot,
 } from "@/shared/workbench";
+import { builtinToolEnabled } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
 import type { UIStrings } from "./strings";
 
@@ -79,7 +80,8 @@ export function TeamStatus({
   }, [session.teamId, session.id, snapshot.teams]);
   const teamId = team?.id;
   const visible =
-    Boolean(team) || (snapshot.settings.tools?.teams === true && !session.parentSessionId);
+    Boolean(team) ||
+    (builtinToolEnabled(snapshot.settings.tools, "teams") && !session.parentSessionId);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<TeamTab>("members");
   const [detail, setDetail] = useState<TeamDetail>();

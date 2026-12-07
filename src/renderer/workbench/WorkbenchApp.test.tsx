@@ -3544,35 +3544,73 @@ describe("CLI workbench", () => {
     expect(api.configureSession).not.toHaveBeenCalled();
   });
 
-  it("toggles the subagent collaboration group from the tools page", async () => {
+  it("enables both tool groups by default and persists explicit opt-outs", async () => {
     const { api } = mockApi(fixture());
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: text.settings }));
     const dialog = screen.getByRole("dialog", { name: text.settings });
     fireEvent.click(within(dialog).getByRole("tab", { name: text.builtinTools }));
     expect(within(dialog).getByText("oint_delegate")).toBeTruthy();
-    const toggle = within(dialog).getByRole("switch", {
+    expect(within(dialog).getByText("oint_team")).toBeTruthy();
+    const delegation = within(dialog).getByRole("switch", {
       name: `${text.enableAgent} ${text.subagentTools}`,
     });
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(toggle);
+    const teams = within(dialog).getByRole("switch", {
+      name: `${text.enableAgent} ${text.teamTools}`,
+    });
+    expect(delegation.getAttribute("aria-checked")).toBe("true");
+    expect(teams.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(delegation);
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ tools: { delegation: false } }),
       ),
     );
-    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
-    expect((await api.snapshot()).settings.tools?.delegation).toBe(false);
+    await waitFor(() => expect(delegation.getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(teams);
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ tools: { delegation: false, teams: false } }),
+      ),
+    );
+    await waitFor(() => expect(teams.getAttribute("aria-checked")).toBe("false"));
+    const saved = (await api.snapshot()).settings.tools;
+    expect(saved?.delegation).toBe(false);
+    expect(saved?.teams).toBe(false);
 
     fireEvent.click(within(dialog).getByRole("button", { name: text.close }));
     fireEvent.click(screen.getByRole("button", { name: text.settings }));
     const reopened = screen.getByRole("dialog", { name: text.settings });
     fireEvent.click(within(reopened).getByRole("tab", { name: text.builtinTools }));
-    expect(
-      within(reopened)
-        .getByRole("switch", { name: `${text.enableAgent} ${text.subagentTools}` })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
+    for (const label of [text.subagentTools, text.teamTools]) {
+      expect(
+        within(reopened)
+          .getByRole("switch", { name: `${text.enableAgent} ${label}` })
+          .getAttribute("aria-checked"),
+      ).toBe("false");
+    }
+  });
+
+  it("opens Markdown release notes from About without closing Settings", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.updateState).mockResolvedValue({
+      status: "available",
+      currentVersion: "0.3.0",
+      version: "0.3.1",
+      installation: "restart",
+      releaseNotes: "# Fixed release\n\n- Teams stay enabled",
+    });
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: text.settings }));
+    const settings = screen.getByRole("dialog", { name: text.settings });
+    fireEvent.click(within(settings).getByRole("tab", { name: text.about }));
+    fireEvent.click(await within(settings).findByRole("button", { name: text.viewReleaseNotes }));
+    const notes = screen.getByRole("dialog", { name: text.releaseNotes });
+    expect(within(notes).getByRole("heading", { name: "Fixed release" })).toBeTruthy();
+    expect(within(notes).getByRole("listitem").textContent).toBe("Teams stay enabled");
+    fireEvent.click(within(notes).getByRole("button", { name: text.close }));
+    expect(screen.queryByRole("dialog", { name: text.releaseNotes })).toBeNull();
+    expect(screen.getByRole("dialog", { name: text.settings })).toBeTruthy();
   });
 
   it("uses the same approval names in English and Chinese while preserving native behaviors", async () => {

@@ -5,6 +5,7 @@ import { Button } from "@/renderer/components/ui/button";
 import type { UpdateState } from "@/shared/updates";
 import type { WorkbenchApi } from "@/shared/workbench";
 import { version } from "../../../package.json";
+import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
 import type { UIStrings } from "./strings";
 
 export function useAppUpdates(api: WorkbenchApi): UpdateState {
@@ -156,12 +157,7 @@ export function UpdatePanel(props: {
       {state.version && state.installation === "manual" && (
         <p className="wb-settings-description">{text.manualUpdateDescription}</p>
       )}
-      {state.releaseNotes && (
-        <details className="wb-update-notes">
-          <summary>{text.releaseNotes}</summary>
-          <div>{state.releaseNotes}</div>
-        </details>
-      )}
+      {state.releaseNotes && <ReleaseNotesDialog markdown={state.releaseNotes} text={text} />}
     </section>
   );
 }
