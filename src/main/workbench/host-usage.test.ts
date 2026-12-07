@@ -20,10 +20,12 @@ const infos: BackendInfo[] = BACKEND_IDS.map((id) => ({
 
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.dispose();
+  const temporaryRoot = await realpath(os.tmpdir());
   for (const directory of directories.splice(0)) {
     const resolved = path.resolve(directory);
     if (
-      path.dirname(resolved) !== path.resolve(os.tmpdir()) ||
+      // Windows runners can expose TEMP through a short path or directory junction.
+      path.relative(temporaryRoot, path.dirname(resolved)) !== "" ||
       !path.basename(resolved).startsWith("oint-host-usage-")
     )
       throw new Error("Unexpected fixture cleanup target");
