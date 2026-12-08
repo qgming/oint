@@ -1,12 +1,4 @@
-import {
-  Folder,
-  FolderOpen,
-  LoaderCircle,
-  MoreHorizontal,
-  Pencil,
-  SquarePen,
-  X,
-} from "lucide-react";
+import { Folder, FolderOpen, MoreHorizontal, Pencil, SquarePen, X } from "lucide-react";
 import { memo } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
@@ -20,129 +12,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/renderer/components/ui/dropdown-menu";
-import { BACKEND_LABELS, type WorkbenchProject, type WorkbenchSession } from "@/shared/workbench";
-import { AgentIcon } from "./AgentIcon";
-import { isActive, statusLabel, type UIStrings } from "./strings";
-
-type ProjectSessions = { visible: WorkbenchSession[]; active: boolean };
-export const emptyProjectSessions: ProjectSessions = { visible: [], active: false };
-
-// Team members are reached through their lead's team graph; delegated children
-// live in the status panel. Both still count as active for project removal.
-export function indexProjectSessions(sessions: WorkbenchSession[], query: string) {
-  const projects = new Map<string, WorkbenchSession[]>();
-  for (const session of sessions) {
-    const group = projects.get(session.projectId);
-    if (group) group.push(session);
-    else projects.set(session.projectId, [session]);
-  }
-  const result = new Map<string, ProjectSessions>();
-  for (const [projectId, group] of projects) {
-    result.set(projectId, {
-      visible: group
-        .filter(
-          (session) =>
-            session.archivedAt === undefined &&
-            !session.parentSessionId &&
-            !session.teamLeadSessionId &&
-            session.teamRole !== "teammate" &&
-            (!query || session.title.toLocaleLowerCase().includes(query)),
-        )
-        .sort((a, b) => b.updatedAt - a.updatedAt),
-      active: group.some((session) => isActive(session.status)),
-    });
-  }
-  return result;
-}
-
-interface SessionActions {
-  text: UIStrings;
-  language: string;
-  onSelect(id: string): void;
-  onMenuChange(menu: string | null): void;
-  onRename(session: WorkbenchSession): void;
-  onArchive(session: WorkbenchSession): void;
-  onDelete(session: WorkbenchSession): void;
-}
-
-const SessionRow = memo(function SessionRow({
-  session,
-  selected,
-  menuOpen,
-  unread,
-  text,
-  language,
-  onSelect,
-  onMenuChange,
-  onRename,
-  onArchive,
-  onDelete,
-}: SessionActions & {
-  session: WorkbenchSession;
-  selected: boolean;
-  menuOpen: boolean;
-  unread: boolean;
-}) {
-  const active = isActive(session.status);
-  const showUnread = unread && !active;
-  return (
-    <div
-      data-session-actions={session.id}
-      className={`wb-session-row ${selected ? "is-selected" : ""}`}
-    >
-      <Button
-        variant="unstyled"
-        size="unstyled"
-        type="button"
-        data-session-id={session.id}
-        className={`wb-session-item ${selected ? "is-selected" : ""}`}
-        onClick={() => onSelect(session.id)}
-        title={`${BACKEND_LABELS[session.backend]} · ${session.title}`}
-        aria-current={selected ? "page" : undefined}
-      >
-        <AgentIcon backend={session.backend} size={15} />
-        <span>{session.title}</span>
-      </Button>
-      <DropdownMenu
-        open={menuOpen}
-        onOpenChange={(open) => onMenuChange(open ? `session:${session.id}` : null)}
-      >
-        <DropdownMenuTrigger
-          className={`wb-icon-button wb-session-actions-trigger${active ? " is-active" : ""}${showUnread ? " is-unread" : ""}`}
-          aria-label={`${text.sessionOptions}: ${session.title}`}
-          aria-description={
-            active
-              ? statusLabel(session.status, language)
-              : showUnread
-                ? text.sessionUnread
-                : undefined
-          }
-          data-session-actions-trigger={session.id}
-        >
-          {active && (
-            <LoaderCircle size={15} className="wb-session-running wb-spinning" aria-hidden="true" />
-          )}
-          {showUnread && <span className="wb-session-unread-dot" aria-hidden="true" />}
-          <MoreHorizontal size={15} className="wb-session-more" aria-hidden="true" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="wb-menu-content">
-          <DropdownMenuItem onClick={() => onRename(session)}>{text.rename}</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => onArchive(session)}>
-            {text.archiveSession}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            variant="destructive"
-            disabled={active}
-            title={active ? text.activeSession : undefined}
-            onClick={() => onDelete(session)}
-          >
-            {text.delete}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
-});
+import type { WorkbenchProject } from "@/shared/workbench";
+import { type SessionActions, SessionRow } from "./SessionRow";
+import type { ProjectSessions } from "./sessionGroups";
 
 export const ProjectFolder = memo(function ProjectFolder({
   project,
@@ -268,6 +140,7 @@ export const ProjectFolder = memo(function ProjectFolder({
                 key={session.id}
                 session={session}
                 selected={session.id === selectedId}
+                menuKey={`session:${session.id}`}
                 menuOpen={menu === `session:${session.id}`}
                 unread={unread.has(session.id)}
                 text={text}

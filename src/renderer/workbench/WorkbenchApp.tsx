@@ -47,11 +47,13 @@ import { preloadBackendOptions } from "./BackendOptions";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { Modal } from "./Modal";
 import { ProjectDialog } from "./ProjectDialog";
-import { emptyProjectSessions, indexProjectSessions, ProjectFolder } from "./ProjectFolder";
+import { ProjectFolder } from "./ProjectFolder";
 import { ResizableSidebar } from "./ResizableSidebar";
 import { type InspectorSurface, type InspectorTab, RightSidebar } from "./RightSidebar";
+import { SessionHistory } from "./SessionHistory";
 import { SessionStatus } from "./SessionStatus";
 import { SettingsDialog } from "./SettingsDialog";
+import { emptyProjectSessions, indexProjectSessions, isSidebarSession } from "./sessionGroups";
 import { isActive, strings } from "./strings";
 import {
   type InspectorSelection,
@@ -59,7 +61,6 @@ import {
   nativeAgents,
   SubagentNavigationContext,
 } from "./subagents";
-import { TeamStatus } from "./TeamStatus";
 import { UsageStatsDialog } from "./UsageStats";
 import { WindowControls } from "./WindowControls";
 import "./workbench.css";
@@ -80,13 +81,7 @@ function readSelection(key: string): string | null {
 
 function recentSession(sessions: WorkbenchSession[], projectId: string | null) {
   return sessions.reduce<WorkbenchSession | undefined>((latest, item) => {
-    if (
-      item.archivedAt !== undefined ||
-      item.parentSessionId ||
-      item.teamLeadSessionId ||
-      item.teamRole === "teammate"
-    )
-      return latest;
+    if (!isSidebarSession(item)) return latest;
     if (!latest) return item;
     const inProject = item.projectId === projectId;
     const latestInProject = latest.projectId === projectId;
@@ -95,6 +90,17 @@ function recentSession(sessions: WorkbenchSession[], projectId: string | null) {
       ? item
       : latest;
   }, undefined);
+}
+
+function readExpandedProjects() {
+  try {
+    const saved: unknown = JSON.parse(readSelection("oint.workbench.expandedProjects") ?? "[]");
+    return new Set<string>(
+      Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : [],
+    );
+  } catch {
+    return new Set<string>();
+  }
 }
 
 type Confirmation =
@@ -139,7 +145,17 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   );
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [expandedProjects, setExpandedProjects] = useState(readExpandedProjects);
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "oint.workbench.expandedProjects",
+        JSON.stringify([...expandedProjects]),
+      );
+    } catch {
+      /* Folder preferences are optional when storage is unavailable. */
+    }
+  }, [expandedProjects]);
   const [settings, setSettings] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [projectEditor, setProjectEditor] = useState<ProjectEditor | null>(null);
@@ -298,6 +314,20 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     });
     setInspectorOpen(true);
   }, [inspectorOwnerId]);
+  const openTeam = useCallback((ownerId: string) => {
+    setInspectorViews((views) => {
+      const view = views[ownerId] ?? { tab: "menu", surfaces: [], selection: null, opened: [] };
+      return {
+        ...views,
+        [ownerId]: {
+          ...view,
+          tab: "team",
+          surfaces: view.surfaces.includes("team") ? view.surfaces : [...view.surfaces, "team"],
+        },
+      };
+    });
+    setInspectorOpen(true);
+  }, []);
   useEffect(() => {
     try {
       localStorage.setItem("oint.workbench.inspectorOpen", String(inspectorOpen));
@@ -427,12 +457,9 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       setSelectedId(id);
       if (selectedProjectId) {
         setProjectId(selectedProjectId);
-        setCollapsed((previous) => {
-          if (!previous.has(selectedProjectId)) return previous;
-          const next = new Set(previous);
-          next.delete(selectedProjectId);
-          return next;
-        });
+        if (createdProjectId) {
+          setExpandedProjects((previous) => new Set(previous).add(selectedProjectId));
+        }
       }
       if (window.innerWidth < 720) setSidebarOpen(false);
     },
@@ -495,11 +522,11 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     ],
   );
   const toggleProject = useCallback((id: string, open: boolean) => {
-    setCollapsed((previous) => {
-      if (previous.has(id) === !open) return previous;
+    setExpandedProjects((previous) => {
+      if (previous.has(id) === open) return previous;
       const next = new Set(previous);
-      if (open) next.delete(id);
-      else next.add(id);
+      if (open) next.add(id);
+      else next.delete(id);
       return next;
     });
   }, []);
@@ -651,43 +678,61 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                   </label>
                 )}
                 <nav className="wb-project-list" aria-label={text.projects}>
-                  {snapshot.projects.map((item) => (
-                    <ProjectFolder
-                      key={item.id}
-                      project={item}
-                      sessions={projectSessions.get(item.id) ?? emptyProjectSessions}
-                      unread={unread}
-                      current={project?.id === item.id}
-                      collapsed={!query && collapsed.has(item.id)}
-                      searching={Boolean(query)}
-                      selectedId={sidebarSessionId}
-                      menu={openMenu}
-                      text={text}
-                      language={snapshot.settings.language}
-                      onToggle={toggleProject}
-                      onSelect={select}
-                      onMenuChange={setOpenMenu}
-                      onNewSession={newSession}
-                      onRename={renameSession}
-                      onArchive={archiveSession}
-                      onDelete={deleteSession}
-                      onOpenFolder={openFolder}
-                      onEdit={editProject}
-                      onRemove={removeProject}
-                    />
-                  ))}
-                  {snapshot.projects.length === 0 && (
-                    <Button
-                      variant="unstyled"
-                      size="unstyled"
-                      type="button"
-                      className="wb-sidebar-open"
-                      onClick={openProject}
-                    >
-                      <FolderOpen size={19} />
-                      <span>{text.openProject}</span>
-                    </Button>
-                  )}
+                  <section className="wb-workspaces" aria-label={text.workspaces}>
+                    <h2 className="wb-sidebar-section-title">{text.workspaces}</h2>
+                    {snapshot.projects.map((item) => (
+                      <ProjectFolder
+                        key={item.id}
+                        project={item}
+                        sessions={projectSessions.get(item.id) ?? emptyProjectSessions}
+                        unread={unread}
+                        current={project?.id === item.id}
+                        collapsed={!normalizedQuery && !expandedProjects.has(item.id)}
+                        searching={Boolean(normalizedQuery)}
+                        selectedId={sidebarSessionId}
+                        menu={openMenu}
+                        text={text}
+                        language={snapshot.settings.language}
+                        onToggle={toggleProject}
+                        onSelect={select}
+                        onMenuChange={setOpenMenu}
+                        onNewSession={newSession}
+                        onRename={renameSession}
+                        onArchive={archiveSession}
+                        onDelete={deleteSession}
+                        onOpenFolder={openFolder}
+                        onEdit={editProject}
+                        onRemove={removeProject}
+                      />
+                    ))}
+                    {snapshot.projects.length === 0 && (
+                      <Button
+                        variant="unstyled"
+                        size="unstyled"
+                        type="button"
+                        className="wb-sidebar-open"
+                        onClick={openProject}
+                      >
+                        <FolderOpen size={19} />
+                        <span>{text.openProject}</span>
+                      </Button>
+                    )}
+                  </section>
+                  <SessionHistory
+                    sessions={snapshot.sessions}
+                    projects={snapshot.projects}
+                    query={normalizedQuery}
+                    selectedId={sidebarSessionId}
+                    unread={unread}
+                    menu={openMenu}
+                    text={text}
+                    language={snapshot.settings.language}
+                    onSelect={select}
+                    onMenuChange={setOpenMenu}
+                    onRename={renameSession}
+                    onArchive={archiveSession}
+                    onDelete={deleteSession}
+                  />
                 </nav>
                 <footer className="wb-sidebar-footer">
                   <Button
@@ -744,18 +789,6 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                     )}
                   </div>
                   {session && (
-                    <TeamStatus
-                      key={`team:${session.id}`}
-                      anchorRef={contentHeader}
-                      session={session}
-                      snapshot={snapshot}
-                      text={text}
-                      api={api}
-                      onSelect={select}
-                      reportError={reportError}
-                    />
-                  )}
-                  {session && (
                     <SessionStatus
                       key={session.id}
                       anchorRef={contentHeader}
@@ -775,6 +808,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                       onInspect={inspect}
                       onOpenDiff={openDiff}
                       onOpenGit={openGit}
+                      onOpenTeam={() => openTeam(inspectorOwnerId)}
                     />
                   )}
                 </header>
@@ -892,11 +926,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                         ...view,
                         surfaces: view.surfaces.filter((item) => item !== surface),
                         tab:
-                          view.tab === surface &&
-                          (surface === "files" ||
-                            surface === "diff" ||
-                            surface === "git" ||
-                            !view.selection)
+                          view.tab === surface && (surface !== "agents" || !view.selection)
                             ? "menu"
                             : view.tab,
                       },
@@ -929,6 +959,10 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                 }
                 onInspect={inspect}
                 onSelect={select}
+                onSelectTeamMember={(id) => {
+                  select(id);
+                  openTeam(id);
+                }}
                 reportError={reportError}
               />
               <div className="wb-titlebar-actions">

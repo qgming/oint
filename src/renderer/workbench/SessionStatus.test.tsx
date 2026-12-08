@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   ProjectDiff,
+  Team,
   WorkbenchApi,
   WorkbenchSession,
   WorkbenchSnapshot,
@@ -25,6 +26,7 @@ const session: WorkbenchSession = {
 };
 const snapshot = {
   sessions: [session],
+  teams: [],
   tasks: [],
   settings: { language: "en-US" },
 } as unknown as WorkbenchSnapshot;
@@ -34,6 +36,57 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
 });
+
+it.each(["active", "paused", "closed"] as const)(
+  "shows the team's %s state directly below the agent and opens its sidebar page",
+  async (status) => {
+    const team: Team = {
+      id: "team",
+      projectId: session.projectId,
+      leadSessionId: session.id,
+      name: "Review team",
+      status,
+      createdAt: 1,
+      updatedAt: 1,
+      members: [],
+    };
+    const onOpenTeam = vi.fn();
+    render(
+      <SessionStatus
+        anchorRef={{ current: null }}
+        session={session}
+        snapshot={{ ...snapshot, teams: [team] }}
+        api={
+          {
+            projectDiff: vi.fn(async () => summary),
+            workspaceOpeners: vi.fn(async () => []),
+          } as unknown as WorkbenchApi
+        }
+        text={text}
+        reportError={vi.fn()}
+        onInspect={vi.fn()}
+        onOpenDiff={vi.fn()}
+        onOpenGit={vi.fn()}
+        onOpenTeam={onOpenTeam}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: text.sessionStatus }));
+    const panel = await screen.findByRole("dialog", { name: text.sessionStatus });
+    const label =
+      status === "active"
+        ? text.teamActive
+        : status === "paused"
+          ? text.teamPaused
+          : text.teamClosed;
+    const row = within(panel).getByRole("button", { name: `${text.teamPanelTitle}: ${label}` });
+    expect(row.previousElementSibling?.classList.contains("wb-status-row")).toBe(true);
+    expect(row.previousElementSibling?.textContent).toContain("Claude Code");
+    expect(row.querySelector("[data-status]")?.getAttribute("data-status")).toBe(status);
+    fireEvent.click(row);
+    expect(onOpenTeam).toHaveBeenCalledExactlyOnceWith();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  },
+);
 
 it("coalesces streaming snapshots and reopened panels, polls after completion and stops on close", async () => {
   const pending: Array<(diff: ProjectDiff) => void> = [];
@@ -56,6 +109,7 @@ it("coalesces streaming snapshots and reopened panels, polls after completion an
     onInspect: vi.fn(),
     onOpenDiff: vi.fn(),
     onOpenGit: vi.fn(),
+    onOpenTeam: vi.fn(),
   };
   const view = render(<SessionStatus {...props} session={session} />);
   fireEvent.click(screen.getByRole("button", { name: text.sessionStatus }));

@@ -10,6 +10,7 @@ import {
   Plus,
   Square,
   TerminalSquare,
+  UsersRound,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -54,11 +55,12 @@ import {
   nativeAgents,
   SubagentNavigationContext,
 } from "./subagents";
+import { TeamPanel } from "./TeamPanel";
 import { TerminalPane } from "./TerminalPane";
 import { ToolDetails } from "./ToolDetails";
 import { isImageTool } from "./tool-details";
 
-export type InspectorSurface = "files" | "diff" | "git" | "agents";
+export type InspectorSurface = "files" | "diff" | "git" | "agents" | "team";
 export type InspectorTab = InspectorSurface | "menu";
 
 function NativeExecutionTool({
@@ -138,6 +140,7 @@ export function RightSidebar({
   onCloseDetail,
   onCloseSurface,
   onSelect,
+  onSelectTeamMember,
   reportError,
 }: {
   open: boolean;
@@ -158,6 +161,7 @@ export function RightSidebar({
   onCloseDetail: (selection: InspectorSelection) => void;
   onCloseSurface: (surface: InspectorSurface) => void;
   onSelect: (id: string) => void;
+  onSelectTeamMember: (id: string) => void;
   reportError: (error: unknown) => void;
 }) {
   const children = useMemo(
@@ -321,7 +325,13 @@ export function RightSidebar({
                 return;
               }
               setActiveTerminal(null);
-              if (value === "files" || value === "diff" || value === "git" || value === "agents")
+              if (
+                value === "files" ||
+                value === "diff" ||
+                value === "git" ||
+                value === "agents" ||
+                value === "team"
+              )
                 onTabChange(value);
               else {
                 const target = opened.find((item) => inspectorSelectionId(item) === value);
@@ -340,7 +350,9 @@ export function RightSidebar({
                         ? text.projectDiff
                         : surface === "git"
                           ? text.git
-                          : text.subagents;
+                          : surface === "team"
+                            ? text.teamPanelTitle
+                            : text.subagents;
                   return (
                     <div
                       className="wb-surface-tab"
@@ -355,6 +367,8 @@ export function RightSidebar({
                             <FileDiff size={14} />
                           ) : surface === "git" ? (
                             <GitBranch size={14} />
+                          ) : surface === "team" ? (
+                            <UsersRound size={14} />
                           ) : (
                             <Bot size={14} />
                           )}
@@ -488,6 +502,10 @@ export function RightSidebar({
                     <Bot size={16} />
                     {text.subagents}
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => chooseSurface("team")}>
+                    <UsersRound size={16} />
+                    {text.teamPanelTitle}
+                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={createTerminal}>
                     <TerminalSquare size={16} />
                     {text.terminal}
@@ -547,6 +565,16 @@ export function RightSidebar({
                   variant="unstyled"
                   size="unstyled"
                   className="wb-surface-choice"
+                  onClick={() => chooseSurface("team")}
+                >
+                  <UsersRound size={18} />
+                  <span>{text.teamPanelTitle}</span>
+                  <ChevronRight size={14} />
+                </Button>
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  className="wb-surface-choice"
                   onClick={createTerminal}
                 >
                   <TerminalSquare size={18} />
@@ -555,6 +583,17 @@ export function RightSidebar({
                 </Button>
               </div>
             </nav>
+            <Tabs.Panel value="team" keepMounted className="wb-inspector-panel">
+              <TeamPanel
+                visible={open && activeTab === "team"}
+                session={session}
+                snapshot={snapshot}
+                api={api}
+                text={text}
+                onSelect={onSelectTeamMember}
+                reportError={reportError}
+              />
+            </Tabs.Panel>
             <Tabs.Panel value="files" keepMounted className="wb-inspector-panel">
               {Object.values(fileRoots).map((root) => (
                 <div

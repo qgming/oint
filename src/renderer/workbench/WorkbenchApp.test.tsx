@@ -650,6 +650,41 @@ describe("CLI workbench", () => {
     );
   });
 
+  it("opens the team page from the right sidebar menu, retains it across surfaces and closes only its tab", async () => {
+    localStorage.setItem("oint.workbench.inspectorOpen", "true");
+    const { api } = mockApi(fixture());
+    render(<WorkbenchApp api={api} />);
+    const inspector = await screen.findByRole("complementary", { name: text.inspector });
+    expect(document.querySelector(".wb-content-header .wb-team-trigger")).toBeNull();
+    fireEvent.click(within(inspector).getByRole("button", { name: text.teamPanelTitle }));
+    expect(within(inspector).getByRole("tabpanel", { name: text.teamPanelTitle })).toBeTruthy();
+    expect(within(inspector).getByText(text.teamAskLead)).toBeTruthy();
+    expect(api.teamDetail).not.toHaveBeenCalled();
+    fireEvent.click(within(inspector).getByRole("button", { name: text.addSurface }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: text.projectFiles }));
+    expect(
+      within(inspector).getByRole("tab", { name: text.projectFiles }).getAttribute("aria-selected"),
+    ).toBe("true");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.click(within(inspector).getByRole("button", { name: text.addSurface }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: text.teamPanelTitle }));
+    expect(within(inspector).getAllByRole("tab", { name: text.teamPanelTitle })).toHaveLength(1);
+    await waitFor(() =>
+      expect(
+        within(inspector)
+          .getByRole("tab", { name: text.teamPanelTitle })
+          .getAttribute("aria-selected"),
+      ).toBe("true"),
+    );
+    fireEvent.click(
+      within(inspector).getByRole("button", { name: `${text.close}: ${text.teamPanelTitle}` }),
+    );
+    expect(within(inspector).queryByRole("tab", { name: text.teamPanelTitle })).toBeNull();
+    expect(within(inspector).getByRole("tab", { name: text.projectFiles })).toBeTruthy();
+    expect(within(inspector).getByRole("navigation", { name: text.openSurface })).toBeTruthy();
+    expect(api.stop).not.toHaveBeenCalled();
+  });
+
   it("stages, unstages and commits from the Git surface", async () => {
     localStorage.setItem("oint.workbench.inspectorOpen", "true");
     const { api } = mockApi(fixture());
@@ -940,7 +975,7 @@ describe("CLI workbench", () => {
     expect(readMessages).toHaveBeenCalled();
     readMessages.mockClear();
 
-    const folder = screen.getByRole("button", { name: "Example", expanded: true });
+    const folder = screen.getByRole("button", { name: "Example", expanded: false });
     fireEvent.click(folder);
     fireEvent.click(folder);
     fireEvent.keyDown(window, { key: "b", ctrlKey: true });
@@ -961,6 +996,139 @@ describe("CLI workbench", () => {
     expect(await screen.findByText("New live response")).toBeTruthy();
   });
 
+  it("shows workspace folders above dated conversations and keeps history selection from expanding folders", async () => {
+    const now = Date.now();
+    const initial = fixture({ sessions: [session({ updatedAt: now })] });
+    const { api } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    const history = await screen.findByRole("region", { name: text.sessionsByTime });
+    const workspaces = screen.getByRole("region", { name: text.workspaces });
+    expect(
+      workspaces.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: text.sessionsByTime })).toBeNull();
+    expect(screen.getByRole("heading", { name: text.workspaces }).className).toBe(
+      screen.getByRole("heading", { name: text.today }).className,
+    );
+    fireEvent.click(within(history).getByRole("button", { name: "Review changes" }));
+    expect(screen.getByRole("button", { name: "Example" }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(within(workspaces).queryByRole("button", { name: "Review changes" })).toBeNull();
+    expect(screen.queryByRole("region", { name: text.workingSessions })).toBeNull();
+  });
+
+  it("remembers expanded workspaces without changing their state when searching", async () => {
+    localStorage.setItem("oint.workbench.expandedProjects", '["project"]');
+    const { api } = mockApi(fixture());
+    const view = render(<WorkbenchApp api={api} />);
+    const folder = await screen.findByRole("button", { name: "Example", expanded: true });
+    fireEvent.click(folder);
+    expect(localStorage.getItem("oint.workbench.expandedProjects")).toBe("[]");
+    fireEvent.click(screen.getByRole("button", { name: text.searchSessions }));
+    fireEvent.change(screen.getByRole("textbox", { name: text.searchSessions }), {
+      target: { value: "review" },
+    });
+    expect(folder.getAttribute("aria-expanded")).toBe("true");
+    expect(localStorage.getItem("oint.workbench.expandedProjects")).toBe("[]");
+    view.unmount();
+    render(<WorkbenchApp api={api} />);
+    expect(await screen.findByRole("button", { name: "Example", expanded: false })).toBeTruthy();
+  });
+
+  it("syncs working conversations across projects, hides owned sessions and removes the section when all finish", async () => {
+    const initial = fixture({
+      sessions: [
+        session(),
+        ...(["queued", "running", "waiting-child", "waiting-approval", "stopping"] as const).map(
+          (status, index) =>
+            session({
+              id: status,
+              title: `${status} task`,
+              projectId: index % 2 ? "other" : "project",
+              status,
+              updatedAt: createdAt + index,
+            }),
+        ),
+        session({
+          id: "child",
+          title: "Hidden child",
+          status: "running",
+          parentSessionId: "parent",
+        }),
+        session({ id: "member", title: "Hidden member", status: "running", teamRole: "teammate" }),
+        session({
+          id: "retired",
+          title: "Hidden retired member",
+          status: "running",
+          teamLeadSessionId: "parent",
+        }),
+        session({
+          id: "archive",
+          title: "Hidden archive",
+          status: "running",
+          archivedAt: createdAt,
+        }),
+      ],
+    });
+    initial.projects.push({ id: "other", name: "Other", path: "D:/other", createdAt });
+    const { api, publish } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    const working = await screen.findByRole("region", { name: text.workingSessions });
+    const workspaces = screen.getByRole("region", { name: text.workspaces });
+    const history = screen.getByRole("region", { name: text.sessionsByTime });
+    expect(
+      workspaces.compareDocumentPosition(working) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      working.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      [...working.querySelectorAll("[data-session-id]")].map((row) =>
+        row.getAttribute("data-session-id"),
+      ),
+    ).toEqual(["stopping", "waiting-approval", "waiting-child", "running", "queued"]);
+    fireEvent.click(within(working).getByRole("button", { name: "running task" }));
+    expect(localStorage.getItem("oint.workbench.session")).toBe("running");
+    expect(
+      within(history).getByRole("button", { name: "running task" }).getAttribute("aria-current"),
+    ).toBe("page");
+    expect(screen.getByRole("button", { name: "Other", expanded: false })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: text.searchSessions }));
+    fireEvent.change(screen.getByRole("textbox", { name: text.searchSessions }), {
+      target: { value: "running task" },
+    });
+    expect(working.querySelectorAll("[data-session-id]")).toHaveLength(1);
+    expect(history.querySelectorAll("[data-session-id]")).toHaveLength(1);
+    act(() =>
+      publish({
+        ...initial,
+        revision: 2,
+        sessions: initial.sessions.map((item) => ({ ...item, status: "idle" })),
+      }),
+    );
+    expect(screen.queryByRole("region", { name: text.workingSessions })).toBeNull();
+    expect(within(history).getByRole("button", { name: "running task" })).toBeTruthy();
+  });
+
+  it("opens just one menu per entry when a conversation appears in all three sections", async () => {
+    const { api } = mockApi(fixture({ sessions: [session({ status: "running" })] }));
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Example", expanded: false }));
+    for (const section of [text.workspaces, text.workingSessions, text.sessionsByTime]) {
+      fireEvent.click(
+        within(screen.getByRole("region", { name: section })).getByRole("button", {
+          name: `${text.sessionOptions}: Review changes`,
+        }),
+      );
+      const menu = await screen.findByRole("menu");
+      expect(screen.getAllByRole("menu")).toHaveLength(1);
+      expect(within(menu).getByRole("menuitem", { name: text.archiveSession })).toBeTruthy();
+      fireEvent.keyDown(menu, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+  });
+
   it("keeps sidebar controls inaccessible when closed and restores keyboard focus and the filter", async () => {
     const { api } = mockApi(fixture());
     render(<WorkbenchApp api={api} />);
@@ -979,29 +1147,34 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("textbox", { name: text.searchSessions })).toBe(search);
     expect(document.activeElement).toBe(search);
     expect((search as HTMLInputElement).value).toBe("Review");
-    expect(screen.getByRole("button", { name: "Review changes" })).toBeTruthy();
+    expect(
+      within(screen.getByRole("region", { name: text.sessionsByTime })).getByRole("button", {
+        name: "Review changes",
+      }),
+    ).toBeTruthy();
     expect(hide.closest("[inert]")).toBeNull();
   });
 
   it("opens a folded project for search and restores its fold when search is cleared", async () => {
     const { api } = mockApi(fixture());
     render(<WorkbenchApp api={api} />);
-    const collapse = await screen.findByRole("button", { name: "Example", expanded: true });
-    fireEvent.click(collapse);
+    const collapse = await screen.findByRole("button", { name: "Example", expanded: false });
+    const workspaces = screen.getByRole("region", { name: text.workspaces });
     expect(collapse.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+    expect(within(workspaces).queryByRole("button", { name: "Review changes" })).toBeNull();
     const panel = document.getElementById("project-sessions-project");
     expect(panel?.hasAttribute("inert")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: text.searchSessions }));
     fireEvent.change(screen.getByRole("textbox", { name: text.searchSessions }), {
       target: { value: "Review" },
     });
-    expect(screen.getByRole("button", { name: "Review changes" })).toBeTruthy();
+    expect(within(workspaces).getByRole("button", { name: "Review changes" })).toBeTruthy();
     expect(collapse.getAttribute("aria-expanded")).toBe("true");
     expect(panel?.hasAttribute("inert")).toBe(false);
     fireEvent.click(within(document.querySelector(".wb-search")!).getByRole("button"));
     expect(collapse.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+    expect(within(workspaces).queryByRole("button", { name: "Review changes" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeTruthy();
   });
 
   it("toggles a folder from its name or arrow without leaving the conversation or creating a session", async () => {
@@ -1011,21 +1184,23 @@ describe("CLI workbench", () => {
     render(<WorkbenchApp api={api} />);
     const input = await screen.findByRole("textbox", { name: text.placeholder });
     fireEvent.change(input, { target: { value: "Keep this conversation and draft" } });
-    const folder = screen.getByRole("button", { name: "Example", expanded: true });
+    const folder = screen.getByRole("button", { name: "Example", expanded: false });
+    const workspaces = screen.getByRole("region", { name: text.workspaces });
 
     fireEvent.click(within(folder).getByText("Example"));
-    expect(folder.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+    expect(folder.getAttribute("aria-expanded")).toBe("true");
+    expect(within(workspaces).getByRole("button", { name: "Review changes" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
     fireEvent.click(folder.querySelector("svg")!);
-    expect(screen.getByRole("button", { name: "Other", expanded: true })).toBeTruthy();
+    expect(folder.getAttribute("aria-expanded")).toBe("false");
+    expect(within(workspaces).queryByRole("button", { name: "Review changes" })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Review changes" }).getAttribute("aria-current"),
     ).toBe("page");
 
-    const other = screen.getByRole("button", { name: "Other", expanded: true });
+    const other = screen.getByRole("button", { name: "Other", expanded: false });
     fireEvent.click(within(other).getByText("Other"));
-    expect(other.getAttribute("aria-expanded")).toBe("false");
+    expect(other.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
     expect((input as HTMLTextAreaElement).value).toBe("Keep this conversation and draft");
     expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
@@ -1041,8 +1216,7 @@ describe("CLI workbench", () => {
     const { api } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
     await screen.findByRole("textbox", { name: text.placeholder });
-    const folder = screen.getByRole("button", { name: "Other", expanded: true });
-    fireEvent.click(folder);
+    const folder = screen.getByRole("button", { name: "Other", expanded: false });
     fireEvent.click(screen.getByRole("button", { name: "New conversation: Other" }));
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
@@ -1054,9 +1228,11 @@ describe("CLI workbench", () => {
     );
     await waitFor(() => expect(localStorage.getItem("oint.workbench.session")).toBe("created"));
     expect(folder.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("button", { name: "New task" }).getAttribute("aria-current")).toBe(
-      "page",
-    );
+    expect(
+      within(screen.getByRole("region", { name: text.workspaces }))
+        .getByRole("button", { name: "New task" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
   });
 
   it("opens the created conversation before its snapshot update arrives", async () => {
@@ -1384,7 +1560,6 @@ describe("CLI workbench", () => {
     const { api } = mockApi(fixture({ sessions: [] }));
     render(<WorkbenchApp api={api} />);
     const project = await screen.findByRole("button", { name: "Example" });
-    fireEvent.click(project);
     expect(project.getAttribute("aria-expanded")).toBe("false");
     const trigger = screen.getByRole("button", { name: `${text.projectOptions}: Example` });
     act(() => trigger.focus());
@@ -1623,8 +1798,9 @@ describe("CLI workbench", () => {
         reasoningEffort: "low",
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    const history = within(screen.getByRole("region", { name: text.sessionsByTime }));
+    fireEvent.click(history.getByRole("button", { name: "Review changes" }));
+    fireEvent.click(history.getByRole("button", { name: "New task" }));
     expect(screen.getByRole("combobox", { name: text.model }).textContent).toContain("Low");
     expect(api.backendOptions).toHaveBeenCalledTimes(catalogCalls);
   });
@@ -1694,8 +1870,9 @@ describe("CLI workbench", () => {
       }),
     );
     expect(screen.queryByRole("combobox", { name: text.reasoningEffort })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    const history = within(screen.getByRole("region", { name: text.sessionsByTime }));
+    fireEvent.click(history.getByRole("button", { name: "Review changes" }));
+    fireEvent.click(history.getByRole("button", { name: "New task" }));
     await openComposerPicker();
     expect(screen.getByRole("combobox", { name: text.agentMode }).dataset.value).toBe("plan");
     expect(api.backendOptions).toHaveBeenCalledTimes(catalogCalls);
@@ -3220,10 +3397,12 @@ describe("CLI workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: text.sessionStatus }));
     let status = await screen.findByRole("dialog", { name: text.sessionStatus });
     expect(within(status).queryByRole("heading", { name: /Subagents/ })).toBeNull();
-    fireEvent.keyDown(status, { key: "Escape" });
+    expect(document.querySelector(".wb-content-header .wb-team-trigger")).toBeNull();
+    fireEvent.click(
+      within(status).getByRole("button", { name: `${text.teamPanelTitle}: ${text.teamActive}` }),
+    );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: text.teamPanelTitle }));
-    const panel = await screen.findByRole("dialog", { name: text.teamPanelTitle });
+    const panel = await screen.findByRole("tabpanel", { name: text.teamPanelTitle });
     fireEvent.click(
       within(panel).getByRole("button", { name: /Open member conversation: worker/ }),
     );
@@ -3231,6 +3410,10 @@ describe("CLI workbench", () => {
     expect(screen.queryByText(text.backToParent)).toBeNull();
     expect(screen.queryByText(text.childAgent)).toBeNull();
     expect(localStorage.getItem("oint.workbench.session")).toBe(worker.id);
+    expect(
+      screen.getByRole("tab", { name: text.teamPanelTitle }).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByRole("tabpanel", { name: text.teamPanelTitle })).toBeTruthy();
     expect(leadButton.getAttribute("aria-current")).toBe("page");
     expect(within(sidebar).queryByRole("button", { name: worker.title })).toBeNull();
     fireEvent.change(within(conversation).getByRole("textbox", { name: text.placeholder }), {
@@ -4637,7 +4820,9 @@ describe("CLI workbench", () => {
     );
     render(<WorkbenchApp api={api} />);
     const parent = await screen.findByRole("button", { name: "Review changes" });
-    const secondActions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+    const secondActions = document.querySelector<HTMLElement>(
+      '.wb-session-history [data-session-actions="second"]',
+    );
     expect(secondActions).toBeTruthy();
     const trigger = within(secondActions as HTMLElement).getByRole("button", {
       name: "Conversation actions: Refactor module",
@@ -4656,7 +4841,9 @@ describe("CLI workbench", () => {
       "Renamed other",
     );
 
-    const renamedActions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+    const renamedActions = document.querySelector<HTMLElement>(
+      '.wb-session-history [data-session-actions="second"]',
+    );
     fireEvent.click(
       within(renamedActions as HTMLElement).getByRole("button", {
         name: "Conversation actions: Renamed other",
@@ -4705,7 +4892,9 @@ describe("CLI workbench", () => {
       const { api, publish } = mockApi(initial);
       render(<WorkbenchApp api={api} />);
       await screen.findByRole("button", { name: "Review changes" });
-      const actions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+      const actions = document.querySelector<HTMLElement>(
+        '.wb-session-history [data-session-actions="second"]',
+      );
       const trigger = within(actions as HTMLElement).getByRole("button", {
         name: "Conversation actions: Active other",
       });
@@ -4763,7 +4952,9 @@ describe("CLI workbench", () => {
       }),
     );
 
-    const actions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+    const actions = document.querySelector<HTMLElement>(
+      '.wb-session-history [data-session-actions="second"]',
+    );
     const trigger = within(actions as HTMLElement).getByRole("button", {
       name: "Conversation actions: Background task",
     });
@@ -4914,7 +5105,9 @@ describe("CLI workbench", () => {
     );
     render(<WorkbenchApp api={api} />);
     await screen.findByRole("button", { name: "Review changes" });
-    const actions = document.querySelector<HTMLElement>('[data-session-actions="second"]');
+    const actions = document.querySelector<HTMLElement>(
+      '.wb-session-history [data-session-actions="second"]',
+    );
     const trigger = within(actions as HTMLElement).getByRole("button", {
       name: "Conversation actions: Keyboard row",
     });

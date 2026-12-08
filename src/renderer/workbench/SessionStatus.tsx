@@ -1,5 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
-import { FileDiff, GitBranch, MoreHorizontal, SquareMenu } from "lucide-react";
+import { FileDiff, GitBranch, MoreHorizontal, SquareMenu, UsersRound } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
@@ -19,6 +19,7 @@ import {
   type SessionAgentEntry,
   sessionAgents,
 } from "./subagents";
+import { sessionTeam, teamStatusLabel } from "./team-state";
 import { WorkspaceOpener } from "./WorkspaceOpener";
 
 const STATUS_PANEL_GAP = 12;
@@ -56,6 +57,7 @@ export function SessionStatus({
   onInspect,
   onOpenDiff,
   onOpenGit,
+  onOpenTeam,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
   session: WorkbenchSession;
@@ -67,6 +69,7 @@ export function SessionStatus({
   onInspect(selection: InspectorSelection | null): void;
   onOpenDiff(): void;
   onOpenGit(): void;
+  onOpenTeam(): void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -122,6 +125,7 @@ export function SessionStatus({
     return () => clearInterval(timer);
   }, [open, ticking]);
   const status = statusLabel(session.status, snapshot.settings.language);
+  const team = useMemo(() => sessionTeam(session, snapshot.teams), [session, snapshot.teams]);
   const gitState = diff?.git ? diff.gitState : undefined;
   const branchName = gitState?.branch ?? gitState?.head ?? "";
   const sync = gitState
@@ -197,6 +201,25 @@ export function SessionStatus({
                   {status}
                 </span>
               </div>
+              {team && (
+                <Button
+                  variant="unstyled"
+                  size="unstyled"
+                  className="wb-status-row wb-status-action wb-status-team"
+                  aria-label={`${text.teamPanelTitle}: ${teamStatusLabel(team, text)}`}
+                  title={team.name}
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenTeam();
+                  }}
+                >
+                  <UsersRound size={16} />
+                  <span className="wb-status-name">{text.teamPanelTitle}</span>
+                  <span className="wb-status-value wb-team-status" data-status={team.status}>
+                    {teamStatusLabel(team, text)}
+                  </span>
+                </Button>
+              )}
             </div>
             <div className="wb-status-section">
               <WorkspaceOpener

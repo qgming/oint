@@ -570,6 +570,31 @@ summary {
   overflow-x: hidden;
   padding: 8px 8px 24px;
 }
+.wb-sidebar-section-title {
+  margin: 0;
+  padding: 2px 6px 5px;
+  color: var(--wb-muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 18px;
+}
+.wb-session-history,
+.wb-working-sessions {
+  margin-top: 16px;
+}
+.wb-history-group + .wb-history-group {
+  margin-top: 12px;
+}
+.wb-history-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wb-history-empty {
+  margin: 4px 6px 8px;
+  color: var(--wb-muted);
+  font-size: 11px;
+}
 .wb-project-group {
   margin-bottom: 2px;
 }
@@ -688,10 +713,13 @@ summary {
 }
 .wb-session-row {
   position: relative;
-  width: calc(100% - 16px);
-  margin-left: 16px;
+  width: 100%;
   min-width: 0;
   border-radius: 10px;
+}
+.wb-project-sessions .wb-session-row {
+  width: calc(100% - 16px);
+  margin-left: 16px;
 }
 .wb-session-item {
   width: 100%;
@@ -4067,17 +4095,18 @@ summary {
   }
 }
 
-/* Team header trigger and team popover */
-.wb-status-panel.wb-team-popover {
+/* Team communication page in the right sidebar. */
+.wb-team-page {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  width: min(344px, calc(100vw - 24px));
-  max-height: min(560px, var(--available-height));
+  min-width: 0;
+  min-height: 0;
   margin: 0;
   padding: 0;
   overflow: hidden;
-  border-radius: 14px;
-  background: var(--wb-panel);
+  container-type: size;
+  background: var(--wb-bg);
 }
 .wb-team-panel-head {
   display: flex;
@@ -4088,15 +4117,13 @@ summary {
   padding: 12px 14px 6px;
 }
 .wb-team-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  margin: 0;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 600;
-}
-.wb-team-title > svg {
-  color: var(--wb-muted);
 }
 .wb-team-panel-actions {
   display: flex;
@@ -4124,18 +4151,25 @@ summary {
   color: var(--wb-muted);
 }
 .wb-team-body {
-  display: flex;
   flex: 1 1 auto;
-  flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  overflow: clip;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-scrollbar) transparent;
+  container-type: inline-size;
+}
+.wb-team-body:focus-visible {
+  outline: 2px solid var(--wb-live);
+  outline-offset: -3px;
 }
 .wb-team-graph-frame {
   display: grid;
-  flex: 1 1 auto;
   place-items: center;
-  min-height: 0;
-  aspect-ratio: 1;
+  height: min(100cqw, 480px);
   container-type: size;
 }
 .wb-team-graph {
@@ -4226,11 +4260,11 @@ summary {
   transform: translate(-50%, -50%);
   border: 1.5px solid;
   border-radius: 50%;
-  background: var(--wb-panel);
+  background: var(--wb-bg);
   color: var(--wb-text);
   cursor: pointer;
   outline-offset: 4px;
-  box-shadow: 0 0 0 4px var(--wb-panel);
+  box-shadow: 0 0 0 4px var(--wb-bg);
 }
 .wb-team-node:hover,
 .wb-team-node:focus-visible {
@@ -4240,7 +4274,7 @@ summary {
 }
 .wb-team-node[data-current="true"] {
   box-shadow:
-    0 0 0 3px var(--wb-panel),
+    0 0 0 3px var(--wb-bg),
     0 0 0 4.5px var(--wb-text);
 }
 .wb-team-node[data-external="true"] {
@@ -4262,7 +4296,7 @@ summary {
   bottom: 0;
   width: 9px;
   height: 9px;
-  border: 2px solid var(--wb-panel);
+  border: 2px solid var(--wb-bg);
   border-radius: 50%;
   background: var(--wb-good);
 }
@@ -4302,85 +4336,154 @@ summary {
   text-decoration: underline;
   cursor: pointer;
 }
-.wb-team-reading {
-  flex: none;
+.wb-team-messages {
   min-width: 0;
+  padding: 0 14px 14px;
   border-top: 1px solid var(--wb-line);
   font-size: 12px;
 }
-.wb-team-reading-controls {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 5px 8px;
-}
-.wb-team-reading-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: 30px;
-  padding: 5px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--wb-muted);
-  text-align: left;
-  cursor: pointer;
-}
-.wb-team-reading-toggle:hover,
-.wb-team-reading-toggle[aria-expanded="true"] {
-  background: var(--wb-soft);
-  color: var(--wb-text);
-}
-.wb-team-reading-toggle:focus-visible {
-  outline: 2px solid var(--wb-live);
-  outline-offset: 1px;
-}
-.wb-team-reading-toggle > :where(svg) {
-  flex: none;
-}
-.wb-team-reading-toggle > span {
+.wb-team-message-time {
+  grid-column: 2 / 4;
+  grid-row: 2;
   min-width: 0;
   overflow: hidden;
+  color: var(--wb-muted);
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.wb-team-message-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wb-team-message-entry {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--wb-line);
+}
+.wb-team-message-entry:has(.wb-team-message-expand) {
+  cursor: pointer;
+}
+.wb-team-message:last-child .wb-team-message-entry {
+  border-bottom: 0;
+}
+.wb-team-message[data-selected="true"] .wb-team-message-entry {
+  margin-inline: -8px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  background: var(--wb-soft);
+  box-shadow: inset 2px 0 var(--wb-live);
+}
+.wb-team-message-head {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  grid-template-rows: 18px 16px;
+  align-items: center;
+  gap: 2px 10px;
+}
+.wb-team-message-avatar {
+  display: flex;
+  grid-column: 1;
+  grid-row: 1 / 3;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+}
+.wb-team-message-route {
+  display: flex;
+  grid-column: 2;
+  grid-row: 1;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.wb-team-minutes-title {
+  font-weight: 500;
+}
+.wb-team-message-route > :where(svg) {
+  flex: none;
+  color: var(--wb-muted);
+}
+.wb-team-participant {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+  color: var(--wb-text);
+  font-size: 12px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.wb-team-message-toggle {
-  flex: 1;
+button.wb-team-participant {
+  cursor: pointer;
 }
-.wb-team-minutes-toggle {
-  flex: none;
+button.wb-team-participant:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
-.wb-team-minutes-toggle:only-child {
-  flex: 1;
-}
-.wb-team-reading-chevron {
-  margin-left: auto;
-}
-.wb-team-reading-toggle[aria-expanded="true"] .wb-team-reading-chevron {
-  transform: rotate(180deg);
-}
-.wb-team-reading-content {
-  max-height: min(224px, calc(var(--available-height) * 0.4));
-  min-width: 0;
-  padding: 6px 14px 14px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--wb-scrollbar) transparent;
-}
-.wb-team-reading-content:focus-visible {
+.wb-team-participant:focus-visible {
   outline: 2px solid var(--wb-live);
-  outline-offset: -3px;
+  outline-offset: 2px;
 }
-.wb-team-message-time {
-  display: block;
-  margin-bottom: 8px;
+.wb-team-message-status {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  color: var(--wb-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.wb-team-message-status[data-pending="true"] {
+  color: var(--wb-warning);
+}
+.wb-team-message-kind {
+  flex: none;
+  color: var(--wb-muted);
+  font-size: 10px;
+}
+.wb-team-message-copy {
+  min-width: 0;
+  margin: 10px 0 0 46px;
+}
+.wb-team-message-content {
+  font-size: 12px;
+  line-height: 1.7;
+}
+.wb-team-message-content[data-expanded="false"] {
+  max-height: 3lh;
+  overflow: hidden;
+}
+.wb-team-message-expand {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 6px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
   color: var(--wb-muted);
   font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.wb-team-message-expand:hover {
+  color: var(--wb-text);
+}
+.wb-team-message-expand:focus-visible {
+  outline: 2px solid var(--wb-live);
+  outline-offset: 3px;
+}
+.wb-team-message-expand[aria-expanded="true"] > :where(svg) {
+  transform: rotate(180deg);
+}
+.wb-team-message-summary {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  font-weight: 600;
 }
 .wb-team-markdown {
   min-width: 0;

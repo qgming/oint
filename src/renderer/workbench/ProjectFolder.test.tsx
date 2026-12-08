@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MotionProvider } from "@/renderer/lib/motion";
 import type { WorkbenchProject, WorkbenchSession } from "@/shared/workbench";
-import { emptyProjectSessions, indexProjectSessions, ProjectFolder } from "./ProjectFolder";
+import { ProjectFolder } from "./ProjectFolder";
+import { emptyProjectSessions, indexProjectSessions } from "./sessionGroups";
 import { strings } from "./strings";
 
 const text = strings("en-US");
