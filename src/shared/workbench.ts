@@ -1,4 +1,5 @@
 import type { PermissionMode } from "./permissions";
+import type { ThemeMode, ThemeStyle } from "./themes";
 import type { UpdateApi } from "./updates";
 
 export const BACKEND_IDS = ["claude", "codex", "pi", "antigravity", "opencode"] as const;
@@ -142,6 +143,8 @@ export interface BackendPreference extends BackendLaunchConfiguration {
 
 export interface WorkbenchSettings {
   theme: "system" | "light" | "dark";
+  /** Remember each mode's palette independently. Missing values use classic. */
+  themeStyles?: Partial<Record<ThemeMode, ThemeStyle>>;
   language: "zh-CN" | "en-US";
   /** Agent used for new conversations. Defaults to the first enabled agent. */
   defaultBackend?: BackendId;

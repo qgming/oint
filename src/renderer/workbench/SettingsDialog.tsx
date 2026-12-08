@@ -15,6 +15,7 @@ import { Switch } from "@/renderer/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/renderer/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/renderer/components/ui/toggle-group";
 import { DEFAULT_PERMISSION_MODE, isPermissionMode } from "@/shared/permissions";
+import type { ThemeMode } from "@/shared/themes";
 import type { UpdateState } from "@/shared/updates";
 import {
   BACKEND_IDS,
@@ -43,6 +44,8 @@ import {
 } from "./BackendOptions";
 import { Modal } from "./Modal";
 import { strings, type UIStrings } from "./strings";
+import { ThemeStylePicker } from "./ThemeStylePicker";
+import { selectedThemeStyle } from "./themes";
 
 const SETTINGS_PAGES = ["general", "cli", "tools", "archive", "about"] as const;
 const sourceUrl = repository.url.replace(/\.git$/, "");
@@ -218,7 +221,7 @@ function CliSettings({
   }
   const disabled = busy || detecting || !enabled;
   return (
-    <section className="wb-settings-cli" aria-label={BACKEND_LABELS[backend]}>
+    <section className="wb-settings-card wb-settings-cli" aria-label={BACKEND_LABELS[backend]}>
       <div className="wb-settings-cli-heading">
         <AgentIcon backend={backend} size={22} />
         <h4>{BACKEND_LABELS[backend]}</h4>
@@ -265,16 +268,24 @@ function CliSettings({
         <SettingsRow
           label={text.cliLaunchMode}
           description={magpieMode ? text.magpieLaunchDescription : text.directLaunchDescription}
+          htmlFor={`${id}-launch-mode`}
         >
-          <Segmented
+          <ChoiceSelect
+            id={`${id}-launch-mode`}
             label={text.cliLaunchMode}
+            className="wb-settings-input wb-settings-row-control"
             value={magpieMode ? "magpie" : "direct"}
-            options={[
-              { value: "direct", label: text.directLaunch },
-              { value: "magpie", label: text.magpieLaunch },
+            choices={[
+              { id: "direct", label: text.directLaunch },
+              { id: "magpie", label: text.magpieLaunch },
             ]}
             disabled={disabled}
-            onChange={(mode) => void changeLaunchMode(mode)}
+            includeDefault={false}
+            showUnavailableChoice={false}
+            onChange={(mode) => {
+              if (mode === "direct" || mode === "magpie") void changeLaunchMode(mode);
+            }}
+            text={text}
           />
         </SettingsRow>
       )}
@@ -401,6 +412,7 @@ function CliSettings({
 
 export function SettingsDialog({
   settings,
+  themeMode,
   update,
   backends,
   sessions,
@@ -411,6 +423,7 @@ export function SettingsDialog({
   onClose,
 }: {
   settings: WorkbenchSettings;
+  themeMode: ThemeMode;
   update: UpdateState;
   backends: BackendInfo[];
   sessions: WorkbenchSession[];
@@ -466,22 +479,28 @@ export function SettingsDialog({
     if (next === "cli") setVisitedCli(true);
     if (scroll.current) scroll.current.scrollTop = 0;
   }
-  async function save(patch: SettingsPatch): Promise<boolean> {
+  async function save(patch: SettingsPatch, silent = false): Promise<boolean> {
     if (saving.current) return false;
     saving.current = true;
     setBusy(true);
-    const notification = toast.loading(text.saving, { id: "workbench-settings" });
+    const notification = silent
+      ? undefined
+      : toast.loading(text.saving, { id: "workbench-settings" });
     try {
       const next =
         typeof patch === "function" ? patch(committed.current) : { ...committed.current, ...patch };
       await api.saveSettings(next);
       committed.current = next;
       awaitingSnapshot.current = next;
-      toast.success(strings(next.language).preferencesSaved, { id: notification, duration: 2000 });
+      if (!silent)
+        toast.success(strings(next.language).preferencesSaved, {
+          id: notification,
+          duration: 2000,
+        });
       return true;
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : String(reason), {
-        id: notification,
+        id: notification ?? "workbench-settings",
         duration: 6000,
       });
       return false;
@@ -537,6 +556,22 @@ export function SettingsDialog({
                     ]}
                   />
                 </SettingsRow>
+                <ThemeStylePicker
+                  mode={themeMode}
+                  value={selectedThemeStyle(settings, themeMode)}
+                  disabled={busy}
+                  text={text}
+                  onChange={(style) => {
+                    if (style !== selectedThemeStyle(committed.current, themeMode))
+                      void save(
+                        (current) => ({
+                          ...current,
+                          themeStyles: { ...current.themeStyles, [themeMode]: style },
+                        }),
+                        true,
+                      );
+                  }}
+                />
                 <SettingsRow label={text.language} description={text.languageDescription}>
                   <Segmented
                     label={text.language}
@@ -553,12 +588,9 @@ export function SettingsDialog({
                 </SettingsRow>
               </section>
             </TabsContent>
-            <TabsContent value="cli" keepMounted className="wb-settings-page">
+            <TabsContent value="cli" keepMounted className="wb-settings-page wb-settings-page-cli">
               <h3 className="wb-settings-page-title">{text.agentCli}</h3>
-              <p className="wb-settings-description">
-                {text.cliDescription} {text.newSessionDefaultsDescription}
-              </p>
-              <section className="wb-settings-group">
+              <section className="wb-settings-card wb-settings-defaults">
                 <SettingsRow
                   label={text.defaultAgent}
                   description={text.defaultAgentDescription}
@@ -615,68 +647,48 @@ export function SettingsDialog({
             </TabsContent>
             <TabsContent value="tools" keepMounted className="wb-settings-page">
               <h3 className="wb-settings-page-title">{text.builtinTools}</h3>
-              <p className="wb-settings-description">{text.builtinToolsDescription}</p>
-              <section
-                className="wb-settings-tool-group"
-                aria-label={text.subagentTools}
-                data-disabled={!delegationEnabled}
-              >
-                <div className="wb-settings-tool-group-heading">
-                  <div>
-                    <h4>{text.subagentTools}</h4>
-                    <p className="wb-settings-description">{text.subagentToolsDescription}</p>
-                  </div>
-                  <Switch
-                    aria-label={`${text.enableAgent} ${text.subagentTools}`}
-                    checked={delegationEnabled}
-                    disabled={busy}
-                    onCheckedChange={(next) =>
-                      void save((current) => ({
-                        ...current,
-                        tools: { ...current.tools, delegation: next },
-                      }))
-                    }
-                  />
-                </div>
-                <ul className="wb-settings-tool-list">
-                  <li className="wb-settings-tool-item">
-                    <span className="wb-settings-tool-name">
-                      {text.delegationTool}
-                      <code className="wb-settings-tool-id">oint_delegate</code>
-                    </span>
-                    <p>{text.delegationToolDescription}</p>
+              <section aria-label={text.agentCollaboration}>
+                <h4 className="wb-settings-section-title">{text.agentCollaboration}</h4>
+                <ul className="wb-settings-card wb-settings-tool-list">
+                  <li className="wb-settings-tool-item" data-disabled={!delegationEnabled}>
+                    <div className="wb-settings-tool-copy">
+                      <span className="wb-settings-tool-name">
+                        {text.delegationTool}
+                        <code className="wb-settings-tool-id">oint_delegate</code>
+                      </span>
+                      <p>{text.delegationToolDescription}</p>
+                    </div>
+                    <Switch
+                      aria-label={`${text.enableAgent} ${text.delegationTool}`}
+                      checked={delegationEnabled}
+                      disabled={busy}
+                      onCheckedChange={(next) =>
+                        void save((current) => ({
+                          ...current,
+                          tools: { ...current.tools, delegation: next },
+                        }))
+                      }
+                    />
                   </li>
-                </ul>
-              </section>
-              <section
-                className="wb-settings-tool-group"
-                aria-label={text.teamTools}
-                data-disabled={!teamsEnabled}
-              >
-                <div className="wb-settings-tool-group-heading">
-                  <div>
-                    <h4>{text.teamTools}</h4>
-                    <p className="wb-settings-description">{text.teamToolsDescription}</p>
-                  </div>
-                  <Switch
-                    aria-label={`${text.enableAgent} ${text.teamTools}`}
-                    checked={teamsEnabled}
-                    disabled={busy}
-                    onCheckedChange={(next) =>
-                      void save((current) => ({
-                        ...current,
-                        tools: { ...current.tools, teams: next },
-                      }))
-                    }
-                  />
-                </div>
-                <ul className="wb-settings-tool-list">
-                  <li className="wb-settings-tool-item">
-                    <span className="wb-settings-tool-name">
-                      {text.teamTool}
-                      <code className="wb-settings-tool-id">oint_team</code>
-                    </span>
-                    <p>{text.teamToolDescription}</p>
+                  <li className="wb-settings-tool-item" data-disabled={!teamsEnabled}>
+                    <div className="wb-settings-tool-copy">
+                      <span className="wb-settings-tool-name">
+                        {text.teamTool}
+                        <code className="wb-settings-tool-id">oint_team</code>
+                      </span>
+                      <p>{text.teamToolDescription}</p>
+                    </div>
+                    <Switch
+                      aria-label={`${text.enableAgent} ${text.teamTool}`}
+                      checked={teamsEnabled}
+                      disabled={busy}
+                      onCheckedChange={(next) =>
+                        void save((current) => ({
+                          ...current,
+                          tools: { ...current.tools, teams: next },
+                        }))
+                      }
+                    />
                   </li>
                 </ul>
               </section>
@@ -694,7 +706,7 @@ export function SettingsDialog({
             <TabsContent value="about" className="wb-settings-page">
               <h3 className="wb-settings-page-title">{text.about}</h3>
               <section className="wb-about" aria-label={productName}>
-                <div className="wb-about-brand">
+                <div className="wb-settings-card wb-about-brand">
                   <img
                     className="wb-about-logo"
                     src="./oint-logo.png"
@@ -708,27 +720,33 @@ export function SettingsDialog({
                     </p>
                   </div>
                 </div>
-                <dl className="wb-about-links">
-                  <div>
-                    <dt>{text.sourceCode}</dt>
-                    <dd>
-                      <a href={sourceUrl} target="_blank" rel="noreferrer">
-                        <span>{sourceUrl.replace(/^https:\/\//, "")}</span>
-                        <ArrowUpRight size={14} aria-hidden="true" />
-                      </a>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>{text.authorGithub}</dt>
-                    <dd>
-                      <a href={author.url} target="_blank" rel="noreferrer">
-                        <span>{author.name}</span>
-                        <ArrowUpRight size={14} aria-hidden="true" />
-                      </a>
-                    </dd>
-                  </div>
-                </dl>
-                <UpdatePanel api={api} state={update} text={text} language={settings.language} />
+                <div>
+                  <h4 className="wb-settings-section-title">{text.updatesSection}</h4>
+                  <UpdatePanel api={api} state={update} text={text} language={settings.language} />
+                </div>
+                <div>
+                  <h4 className="wb-settings-section-title">{text.aboutLinks}</h4>
+                  <dl className="wb-settings-card wb-about-links">
+                    <div>
+                      <dt>{text.sourceCode}</dt>
+                      <dd>
+                        <a href={sourceUrl} target="_blank" rel="noreferrer">
+                          <span>{sourceUrl.replace(/^https:\/\//, "")}</span>
+                          <ArrowUpRight size={14} aria-hidden="true" />
+                        </a>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{text.authorGithub}</dt>
+                      <dd>
+                        <a href={author.url} target="_blank" rel="noreferrer">
+                          <span>{author.name}</span>
+                          <ArrowUpRight size={14} aria-hidden="true" />
+                        </a>
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
               </section>
             </TabsContent>
           </div>

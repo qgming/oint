@@ -372,6 +372,8 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   document.documentElement.classList.remove("dark");
+  document.documentElement.removeAttribute("style");
+  delete document.documentElement.dataset.themeStyle;
 });
 
 async function openChoice(control: HTMLElement) {
@@ -4107,6 +4109,103 @@ describe("CLI workbench", () => {
     ).toBe("true");
   });
 
+  it("remembers each mode's palette, restores it on reopening and saves palettes quietly", async () => {
+    const { api } = mockApi(fixture());
+    const loading = vi.spyOn(toast, "loading");
+    const success = vi.spyOn(toast, "success");
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    expect(within(dialog).getAllByRole("radio")).toHaveLength(4);
+    expect(
+      (within(dialog).getByRole("radio", { name: "Classic gray" }) as HTMLInputElement).checked,
+    ).toBe(true);
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Warm sand" }));
+    await waitFor(() => expect(document.documentElement.dataset.themeStyle).toBe("sand"));
+    expect(document.documentElement.style.getPropertyValue("--wb-bg")).toBe("#faf7f2");
+    expect(loading).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dark" }));
+    await waitFor(() => expect(document.documentElement.classList.contains("dark")).toBe(true));
+    expect(document.documentElement.dataset.themeStyle).toBe("classic");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Mist blue" }));
+    await waitFor(() => expect(document.documentElement.dataset.themeStyle).toBe("blue"));
+    expect(document.documentElement.style.getPropertyValue("--wb-bg")).toBe("#151c28");
+    expect(api.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ theme: "dark", themeStyles: { light: "sand", dark: "blue" } }),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Light" }));
+    await waitFor(() => expect(document.documentElement.dataset.themeStyle).toBe("sand"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect((screen.getByRole("radio", { name: "Warm sand" }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+  });
+
+  it("follows OS changes with the saved palettes and ignores them in an explicit mode", async () => {
+    let dark = false;
+    const changes = new EventTarget();
+    const originalMatchMedia = window.matchMedia;
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query): MediaQueryList =>
+        query === "(prefers-color-scheme: dark)"
+          ? {
+              ...originalMatchMedia(query),
+              get matches() {
+                return dark;
+              },
+              addEventListener: changes.addEventListener.bind(changes),
+              removeEventListener: changes.removeEventListener.bind(changes),
+            }
+          : originalMatchMedia(query),
+    );
+    const initial = fixture();
+    initial.settings.theme = "system";
+    initial.settings.themeStyles = { light: "green", dark: "blue" };
+    const { api } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    expect(document.documentElement.dataset.themeStyle).toBe("green");
+    act(() => {
+      dark = true;
+      changes.dispatchEvent(Object.assign(new Event("change"), { matches: dark }));
+    });
+    expect(document.documentElement.dataset.themeStyle).toBe("blue");
+    expect(screen.getByText("Current: Dark")).toBeTruthy();
+    expect((screen.getByRole("radio", { name: "Mist blue" }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Light" }));
+    await waitFor(() => expect(document.documentElement.dataset.themeStyle).toBe("green"));
+    act(() => {
+      dark = false;
+      changes.dispatchEvent(Object.assign(new Event("change"), { matches: dark }));
+    });
+    act(() => {
+      dark = true;
+      changes.dispatchEvent(Object.assign(new Event("change"), { matches: dark }));
+    });
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(document.documentElement.dataset.themeStyle).toBe("green");
+  });
+
+  it("retains the applied palette on a failed save and allows a retry", async () => {
+    const { api } = mockApi(fixture());
+    vi.mocked(api.saveSettings).mockRejectedValueOnce(new Error("Could not save palette"));
+    render(<WorkbenchApp api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Pine green" }));
+    expect(await screen.findByText("Could not save palette")).toBeTruthy();
+    expect(document.documentElement.dataset.themeStyle).toBe("classic");
+    expect((screen.getByRole("radio", { name: "Classic gray" }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "Pine green" }));
+    await waitFor(() => expect(document.documentElement.dataset.themeStyle).toBe("green"));
+  });
+
   it("keeps the saved appearance after a failed instant save and lets the user retry", async () => {
     const { api } = mockApi(fixture());
     let fail: ((reason: Error) => void) | undefined;
@@ -4262,14 +4361,13 @@ describe("CLI workbench", () => {
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const card = within(dialog).getByRole("region", { name: "Antigravity CLI" });
-    expect(within(card).getByRole("button", { name: "Direct" }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    const launchMode = within(card).getByRole("combobox", { name: text.cliLaunchMode });
+    expect(launchMode.dataset.value).toBe("direct");
     expect(within(card).queryByRole("textbox", { name: "Magpie executable path" })).toBeNull();
     fireEvent.change(within(card).getByRole("textbox", { name: "Executable path" }), {
       target: { value: "unfinished-agy-path" },
     });
-    fireEvent.click(within(card).getByRole("button", { name: "Via Magpie" }));
+    await choose(launchMode, "magpie");
     const magpiePath = await within(card).findByRole("textbox", { name: "Magpie executable path" });
     await waitFor(() => expect(catalogCalls()).toHaveLength(2));
     expect((await api.snapshot()).settings.backends.antigravity).toMatchObject({
@@ -4312,16 +4410,17 @@ describe("CLI workbench", () => {
     const reopened = screen.getByRole("dialog", { name: "Settings" });
     fireEvent.click(within(reopened).getByRole("tab", { name: "Agent" }));
     const reopenedCard = within(reopened).getByRole("region", { name: "Antigravity CLI" });
-    expect(
-      within(reopenedCard).getByRole("button", { name: "Via Magpie" }).getAttribute("aria-pressed"),
-    ).toBe("true");
+    const savedLaunchMode = within(reopenedCard).getByRole("combobox", {
+      name: text.cliLaunchMode,
+    });
+    expect(savedLaunchMode.dataset.value).toBe("magpie");
     expect(
       within(reopenedCard)
         .getByRole("textbox", { name: "Magpie executable path" })
         .getAttribute("value"),
     ).toBe("D:\\Magpie Apps\\magpie.exe");
     const callsBeforeDirect = catalogCalls().length;
-    fireEvent.click(within(reopenedCard).getByRole("button", { name: "Direct" }));
+    await choose(savedLaunchMode, "direct");
     await waitFor(() =>
       expect(
         within(reopenedCard).queryByRole("textbox", { name: "Magpie executable path" }),
@@ -4395,7 +4494,7 @@ describe("CLI workbench", () => {
     expect((await api.snapshot()).settings.backends.codex.enabled).toBe(true);
   });
 
-  it("keeps the previous Antigravity launch mode when saving the Magpie switch fails", async () => {
+  it("keeps the previous Antigravity launch mode when saving the Magpie selection fails", async () => {
     const { api } = mockApi(fixture());
     vi.mocked(api.saveSettings).mockRejectedValueOnce(new Error("Cannot save launch preference"));
     render(<WorkbenchApp api={api} />);
@@ -4404,29 +4503,29 @@ describe("CLI workbench", () => {
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
     const card = within(dialog).getByRole("region", { name: "Antigravity CLI" });
-    fireEvent.click(within(card).getByRole("button", { name: "Via Magpie" }));
+    const launchMode = within(card).getByRole("combobox", { name: text.cliLaunchMode });
+    await choose(launchMode, "magpie");
     await screen.findByText("Cannot save launch preference");
-    expect(within(card).getByRole("button", { name: "Direct" }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    expect(launchMode.dataset.value).toBe("direct");
     expect(within(card).queryByRole("textbox", { name: "Magpie executable path" })).toBeNull();
     expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length);
     expect(api.configureSession).not.toHaveBeenCalled();
   });
 
-  it("enables both tool groups by default and persists explicit opt-outs", async () => {
+  it("enables both collaboration tools by default and persists independent opt-outs", async () => {
     const { api } = mockApi(fixture());
     render(<WorkbenchApp api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: text.settings }));
     const dialog = screen.getByRole("dialog", { name: text.settings });
     fireEvent.click(within(dialog).getByRole("tab", { name: text.builtinTools }));
-    expect(within(dialog).getByText("oint_delegate")).toBeTruthy();
-    expect(within(dialog).getByText("oint_team")).toBeTruthy();
-    const delegation = within(dialog).getByRole("switch", {
-      name: `${text.enableAgent} ${text.subagentTools}`,
+    const collaboration = within(dialog).getByRole("region", { name: text.agentCollaboration });
+    expect(within(collaboration).getByText("oint_delegate")).toBeTruthy();
+    expect(within(collaboration).getByText("oint_team")).toBeTruthy();
+    const delegation = within(collaboration).getByRole("switch", {
+      name: `${text.enableAgent} ${text.delegationTool}`,
     });
-    const teams = within(dialog).getByRole("switch", {
-      name: `${text.enableAgent} ${text.teamTools}`,
+    const teams = within(collaboration).getByRole("switch", {
+      name: `${text.enableAgent} ${text.teamTool}`,
     });
     expect(delegation.getAttribute("aria-checked")).toBe("true");
     expect(teams.getAttribute("aria-checked")).toBe("true");
@@ -4437,6 +4536,7 @@ describe("CLI workbench", () => {
       ),
     );
     await waitFor(() => expect(delegation.getAttribute("aria-checked")).toBe("false"));
+    expect(teams.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(teams);
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
@@ -4452,7 +4552,7 @@ describe("CLI workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: text.settings }));
     const reopened = screen.getByRole("dialog", { name: text.settings });
     fireEvent.click(within(reopened).getByRole("tab", { name: text.builtinTools }));
-    for (const label of [text.subagentTools, text.teamTools]) {
+    for (const label of [text.delegationTool, text.teamTool]) {
       expect(
         within(reopened)
           .getByRole("switch", { name: `${text.enableAgent} ${label}` })
@@ -4461,12 +4561,11 @@ describe("CLI workbench", () => {
     }
   });
 
-  it("opens Markdown release notes from About without closing Settings", async () => {
+  it("opens the latest Markdown release notes from About when up to date without closing Settings", async () => {
     const { api } = mockApi(fixture());
     vi.mocked(api.updateState).mockResolvedValue({
-      status: "available",
+      status: "up-to-date",
       currentVersion: "0.3.1",
-      version: "0.3.1",
       releaseNotes: "# Fixed release\n\n- Teams stay enabled",
     });
     render(<WorkbenchApp api={api} />);

@@ -129,6 +129,27 @@ describe("application updates", () => {
     }
   });
 
+  it("retains the latest release notes when up to date and restores them across restarts", async () => {
+    const test = await fixture(undefined, { currentVersion: release.version });
+    test.updater.checkForUpdates.mockImplementationOnce(async () => {
+      test.updater.emit("update-not-available", release);
+      return { updateInfo: release, versionInfo: release, isUpdateAvailable: false };
+    });
+    await test.service.check();
+    expect(test.service.snapshot()).toMatchObject({
+      status: "up-to-date",
+      version: undefined,
+      releaseNotes: release.releaseNotes,
+      releaseDate: release.releaseDate,
+    });
+    const restarted = await fixture(test.directory, { currentVersion: release.version });
+    await restarted.service.checkOnStartup();
+    expect(restarted.updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(restarted.service.snapshot()).toEqual(test.service.snapshot());
+    await restarted.service.download();
+    expect(restarted.updater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
   it("downloads only after a click, revalidates a restored manifest and prompts before installation", async () => {
     const first = await fixture();
     await first.service.checkOnStartup();

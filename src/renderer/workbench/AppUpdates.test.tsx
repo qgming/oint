@@ -10,6 +10,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UpdateState } from "@/shared/updates";
 import type { WorkbenchApi } from "@/shared/workbench";
+import { version } from "../../../package.json";
 import { SidebarUpdate, UpdatePanel, useAppUpdates } from "./AppUpdates";
 import { strings } from "./strings";
 
@@ -112,6 +113,28 @@ describe("update controls", () => {
     fireEvent.click(screen.getByRole("button", { name: text.installUpdate }));
     expect(api.installUpdate).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["idle", "checking", "up-to-date", "error", "disabled"] as const)(
+    "keeps release notes readable when %s without online notes",
+    (status) => {
+      const { api } = fixture();
+      render(
+        <UpdatePanel
+          api={api}
+          state={{ status, currentVersion: version, releaseNotes: "  " }}
+          text={text}
+          language="en-US"
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: text.viewReleaseNotes }));
+      const notes = screen.getByRole("dialog", { name: text.releaseNotes });
+      expect(within(notes).getByRole("heading", { name: version })).toBeTruthy();
+      expect(within(notes).getAllByRole("listitem").length).toBeGreaterThan(0);
+      expect(api.checkForUpdates).not.toHaveBeenCalled();
+      expect(api.downloadUpdate).not.toHaveBeenCalled();
+      expect(api.installUpdate).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps a newer pushed state when the initial snapshot resolves late and unsubscribes", async () => {
     const test = fixture();

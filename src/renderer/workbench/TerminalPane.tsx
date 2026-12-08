@@ -2,15 +2,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
+import { isThemeStyle } from "@/shared/themes";
 import type { TerminalEvent, WorkbenchApi } from "@/shared/workbench";
 import type { UIStrings } from "./strings";
+import { THEME_PALETTES } from "./themes";
 
-const lightTheme: ITheme = {
-  background: "#fafafa",
-  foreground: "#262626",
-  cursor: "#262626",
-  cursorAccent: "#fafafa",
-  selectionBackground: "#d8d8d8",
+const lightAnsi: ITheme = {
   black: "#262626",
   red: "#b4434d",
   green: "#488574",
@@ -29,12 +26,7 @@ const lightTheme: ITheme = {
   brightWhite: "#ffffff",
 };
 
-const darkTheme: ITheme = {
-  background: "#171717",
-  foreground: "#eeeeee",
-  cursor: "#eeeeee",
-  cursorAccent: "#171717",
-  selectionBackground: "#3a3a3a",
+const darkAnsi: ITheme = {
   black: "#171717",
   red: "#e88c94",
   green: "#7ebda8",
@@ -54,7 +46,19 @@ const darkTheme: ITheme = {
 };
 
 function currentTheme(): ITheme {
-  return document.documentElement.classList.contains("dark") ? darkTheme : lightTheme;
+  const root = document.documentElement;
+  const dark = root.classList.contains("dark");
+  const style = isThemeStyle(root.dataset.themeStyle) ? root.dataset.themeStyle : "classic";
+  const palette = THEME_PALETTES[style][dark ? "dark" : "light"];
+  return {
+    ...(dark ? darkAnsi : lightAnsi),
+    background: palette.bg,
+    foreground: palette.text,
+    cursor: palette.text,
+    cursorAccent: palette.bg,
+    selectionBackground: palette.selection,
+    selectionForeground: palette.text,
+  };
 }
 
 export function TerminalPane({
@@ -117,7 +121,7 @@ export function TerminalPane({
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-theme-style"],
     });
     const frame = requestAnimationFrame(fitToContainer);
     return () => {

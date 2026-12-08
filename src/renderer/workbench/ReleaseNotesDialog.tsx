@@ -15,7 +15,8 @@ export function ReleaseNotesDialog({ markdown, text }: { markdown: string; text:
         variant="unstyled"
         size="unstyled"
         type="button"
-        className="wb-text-button wb-release-notes-link"
+        className="wb-button wb-button-small"
+        aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
         <ScrollText size={14} aria-hidden="true" />

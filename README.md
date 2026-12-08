@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子代理。
 
 <p>
-  <img alt="Version 0.3.3" src="https://img.shields.io/badge/version-0.3.3-171717?style=flat-square" />
+  <img alt="Version 0.3.4" src="https://img.shields.io/badge/version-0.3.4-171717?style=flat-square" />
   <img alt="Windows" src="https://img.shields.io/badge/platform-Windows-62666D?style=flat-square" />
   <img alt="Electron 44" src="https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white" />
@@ -33,7 +33,7 @@
 
 Oint 是一个面向 **Windows** 的本地 Agent CLI 工作台，支持 **Claude Code、Codex、Pi、Antigravity CLI 和 OpenCode**。各 CLI 继续使用自己的模型、登录、工具与配置，Oint 提供统一的会话界面、进程管理和跨 CLI 子代理协作。
 
-**0.3.3** 保留原生 CLI 请求身份，接入五种 CLI 的原生命令与后台预加载，优化会话提示和命令菜单，并完成测试贡献审查。详见 [0.3.3 发布说明](changelogs/0.3.3.md)。当前仅发布 Windows x64 版本，内置工具与 Agent 团队默认开启。
+**0.3.4** 统一五种 CLI 的权限控制，新增会话归档与时间分组、团队消息侧栏、八套主题配色，并优化设置卡片和更新日志入口。详见 [0.3.4 发布说明](changelogs/0.3.4.md)。当前仅发布 Windows x64 版本，内置工具与 Agent 团队默认开启。
 
 你可以在 Claude Code 会话中要求“派遣 Codex 检查这段代码”，在右侧查看子代理的执行过程、处理审批，再由 Claude Code 读取结果继续工作。**五种 CLI 均可作为父会话或子会话。**
 
@@ -76,6 +76,8 @@ Oint 是一个面向 **Windows** 的本地 Agent CLI 工作台，支持 **Claude
 | Windows | x64 | NSIS 安装程序 `.exe` |
 
 每天首次启动时，Oint 在后台检查 GitHub 最新稳定版本。也可以进入「设置 → 关于」点击“检查更新”，查看最近检查时间与版本说明。发现新版本后，左侧栏底部右侧显示更新按钮；点击下载，下载完成后提示安装。安装前会确认停止正在执行的任务。
+
+「设置 → 关于」固定提供“查看日志”：优先展示最近检查取得的发布说明，没有在线记录时显示当前版本附带的日志，离线也可阅读。
 
 Oint 目前仅提供 Windows x64 安装包，并通过安装器完成更新。安装包本身包含桌面运行环境，各 Agent CLI 需要自行安装。
 
@@ -122,6 +124,8 @@ CLI 选项按项目读取并在本次应用运行中缓存；更换路径或点�
 
 任务执行中发送的消息会进入待发送队列。点击编辑可将消息与附件取回输入框，点击删除可移除待发送消息；“立即插入”会把消息显示在本次执行的对应位置，后续输出接在其后。
 
+「设置 → 通用」支持经典灰、雾蓝、松绿、暖砂四组配色，每组都有浅色与深色版本。点击工作台缩略预览即可应用并自动保存，深浅模式分别记住所选样式；选择“跟随系统”时，自动使用对应模式的配色。工作台与终端同步更新颜色，已有会话和终端输出保留。
+
 五种 CLI 使用相同的权限模式：
 
 | 模式 | 行为 |
@@ -146,7 +150,7 @@ Agent 与工具权限分别管理；Oint 通过会话内配置和权限插件应
 
 Antigravity 的命令名为 `agy`。直接启动时，先在终端运行 `agy` 或 `agy acp --login` 完成登录；Oint 启动 `agy acp` 复用原生认证。
 
-通过 Magpie 使用时，先在 Magpie 中连接 Antigravity CLI 并保持网关运行，再选择「设置 → Agent CLI → Antigravity CLI → 启动方式 → 通过 Magpie」。`agy` 路径仍指向实际 CLI；Magpie 路径留空会自动检测，找不到时填写 `magpie.exe` 的绝对路径。
+通过 Magpie 使用时，先在 Magpie 中连接 Antigravity CLI 并保持网关运行，再选择「设置 → 智能体 → Antigravity CLI → 启动方式 → 通过 Magpie」。`agy` 路径仍指向实际 CLI；Magpie 路径留空会自动检测，找不到时填写 `magpie.exe` 的绝对路径。
 
 Oint 每次启动前通过 `magpie agy env` 读取网关与启动参数，无需手动复制密钥。可选模型以 ACP 实际返回值为准；切换启动方式不会扩展 CLI 尚未提供的模型。
 
@@ -194,7 +198,7 @@ Agent 团队默认开启（可在「设置 → 工具」关闭）。lead 会话�
 - 任务支持负责人、状态和 `blockedBy` 前置依赖；Oint 会拒绝自依赖和依赖环，并拦截提前完成。
 - 消息在收件人下一轮对话开始时送达，不会打断正在执行的任务。
 - lead 可以暂停、恢复、重建或停止成员，也可以关闭整个团队；暂停会保留未送达消息，关闭会生成纪要草稿。停止会等待成员及其委派后代退出，清理失败时会明确报错。
-- 顶部通过纯团队图标打开面板，lead 位于圆心、其他成员排在外围；一条消息对应一条指向接收方的线，重复消息分别绘制。悬停头像查看名称和状态，点击头像进入成员会话；点击连线可在图表下方阅读对应消息，纪要也在同一阅读区展开，均支持 Markdown。播放按钮按消息时间顺序逐条绘制连线，可停止或重播。
+- 在右侧栏打开团队面板，lead 位于圆心、其他成员排在外围；一条消息对应一条指向接收方的线，重复消息分别绘制。悬停头像查看名称和状态，点击头像进入成员会话；点击连线定位图表下方的对应消息，纪要也在同一阅读区展开，均支持 Markdown 和长消息展开。播放按钮按消息时间顺序逐条绘制连线，可停止或重播。
 - 团队成员及其子代理的审批、提问和授权表单统一显示在当前主会话输入框上方，无需切换到发起方；请求来源在 Agent 名称前标注成员名字，操作始终回复对应的原始请求。
 - 团队成员会话归属 lead 的团队，不在左侧会话列表或搜索结果中单独展示；点击团队图表中的头像进入成员会话，侧边栏仍高亮所属 lead。成员是独立 agent，不会显示“返回父会话”，也不会被计入 lead 的子代理，每个成员都可以派遣和管理自己的子代理。应用重启后团队默认暂停、队友离线，等待 lead 恢复或重建。
 - 删除 lead 会一并删除其所有团队成员（包括已关闭团队、重建前的成员历史）、各级子代理及关联记录；运行中的关联任务会先停止并等待退出，停止失败时保留记录。成员重建或团队记录过期后，成员会话仍归属原 lead，也不会出现在左侧列表或搜索结果中。项目文件和 worktree 不会被删除。
@@ -281,8 +285,8 @@ npm run dev
 `CI` 工作流在 Windows 上检查代码、测试与构建。发布时将 `package.json` 和 `package-lock.json` 更新为同一稳定版本，在 `changelogs/` 新增同名 Markdown 文件，首行写 `# <版本>`。提交后推送对应标签，例如：
 
 ```sh
-git tag -a v0.3.3 -m "Oint 0.3.3"
-git push --atomic origin main v0.3.3
+git tag -a v0.3.4 -m "Oint 0.3.4"
+git push --atomic origin main v0.3.4
 ```
 
 标签必须与软件版本完全一致。`Release` 工作流自动验证版本与发布说明、构建 Windows 安装包，校验文件哈希，然后发布 GitHub 最新正式 Release。正文来自 `changelogs/<版本>.md`，附件包含安装包、更新索引、增量更新文件、独立日志文件及 `SHA256SUMS.txt`。需要试打包时，可手动运行 `Release` 工作流；从分支运行只上传 Actions 构建产物。
@@ -311,6 +315,7 @@ Electron 默认从官方源下载。如需使用镜像，可在执行 `npm ci` �
 | [README](README.md) | 使用、数据、开发与发布流程 |
 | [工程审查与验证](docs/engineering-review-2026-12-07.md) | 安全、稳定性、性能与体验问题的修复、验证及剩余限制 |
 | [测试贡献审查](docs/test-audit-2026-12-07.md) | 66 个测试文件的逐一评价、精简依据、回归证据和验证范围 |
+| [0.3.4 发布说明](changelogs/0.3.4.md) | 统一权限、会话整理与归档、团队侧栏、主题配色和设置优化 |
 | [0.3.3 发布说明](changelogs/0.3.3.md) | 原生 CLI 请求身份与命令接入、预加载、提示和测试精简 |
 | [0.3.2 发布说明](changelogs/0.3.2.md) | Windows 执行安全、团队可靠性、Git、用量与图片性能修复 |
 | [更新日志](CHANGELOG.md) | 正式版本索引 |

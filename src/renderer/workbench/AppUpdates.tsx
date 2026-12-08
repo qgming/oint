@@ -8,6 +8,14 @@ import { version } from "../../../package.json";
 import { ReleaseNotesDialog } from "./ReleaseNotesDialog";
 import type { UIStrings } from "./strings";
 
+// Keep the installed version's notes available before a check and while offline.
+const bundledReleaseNotes = import.meta.glob<string>("../../../changelogs/*.md", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+const currentReleaseNotes = bundledReleaseNotes[`../../../changelogs/${version}.md`] ?? "";
+
 export function useAppUpdates(api: WorkbenchApi): UpdateState {
   const [state, setState] = useState<UpdateState>({
     status: "idle",
@@ -122,7 +130,7 @@ export function UpdatePanel(props: {
             ? text.dailyUpdateCheck
             : updateLabel(state, text);
   return (
-    <section className="wb-about-updates" aria-label={text.appUpdates}>
+    <section className="wb-settings-card wb-about-updates" aria-label={text.appUpdates}>
       <div className="wb-settings-row">
         <div className="wb-settings-row-label">
           <span>{text.appUpdates}</span>
@@ -152,7 +160,15 @@ export function UpdatePanel(props: {
           {state.error}
         </p>
       )}
-      {state.releaseNotes && <ReleaseNotesDialog markdown={state.releaseNotes} text={text} />}
+      <div className="wb-settings-row">
+        <div className="wb-settings-row-label">
+          <span>{text.releaseNotes}</span>
+        </div>
+        <ReleaseNotesDialog
+          markdown={state.releaseNotes?.trim() || currentReleaseNotes}
+          text={text}
+        />
+      </div>
     </section>
   );
 }

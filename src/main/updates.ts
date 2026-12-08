@@ -67,13 +67,13 @@ export class UpdateService {
         releaseDate: info.releaseDate,
       });
     });
-    updater.on("update-not-available", () => {
+    updater.on("update-not-available", (info) => {
       this.providerReady = false;
       this.set({
         status: "up-to-date",
         version: undefined,
-        releaseNotes: undefined,
-        releaseDate: undefined,
+        releaseNotes: notes(info),
+        releaseDate: info.releaseDate,
       });
     });
     updater.on("download-progress", (progress) =>
@@ -157,16 +157,20 @@ export class UpdateService {
             currentVersion === this.state.currentVersion &&
             dayKeyOf(checkedAt) === dayKeyOf(this.now())
           ) {
+            const releaseDetails = {
+              releaseNotes: typeof releaseNotes === "string" ? releaseNotes : undefined,
+              releaseDate: typeof releaseDate === "string" ? releaseDate : undefined,
+            };
             if (typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version)) {
               this.set({
                 status: "available",
                 version,
-                releaseNotes: typeof releaseNotes === "string" ? releaseNotes : undefined,
-                releaseDate: typeof releaseDate === "string" ? releaseDate : undefined,
+                ...releaseDetails,
               });
-            } else if (status === "up-to-date") this.set({ status: "up-to-date" });
+            } else if (status === "up-to-date")
+              this.set({ status: "up-to-date", ...releaseDetails });
             else if (status === "error" && typeof error === "string")
-              this.set({ status: "error", error });
+              this.set({ status: "error", error, ...releaseDetails });
             return;
           }
         }

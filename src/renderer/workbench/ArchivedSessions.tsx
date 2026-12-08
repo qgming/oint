@@ -58,14 +58,13 @@ export function ArchivedSessions({
   return (
     <>
       <h3 className="wb-settings-page-title">{text.archives}</h3>
-      <p className="wb-settings-description">{text.archivesDescription}</p>
       {error && (
         <p className="wb-error-text" role="alert">
           {error}
         </p>
       )}
       {archived.length === 0 ? (
-        <div className="wb-archive-empty">
+        <div className="wb-settings-card wb-archive-empty">
           <Archive size={28} strokeWidth={1.5} aria-hidden="true" />
           <p>{text.archivesEmpty}</p>
           <span>{text.archivesEmptyHint}</span>
@@ -73,7 +72,7 @@ export function ArchivedSessions({
       ) : (
         <ul className="wb-archive-list" aria-label={text.archives}>
           {archived.map((session) => (
-            <li key={session.id} className="wb-archive-row">
+            <li key={session.id} className="wb-settings-card wb-archive-row">
               <AgentIcon backend={session.backend} size={18} />
               <div className="wb-archive-copy">
                 <p className="wb-archive-title" title={session.title}>

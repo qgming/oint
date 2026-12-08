@@ -7,6 +7,7 @@ import {
   isPermissionMode,
   migratePermissionMode,
 } from "@/shared/permissions";
+import { isThemeStyle } from "@/shared/themes";
 import {
   BACKEND_IDS,
   type BackendId,
@@ -63,6 +64,7 @@ export interface StoredWorkbenchSession extends WorkbenchSession {
 export function defaultWorkbenchSettings(): WorkbenchSettings {
   return {
     theme: "system",
+    themeStyles: { light: "classic", dark: "classic" },
     language: "zh-CN",
     defaultPermissionMode: DEFAULT_PERMISSION_MODE,
     backends: {
@@ -201,6 +203,10 @@ export function validateSettings(value: unknown): asserts value is WorkbenchSett
   if (
     !record(value) ||
     !["system", "light", "dark"].includes(String(value.theme)) ||
+    (value.themeStyles !== undefined &&
+      (!record(value.themeStyles) ||
+        (value.themeStyles.light !== undefined && !isThemeStyle(value.themeStyles.light)) ||
+        (value.themeStyles.dark !== undefined && !isThemeStyle(value.themeStyles.dark)))) ||
     !["zh-CN", "en-US"].includes(String(value.language)) ||
     (value.defaultBackend !== undefined &&
       !BACKEND_IDS.includes(value.defaultBackend as BackendId)) ||

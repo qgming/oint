@@ -31,16 +31,14 @@ const teams = [
 const snapshot = {
   sessions,
   teams,
-  approvals: [...sessions]
-    .reverse()
-    .map(
-      (session, index) =>
-        ({
-          id: `approval:${session.id}`,
-          sessionId: session.id,
-          createdAt: index,
-        }) as ApprovalRequest,
-    ),
+  approvals: [...sessions].reverse().map(
+    (session, index) =>
+      ({
+        id: `approval:${session.id}`,
+        sessionId: session.id,
+        createdAt: index,
+      }) as ApprovalRequest,
+  ),
 } as WorkbenchSnapshot;
 
 it("shows all team requests and local descendants in the current main conversation", () => {

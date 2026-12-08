@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rename, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WorkbenchStore } from "./store";
+import { defaultWorkbenchSettings, validateSettings, WorkbenchStore } from "./store";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
@@ -30,6 +30,23 @@ async function fixture() {
 }
 
 describe("atomic workbench snapshots", () => {
+  it("loads legacy appearance settings and persists independent light and dark palettes", async () => {
+    const { store, data } = await fixture();
+    delete data.settings.themeStyles;
+    await store.save(data);
+    expect((await store.load()).settings.themeStyles).toBeUndefined();
+    data.settings.themeStyles = { light: "sand", dark: "blue" };
+    await store.save(data);
+    expect((await store.load()).settings.themeStyles).toEqual({ light: "sand", dark: "blue" });
+  });
+
+  it("accepts partial palette preferences and rejects invalid settings before saving", () => {
+    const settings = defaultWorkbenchSettings();
+    expect(() => validateSettings({ ...settings, themeStyles: { dark: "green" } })).not.toThrow();
+    for (const themeStyles of [null, [], "blue", { light: "unknown" }, { dark: 1 }])
+      expect(() => validateSettings({ ...settings, themeStyles })).toThrow("工作台设置格式无效");
+  });
+
   it("persists archive timestamps and rejects invalid archive metadata", async () => {
     const { store, data } = await fixture();
     data.projects.push({ id: "project", name: "test", path: store.directory, createdAt: 1 });

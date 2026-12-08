@@ -62,6 +62,7 @@ import {
   SubagentNavigationContext,
 } from "./subagents";
 import { UsageStatsDialog } from "./UsageStats";
+import { useWorkbenchTheme } from "./useWorkbenchTheme";
 import { WindowControls } from "./WindowControls";
 import "./workbench.css";
 
@@ -112,6 +113,7 @@ type ProjectEditor = { kind: "add" } | { kind: "edit"; project: WorkbenchProject
 
 function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSnapshot }) {
   const text = strings(snapshot.settings.language);
+  const themeMode = useWorkbenchTheme(snapshot.settings);
   const update = useAppUpdates(api);
   const reducedMotion = useMotionPreference();
   const contentHeader = useRef<HTMLDivElement>(null);
@@ -415,18 +417,8 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   }, [pendingSession, snapshot.sessions]);
 
   useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () =>
-      document.documentElement.classList.toggle(
-        "dark",
-        snapshot.settings.theme === "dark" ||
-          (snapshot.settings.theme === "system" && media.matches),
-      );
-    apply();
-    media.addEventListener("change", apply);
     document.documentElement.lang = snapshot.settings.language;
-    return () => media.removeEventListener("change", apply);
-  }, [snapshot.settings.theme, snapshot.settings.language]);
+  }, [snapshot.settings.language]);
 
   const openProject = useCallback(() => {
     setOpenMenu(null);
@@ -994,6 +986,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
           )}
           {settings && (
             <SettingsDialog
+              themeMode={themeMode}
               update={update}
               settings={snapshot.settings}
               backends={snapshot.backends}
