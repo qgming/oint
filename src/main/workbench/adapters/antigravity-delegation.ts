@@ -102,6 +102,7 @@ export async function acpDelegationBridge(
   await writeFile(entry, acpBridgeSource(backend, tools), "utf8");
   const token = randomUUID();
   const requests = new Map<string, { fingerprint: string; result: Promise<JsonObject> }>();
+  let turnSignal = hooks.signal;
   const server = createServer(async (request, response) => {
     const team = request.url === "/team";
     if (
@@ -122,6 +123,10 @@ export async function acpDelegationBridge(
       if (typeof input.requestId !== "string" || !input.requestId)
         throw new Error("缺少原生工具请求 ID。");
       hooks.signal.throwIfAborted();
+      if (turnSignal !== hooks.signal) {
+        requests.clear();
+        turnSignal = hooks.signal;
+      }
       if (team ? !teamAllowed() : !allowed())
         throw new Error(`当前 ${label} 会话没有${team ? "团队" : "派遣"}权限。`);
       if (!owned()) throw new Error("父会话已停止。");
@@ -167,6 +172,7 @@ export async function acpDelegationBridge(
     server.close();
     throw new Error(`无法启动 ${label} 派遣桥接。`);
   }
+  let closing: Promise<void> | undefined;
   return {
     config: {
       name: "oint",
@@ -182,11 +188,15 @@ export async function acpDelegationBridge(
         { name: "OINT_DELEGATE_TOKEN", value: token },
       ],
     },
-    async close() {
-      await new Promise<void>((resolve, reject) => {
+    close() {
+      closing ??= new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeAllConnections();
+      }).catch((error: unknown) => {
+        closing = undefined;
+        throw error;
       });
+      return closing;
     },
   };
 }

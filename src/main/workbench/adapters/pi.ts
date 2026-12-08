@@ -32,6 +32,7 @@ import {
   string,
   timeout,
 } from "./process";
+import { idleTransport, SessionHooks } from "./session-lifetime";
 import { toolOutput } from "./tool-output";
 
 function piDelegationTool(token: string): string {
@@ -155,18 +156,23 @@ export class PiAdapter implements BackendAdapter {
   private process?: OwnedProcess;
   private transport?: JsonTransport;
   private stopped = false;
+  private readonly sessionHooks = new SessionHooks();
+  private readonly token = randomUUID();
+  private policyReady = false;
+  private keepAlive = false;
 
   constructor(private readonly info: BackendInfo) {}
 
   async run(input: BackendRunInput, hooks: BackendHooks): Promise<BackendRunResult> {
     if (!this.info.path) throw new Error("未找到 Pi CLI。");
-    if (this.process) throw new Error("Pi 会话已在执行。");
+    if (this.sessionHooks.busy) throw new Error("Pi 会话已在执行。");
     this.stopped = false;
     hooks.signal.throwIfAborted();
-    const token = randomUUID();
+    const token = this.token;
+    const reusing = Boolean(this.process);
     const args = ["--mode", "rpc"];
     const defaults =
-      input.nativeSessionFile && (!input.model || !input.reasoningEffort)
+      !reusing && input.nativeSessionFile && (!input.model || !input.reasoningEffort)
         ? await readPiDefaults(this.info.path, input.cwd, input.model)
         : undefined;
     const sessionDir = path.join(input.dataDir, "native", "pi", input.sessionId);
@@ -180,10 +186,11 @@ export class PiAdapter implements BackendAdapter {
     if (model) args.push("--model", model);
     if (effort) args.push("--thinking", effort);
     if (
-      input.allowDelegation ||
-      input.allowTeams ||
-      input.permissionMode.startsWith("oint-") ||
-      isPermissionMode(input.permissionMode)
+      !reusing &&
+      (input.allowDelegation ||
+        input.allowTeams ||
+        input.permissionMode.startsWith("oint-") ||
+        isPermissionMode(input.permissionMode))
     ) {
       const bridge = path.join(sessionDir, "oint-delegate.mjs");
       await writeFile(
@@ -197,12 +204,16 @@ export class PiAdapter implements BackendAdapter {
       args.push("--extension", bridge);
     }
     hooks.signal.throwIfAborted();
-    const process = await OwnedProcess.start(this.info.path, args, input.cwd);
+    const process =
+      this.process ??
+      (await OwnedProcess.start(this.info.path, args, input.cwd, undefined, input.keepAlive));
     this.process = process;
-    const transport = new JsonTransport(process, "pi");
+    const transport = this.transport ?? new JsonTransport(process, "pi");
     this.transport = transport;
+    if (input.keepAlive) this.sessionHooks.bind(hooks);
+    this.keepAlive = Boolean(input.keepAlive);
     const done = deferred<void>();
-    let policyReady = false;
+    let policyReady = this.policyReady;
     let text = "";
     let error = "";
     let nativeSessionId = input.nativeSessionId;
@@ -241,6 +252,13 @@ export class PiAdapter implements BackendAdapter {
     if (hooks.signal.aborted) abort();
 
     transport.onMessage = (message) => {
+      if (message.type === "agent_settled") {
+        this.sessionHooks.settleTurn();
+        if (hooks.signal.aborted) {
+          done.reject(cancelled());
+          return;
+        }
+      }
       if (hooks.signal.aborted) return;
       if (
         message.type === "extension_ui_request" &&
@@ -248,6 +266,7 @@ export class PiAdapter implements BackendAdapter {
         message.message === `OINT_POLICY_READY:${token}`
       ) {
         policyReady = true;
+        this.policyReady = true;
         return;
       }
       switch (message.type) {
@@ -457,24 +476,28 @@ export class PiAdapter implements BackendAdapter {
       ) {
         if (images.length) throw new Error("/compact 不接受图片附件。");
         hooks.event({ type: "process-status", status: { phase: "compacting" } });
-        const result = await transport.request(
-          "compact",
-          command.arguments ? { customInstructions: command.arguments } : {},
-          300_000,
-        );
+        this.sessionHooks.startTurn();
+        const result = await transport
+          .request(
+            "compact",
+            command.arguments ? { customInstructions: command.arguments } : {},
+            300_000,
+          )
+          .finally(() => this.sessionHooks.settleTurn());
         hooks.event({ type: "process-status", status: null });
         if (string(result.summary)) {
           text = string(result.summary);
           hooks.event({ type: "text", text });
         }
       } else {
+        this.sessionHooks.startTurn();
         const response = await transport.request(
           "prompt",
           { message: input.prompt, ...(images.length ? { images } : {}) },
           60_000,
         );
-        if (response.disposition !== "handled")
-          await Promise.race([done.promise, transport.failed.promise]);
+        if (response.disposition === "handled") this.sessionHooks.settleTurn();
+        else await Promise.race([done.promise, transport.failed.promise]);
       }
       hooks.signal.throwIfAborted();
       if (error) throw new Error(error);
@@ -499,10 +522,14 @@ export class PiAdapter implements BackendAdapter {
       return { text, nativeSessionId, nativeSessionFile };
     } finally {
       hooks.signal.removeEventListener("abort", abort);
-      if (completed) await process.finish();
-      else await process.stop();
-      this.process = undefined;
-      this.transport = undefined;
+      if (input.keepAlive && process.alive) {
+        idleTransport(transport);
+        this.sessionHooks.release();
+      } else {
+        if (completed) await process.finish();
+        else await process.stop();
+        this.clearSession();
+      }
     }
   }
 
@@ -624,6 +651,7 @@ export class PiAdapter implements BackendAdapter {
 
   async abort(): Promise<void> {
     if (this.stopped) {
+      if (this.keepAlive) return this.sessionHooks.waitForTurn(this.process);
       await this.process?.stop();
       return;
     }
@@ -640,14 +668,36 @@ export class PiAdapter implements BackendAdapter {
           2500,
           "Pi 停止等待超时。",
         );
-      } catch {
+      } catch (error) {
+        if (this.keepAlive && this.process?.running) throw error;
         /* A frozen or unresponsive process is terminated below. */
       }
     }
+    if (this.keepAlive) return this.sessionHooks.waitForTurn(this.process);
     await this.process?.stop();
   }
 
   async dispose(): Promise<void> {
     await this.process?.stop();
+    this.clearSession();
+  }
+
+  hasSession(): boolean {
+    return this.process?.alive === true;
+  }
+
+  backgroundJob() {
+    return this.process?.job;
+  }
+  canReuse() {
+    return this.process?.running === true && this.sessionHooks.settled;
+  }
+
+  private clearSession(): void {
+    this.process = undefined;
+    this.transport = undefined;
+    this.policyReady = false;
+    this.sessionHooks.settleTurn();
+    this.sessionHooks.release();
   }
 }

@@ -7,6 +7,7 @@ export async function startAntigravity(
   cwd: string,
   launch: BackendLaunchConfiguration = {},
   permissionMode = "",
+  session = false,
 ): Promise<OwnedProcess> {
   const magpie =
     launch.launchMode === "magpie"
@@ -21,5 +22,6 @@ export async function startAntigravity(
     ],
     cwd,
     magpie?.env,
+    session,
   );
 }

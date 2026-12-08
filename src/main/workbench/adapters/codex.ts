@@ -30,6 +30,7 @@ import {
   object,
   string,
 } from "./process";
+import { idleTransport, SessionHooks } from "./session-lifetime";
 
 const permissionChoices: Choice[] = [
   { id: "accept", label: "允许这次" },
@@ -126,12 +127,16 @@ export class CodexAdapter implements BackendAdapter {
   private transport?: JsonTransport;
   private threadId = "";
   private turnId = "";
+  private readonly sessionHooks = new SessionHooks();
+  private threadResponse?: JsonObject;
+  private permissionHooks?: Awaited<ReturnType<typeof prepareCodexPermissionHooks>>;
+  private keepAlive = false;
 
   constructor(private readonly info: BackendInfo) {}
 
   async run(input: BackendRunInput, hooks: BackendHooks): Promise<BackendRunResult> {
     if (!this.info.path) throw new Error("未找到 Codex CLI。");
-    if (this.process) throw new Error("Codex 会话已在执行。");
+    if (this.sessionHooks.busy) throw new Error("Codex 会话已在执行。");
     hooks.signal.throwIfAborted();
     const command = slashCommand(input.prompt);
     const compact = command?.name === "compact";
@@ -139,14 +144,21 @@ export class CodexAdapter implements BackendAdapter {
       throw new Error(
         `/${command.name} 是 Codex 终端界面命令，app-server 未提供对应执行接口。请使用输入框的 Agent、模型或权限设置。 / This Codex TUI command is unavailable through app-server.`,
       );
-    const process = await OwnedProcess.start(
-      this.info.path,
-      ["app-server", "--listen", "stdio://"],
-      input.cwd,
-    );
+    const reusing = Boolean(this.process);
+    const process =
+      this.process ??
+      (await OwnedProcess.start(
+        this.info.path,
+        ["app-server", "--listen", "stdio://"],
+        input.cwd,
+        undefined,
+        input.keepAlive,
+      ));
     this.process = process;
-    const transport = new JsonTransport(process, "jsonrpc");
+    const transport = this.transport ?? new JsonTransport(process, "jsonrpc");
     this.transport = transport;
+    if (input.keepAlive) this.sessionHooks.bind(hooks);
+    this.keepAlive = Boolean(input.keepAlive);
     const done = deferred<void>();
     const messages = new Map<string, string>();
     let messageSegments: { id: string; text: string }[] = [];
@@ -199,7 +211,7 @@ export class CodexAdapter implements BackendAdapter {
     };
     let nativeSessionFile = input.nativeSessionFile;
     let resolvingDefaults = false;
-    let permissionHooks: Awaited<ReturnType<typeof prepareCodexPermissionHooks>> | undefined;
+    let permissionHooks = this.permissionHooks;
     const ignoredThreads = new Set<string>();
     const pendingThreadNames = new Map<string, string>();
     let emittedThreadName = "";
@@ -271,6 +283,22 @@ export class CodexAdapter implements BackendAdapter {
     };
 
     transport.onMessage = (message) => {
+      const threadId = string(object(message.params).threadId);
+      if (threadId && this.threadId && threadId !== this.threadId) return;
+      if (message.method === "turn/started") {
+        this.turnId = string(object(object(message.params).turn).id);
+        if (hooks.signal.aborted) abort();
+      }
+      if (
+        message.method === "turn/completed" ||
+        (compact && message.method === "thread/compacted")
+      ) {
+        this.sessionHooks.settleTurn();
+        if (hooks.signal.aborted) {
+          done.reject(cancelled());
+          return;
+        }
+      }
       if (hooks.signal.aborted) return;
       const method = string(message.method);
       const params = object(message.params);
@@ -536,8 +564,10 @@ export class CodexAdapter implements BackendAdapter {
     };
 
     try {
-      await initializeCodex(transport, this.info.path, input.cwd);
-      transport.send({ method: "initialized", params: {} });
+      if (!reusing) {
+        await initializeCodex(transport, this.info.path, input.cwd);
+        transport.send({ method: "initialized", params: {} });
+      }
       const skillRequested = input.command?.path !== undefined || /^\$[^\s]+/u.test(input.prompt);
       const skills = skillRequested
         ? await transport.request("skills/list", { cwds: [input.cwd] }, 10_000)
@@ -566,8 +596,15 @@ export class CodexAdapter implements BackendAdapter {
           ? { config: { "hooks.PreToolUse": [], "hooks.PermissionRequest": [] } }
           : {}),
       };
-      if (isPermissionMode(input.permissionMode) && input.permissionMode !== "full-access") {
-        permissionHooks = await prepareCodexPermissionHooks(input, hooks);
+      if (
+        !reusing &&
+        isPermissionMode(input.permissionMode) &&
+        input.permissionMode !== "full-access"
+      ) {
+        permissionHooks = await prepareCodexPermissionHooks(
+          input,
+          input.keepAlive ? this.sessionHooks.hooks : hooks,
+        );
         options.config = permissionHooks.config;
         resolvingDefaults = true;
         const probe = await transport.request(
@@ -587,7 +624,7 @@ export class CodexAdapter implements BackendAdapter {
           resolvingDefaults = false;
         }
       }
-      if (input.nativeSessionId) {
+      if (!reusing && input.nativeSessionId) {
         // Resume restores prior per-thread overrides. Resolve a fresh ephemeral
         // thread first so "Default" really follows this project's current CLI config.
         resolvingDefaults = true;
@@ -632,47 +669,51 @@ export class CodexAdapter implements BackendAdapter {
       // Native defaults resolve the model/effort, never replace an explicit product policy.
       if (isPermissionMode(input.permissionMode))
         Object.assign(options, codexPermissionOverrides(input.permissionMode));
-      const threadResponse = input.nativeSessionId
-        ? await transport.request(
-            "thread/resume",
-            { ...options, threadId: input.nativeSessionId, excludeTurns: true },
-            60_000,
-          )
-        : await transport.request(
-            "thread/start",
-            {
-              ...options,
-              ephemeral: false,
-              ...((input.registerDelegation ?? input.allowDelegation) ||
-              (input.registerTeams ?? input.allowTeams)
-                ? {
-                    dynamicTools: [
-                      ...((input.registerDelegation ?? input.allowDelegation)
-                        ? [
-                            {
-                              type: "function",
-                              name: DELEGATION_TOOL_NAME,
-                              description: DELEGATION_DESCRIPTION,
-                              inputSchema: DELEGATION_SCHEMA,
-                            },
-                          ]
-                        : []),
-                      ...((input.registerTeams ?? input.allowTeams)
-                        ? [
-                            {
-                              type: "function",
-                              name: TEAM_TOOL_NAME,
-                              description: TEAM_DESCRIPTION,
-                              inputSchema: TEAM_SCHEMA,
-                            },
-                          ]
-                        : []),
-                    ],
-                  }
-                : {}),
-            },
-            60_000,
-          );
+      const threadResponse =
+        this.threadResponse ??
+        (input.nativeSessionId
+          ? await transport.request(
+              "thread/resume",
+              { ...options, threadId: input.nativeSessionId, excludeTurns: true },
+              60_000,
+            )
+          : await transport.request(
+              "thread/start",
+              {
+                ...options,
+                ephemeral: false,
+                ...((input.registerDelegation ?? input.allowDelegation) ||
+                (input.registerTeams ?? input.allowTeams)
+                  ? {
+                      dynamicTools: [
+                        ...((input.registerDelegation ?? input.allowDelegation)
+                          ? [
+                              {
+                                type: "function",
+                                name: DELEGATION_TOOL_NAME,
+                                description: DELEGATION_DESCRIPTION,
+                                inputSchema: DELEGATION_SCHEMA,
+                              },
+                            ]
+                          : []),
+                        ...((input.registerTeams ?? input.allowTeams)
+                          ? [
+                              {
+                                type: "function",
+                                name: TEAM_TOOL_NAME,
+                                description: TEAM_DESCRIPTION,
+                                inputSchema: TEAM_SCHEMA,
+                              },
+                            ]
+                          : []),
+                      ],
+                    }
+                  : {}),
+              },
+              60_000,
+            ));
+      this.threadResponse = threadResponse;
+      this.permissionHooks = permissionHooks;
       const thread = object(threadResponse.thread);
       // The CLI resolves inherited defaults and named profiles for this project.
       readOnly ||=
@@ -704,10 +745,12 @@ export class CodexAdapter implements BackendAdapter {
             "Codex /compact 不接受参数或图片附件。 / Codex /compact does not accept arguments or attachments.",
           );
         hooks.event({ type: "process-status", status: { phase: "compacting" } });
+        this.sessionHooks.startTurn();
         await transport.request("thread/compact/start", { threadId: this.threadId }, 60_000);
       } else if (command?.name === "review") {
         if (input.attachments.length)
           throw new Error("/review 不接受图片附件。 / /review does not accept image attachments.");
+        this.sessionHooks.startTurn();
         const review = await transport.request(
           "review/start",
           {
@@ -721,6 +764,7 @@ export class CodexAdapter implements BackendAdapter {
         );
         this.turnId = string(object(review.turn).id) || this.turnId;
       } else {
+        this.sessionHooks.startTurn();
         const turnResponse = await transport.request(
           "turn/start",
           {
@@ -740,29 +784,30 @@ export class CodexAdapter implements BackendAdapter {
         );
         this.turnId = string(object(turnResponse.turn).id) || this.turnId;
       }
+      // Stop may arrive before turn/start replies with the ID required by interrupt.
+      if (hooks.signal.aborted) await this.abort();
       await Promise.race([done.promise, transport.failed.promise]);
       hooks.signal.throwIfAborted();
       if (compact) {
         hooks.event({ type: "process-status", status: null });
         hooks.event({ type: "notice", topic: "info", text: "Codex /compact completed." });
       }
-      // Native managed terminals are cleaned before the process tree is killed.
-      // Older app-servers can lack this method; the owned tree kill still applies.
-      await transport
-        .request("thread/backgroundTerminals/clean", { threadId: this.threadId }, 5000)
-        .catch(() => undefined);
       completed = true;
       return { text, nativeSessionId: this.threadId, nativeSessionFile };
     } finally {
       closing = true;
       hooks.signal.removeEventListener("abort", abort);
-      if (completed) await process.finish();
-      else await process.stop();
-      await permissionHooks?.close();
-      this.process = undefined;
-      this.transport = undefined;
-      this.threadId = "";
       this.turnId = "";
+      if (input.keepAlive && process.alive) {
+        this.permissionHooks = permissionHooks;
+        idleTransport(transport);
+        this.sessionHooks.release();
+      } else {
+        if (completed) await process.finish();
+        else await process.stop();
+        await permissionHooks?.close();
+        this.clearSession();
+      }
     }
   }
 
@@ -961,12 +1006,41 @@ export class CodexAdapter implements BackendAdapter {
     if (this.transport && this.threadId && this.turnId && !this.process?.paused) {
       await this.transport
         .request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId }, 2000)
-        .catch(() => undefined);
+        .catch((error) => {
+          if (this.keepAlive && this.process?.running) throw error;
+        });
     }
+    if (this.keepAlive) return this.sessionHooks.waitForTurn(this.process);
     await this.process?.stop();
   }
 
   async dispose(): Promise<void> {
     await this.process?.stop();
+    await this.permissionHooks?.close();
+    this.clearSession();
+  }
+
+  hasSession(): boolean {
+    return this.process?.alive === true;
+  }
+
+  backgroundJob() {
+    return this.process?.job;
+  }
+  canReuse() {
+    return (
+      this.process?.running === true && Boolean(this.threadResponse) && this.sessionHooks.settled
+    );
+  }
+
+  private clearSession(): void {
+    this.process = undefined;
+    this.transport = undefined;
+    this.threadResponse = undefined;
+    this.permissionHooks = undefined;
+    this.threadId = "";
+    this.turnId = "";
+    this.sessionHooks.settleTurn();
+    this.sessionHooks.release();
   }
 }

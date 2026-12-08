@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
+  BackgroundTask,
   ProjectDiff,
   Team,
   WorkbenchApi,
@@ -37,6 +38,61 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("shows background processes below subagents with status on the right, refreshes and stops polling when closed", async () => {
+  let tasks: BackgroundTask[] = [
+    { id: "job:42:1", name: "node", pid: 42, backend: "codex", status: "running" },
+  ];
+  const backgroundTasks = vi.fn(async () => tasks);
+  const child: WorkbenchSession = {
+    ...session,
+    id: "child",
+    parentSessionId: session.id,
+    title: "Worker",
+  };
+  render(
+    <SessionStatus
+      anchorRef={{ current: null }}
+      session={session}
+      snapshot={{ ...snapshot, sessions: [session, child] }}
+      api={
+        {
+          projectDiff: async () => summary,
+          backgroundTasks,
+          workspaceOpeners: async () => [],
+        } as unknown as WorkbenchApi
+      }
+      text={text}
+      reportError={vi.fn()}
+      onInspect={vi.fn()}
+      onOpenDiff={vi.fn()}
+      onOpenGit={vi.fn()}
+      onOpenTeam={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: text.sessionStatus }));
+  const section = await screen.findByRole("region", { name: text.backgroundTasks });
+  await within(section).findByText("node · 42");
+  expect(section.previousElementSibling?.getAttribute("aria-label")).toBe(text.subagents);
+  expect(
+    within(section).getByText(text.backgroundRunning).classList.contains("wb-status-value"),
+  ).toBe(true);
+  vi.useFakeTimers();
+  // The initial response scheduled a real timer; reopen to switch polling to the fake clock.
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: text.sessionStatus }));
+  await act(async () => {});
+  tasks = [{ ...tasks[0]!, status: "exited" }];
+  await act(async () => vi.advanceTimersByTime(2000));
+  expect(screen.getByText(text.backgroundExited)).toBeTruthy();
+  backgroundTasks.mockRejectedValueOnce(new Error("unavailable"));
+  await act(async () => vi.advanceTimersByTime(2000));
+  expect(screen.getByText(text.backgroundTasksUnavailable)).toBeTruthy();
+  const calls = backgroundTasks.mock.calls.length;
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await act(async () => vi.advanceTimersByTime(20_000));
+  expect(backgroundTasks).toHaveBeenCalledTimes(calls);
+});
+
 it.each(["active", "paused", "closed"] as const)(
   "shows the team's %s state directly below the agent and opens its sidebar page",
   async (status) => {
@@ -59,6 +115,7 @@ it.each(["active", "paused", "closed"] as const)(
         api={
           {
             projectDiff: vi.fn(async () => summary),
+            backgroundTasks: vi.fn(async () => []),
             workspaceOpeners: vi.fn(async () => []),
           } as unknown as WorkbenchApi
         }
@@ -98,6 +155,7 @@ it("coalesces streaming snapshots and reopened panels, polls after completion an
   );
   const api = {
     projectDiff,
+    backgroundTasks: vi.fn(async () => []),
     workspaceOpeners: vi.fn(async () => []),
   } as unknown as WorkbenchApi;
   const props = {

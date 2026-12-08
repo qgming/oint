@@ -313,6 +313,14 @@ export interface WorkbenchSession {
   messages: WorkbenchMessage[];
 }
 
+export interface BackgroundTask {
+  id: string;
+  pid: number;
+  name: string;
+  backend: BackendId;
+  status: "running" | "exited";
+}
+
 export type TaskStatus =
   | "queued"
   | "running"
@@ -911,6 +919,7 @@ export interface WorkbenchApi extends UpdateApi {
   /** Atomically take a pending input out of the queue; absent if already delivered. */
   removeQueuedMessage(sessionId: string, messageId: string): Promise<QueuedMessage | undefined>;
   stop(sessionId: string): Promise<void>;
+  backgroundTasks(sessionId: string): Promise<BackgroundTask[]>;
   respondApproval(id: string, answer: ApprovalAnswer): Promise<void>;
   pickAttachments(): Promise<Attachment[]>;
   importAttachments(paths: string[]): Promise<Attachment[]>;

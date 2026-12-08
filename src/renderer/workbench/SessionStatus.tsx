@@ -4,6 +4,7 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
   BACKEND_LABELS,
+  type BackgroundTask,
   type ProjectDiff,
   type SessionStatus as SessionStatusValue,
   type TaskStatus,
@@ -75,6 +76,49 @@ export function SessionStatus({
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [diff, setDiff] = useState<ProjectDiff | null>(null);
+  const [background, setBackground] = useState<BackgroundTask[] | null>(null);
+  const [backgroundError, setBackgroundError] = useState(false);
+  const backgroundRequest = useRef<{
+    api: WorkbenchApi;
+    sessionId: string;
+    promise: Promise<BackgroundTask[]>;
+  } | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setBackground(null);
+    setBackgroundError(false);
+    const refresh = () => {
+      let request = backgroundRequest.current;
+      if (!request || request.api !== api || request.sessionId !== session.id) {
+        request = { api, sessionId: session.id, promise: api.backgroundTasks(session.id) };
+        backgroundRequest.current = request;
+      }
+      const current = request;
+      void current.promise
+        .then(
+          (tasks) => {
+            if (active) {
+              setBackground(tasks);
+              setBackgroundError(false);
+            }
+          },
+          () => {
+            if (active) setBackgroundError(true);
+          },
+        )
+        .finally(() => {
+          if (backgroundRequest.current === current) backgroundRequest.current = null;
+          if (active) timer = setTimeout(refresh, DIFF_REFRESH_INTERVAL);
+        });
+    };
+    refresh();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [api, open, session.id]);
   const diffRequest = useRef<{
     api: WorkbenchApi;
     sessionId: string;
@@ -356,6 +400,45 @@ export function SessionStatus({
                 </div>
               </section>
             )}
+            <section
+              className="wb-status-section wb-status-agents"
+              aria-label={text.backgroundTasks}
+            >
+              <div className="wb-status-agents-heading">
+                <h2>{text.backgroundTasks}</h2>
+              </div>
+              <div className="wb-status-agent-list">
+                {backgroundError ? (
+                  <div className="wb-status-row">{text.backgroundTasksUnavailable}</div>
+                ) : background === null ? (
+                  <div className="wb-status-row" aria-busy="true">
+                    …
+                  </div>
+                ) : !background.length ? (
+                  <div className="wb-status-row">{text.noBackgroundTasks}</div>
+                ) : (
+                  background.map((task) => (
+                    <div
+                      key={task.id}
+                      className="wb-status-row"
+                      title={`${BACKEND_LABELS[task.backend]} · PID ${task.pid}`}
+                    >
+                      <AgentIcon backend={task.backend} size={16} />
+                      <span className="wb-status-name">
+                        {task.name} · {task.pid}
+                      </span>
+                      <span className="wb-status-value wb-status-current">
+                        <span
+                          className="wb-status-dot"
+                          data-state={task.status === "running" ? "running" : "idle"}
+                        />
+                        {task.status === "running" ? text.backgroundRunning : text.backgroundExited}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

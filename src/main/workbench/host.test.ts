@@ -61,6 +61,7 @@ async function fixture(
     dispose?: (input: BackendRunInput | undefined) => Promise<void>;
     created?: (backend: BackendId, info: BackendInfo) => void;
     steer?: (text: string, input: BackendRunInput | undefined) => Promise<boolean>;
+    persistent?: boolean;
   } = {},
 ) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "oint-host-")));
@@ -75,8 +76,10 @@ async function fixture(
       lifecycle.created?.(backend, info);
       let activeSession = "";
       let activeInput: BackendRunInput | undefined;
+      let alive = false;
       return {
         run(input, hooks) {
+          alive = true;
           activeSession = input.sessionId;
           activeInput = input;
           calls.push(input);
@@ -88,7 +91,9 @@ async function fixture(
         },
         async dispose() {
           await lifecycle.dispose?.(activeInput);
+          alive = false;
         },
+        ...(lifecycle.persistent ? { hasSession: () => alive, canReuse: () => alive } : {}),
         ...(lifecycle.steer
           ? { steer: (text: string) => lifecycle.steer!(text, activeInput) }
           : {}),
@@ -112,6 +117,113 @@ afterEach(async () => {
       throw new Error("Unexpected fixture path");
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+describe("native session lifetime", () => {
+  it("closes a retained CLI to unblock a turn that cannot acknowledge interruption", async () => {
+    const ended = deferred<void>();
+    const disposed = vi.fn(async () => {
+      ended.resolve();
+    });
+    const { host, session, calls } = await fixture(
+      async () => {
+        await ended.promise;
+        return { text: "interrupted" };
+      },
+      { persistent: true, abort: () => ended.promise, dispose: disposed },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "wait" });
+    await until(() => calls.length === 1);
+    await host.dispose();
+    expect(disposed).toHaveBeenCalled();
+    expect(host.hasActiveRuns()).toBe(false);
+  });
+  it.each(BACKEND_IDS)(
+    "retains %s across turns, stop, configuration changes and deletion until app exit",
+    async (backend) => {
+      const created = vi.fn();
+      const disposed = vi.fn(async () => {});
+      const { host, session, calls } = await fixture(
+        async (input, hooks) => {
+          hooks.event({ type: "native-session", id: `native-${input.sessionId}` });
+          if (input.prompt === "wait")
+            await new Promise<void>((resolve) =>
+              hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+            );
+          return { text: "done", nativeSessionId: `native-${input.sessionId}` };
+        },
+        { persistent: true, created, dispose: disposed },
+      );
+      const current = await session(backend);
+      for (const text of ["first", "second"]) {
+        await host.send({ sessionId: current.id, text });
+        await host.waitForIdle();
+      }
+      expect(created).toHaveBeenCalledTimes(1);
+      expect(calls.every((input) => input.keepAlive)).toBe(true);
+      expect(disposed).not.toHaveBeenCalled();
+      await host.send({ sessionId: current.id, text: "wait" });
+      await until(() => calls.length === 3);
+      await host.stop(current.id);
+      expect(disposed).not.toHaveBeenCalled();
+      await host.send({ sessionId: current.id, text: "after-stop" });
+      await host.waitForIdle();
+      expect(created).toHaveBeenCalledTimes(1);
+      await host.configureSession(current.id, {
+        model: "changed",
+        permissionMode: "",
+        reasoningEffort: "",
+      });
+      await host.send({ sessionId: current.id, text: "after-config" });
+      await host.waitForIdle();
+      expect(created).toHaveBeenCalledTimes(2);
+      expect(disposed).not.toHaveBeenCalled();
+      await host.archiveSession(current.id);
+      expect(disposed).not.toHaveBeenCalled();
+      await host.deleteSession(current.id);
+      expect(disposed).not.toHaveBeenCalled();
+      expect(host.hasActiveRuns()).toBe(true);
+      await host.dispose();
+      expect(disposed).toHaveBeenCalledTimes(2);
+      expect(host.hasActiveRuns()).toBe(false);
+    },
+  );
+
+  it("preserves failed sessions and closes previous CLI sessions when a CLI switch takes effect", async () => {
+    const disposed: string[] = [];
+    const { host, session } = await fixture(
+      async (input) => {
+        if (input.prompt === "fail") throw new Error("provider failed");
+        return { text: "done" };
+      },
+      {
+        persistent: true,
+        dispose: async (input) => {
+          disposed.push(input?.prompt ?? "");
+        },
+      },
+    );
+    const current = await session("codex");
+    await host.send({ sessionId: current.id, text: "fail" });
+    await host.waitForIdle();
+    expect(disposed).toEqual([]);
+    await host.send({ sessionId: current.id, text: "retry" });
+    await host.waitForIdle();
+    expect(disposed).toEqual([]);
+    await host.configureSession(current.id, {
+      backend: "pi",
+      model: "",
+      permissionMode: "",
+      reasoningEffort: "",
+    });
+    await host.send({ sessionId: current.id, text: "new-cli" });
+    await host.waitForIdle();
+    expect(disposed.sort()).toEqual(["fail", "retry"]);
+    await host.dispose();
+    expect(disposed).toHaveLength(3);
+    expect(disposed[2]).toContain("new-cli");
+  });
 });
 
 describe("conversation archive", () => {

@@ -18,6 +18,7 @@ import {
   BACKEND_LABELS,
   type BackendId,
   type BackendInfo,
+  type BackgroundTask,
   backendCatalogIdentity,
   backendCommandCatalogIdentity,
   builtinToolEnabled,
@@ -55,6 +56,7 @@ import type {
   NativeTitleTarget,
 } from "./backend";
 import { ORCHESTRATION_INPUT } from "./backend";
+import { type BackgroundJob, readBackgroundTasks } from "./background-tasks";
 import {
   foldOintUsage,
   NATIVE_SCAN_BACKENDS,
@@ -120,6 +122,15 @@ interface PendingApproval {
   resolve: (answer: ApprovalAnswer) => void;
   reject: (error: Error) => void;
   cleanup: () => void;
+}
+
+interface SessionBackend {
+  adapter: BackendAdapter;
+  key: string;
+  backend: BackendId;
+  reusable?: boolean;
+  nativeSessionId?: string;
+  nativeSessionFile?: string;
 }
 
 const ACTIVE_SESSION_STATUSES = new Set([
@@ -215,6 +226,9 @@ export class WorkbenchHost {
   readonly dataDir: string;
   private readonly scheduler = new SessionScheduler();
   private readonly runs = new Map<string, ActiveRun>();
+  private readonly sessionBackends = new Map<string, SessionBackend[]>();
+  private readonly backgroundHistory = new Map<string, BackgroundTask[]>();
+  private readonly backgroundReads = new Map<string, Promise<BackgroundTask[]>>();
   private readonly approvals = new Map<string, PendingApproval>();
   private readonly requests = new Map<
     string,
@@ -238,6 +252,7 @@ export class WorkbenchHost {
   private titleRefreshGeneration = 0;
   private disposed = false;
   private preparingUpdate = false;
+  private closingSessions = false;
   private disposal?: Promise<void>;
 
   constructor(
@@ -1351,6 +1366,33 @@ export class WorkbenchHost {
     return this.stopSession(sessionId);
   }
 
+  backgroundTasks(sessionId: string): Promise<BackgroundTask[]> {
+    this.availableSession(sessionId);
+    const pending = this.backgroundReads.get(sessionId);
+    if (pending) return pending;
+    const jobs: BackgroundJob[] = [...this.descendantIds(sessionId)].flatMap((id) =>
+      (this.sessionBackends.get(id) ?? []).flatMap(({ adapter, backend }) => {
+        const job = adapter.backgroundJob?.();
+        return job ? [{ ...job, backend }] : [];
+      }),
+    );
+    const request = readBackgroundTasks(jobs)
+      .then((running) => {
+        const ids = new Set(running.map((task) => task.id));
+        const exited = (this.backgroundHistory.get(sessionId) ?? [])
+          .filter((task) => !ids.has(task.id))
+          .map((task): BackgroundTask => ({ ...task, status: "exited" }));
+        const tasks = [...running, ...exited.slice(0, 50)];
+        this.backgroundHistory.set(sessionId, tasks);
+        return tasks;
+      })
+      .finally(() => {
+        if (this.backgroundReads.get(sessionId) === request) this.backgroundReads.delete(sessionId);
+      });
+    this.backgroundReads.set(sessionId, request);
+    return request;
+  }
+
   private async stopSession(
     sessionId: string,
     preserveMessages: boolean | "tree" = false,
@@ -1467,7 +1509,29 @@ export class WorkbenchHost {
   }
 
   hasActiveRuns(): boolean {
-    return this.runs.size > 0 || this.pumps.size > 0;
+    return (
+      this.runs.size > 0 ||
+      this.pumps.size > 0 ||
+      [...this.sessionBackends.values()].some((entries) =>
+        entries.some(({ adapter }) => adapter.hasSession?.()),
+      )
+    );
+  }
+
+  private async disposeSessionBackends(sessionId: string): Promise<void> {
+    const entries = this.sessionBackends.get(sessionId);
+    if (!entries) return;
+    const results = await Promise.allSettled(
+      entries.map(async (entry) => {
+        await entry.adapter.dispose();
+        this.unconfirmedAdapters.delete(entry.adapter);
+        const index = entries.indexOf(entry);
+        if (index >= 0) entries.splice(index, 1);
+      }),
+    );
+    if (!entries.length) this.sessionBackends.delete(sessionId);
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
   }
 
   async waitForIdle(): Promise<void> {
@@ -1507,30 +1571,47 @@ export class WorkbenchHost {
   }
 
   private async close(): Promise<void> {
-    const roots = this.data.sessions.filter(
-      (session) =>
-        !session.parentSessionId &&
-        session.archivedAt === undefined &&
-        [...this.descendantIds(session.id)].some(
-          (id) =>
-            this.runs.has(id) ||
-            this.pumps.has(id) ||
-            this.session(id).pendingMessages?.length ||
-            this.liveTasks(id).length,
-        ),
-    );
-    await Promise.all(roots.map((session) => this.stopSession(session.id)));
-    await this.waitForIdle();
-    // An earlier failed stop must not turn a later exit click into a false success.
-    for (const [adapter] of this.unconfirmedAdapters) {
-      await adapter.dispose();
-      this.unconfirmedAdapters.delete(adapter);
+    this.closingSessions = true;
+    try {
+      const roots = this.data.sessions.filter(
+        (session) =>
+          !session.parentSessionId &&
+          session.archivedAt === undefined &&
+          [...this.descendantIds(session.id)].some(
+            (id) =>
+              this.runs.has(id) ||
+              this.pumps.has(id) ||
+              this.sessionBackends.has(id) ||
+              this.session(id).pendingMessages?.length ||
+              this.liveTasks(id).length,
+          ),
+      );
+      const stopped = roots.map((session) => this.stopSession(session.id));
+      // App exit is the one unconditional teardown boundary. Dispose native
+      // connections concurrently so an unresponsive interrupt cannot block exit.
+      const closed = await Promise.allSettled([
+        ...stopped,
+        ...[...this.sessionBackends.keys()].map((id) => this.disposeSessionBackends(id)),
+      ]);
+      await this.waitForIdle();
+      await Promise.all(
+        [...this.sessionBackends.keys()].map((id) => this.disposeSessionBackends(id)),
+      );
+      // An earlier failed stop must not turn a later exit click into a false success.
+      for (const [adapter] of this.unconfirmedAdapters) {
+        await adapter.dispose();
+        this.unconfirmedAdapters.delete(adapter);
+      }
+      const failure = closed.find((result) => result.status === "rejected");
+      if (failure?.status === "rejected" && this.sessionBackends.size) throw failure.reason;
+      if (this.idleTimer) clearInterval(this.idleTimer);
+      this.idleTimer = undefined;
+      if (this.emitTimer) clearTimeout(this.emitTimer);
+      this.emitTimer = undefined;
+      await this.store.flush();
+    } finally {
+      this.closingSessions = false;
     }
-    if (this.idleTimer) clearInterval(this.idleTimer);
-    this.idleTimer = undefined;
-    if (this.emitTimer) clearTimeout(this.emitTimer);
-    this.emitTimer = undefined;
-    await this.store.flush();
   }
 
   private newSession(input: {
@@ -1701,7 +1782,49 @@ export class WorkbenchHost {
         info.capabilities.delegation && builtinToolEnabled(this.data.settings.tools, "delegation");
       const teamsEnabled =
         info.capabilities.delegation && builtinToolEnabled(this.data.settings.tools, "teams");
-      run.adapter = this.options.factory(session.backend, info);
+      // Native startup settings can require a new connection. Keep previous
+      // services alive across model/permission changes; only a CLI switch closes them.
+      const key = JSON.stringify([
+        session.backend,
+        info.path,
+        info.launchMode,
+        info.magpieExecutable,
+        run.cwd,
+        session.model,
+        session.permissionMode,
+        session.permissionCeiling,
+        session.reasoningEffort,
+        session.agent,
+        delegationEnabled,
+        teamsEnabled,
+      ]);
+      if (this.sessionBackends.get(session.id)?.some((entry) => entry.backend !== session.backend))
+        await this.disposeSessionBackends(session.id);
+      const entries = this.sessionBackends.get(session.id) ?? [];
+      // A CLI can exit on its own. Release only jobs with no remaining services.
+      for (const entry of [...entries]) {
+        if (!entry.adapter.hasSession?.()) {
+          await entry.adapter.dispose();
+          entries.splice(entries.indexOf(entry), 1);
+        }
+      }
+      const previous = entries.at(-1);
+      if (
+        previous?.reusable &&
+        previous.key === key &&
+        previous.adapter.hasSession?.() &&
+        (previous.adapter.canReuse?.() ?? true) &&
+        previous.nativeSessionId === session.nativeSessionId &&
+        previous.nativeSessionFile === session.nativeSessionFile
+      ) {
+        run.adapter = previous.adapter;
+      } else {
+        run.adapter = this.options.factory(session.backend, info);
+        if (run.adapter.hasSession) {
+          entries.push({ adapter: run.adapter, key, backend: session.backend });
+          this.sessionBackends.set(session.id, entries);
+        }
+      }
       this.setRunStatus(run, "running");
       const turn = session.turns?.find((item) => item.id === run.turnId);
       if (turn) turn.status = "running";
@@ -1736,6 +1859,7 @@ export class WorkbenchHost {
           allowTeams: teamsEnabled,
           registerTeams: teamsEnabled,
           dataDir: this.dataDir,
+          keepAlive: true,
         },
         {
           signal: run.controller.signal,
@@ -1765,7 +1889,24 @@ export class WorkbenchHost {
       outcome = { status: "interrupted", text: errorText(error) };
     }
     try {
-      await run.adapter?.dispose();
+      const entry = this.sessionBackends
+        .get(session.id)
+        ?.find(({ adapter }) => adapter === run.adapter);
+      if (!this.closingSessions && run.adapter?.hasSession?.()) {
+        if (entry) {
+          entry.nativeSessionId = session.nativeSessionId;
+          entry.nativeSessionFile = session.nativeSessionFile;
+          entry.reusable = outcome.status === "completed" || outcome.status === "cancelled";
+        }
+      } else {
+        await run.adapter?.dispose();
+        if (entry) {
+          const entries = this.sessionBackends.get(session.id);
+          const index = entries?.indexOf(entry) ?? -1;
+          if (entries && index >= 0) entries.splice(index, 1);
+          if (!entries?.length) this.sessionBackends.delete(session.id);
+        }
+      }
       if (run.adapter) this.unconfirmedAdapters.delete(run.adapter);
     } catch (error) {
       const reason = `后端停止尚未确认：${errorText(error)}。此目录暂不启动新任务。`;

@@ -44,8 +44,15 @@ function fingerprint(payload: JsonObject): string {
 export function codexHookPolicy(input: BackendRunInput, hooks: BackendHooks) {
   const decisions = new Map<string, { fingerprint: string; allowed: Promise<boolean> }>();
   const reviewed = new Map<string, number>();
+  let turnSignal = hooks.signal;
   return async (payload: JsonObject): Promise<JsonObject> => {
-    hooks.signal.throwIfAborted();
+    const signal = hooks.signal;
+    signal.throwIfAborted();
+    if (turnSignal !== signal) {
+      decisions.clear();
+      reviewed.clear();
+      turnSignal = signal;
+    }
     const event = payload.hook_event_name;
     if (
       !events.includes(event as (typeof events)[number]) ||
@@ -74,7 +81,7 @@ export function codexHookPolicy(input: BackendRunInput, hooks: BackendHooks) {
           { id: "deny", label: "拒绝" },
         ],
       });
-      hooks.signal.throwIfAborted();
+      signal.throwIfAborted();
       return answer.choice === "allow";
     };
     if (event === "PreToolUse") {

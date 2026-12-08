@@ -207,7 +207,25 @@ env_http_headers = { "X-Native-Env" = "OINT_IDENTITY_HEADER" }
     const adapter = new CodexAdapter(test.info);
     const timer = setTimeout(() => test.controller.abort(), 30_000);
     try {
-      expect((await adapter.run(test.input, test.hooks)).text).toContain("Local response");
+      const first = await adapter.run({ ...test.input, keepAlive: true }, test.hooks);
+      expect(first.text).toContain("Local response");
+      const job = adapter.backgroundJob();
+      expect(adapter.canReuse()).toBe(true);
+      expect(
+        (
+          await adapter.run(
+            {
+              ...test.input,
+              ...first,
+              prompt: "Second local response",
+              turnId: "second",
+              keepAlive: true,
+            },
+            test.hooks,
+          )
+        ).text,
+      ).toContain("Local response");
+      expect(adapter.backgroundJob()?.name).toBe(job?.name);
     } finally {
       clearTimeout(timer);
       await adapter.dispose();
@@ -257,7 +275,25 @@ it.skipIf(!enabled)(
     const adapter = new ClaudeAdapter(test.info);
     const timer = setTimeout(() => test.controller.abort(), 30_000);
     try {
-      expect((await adapter.run(test.input, test.hooks)).text).toContain("Local response");
+      const first = await adapter.run({ ...test.input, keepAlive: true }, test.hooks);
+      expect(first.text).toContain("Local response");
+      const job = adapter.backgroundJob();
+      expect(adapter.canReuse()).toBe(true);
+      expect(
+        (
+          await adapter.run(
+            {
+              ...test.input,
+              ...first,
+              prompt: "Second local response",
+              turnId: "second",
+              keepAlive: true,
+            },
+            test.hooks,
+          )
+        ).text,
+      ).toContain("Local response");
+      expect(adapter.backgroundJob()?.name).toBe(job?.name);
     } finally {
       clearTimeout(timer);
       await adapter.dispose();

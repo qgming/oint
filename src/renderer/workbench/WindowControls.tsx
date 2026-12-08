@@ -62,7 +62,7 @@ export function WindowControls({
         >
           <X size={16} />
         </TooltipTrigger>
-        <TooltipContent>{text.closeToTray}</TooltipContent>
+        <TooltipContent>{text.closeWindowDescription}</TooltipContent>
       </Tooltip>
     </div>
   );

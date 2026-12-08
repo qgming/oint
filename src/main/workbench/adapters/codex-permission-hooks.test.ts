@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendHooks, BackendRunInput } from "../backend";
 import { codexHookPolicy, prepareCodexPermissionHooks } from "./codex-permission-hooks";
 import { array, object, string } from "./process";
+import { SessionHooks } from "./session-lifetime";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -41,6 +42,24 @@ function fixture(mode = "auto-edit") {
 }
 
 describe("Codex execution hooks", () => {
+  it("routes retained hooks to the current turn and drops earlier approvals", async () => {
+    const first = fixture("ask-for-approval");
+    const session = new SessionHooks();
+    session.bind(first.hooks);
+    const decide = codexHookPolicy(first.input, session.hooks);
+    await decide(first.payload);
+    expect(first.hooks.approve).toHaveBeenCalledTimes(1);
+    session.release();
+    await expect(decide(first.payload)).rejects.toThrow();
+    const second = fixture("ask-for-approval");
+    vi.mocked(second.hooks.approve).mockResolvedValue({ choice: "deny" });
+    session.bind(second.hooks);
+    expect(await decide(first.payload)).toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny" },
+    });
+    expect(second.hooks.approve).toHaveBeenCalledTimes(1);
+    expect(first.hooks.approve).toHaveBeenCalledTimes(1);
+  });
   it("reviews a dangerous command before execution even without a native approval request", async () => {
     const { decide, payload, hooks } = fixture();
     vi.mocked(hooks.approve).mockResolvedValue({ choice: "deny" });

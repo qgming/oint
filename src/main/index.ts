@@ -1,12 +1,13 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeImage, Tray } from "electron";
+import { app, BrowserWindow, dialog } from "electron";
 import electronUpdater from "electron-updater";
 import { UPDATE_IPC } from "@/shared/updates";
 import { TERMINAL_IPC, type TerminalEvent, WORKBENCH_IPC } from "@/shared/workbench";
 import { UpdateService } from "./updates";
 import { createBackend } from "./workbench/adapters";
+import { timeout } from "./workbench/adapters/process";
 import { subscribeBackendCommands, syncBackendCommandSources } from "./workbench/commands";
 import { detectBackends } from "./workbench/discovery";
 import { createWorkbenchHost, type WorkbenchHost } from "./workbench/host";
@@ -16,7 +17,6 @@ import { registerTerminalIpc } from "./workbench/terminal-ipc";
 import { TerminalManager } from "./workbench/terminals";
 
 let mainWindow: BrowserWindow | null = null;
-let tray: Tray | null = null;
 let host: WorkbenchHost | null = null;
 let updates: UpdateService | null = null;
 let terminals: TerminalManager | null = null;
@@ -94,8 +94,7 @@ function createWindow(): void {
   win.on("close", (event) => {
     if (quitting) return;
     event.preventDefault();
-    if (tray) win.hide();
-    else void requestQuit();
+    void requestQuit();
   });
   win.on("closed", () => {
     terminals?.dispose();
@@ -110,32 +109,16 @@ async function requestQuit(): Promise<void> {
   if (quitPending || quitting) return;
   quitPending = true;
   try {
-    if (host?.hasActiveRuns()) {
-      const result = await dialog.showMessageBox({
-        type: "question",
-        title: "退出 Oint",
-        message: "还有任务正在执行",
-        detail: "退出将停止当前任务及子任务。已修改的文件会保留。",
-        buttons: ["继续运行", "停止任务并退出"],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      if (result.response !== 1) return;
-    }
     terminals?.dispose();
-    await host?.dispose();
-    quitting = true;
-    tray?.destroy();
-    tray = null;
-    app.quit();
+    await timeout(host?.dispose() ?? Promise.resolve(), 15_000, "退出清理等待超时。");
   } catch (error) {
-    showWindow();
-    dialog.showErrorBox(
-      "未能确认所有任务已停止",
-      `${error instanceof Error ? error.message : String(error)}\n\n工作台已进入退出阶段，不再接收新任务。可以查看记录并再次选择退出以重试清理。`,
-    );
+    // Every native job also watches Electron's process handle. Quitting closes
+    // those jobs even if a CLI interrupt or persistence operation is stuck.
+    console.error("退出清理未完成，将由进程所有权机制关闭剩余服务：", error);
   } finally {
+    quitting = true;
     quitPending = false;
+    app.quit();
   }
 }
 
@@ -172,8 +155,8 @@ async function installUpdate(): Promise<void> {
         type: "question",
         title: chinese ? "安装更新" : "Install update",
         message: chinese
-          ? "安装需要停止正在执行的任务"
-          : "Installation needs to stop running tasks",
+          ? "安装需要停止正在执行的任务、会话进程及后台服务"
+          : "Installation needs to stop running tasks, session processes and background services",
         buttons: chinese
           ? ["继续运行", "停止任务并安装"]
           : ["Keep running", "Stop tasks and install"],
@@ -184,7 +167,7 @@ async function installUpdate(): Promise<void> {
     }
     resume = await host?.prepareForUpdate();
     terminals?.dispose();
-    // Updater quits must bypass the normal close-to-tray and before-quit handlers.
+    // The updater already drained the host; avoid entering the quit handler again.
     quitting = true;
     electronUpdater.autoUpdater.quitAndInstall(false, true);
     const error = updates?.snapshot().error;
@@ -211,7 +194,7 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
   app.on("window-all-closed", () => {
-    if (!tray && !quitting) void requestQuit();
+    if (!quitting) void requestQuit();
   });
   app.on("will-quit", () => {
     terminals?.dispose();
@@ -276,26 +259,6 @@ if (!app.requestSingleInstanceLock()) {
       registerTerminalIpc(terminals, () => mainWindow);
       createWindow();
       void updates.checkOnStartup();
-      try {
-        tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 }));
-        tray.setToolTip("Oint · CLI 工作台");
-        tray.setContextMenu(
-          Menu.buildFromTemplate([
-            { label: "打开 Oint", click: showWindow },
-            { type: "separator" },
-            {
-              label: "退出 Oint",
-              click: () => {
-                void requestQuit();
-              },
-            },
-          ]),
-        );
-        tray.on("click", showWindow);
-        tray.on("double-click", showWindow);
-      } catch (error) {
-        console.error("托盘不可用，关闭窗口时将退出：", error);
-      }
       host.setBackends(await detectBackends(host.snapshot().settings));
       await host.refreshSessionTitles(readNativeSessionTitles);
     })

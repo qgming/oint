@@ -27,6 +27,7 @@ import {
   string,
   timeout,
 } from "./process";
+import { idleTransport, SessionHooks } from "./session-lifetime";
 import { toolOutput } from "./tool-output";
 
 function serialized(value: unknown): string {
@@ -128,55 +129,66 @@ export class OpenCodeAdapter implements BackendAdapter {
   private transport?: JsonTransport;
   private nativeSessionId = "";
   private stopped = false;
+  private readonly sessionHooks = new SessionHooks();
+  private bridge?: Awaited<ReturnType<typeof acpDelegationBridge>>;
+  private capabilities?: JsonObject;
+  private session?: JsonObject;
+  private readonly commands = new Map<string, unknown>();
+  private keepAlive = false;
   private readonly interactions = new Map<unknown, PendingInteraction>();
 
   constructor(private readonly info: BackendInfo) {}
 
   async run(input: BackendRunInput, hooks: BackendHooks): Promise<BackendRunResult> {
     if (!this.info.path) throw new Error("未找到 OpenCode CLI (opencode)。");
-    if (this.process) throw new Error("OpenCode 会话已在执行。");
+    if (this.sessionHooks.busy) throw new Error("OpenCode 会话已在执行。");
     hooks.signal.throwIfAborted();
+    const reusing = Boolean(this.process);
+    if (input.keepAlive) this.sessionHooks.bind(hooks);
+    this.keepAlive = Boolean(input.keepAlive);
     this.stopped = false;
-    this.nativeSessionId = input.nativeSessionId || "";
-    let bridge: Awaited<ReturnType<typeof acpDelegationBridge>> | undefined;
+    this.nativeSessionId = this.nativeSessionId || input.nativeSessionId || "";
+    let bridge = this.bridge;
     let completed = false;
     let live = false;
     let delegationAllowed = false;
     let teamsAllowed = false;
     let hasProcessStatus = false;
-    const commandUpdates = new Map<string, unknown>();
+    const commandUpdates = this.commands;
     const commandReady = deferred<unknown>();
     const abort = () => {
       void this.abort().catch(() => undefined);
     };
     hooks.signal.addEventListener("abort", abort, { once: true });
     try {
-      if (input.allowDelegation || input.allowTeams)
-        bridge = await acpDelegationBridge(
+      if (!bridge && (input.allowDelegation || input.allowTeams))
+        this.bridge = bridge = await acpDelegationBridge(
           "opencode",
           path.join(input.dataDir, "native", "opencode", input.sessionId),
-          hooks,
+          input.keepAlive ? this.sessionHooks.hooks : hooks,
           () => this.process,
           () => delegationAllowed,
           () => teamsAllowed,
           { delegation: input.allowDelegation, teams: Boolean(input.allowTeams) },
         );
       hooks.signal.throwIfAborted();
-      const permissionPlugin = isPermissionMode(input.permissionMode)
-        ? await prepareOpenCodePermissionPlugin(
-            path.join(input.dataDir, "native", "opencode", input.sessionId),
-            input.permissionMode,
-          )
-        : undefined;
-      this.process = await OwnedProcess.start(
+      const permissionPlugin =
+        !this.process && isPermissionMode(input.permissionMode)
+          ? await prepareOpenCodePermissionPlugin(
+              path.join(input.dataDir, "native", "opencode", input.sessionId),
+              input.permissionMode,
+            )
+          : undefined;
+      this.process ??= await OwnedProcess.start(
         this.info.path,
         ["acp"],
         input.cwd,
         delegatedOpenCodeEnvironment(input, permissionPlugin?.url),
+        input.keepAlive,
       );
       hooks.signal.throwIfAborted();
       if (this.stopped) throw cancelled();
-      const rpc = new JsonTransport(this.process, "acp");
+      const rpc = this.transport ?? new JsonTransport(this.process, "acp");
       this.transport = rpc;
       const failed = deferred<never>();
       const tools = new Map<string, JsonObject>();
@@ -481,7 +493,8 @@ export class OpenCodeAdapter implements BackendAdapter {
         }
       };
 
-      const capabilities = await initializeOpenCode(rpc);
+      const capabilities = this.capabilities ?? (await initializeOpenCode(rpc));
+      this.capabilities = capabilities;
       hooks.signal.throwIfAborted();
       if (this.stopped) throw cancelled();
       const sessionCapabilities = object(capabilities.sessionCapabilities);
@@ -493,11 +506,14 @@ export class OpenCodeAdapter implements BackendAdapter {
             ? "session/load"
             : "";
       if (!method) throw new Error("当前 OpenCode CLI 不支持恢复会话，请升级 CLI。");
-      const session = await rpc.request(method, {
-        cwd: input.cwd,
-        mcpServers: bridge ? [bridge.config] : [],
-        ...(input.nativeSessionId ? { sessionId: input.nativeSessionId } : {}),
-      });
+      const session =
+        this.session ??
+        (await rpc.request(method, {
+          cwd: input.cwd,
+          mcpServers: bridge ? [bridge.config] : [],
+          ...(input.nativeSessionId ? { sessionId: input.nativeSessionId } : {}),
+        }));
+      this.session = session;
       this.nativeSessionId = input.nativeSessionId || string(session.sessionId);
       if (!this.nativeSessionId) throw new Error("OpenCode CLI 未返回原生会话 ID。");
       const availableCommands =
@@ -508,6 +524,7 @@ export class OpenCodeAdapter implements BackendAdapter {
       // excluded until the new prompt starts. Oint already has its own transcript.
       const nativeOptions = opencodeOptions(session);
       const defaults =
+        !reusing &&
         input.nativeSessionId &&
         ((!input.model && nativeOptions.models.length > 0) ||
           (!input.agent && nativeOptions.agentModes?.length))
@@ -558,12 +575,15 @@ export class OpenCodeAdapter implements BackendAdapter {
       // created native ID only once configuration and prompt preparation succeed.
       hooks.event({ type: "native-session", id: this.nativeSessionId });
       live = true;
+      this.sessionHooks.startTurn();
       const result = await Promise.race([
-        rpc.request(
-          "session/prompt",
-          { sessionId: this.nativeSessionId, prompt },
-          24 * 60 * 60 * 1000,
-        ),
+        rpc
+          .request(
+            "session/prompt",
+            { sessionId: this.nativeSessionId, prompt },
+            24 * 60 * 60 * 1000,
+          )
+          .finally(() => this.sessionHooks.settleTurn()),
         rpc.failed.promise,
         failed.promise,
       ]);
@@ -593,7 +613,7 @@ export class OpenCodeAdapter implements BackendAdapter {
           usage[field] = nativeUsage[native];
       }
       if (Object.keys(usage).length) hooks.event({ type: "usage", usage });
-      if (sessionCapabilities.close !== undefined)
+      if (!input.keepAlive && sessionCapabilities.close !== undefined)
         await rpc.request("session/close", { sessionId: this.nativeSessionId }, 5000);
       completed = true;
       return { text, nativeSessionId: this.nativeSessionId };
@@ -604,15 +624,29 @@ export class OpenCodeAdapter implements BackendAdapter {
       live = false;
       if (hasProcessStatus) hooks.event({ type: "process-status", status: null });
       hooks.signal.removeEventListener("abort", abort);
-      try {
-        if (completed) await this.process?.finish();
-        else await this.process?.stop();
-        this.process = undefined;
-        this.transport = undefined;
-      } finally {
-        await bridge?.close();
-        this.interactions.clear();
-      }
+      if (input.keepAlive && this.process?.alive) {
+        if (this.transport)
+          idleTransport(this.transport, (message) => {
+            const params = object(message.params);
+            const update = object(params.update);
+            if (update.sessionUpdate === "available_commands_update")
+              this.commands.set(string(params.sessionId), update.availableCommands);
+          });
+        this.sessionHooks.release();
+      } else
+        try {
+          if (completed) await this.process?.finish();
+          else await this.process?.stop();
+          this.process = undefined;
+          this.transport = undefined;
+        } finally {
+          await bridge?.close();
+          this.bridge = undefined;
+          this.session = undefined;
+          this.capabilities = undefined;
+          this.sessionHooks.release();
+          this.interactions.clear();
+        }
     }
   }
 
@@ -629,6 +663,10 @@ export class OpenCodeAdapter implements BackendAdapter {
         this.interactions.clear();
         if (this.nativeSessionId) {
           rpc.send({ method: "session/cancel", params: { sessionId: this.nativeSessionId } });
+          if (this.keepAlive) {
+            await this.sessionHooks.waitForTurn(this.process);
+            return;
+          }
           await timeout(
             this.process?.exited.promise ?? Promise.resolve(),
             1500,
@@ -637,11 +675,33 @@ export class OpenCodeAdapter implements BackendAdapter {
         }
       }
     } finally {
-      await this.process?.stop();
+      if (!this.keepAlive) await this.process?.stop();
     }
   }
 
   async dispose(): Promise<void> {
     await this.process?.stop();
+    await this.bridge?.close();
+    this.process = undefined;
+    this.transport = undefined;
+    this.bridge = undefined;
+    this.session = undefined;
+    this.capabilities = undefined;
+    this.commands.clear();
+    this.nativeSessionId = "";
+    this.interactions.clear();
+    this.sessionHooks.settleTurn();
+    this.sessionHooks.release();
+  }
+
+  hasSession(): boolean {
+    return this.process?.alive === true;
+  }
+
+  backgroundJob() {
+    return this.process?.job;
+  }
+  canReuse() {
+    return this.process?.running === true && Boolean(this.session) && this.sessionHooks.settled;
   }
 }

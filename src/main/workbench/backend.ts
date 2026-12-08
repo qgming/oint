@@ -92,6 +92,8 @@ export interface BackendRunInput {
   /** Codex registers dynamic tools at thread creation; later permission changes still gate execution. */
   registerTeams?: boolean;
   dataDir: string;
+  /** Retain the native connection until an Agent CLI switch or application exit. */
+  keepAlive?: boolean;
 }
 
 export interface BuiltinTools {
@@ -120,6 +122,11 @@ export interface BackendAdapter {
   /** Resolves only when this adapter's active execution has actually stopped. */
   abort(): Promise<void>;
   dispose(): Promise<void>;
+  /** A native connection (and its background commands) is still owned by this adapter. */
+  hasSession?(): boolean;
+  canReuse?(): boolean;
+  /** Read-only native job identity for the status panel; never a global process scan. */
+  backgroundJob?(): { name: string; rootPid?: number } | undefined;
   /** False means live steering is unavailable; auto mode queues instead. */
   steer?(text: string): Promise<boolean>;
 }

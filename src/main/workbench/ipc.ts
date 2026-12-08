@@ -85,6 +85,8 @@ export function registerWorkbenchIpc(
         return updates.install();
       case "snapshot":
         return host.snapshot();
+      case "backgroundTasks":
+        return host.backgroundTasks(text(args[0]));
       case "usageStats": {
         if (args[0] === undefined || args[0] === null) return host.usageStats();
         const input = object(args[0]);

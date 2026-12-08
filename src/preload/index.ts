@@ -62,6 +62,7 @@ const api: WorkbenchApi = {
   removeQueuedMessage: (sessionId, messageId) =>
     invoke("removeQueuedMessage", sessionId, messageId),
   stop: (sessionId) => invoke("stop", sessionId),
+  backgroundTasks: (sessionId) => invoke("backgroundTasks", sessionId),
   respondApproval: (id, answer) => invoke("respondApproval", id, answer),
   pickAttachments: () => invoke("pickAttachments"),
   importAttachments: (paths) => invoke("importAttachments", paths),

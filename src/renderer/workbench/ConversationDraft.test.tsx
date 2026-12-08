@@ -80,6 +80,7 @@ function fixture() {
     })),
   };
   const api: WorkbenchApi = {
+    backgroundTasks: vi.fn(async () => []),
     updateState: vi.fn(async () => ({
       status: "idle" as const,
       currentVersion: "0.1.0",

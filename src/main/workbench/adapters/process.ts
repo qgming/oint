@@ -72,6 +72,7 @@ export function windowsArgument(value: string): string {
 }
 
 const jobNames = new WeakMap<ChildProcessWithoutNullStreams, string>();
+const sessionChildren = new WeakSet<ChildProcessWithoutNullStreams>();
 
 function jobScript(
   executable: string,
@@ -79,6 +80,7 @@ function jobScript(
   cwd: string,
   jobName: string,
   ownerPid: number,
+  session = false,
 ): string {
   const encode = (value: string) =>
     `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(value).toString("base64")}'))`;
@@ -128,10 +130,22 @@ public static class OintJob {
    if(!CreateProcessW(executable,new StringBuilder(command),IntPtr.Zero,IntPtr.Zero,true,0x08000004,IntPtr.Zero,cwd,ref startup,out info)) throw new Exception("Cannot launch CLI: "+Marshal.GetLastWin32Error());
    if(!AssignProcessToJobObject(job,info.process)) { TerminateProcess(info.process,1); throw new Exception("Cannot contain CLI process: "+Marshal.GetLastWin32Error()); }
    if(ResumeThread(info.thread)==0xffffffff) { TerminateProcess(info.process,1); throw new Exception("Cannot resume CLI startup"); }
+   ${session ? 'Console.Error.WriteLine("\\nOINT_NATIVE_PID:"+info.processId);' : ""}
    uint ended=WaitForMultipleObjects(2,new IntPtr[]{owner,info.process},false,0xffffffff);
    if(ended==0) return 1;
    if(ended!=1) throw new Exception("Cannot observe CLI owner lifetime");
-   uint code; GetExitCodeProcess(info.process,out code); return unchecked((int)code);
+   uint code; GetExitCodeProcess(info.process,out code);
+   ${
+     session
+       ? `Console.Error.WriteLine("\\nOINT_NATIVE_EXIT:"+code);
+   IntPtr remaining=Marshal.AllocHGlobal(48);
+   try { while(WaitForSingleObject(owner,250)==258) {
+    if(!QueryInformationJobObject(job,1,remaining,48,IntPtr.Zero)) throw new Exception("Cannot observe session descendants");
+    if(Marshal.ReadInt32(remaining,40)==0) break;
+   } } finally { Marshal.FreeHGlobal(remaining); }`
+       : ""
+}
+   return unchecked((int)code);
   } finally { try { StopJob(job); } finally { if(info.thread!=IntPtr.Zero) CloseHandle(info.thread); if(info.process!=IntPtr.Zero) CloseHandle(info.process); CloseHandle(job); CloseHandle(owner); } }
  }
 }
@@ -147,6 +161,7 @@ export function ownedWindowsCommand(
   args: string[],
   cwd: string,
   ownerPid: number,
+  session = false,
 ): { executable: string; args: string[]; jobName: string } {
   const jobName = `Local\\Oint-${randomUUID()}`;
   return {
@@ -158,7 +173,7 @@ export function ownedWindowsCommand(
       "-NonInteractive",
       "-EncodedCommand",
       Buffer.from(
-        jobScript(executable, args, cwd, jobName.replace(/\\/g, "\\\\"), ownerPid),
+        jobScript(executable, args, cwd, jobName.replace(/\\/g, "\\\\"), ownerPid, session),
         "utf16le",
       ).toString("base64"),
     ],
@@ -170,10 +185,11 @@ export function spawnOwned(
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
+  session = false,
 ): ChildProcessWithoutNullStreams {
   if (process.platform !== "win32")
     return spawn(executable, args, { cwd, env, detached: true, stdio: "pipe" });
-  const command = ownedWindowsCommand(executable, args, cwd, process.pid);
+  const command = ownedWindowsCommand(executable, args, cwd, process.pid, session);
   const child = spawn(command.executable, command.args, {
     cwd,
     env,
@@ -181,6 +197,7 @@ export function spawnOwned(
     stdio: "pipe",
   });
   jobNames.set(child, command.jobName);
+  if (session) sessionChildren.add(child);
   return child;
 }
 
@@ -296,33 +313,64 @@ try { [OintStopJob]::Stop('${jobName}') } catch { [Console]::Error.WriteLine($_.
 
 export class OwnedProcess {
   readonly exited = deferred<void>();
+  readonly nativeExited = deferred<void>();
   readonly pauseLost = deferred<never>();
   private stopPromise?: Promise<void>;
   private pauseRelease?: () => Promise<void>;
   private pauseHelper?: ChildProcessWithoutNullStreams;
   private didExit = false;
+  private nativeDidExit = false;
+  private nativePid?: number;
   stderr = "";
 
   get paused(): boolean {
     return this.pauseRelease !== undefined;
   }
 
+  get alive(): boolean {
+    return !this.didExit;
+  }
+
+  get running(): boolean {
+    return !this.didExit && !this.nativeDidExit;
+  }
+
+  get job(): { name: string; rootPid?: number } | undefined {
+    const name = jobNames.get(this.child);
+    return name ? { name, rootPid: this.nativePid } : undefined;
+  }
+
   constructor(readonly child: ChildProcessWithoutNullStreams) {
+    let diagnostic = "";
     child.stderr.on("data", (data: Buffer) => {
-      this.stderr = (this.stderr + data.toString("utf8")).slice(-12_000);
+      const text = data.toString("utf8");
+      this.stderr = (this.stderr + text).slice(-12_000);
+      if (sessionChildren.has(child)) {
+        diagnostic = (diagnostic + text).slice(-12_000);
+        const pid = /(?:^|\n)OINT_NATIVE_PID:(\d+)\r?\n/.exec(diagnostic);
+        if (pid) this.nativePid = Number(pid[1]);
+        if (/(?:^|\n)OINT_NATIVE_EXIT:\d+\r?\n/.test(diagnostic)) {
+          this.nativeDidExit = true;
+          this.nativeExited.resolve();
+        }
+        this.stderr = this.stderr.replace(/^OINT_NATIVE_(?:PID|EXIT):\d+\r?\n/gm, "");
+      }
     });
     child.stdin.on("error", () => undefined);
     child.on("error", (error) => {
       this.didExit = true;
+      this.nativeExited.resolve();
       this.exited.reject(error);
     });
     // PID-based fallback must stop as soon as the root exits; stream close can
     // occur later and its numeric PID could already have been recycled.
     child.on("exit", () => {
       this.didExit = true;
+      this.nativeExited.resolve();
     });
     child.on("close", () => {
       this.didExit = true;
+      this.nativeExited.resolve();
       this.exited.resolve();
     });
   }
@@ -332,10 +380,11 @@ export class OwnedProcess {
     args: string[],
     cwd: string,
     env?: NodeJS.ProcessEnv,
+    session = false,
   ): Promise<OwnedProcess> {
     const command = await executableCommand(target, args);
     return new OwnedProcess(
-      spawnOwned(command.executable, command.args, cwd, { ...command.env, ...env }),
+      spawnOwned(command.executable, command.args, cwd, { ...command.env, ...env }, session),
     );
   }
 
@@ -524,7 +573,7 @@ export class JsonTransport {
         this.fail(error);
       }
     });
-    void process.exited.promise.then(
+    void process.nativeExited.promise.then(
       () =>
         this.fail(
           new Error(
@@ -533,6 +582,7 @@ export class JsonTransport {
         ),
       (error: unknown) => this.fail(error),
     );
+    void process.exited.promise.catch((error: unknown) => this.fail(error));
     void process.pauseLost.promise.catch((error: unknown) => this.fail(error));
   }
 

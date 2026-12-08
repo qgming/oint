@@ -9,6 +9,7 @@ import {
   type PermissionMode,
   type Query,
   resolveSettings,
+  type SDKMessage,
   type SDKUserMessage,
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -43,6 +44,7 @@ import {
   string,
   timeout,
 } from "./process";
+import { SessionHooks, SessionQueue } from "./session-lifetime";
 import { toolOutput } from "./tool-output";
 
 const mcpToolName = `mcp__oint__${DELEGATION_TOOL_NAME}`;
@@ -78,16 +80,23 @@ export class ClaudeAdapter implements BackendAdapter {
   private process?: OwnedProcess;
   private query?: Query;
   private controller?: AbortController;
+  private readonly sessionHooks = new SessionHooks();
+  private inputQueue?: SessionQueue<SDKUserMessage>;
+  private outputQueue?: SessionQueue<SDKMessage>;
+  private keepAlive = false;
 
   constructor(private readonly info: BackendInfo) {}
 
   async run(input: BackendRunInput, hooks: BackendHooks): Promise<BackendRunResult> {
     if (!this.info.path) throw new Error("未找到 Claude Code CLI。");
-    if (this.query) throw new Error("Claude Code 会话已在执行。");
+    if (this.sessionHooks.busy) throw new Error("Claude Code 会话已在执行。");
     hooks.signal.throwIfAborted();
     const command = await executableCommand(this.info.path, []);
     const executable = command.args[0] || command.executable;
-    const controller = new AbortController();
+    const turnSignal = hooks.signal;
+    if (input.keepAlive) hooks = this.sessionHooks.bind(hooks);
+    this.keepAlive = Boolean(input.keepAlive);
+    const controller = this.controller ?? new AbortController();
     this.controller = controller;
     const inputClosed = deferred<void>();
     const configurationReady = deferred<void>();
@@ -103,6 +112,7 @@ export class ClaudeAdapter implements BackendAdapter {
     };
     let text = "";
     let resultSeen = false;
+    let completed = false;
     const toolNames = new Map<string, string>();
     const toolInputs = new Map<string, string>();
     const toolResults = new Map<string, string>();
@@ -333,163 +343,190 @@ export class ClaudeAdapter implements BackendAdapter {
         // lets the native process exit before descendant cleanup can run.
         await inputClosed.promise;
       }
-      const active = claudeQuery({
-        prompt: prompt(),
-        options: {
-          cwd: input.cwd,
-          env: command.env,
-          pathToClaudeCodeExecutable: executable,
-          ...(input.model ? { model: input.model } : {}),
-          ...(input.reasoningEffort ? { effort: input.reasoningEffort as EffortLevel } : {}),
-          ...(input.nativeSessionId ? { resume: input.nativeSessionId } : {}),
-          ...(input.permissionMode
-            ? {
-                permissionMode: (input.permissionMode === "full-access"
-                  ? "bypassPermissions"
-                  : input.permissionMode === "auto-edit"
-                    ? "acceptEdits"
-                    : input.permissionMode === "ask-for-approval"
-                      ? "default"
-                      : input.permissionMode) as PermissionMode,
-              }
-            : {}),
-          ...(["bypassPermissions", "full-access"].includes(input.permissionMode)
-            ? { allowDangerouslySkipPermissions: true }
-            : {}),
-          settingSources: ["user", "project", "local"],
-          includePartialMessages: true,
-          abortController: controller,
-          ...(server ? { mcpServers: { oint: server }, allowedTools } : {}),
-          hooks: { PreToolUse: [{ hooks: [preTool], onFailure: "block" }] },
-          spawnClaudeCodeProcess: (options) => {
-            const spawn = claudeSpawnCommand(command, options);
-            const child = spawnOwned(
-              spawn.executable,
-              spawn.args,
-              options.cwd || input.cwd,
-              claudeSpawnEnvironment(command, options),
-            );
-            this.process = new OwnedProcess(child);
-            // The SDK owns graceful cancellation, but our finalizer always kills
-            // the whole owned tree and awaits close before releasing cwd.
-            return child;
-          },
-          canUseTool: async (name, toolInput, options) => {
-            hooks.signal.throwIfAborted();
-            if (name === "AskUserQuestion") {
-              const questions = array(toolInput.questions).map((value, index) => {
-                const question = object(value);
-                return {
-                  id: String(index),
-                  label: string(question.question) || string(question.header),
-                  multiple: question.multiSelect === true,
-                  options: array(question.options).map((option) => ({
-                    id: string(object(option).label),
-                    label: string(object(option).label),
-                    description: string(object(option).description),
-                  })),
-                };
-              });
-              const answer = await hooks.approve({
-                kind: "question",
-                title: "Claude Code 需要补充信息",
-                description: "",
-                choices: [
-                  { id: "submit", label: "提交" },
-                  { id: "cancel", label: "取消" },
-                ],
-                questions,
-              });
-              if (answer.choice === "cancel")
-                return { behavior: "deny", message: "用户取消了问题。" };
-              const answers = Object.fromEntries(
-                questions.map((question) => [
-                  question.label,
-                  answer.answers?.[question.id]?.join(", ") || answer.text || "",
-                ]),
+      this.outputQueue?.clear();
+      if (input.keepAlive) this.inputQueue ??= new SessionQueue<SDKUserMessage>();
+      const reusing = Boolean(this.query);
+      const active =
+        this.query ??
+        claudeQuery({
+          prompt: this.inputQueue ?? prompt(),
+          options: {
+            cwd: input.cwd,
+            env: command.env,
+            pathToClaudeCodeExecutable: executable,
+            ...(input.model ? { model: input.model } : {}),
+            ...(input.reasoningEffort ? { effort: input.reasoningEffort as EffortLevel } : {}),
+            ...(input.nativeSessionId ? { resume: input.nativeSessionId } : {}),
+            ...(input.permissionMode
+              ? {
+                  permissionMode: (input.permissionMode === "full-access"
+                    ? "bypassPermissions"
+                    : input.permissionMode === "auto-edit"
+                      ? "acceptEdits"
+                      : input.permissionMode === "ask-for-approval"
+                        ? "default"
+                        : input.permissionMode) as PermissionMode,
+                }
+              : {}),
+            ...(["bypassPermissions", "full-access"].includes(input.permissionMode)
+              ? { allowDangerouslySkipPermissions: true }
+              : {}),
+            settingSources: ["user", "project", "local"],
+            includePartialMessages: true,
+            abortController: controller,
+            ...(server ? { mcpServers: { oint: server }, allowedTools } : {}),
+            hooks: { PreToolUse: [{ hooks: [preTool], onFailure: "block" }] },
+            spawnClaudeCodeProcess: (options) => {
+              const spawn = claudeSpawnCommand(command, options);
+              const child = spawnOwned(
+                spawn.executable,
+                spawn.args,
+                options.cwd || input.cwd,
+                claudeSpawnEnvironment(command, options),
+                input.keepAlive,
               );
-              return { behavior: "allow", updatedInput: { ...toolInput, answers } };
-            }
-            if (
-              permissionDecision(input.permissionMode, { name, input: toolInput }, input.cwd) ===
-              "allow"
-            )
-              return { behavior: "allow", updatedInput: toolInput };
-            const allowSession =
-              Boolean(options.suggestions?.length) && !options.suppressAlwaysAllowRule;
-            const answer = await hooks.approve({
-              kind: "permission",
-              title: options.title || `Claude Code 请求使用 ${name}`,
-              description: [
-                options.description,
-                options.decisionReason,
-                JSON.stringify(toolInput, null, 2),
-              ]
-                .filter(Boolean)
-                .join("\n"),
-              choices: [
-                { id: "allow", label: "允许这次" },
-                ...(allowSession ? [{ id: "session", label: "允许本会话" }] : []),
-                { id: "deny", label: "拒绝" },
-              ],
-            });
-            if (answer.choice !== "allow" && answer.choice !== "session")
-              return {
-                behavior: "deny",
-                message: "用户拒绝了此操作。",
-                decisionClassification: "user_reject",
-              };
-            return {
-              behavior: "allow",
-              updatedInput: toolInput,
-              ...(answer.choice === "session"
-                ? {
-                    updatedPermissions: options.suggestions?.map((suggestion) => ({
-                      ...suggestion,
-                      destination: "session" as const,
+              this.process = new OwnedProcess(child);
+              // The session owns this tree until explicit stop, including background tools.
+              return child;
+            },
+            canUseTool: async (name, toolInput, options) => {
+              hooks.signal.throwIfAborted();
+              if (name === "AskUserQuestion") {
+                const questions = array(toolInput.questions).map((value, index) => {
+                  const question = object(value);
+                  return {
+                    id: String(index),
+                    label: string(question.question) || string(question.header),
+                    multiple: question.multiSelect === true,
+                    options: array(question.options).map((option) => ({
+                      id: string(object(option).label),
+                      label: string(object(option).label),
+                      description: string(object(option).description),
                     })),
-                  }
-                : {}),
-              decisionClassification:
-                answer.choice === "session" ? "user_permanent" : "user_temporary",
-            };
+                  };
+                });
+                const answer = await hooks.approve({
+                  kind: "question",
+                  title: "Claude Code 需要补充信息",
+                  description: "",
+                  choices: [
+                    { id: "submit", label: "提交" },
+                    { id: "cancel", label: "取消" },
+                  ],
+                  questions,
+                });
+                if (answer.choice === "cancel")
+                  return { behavior: "deny", message: "用户取消了问题。" };
+                const answers = Object.fromEntries(
+                  questions.map((question) => [
+                    question.label,
+                    answer.answers?.[question.id]?.join(", ") || answer.text || "",
+                  ]),
+                );
+                return { behavior: "allow", updatedInput: { ...toolInput, answers } };
+              }
+              if (
+                permissionDecision(input.permissionMode, { name, input: toolInput }, input.cwd) ===
+                "allow"
+              )
+                return { behavior: "allow", updatedInput: toolInput };
+              const allowSession =
+                Boolean(options.suggestions?.length) && !options.suppressAlwaysAllowRule;
+              const answer = await hooks.approve({
+                kind: "permission",
+                title: options.title || `Claude Code 请求使用 ${name}`,
+                description: [
+                  options.description,
+                  options.decisionReason,
+                  JSON.stringify(toolInput, null, 2),
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
+                choices: [
+                  { id: "allow", label: "允许这次" },
+                  ...(allowSession ? [{ id: "session", label: "允许本会话" }] : []),
+                  { id: "deny", label: "拒绝" },
+                ],
+              });
+              if (answer.choice !== "allow" && answer.choice !== "session")
+                return {
+                  behavior: "deny",
+                  message: "用户拒绝了此操作。",
+                  decisionClassification: "user_reject",
+                };
+              return {
+                behavior: "allow",
+                updatedInput: toolInput,
+                ...(answer.choice === "session"
+                  ? {
+                      updatedPermissions: options.suggestions?.map((suggestion) => ({
+                        ...suggestion,
+                        destination: "session" as const,
+                      })),
+                    }
+                  : {}),
+                decisionClassification:
+                  answer.choice === "session" ? "user_permanent" : "user_temporary",
+              };
+            },
+            onElicitation: async (request) => {
+              const permission = isPermissionElicitation(object(request));
+              if (permission && input.permissionMode === "full-access")
+                return { action: "accept", content: {} };
+              const mode = string(object(request).mode);
+              if (mode && !["form", "url"].includes(mode))
+                throw new Error(
+                  `暂不支持 Claude Code MCP 输入模式 ${mode}。 / Unsupported Claude Code MCP elicitation mode: ${mode}.`,
+                );
+              const urlMode = mode === "url";
+              const schema = object(request).requestedSchema;
+              const fields = urlMode ? {} : elicitationForm(schema);
+              const answer = await hooks.approve({
+                kind: permission ? "permission" : "question",
+                title: "Claude Code MCP 请求输入",
+                description: [string(object(request).message), string(object(request).url)]
+                  .filter(Boolean)
+                  .join("\n"),
+                ...(urlMode && string(object(request).url)
+                  ? { url: string(object(request).url) }
+                  : {}),
+                choices: [
+                  { id: "accept", label: "提交" },
+                  { id: "decline", label: "拒绝" },
+                ],
+                ...fields,
+              });
+              if (answer.choice !== "accept") return { action: "decline" };
+              return {
+                action: "accept",
+                ...(urlMode ? {} : { content: elicitationContent(schema, answer.answers) }),
+              };
+            },
           },
-          onElicitation: async (request) => {
-            const permission = isPermissionElicitation(object(request));
-            if (permission && input.permissionMode === "full-access")
-              return { action: "accept", content: {} };
-            const mode = string(object(request).mode);
-            if (mode && !["form", "url"].includes(mode))
-              throw new Error(
-                `暂不支持 Claude Code MCP 输入模式 ${mode}。 / Unsupported Claude Code MCP elicitation mode: ${mode}.`,
-              );
-            const urlMode = mode === "url";
-            const schema = object(request).requestedSchema;
-            const fields = urlMode ? {} : elicitationForm(schema);
-            const answer = await hooks.approve({
-              kind: permission ? "permission" : "question",
-              title: "Claude Code MCP 请求输入",
-              description: [string(object(request).message), string(object(request).url)]
-                .filter(Boolean)
-                .join("\n"),
-              ...(urlMode && string(object(request).url)
-                ? { url: string(object(request).url) }
-                : {}),
-              choices: [
-                { id: "accept", label: "提交" },
-                { id: "decline", label: "拒绝" },
-              ],
-              ...fields,
-            });
-            if (answer.choice !== "accept") return { action: "decline" };
-            return {
-              action: "accept",
-              ...(urlMode ? {} : { content: elicitationContent(schema, answer.answers) }),
-            };
-          },
-        },
-      });
+        });
       this.query = active;
+      if (input.keepAlive && !reusing) {
+        const output = new SessionQueue<SDKMessage>();
+        this.outputQueue = output;
+        void this.process?.nativeExited.promise.then(() => {
+          output.close(new Error("Claude Code CLI 已退出。"));
+        });
+        // Drain the SDK while idle as well: native background output must never
+        // block on a full pipe or accumulate indefinitely between user turns.
+        void (async () => {
+          try {
+            while (true) {
+              const next = await active.next();
+              if (next.done) break;
+              if (next.value.type === "result") this.sessionHooks.settleTurn();
+              if (this.sessionHooks.busy) output.push(next.value);
+            }
+            output.close();
+          } catch (error) {
+            output.close(error);
+          }
+        })();
+      }
       if (hooks.signal.aborted) abort();
       const initialization = await active.initializationResult();
       if (Array.isArray(initialization.commands))
@@ -506,7 +543,7 @@ export class ClaudeAdapter implements BackendAdapter {
         throw new Error(
           `/${selectedCommand.name} 不在 Claude Code 当前会话的原生命令列表中。请刷新命令列表。 / Refresh the native command list for this session.`,
         );
-      if (input.nativeSessionId) {
+      if (!reusing && input.nativeSessionId) {
         const [initialized, resolved] = await Promise.all([
           Promise.resolve(initialization),
           resolveSettings({ cwd: input.cwd, settingSources: ["user", "project", "local"] }),
@@ -548,6 +585,13 @@ export class ClaudeAdapter implements BackendAdapter {
         });
       }
       configurationReady.resolve();
+      this.sessionHooks.startTurn();
+      this.inputQueue?.push({
+        type: "user",
+        message: { role: "user", content },
+        parent_tool_use_id: null,
+        session_id: nativeSessionId,
+      });
       const nativeMessageIds = new Map<string, string>();
       const nativeStreamedKinds = new Set<string>();
       let nativeEnvelope = 0;
@@ -555,7 +599,7 @@ export class ClaudeAdapter implements BackendAdapter {
       // the root before the owned process-tree finalizer can stop descendants.
       while (true) {
         const next = await Promise.race([
-          active.next(),
+          this.outputQueue ? this.outputQueue.next() : active.next(),
           ...(this.process ? [this.process.pauseLost.promise] : []),
         ]);
         if (next.done) break;
@@ -849,35 +893,61 @@ export class ClaudeAdapter implements BackendAdapter {
         }
       }
       if (!resultSeen) throw new Error("Claude Code 未返回完整的执行结果。");
+      completed = true;
       return { text, nativeSessionId };
     } finally {
-      hooks.signal.removeEventListener("abort", abort);
-      // Stop descendants while the root still exists; close() alone can orphan
-      // native shells on Windows. Do not release cwd until this completes.
-      if (resultSeen && !hooks.signal.aborted) await this.process?.finish();
-      else await this.process?.stop();
-      // The CLI flushes generated title metadata with its transcript on exit.
-      await refreshSessionTitle();
-      inputClosed.resolve();
-      this.query?.close();
-      controller.abort();
-      configurationReady.resolve();
-      this.query = undefined;
-      this.process = undefined;
-      this.controller = undefined;
+      turnSignal.removeEventListener("abort", abort);
+      if (input.keepAlive && this.process?.alive) {
+        await refreshSessionTitle();
+        this.sessionHooks.release();
+      } else {
+        if (completed && !hooks.signal.aborted) await this.process?.finish();
+        else await this.process?.stop();
+        await refreshSessionTitle();
+        inputClosed.resolve();
+        configurationReady.resolve();
+        this.clearSession();
+      }
     }
   }
 
   async abort(): Promise<void> {
     if (this.query && !this.process?.paused)
-      await timeout(this.query.interrupt(), 2000, "Claude Code 中断超时。").catch(() => undefined);
+      await timeout(this.query.interrupt(), 2000, "Claude Code 中断超时。").catch((error) => {
+        if (this.keepAlive && this.process?.running) throw error;
+      });
+    if (this.keepAlive) return this.sessionHooks.waitForTurn(this.process);
     await this.process?.stop();
     this.controller?.abort();
   }
 
   async dispose(): Promise<void> {
     await this.process?.stop();
+    this.clearSession();
+  }
+
+  hasSession(): boolean {
+    return this.process?.alive === true;
+  }
+
+  backgroundJob() {
+    return this.process?.job;
+  }
+  canReuse() {
+    return this.process?.running === true && Boolean(this.query) && this.sessionHooks.settled;
+  }
+
+  private clearSession(): void {
+    this.inputQueue?.close();
+    this.outputQueue?.close();
     this.query?.close();
     this.controller?.abort();
+    this.query = undefined;
+    this.process = undefined;
+    this.controller = undefined;
+    this.inputQueue = undefined;
+    this.outputQueue = undefined;
+    this.sessionHooks.settleTurn();
+    this.sessionHooks.release();
   }
 }
