@@ -16,7 +16,7 @@ import type {
   TeamTask,
   WorkbenchSession,
 } from "@/shared/workbench";
-import { childConfiguration, delegationCeiling } from "./orchestration-permissions";
+import { childConfiguration, delegationPolicyRank } from "./orchestration-permissions";
 import type { StoredWorkbenchSession, WorkbenchData } from "./store";
 
 /** The small host surface a team needs; native execution stays in WorkbenchHost. */
@@ -25,10 +25,9 @@ export interface TeamRuntime {
   readonly data: WorkbenchData;
   session(id: string): StoredWorkbenchSession;
   orchestrationOwner(id: string): StoredWorkbenchSession;
-  createChildSession(input: {
+  createMemberSession(input: {
     projectId: string;
     backend: BackendId;
-    parentSessionId: string;
     model?: string;
     permissionMode: string;
     permissionCeiling?: 0 | 1 | 2;
@@ -142,6 +141,9 @@ export class TeamManager {
   onSessionStatus(sessionId: string, status: WorkbenchSession["status"]): void {
     const found = this.membership(sessionId);
     if (!found) return;
+    const session = this.runtime.session(sessionId);
+    found.member.backend = session.backend;
+    found.member.model = session.model;
     if (["offline", "stopped", "failed"].includes(found.member.status)) return;
     found.member.status = status === "waiting-approval" ? "waiting" : memberStatus(status);
     found.member.lastActiveAt = Date.now();
@@ -151,6 +153,7 @@ export class TeamManager {
   recover(): boolean {
     let changed = false;
     for (const team of this.runtime.data.teams) {
+      if (this.isArchived(team)) continue;
       if (team.status === "closed") continue;
       if (team.status === "active") {
         team.status = "paused";
@@ -177,6 +180,7 @@ export class TeamManager {
   checkIdle(now = Date.now()): boolean {
     let changed = false;
     for (const team of this.runtime.data.teams) {
+      if (this.isArchived(team)) continue;
       if (team.status !== "active") continue;
       const lead = team.members.find((member) => member.role === "lead");
       const teammates = team.members.filter((member) => member.role === "teammate");
@@ -201,69 +205,58 @@ export class TeamManager {
   /** Closed teams expire after 30 days; their board and mailbox files go with them. */
   async prune(now = Date.now()): Promise<boolean> {
     const expired = this.runtime.data.teams.filter(
-      (team) => team.status === "closed" && now - team.updatedAt > 30 * 24 * 60 * 60_000,
+      (team) =>
+        !this.isArchived(team) &&
+        team.status === "closed" &&
+        now - team.updatedAt > 30 * 24 * 60 * 60_000,
     );
     if (!expired.length) return false;
     const ids = new Set(expired.map((team) => team.id));
+    await this.removeDetails(ids);
     this.runtime.data.teams = this.runtime.data.teams.filter((team) => !ids.has(team.id));
     for (const session of this.runtime.data.sessions)
       if (session.teamId && ids.has(session.teamId)) {
         delete session.teamId;
         delete session.teamRole;
       }
-    for (const id of ids) {
-      this.details.delete(id);
-      await rm(path.join(this.runtime.dataDir, "teams", id), {
-        recursive: true,
-        force: true,
-      }).catch(() => undefined);
-    }
     return true;
   }
 
-  /** Deleting a member session removes it from the board; deleting the lead removes the team. */
-  async onSessionDeleted(sessionId: string): Promise<void> {
-    // A session can lead more than one team over its lifetime: closing a team and
-    // starting another leaves the old record in place. Delete every team led by
-    // this session, not just the one currently bound to it.
-    const led = this.runtime.data.teams.filter((team) => team.leadSessionId === sessionId);
+  async deleteSessionFiles(sessionIds: ReadonlySet<string>): Promise<void> {
+    const led = this.runtime.data.teams.filter((team) => sessionIds.has(team.leadSessionId));
     const ledIds = new Set(led.map((team) => team.id));
-    let changed = ledIds.size > 0;
-    if (ledIds.size) {
-      this.runtime.data.teams = this.runtime.data.teams.filter((team) => !ledIds.has(team.id));
-      for (const session of this.runtime.data.sessions) {
-        if (session.teamId && ledIds.has(session.teamId)) {
-          delete session.teamId;
-          delete session.teamRole;
-        }
-      }
-      for (const id of ledIds) {
-        this.details.delete(id);
-        await rm(path.join(this.runtime.dataDir, "teams", id), {
-          recursive: true,
-          force: true,
-        }).catch(() => undefined);
-      }
-    }
-    // Removing a teammate must not leave a dangling member record behind.
+    // A separately deleted member releases its unfinished board tasks.
     for (const team of this.runtime.data.teams) {
-      const member = team.members.find((item) => item.sessionId === sessionId);
-      if (!member) continue;
-      team.members = team.members.filter((item) => item.id !== member.id);
-      const session = this.runtime.data.sessions.find((item) => item.id === sessionId);
-      if (session?.teamId === team.id) {
+      if (ledIds.has(team.id)) continue;
+      const members = new Set(
+        team.members.filter((item) => sessionIds.has(item.sessionId)).map((item) => item.id),
+      );
+      if (!members.size) continue;
+      const detail = await this.load(team.id);
+      for (const task of detail.tasks) {
+        if (task.owner && members.has(task.owner) && task.status !== "completed") delete task.owner;
+      }
+      await this.save(team.id, detail);
+    }
+    await this.removeDetails(ledIds);
+  }
+
+  /** Applied synchronously with host deletion so no snapshot contains dangling member records. */
+  onSessionsDeleted(sessionIds: ReadonlySet<string>): void {
+    this.runtime.data.teams = this.runtime.data.teams.filter(
+      (team) => !sessionIds.has(team.leadSessionId),
+    );
+    for (const team of this.runtime.data.teams) {
+      const members = team.members.filter((item) => !sessionIds.has(item.sessionId));
+      if (members.length === team.members.length) continue;
+      team.members = members;
+      team.updatedAt = Date.now();
+    }
+    for (const session of this.runtime.data.sessions)
+      if (sessionIds.has(session.id)) {
         delete session.teamId;
         delete session.teamRole;
       }
-      const detail = await this.load(team.id);
-      for (const task of detail.tasks) {
-        if (task.owner === member.id && task.status !== "completed") delete task.owner;
-      }
-      team.updatedAt = Date.now();
-      await this.save(team.id, detail);
-      changed = true;
-    }
-    if (changed) await this.runtime.commit();
   }
 
   private async spawn(input: TeamInput, callerSessionId?: string): Promise<TeamResult> {
@@ -291,10 +284,9 @@ export class TeamManager {
       backend,
       {},
     );
-    const child = this.runtime.createChildSession({
+    const child = this.runtime.createMemberSession({
       projectId: team.projectId,
       backend,
-      parentSessionId: leadSession.id,
       ...(input.model ? { model: input.model } : {}),
       ...configuration,
     });
@@ -303,6 +295,7 @@ export class TeamManager {
     child.titleSource = "manual";
     child.teamId = team.id;
     child.teamRole = "teammate";
+    child.teamLeadSessionId = leadSession.id;
     const now = Date.now();
     const member: TeamMember = {
       id: randomUUID(),
@@ -561,14 +554,13 @@ export class TeamManager {
     const owner = this.runtime.orchestrationOwner(leadSession.id);
     // Rebuilding retains the member's delegated limit, including after a restart
     // has discarded the lead's live mode that originally imposed that limit.
-    const permissionSource = delegationCeiling(old) <= delegationCeiling(owner) ? old : owner;
+    const permissionSource = delegationPolicyRank(old) <= delegationPolicyRank(owner) ? old : owner;
     const configuration = childConfiguration(permissionSource, member.backend, {});
     delete old.teamId;
     delete old.teamRole;
-    const child = this.runtime.createChildSession({
+    const child = this.runtime.createMemberSession({
       projectId: team.projectId,
       backend: member.backend,
-      parentSessionId: leadSession.id,
       ...(input.model ? { model: input.model } : {}),
       ...configuration,
     });
@@ -577,6 +569,7 @@ export class TeamManager {
     child.titleSource = "manual";
     child.teamId = team.id;
     child.teamRole = "teammate";
+    child.teamLeadSessionId = leadSession.id;
     member.sessionId = child.id;
     member.model = child.model;
     member.status = "starting";
@@ -683,8 +676,10 @@ export class TeamManager {
 
   private context(input: TeamInput, callerSessionId?: string): { team: Team; member?: TeamMember } {
     if (callerSessionId) {
+      this.runtime.session(callerSessionId);
       const found = this.membership(callerSessionId);
       if (!found) throw new Error("当前会话不在团队中。");
+      this.runtime.session(found.team.leadSessionId);
       return found;
     }
     const team = input.teamId
@@ -695,6 +690,7 @@ export class TeamManager {
           )
         : undefined;
     if (!team) throw new Error("团队不存在。");
+    this.runtime.session(team.leadSessionId);
     return { team };
   }
 
@@ -727,9 +723,17 @@ export class TeamManager {
     }
   }
 
+  private isArchived(team: Team): boolean {
+    return (
+      this.runtime.data.sessions.find((session) => session.id === team.leadSessionId)
+        ?.archivedAt !== undefined
+    );
+  }
+
   private find(teamId: string): Team {
     const team = this.runtime.data.teams.find((item) => item.id === teamId);
     if (!team) throw new Error("团队不存在。");
+    this.runtime.session(team.leadSessionId);
     return team;
   }
 
@@ -798,6 +802,7 @@ export class TeamManager {
     return [
       `[Oint 团队 / team "${team.name}"]`,
       `你是团队成员 ${member.name}，lead 的名称是 lead。`,
+      "你是独立的 Agent 会话，可以使用 oint_delegate 派遣自己的子代理；团队成员之间通过 oint_team 协作。",
       "使用 oint_team 给成员发消息、创建/认领/更新任务；不能创建成员、不能关闭团队。",
       "任务板是共享的；先看 task_list，再认领未阻塞的任务。",
       "",
@@ -812,6 +817,7 @@ export class TeamManager {
     return [
       `[Oint 团队 / team "${team.name}"]`,
       `你是重建后的成员 ${member.name}，lead 的名称是 lead。`,
+      "你是独立的 Agent 会话，可以使用 oint_delegate 派遣自己的子代理。",
       "前一个同名成员已离线；以下是它未完成的任务：",
       tasks,
       "使用 task_list/task_update 继续；需要上下文时向 lead 或其他成员发消息。",
@@ -901,6 +907,7 @@ export class TeamManager {
       messages: JSON.stringify(detail.messages),
     };
     const write = this.writes.then(async () => {
+      this.find(teamId);
       await mkdir(directory, { recursive: true });
       await atomic(path.join(directory, "tasks.json"), payload.tasks);
       await atomic(path.join(directory, "messages.json"), payload.messages);
@@ -910,6 +917,21 @@ export class TeamManager {
     });
     this.writes = write.catch(() => undefined);
     return write;
+  }
+
+  private removeDetails(teamIds: ReadonlySet<string>): Promise<void> {
+    // Serialize removal behind pending writes so an in-flight save cannot recreate a deleted team.
+    const removal = this.writes.then(async () => {
+      const root = path.resolve(this.runtime.dataDir, "teams");
+      for (const id of teamIds) {
+        const directory = path.resolve(root, id);
+        if (path.dirname(directory) !== root) throw new Error("团队目录无效。");
+        await rm(directory, { recursive: true, force: true });
+        this.details.delete(id);
+      }
+    });
+    this.writes = removal.catch(() => undefined);
+    return removal;
   }
 }
 

@@ -43,6 +43,7 @@ function folder(
     onMenuChange: vi.fn(),
     onNewSession: vi.fn(),
     onRename: vi.fn(),
+    onArchive: vi.fn(),
     onDelete: vi.fn(),
     onOpenFolder: vi.fn(),
     onEdit: vi.fn(),
@@ -81,6 +82,13 @@ function folder(
 afterEach(() => cleanup());
 
 describe("project folder sessions", () => {
+  it("allows archiving a running conversation through its menu", async () => {
+    const current = session("Running task", { status: "running" });
+    const { onArchive } = folder([current], "", `session:${current.id}`);
+    fireEvent.click(await screen.findByRole("menuitem", { name: text.archiveSession }));
+    expect(onArchive).toHaveBeenCalledExactlyOnceWith(current);
+  });
+
   it("shows the default folder's open and closed states while retaining the accessible toggle", () => {
     const { setCollapsed, onToggle } = folder([session("Task")]);
     const toggle = screen.getByRole("button", { name: project.name });
@@ -144,11 +152,14 @@ describe("project folder sessions", () => {
     expect(viewed?.querySelector(".wb-session-unread-dot")).toBeNull();
   });
 
-  it("orders recent main conversations first and hides all child sessions", () => {
+  it("orders recent main conversations first and hides team members and child sessions", () => {
     const { visibleSessions } = folder([
       session("Older task", { updatedAt: 10 }),
+      session("Archived task", { updatedAt: 900, archivedAt: 1000 }),
       session("Later child", { parentSessionId: "Recent task", createdAt: 5, updatedAt: 100 }),
-      session("Recent task", { updatedAt: 20 }),
+      session("Recent task", { teamId: "team", teamRole: "lead", updatedAt: 20 }),
+      session("Team worker", { teamId: "team", teamRole: "teammate", updatedAt: 600 }),
+      session("Previous worker", { teamLeadSessionId: "Recent task", updatedAt: 700 }),
       session("Earlier child", { parentSessionId: "Recent task", createdAt: 2, updatedAt: 200 }),
       session("Other project", { projectId: "other", updatedAt: 300 }),
       session("Older task child", { parentSessionId: "Older task", updatedAt: 400 }),
@@ -157,13 +168,16 @@ describe("project folder sessions", () => {
     expect(visibleSessions()).toEqual(["Recent task", "Older task"]);
   });
 
-  it("searches only main conversations without promoting matching children or orphans", () => {
+  it("searches only main conversations without promoting matching members, children or orphans", () => {
     const { visibleSessions, onSelect } = folder(
       [
-        session("Unmatched parent", { updatedAt: 30 }),
+        session("Unmatched parent", { teamId: "team", teamRole: "lead", updatedAt: 30 }),
+        session("Review worker", { teamId: "team", teamRole: "teammate", updatedAt: 40 }),
+        session("Review former worker", { teamLeadSessionId: "Unmatched parent", updatedAt: 50 }),
         session("Review child", { parentSessionId: "Unmatched parent", updatedAt: 20 }),
         session("Review orphan", { parentSessionId: "deleted", updatedAt: 10 }),
         session("Review task", { updatedAt: 5 }),
+        session("Review archive", { updatedAt: 100, archivedAt: 200 }),
       ],
       "review",
     );
@@ -172,11 +186,15 @@ describe("project folder sessions", () => {
     expect(onSelect).toHaveBeenCalledWith("Review task");
   });
 
-  it("disables project removal when a running session is hidden by search", async () => {
+  it.each<Partial<WorkbenchSession>>([
+    { parentSessionId: "Visible result" },
+    { teamId: "team", teamRole: "teammate" },
+    { teamLeadSessionId: "Visible result" },
+  ])("disables project removal when a running session is hidden: %j", async (relationship) => {
     const { visibleSessions, onRemove } = folder(
       [
         session("Visible result"),
-        session("Hidden running task", { status: "running", parentSessionId: "Visible result" }),
+        session("Hidden running task", { status: "running", ...relationship }),
       ],
       "visible",
       `project:${project.id}`,

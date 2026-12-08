@@ -1,4 +1,12 @@
-import { ArrowUpRight, Blocks, Info, RefreshCw, Settings2, TerminalSquare } from "lucide-react";
+import {
+  Archive,
+  ArrowUpRight,
+  Blocks,
+  Info,
+  RefreshCw,
+  Settings2,
+  TerminalSquare,
+} from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/renderer/components/ui/button";
@@ -6,6 +14,7 @@ import { Input } from "@/renderer/components/ui/input";
 import { Switch } from "@/renderer/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/renderer/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/renderer/components/ui/toggle-group";
+import { DEFAULT_PERMISSION_MODE, isPermissionMode } from "@/shared/permissions";
 import type { UpdateState } from "@/shared/updates";
 import {
   BACKEND_IDS,
@@ -15,11 +24,14 @@ import {
   backendCatalogIdentity,
   builtinToolEnabled,
   type WorkbenchApi,
+  type WorkbenchProject,
+  type WorkbenchSession,
   type WorkbenchSettings,
 } from "@/shared/workbench";
 import { author, productName, repository, version } from "../../../package.json";
 import { AgentIcon } from "./AgentIcon";
 import { UpdatePanel } from "./AppUpdates";
+import { ArchivedSessions } from "./ArchivedSessions";
 import { refreshBackendCommands } from "./BackendCommands";
 import {
   AgentSelect,
@@ -30,10 +42,9 @@ import {
   useBackendOptions,
 } from "./BackendOptions";
 import { Modal } from "./Modal";
-import { permissionAfterModelChange, permissionChoices } from "./permissions";
 import { strings, type UIStrings } from "./strings";
 
-const SETTINGS_PAGES = ["general", "cli", "tools", "about"] as const;
+const SETTINGS_PAGES = ["general", "cli", "tools", "archive", "about"] as const;
 const sourceUrl = repository.url.replace(/\.git$/, "");
 type SettingsPage = (typeof SETTINGS_PAGES)[number];
 type SettingsPatch =
@@ -190,7 +201,7 @@ function CliSettings({
       setDetecting(false);
     }
   }
-  function choose(key: "model" | "permissionMode" | "agent", value: string) {
+  function choose(key: "model" | "agent", value: string) {
     void save((current) => {
       const previous = current.backends[backend];
       return {
@@ -200,23 +211,12 @@ function CliSettings({
           [backend]: {
             ...previous,
             [key]: value,
-            ...(key === "model"
-              ? {
-                  permissionMode: permissionAfterModelChange(
-                    backend,
-                    catalog.options,
-                    value,
-                    previous.permissionMode,
-                  ),
-                }
-              : {}),
           },
         },
       };
     });
   }
   const disabled = busy || detecting || !enabled;
-  const permissions = permissionChoices(backend, catalog.options, preference.model);
   return (
     <section className="wb-settings-cli" aria-label={BACKEND_LABELS[backend]}>
       <div className="wb-settings-cli-heading">
@@ -360,22 +360,6 @@ function CliSettings({
           loading={catalog.loading}
         />
       </SettingsRow>
-      {permissions.length > 0 && (
-        <SettingsRow label={text.permission} htmlFor={`${id}-permission`}>
-          <PermissionSelect
-            id={`${id}-permission`}
-            className="wb-settings-input wb-settings-row-control"
-            value={preference.permissionMode}
-            backend={backend}
-            options={catalog.options}
-            model={preference.model}
-            disabled={disabled || (catalog.loading && !catalog.options)}
-            onChange={(value) => choose("permissionMode", value)}
-            text={text}
-            loading={catalog.loading}
-          />
-        </SettingsRow>
-      )}
       {Boolean(catalog.options?.agentModes?.length) && (
         <SettingsRow label={text.agentMode} htmlFor={`${id}-agent`}>
           <AgentSelect
@@ -419,6 +403,9 @@ export function SettingsDialog({
   settings,
   update,
   backends,
+  sessions,
+  projects,
+  onDeleteSession,
   api,
   projectId,
   onClose,
@@ -426,6 +413,9 @@ export function SettingsDialog({
   settings: WorkbenchSettings;
   update: UpdateState;
   backends: BackendInfo[];
+  sessions: WorkbenchSession[];
+  projects: WorkbenchProject[];
+  onDeleteSession: (session: WorkbenchSession) => void;
   api: WorkbenchApi;
   projectId?: string;
   onClose: () => void;
@@ -439,6 +429,7 @@ export function SettingsDialog({
   const scroll = useRef<HTMLDivElement>(null);
   const text = strings(settings.language);
   const defaultAgentId = useId();
+  const defaultPermissionId = useId();
   const defaultAgentChoices = BACKEND_IDS.filter(
     (backend) =>
       settings.backends[backend].enabled !== false &&
@@ -455,6 +446,7 @@ export function SettingsDialog({
     general: { label: text.general, icon: Settings2 },
     cli: { label: text.agentCli, icon: TerminalSquare },
     tools: { label: text.builtinTools, icon: Blocks },
+    archive: { label: text.archives, icon: Archive },
     about: { label: text.about, icon: Info },
   };
   useEffect(() => {
@@ -587,6 +579,24 @@ export function SettingsDialog({
                     text={text}
                   />
                 </SettingsRow>
+                <SettingsRow
+                  label={text.defaultPermission}
+                  description={text.defaultPermissionDescription}
+                  htmlFor={defaultPermissionId}
+                >
+                  <PermissionSelect
+                    id={defaultPermissionId}
+                    label={text.defaultPermission}
+                    className="wb-settings-input wb-settings-row-control"
+                    backend="claude"
+                    value={settings.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE}
+                    disabled={busy}
+                    onChange={(value) => {
+                      if (isPermissionMode(value)) void save({ defaultPermissionMode: value });
+                    }}
+                    text={text}
+                  />
+                </SettingsRow>
               </section>
               {visitedCli &&
                 BACKEND_IDS.map((backend) => (
@@ -670,6 +680,16 @@ export function SettingsDialog({
                   </li>
                 </ul>
               </section>
+            </TabsContent>
+            <TabsContent value="archive" className="wb-settings-page">
+              <ArchivedSessions
+                sessions={sessions}
+                projects={projects}
+                api={api}
+                text={text}
+                language={settings.language}
+                onDelete={onDeleteSession}
+              />
             </TabsContent>
             <TabsContent value="about" className="wb-settings-page">
               <h3 className="wb-settings-page-title">{text.about}</h3>

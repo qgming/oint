@@ -13,6 +13,7 @@ import {
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
 import { elicitationContent, elicitationForm } from "@/shared/elicitation";
+import { isPermissionMode } from "@/shared/permissions";
 import type { BackendInfo } from "@/shared/workbench";
 import {
   type BackendAdapter,
@@ -27,6 +28,7 @@ import {
   TEAM_TOOL_NAME,
 } from "../backend";
 import { executableCommand } from "../discovery";
+import { isPermissionElicitation, permissionDecision } from "../permission-policy";
 import { claudeQuery, claudeSpawnCommand, claudeSpawnEnvironment } from "./claude-command";
 import { claudeCommands, slashCommand } from "./commands";
 import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
@@ -219,7 +221,27 @@ export class ClaudeAdapter implements BackendAdapter {
 
     const preTool: HookCallback = async (event) => {
       if (event.hook_event_name === "PreToolUse" && typeof event.permission_mode === "string")
-        hooks.event({ type: "effective-permission", permissionMode: event.permission_mode });
+        hooks.event({
+          type: "effective-permission",
+          permissionMode: isPermissionMode(input.permissionMode)
+            ? input.permissionMode
+            : event.permission_mode,
+        });
+      if (
+        event.hook_event_name === "PreToolUse" &&
+        isPermissionMode(input.permissionMode) &&
+        event.tool_name !== "AskUserQuestion"
+      ) {
+        const decision = permissionDecision(
+          input.permissionMode,
+          { name: event.tool_name, input: event.tool_input },
+          input.cwd,
+        );
+        // Run before native allow rules/acceptEdits, which otherwise skip canUseTool.
+        return {
+          hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision },
+        };
+      }
       return {};
     };
     const allowedTools: string[] = [];
@@ -321,9 +343,17 @@ export class ClaudeAdapter implements BackendAdapter {
           ...(input.reasoningEffort ? { effort: input.reasoningEffort as EffortLevel } : {}),
           ...(input.nativeSessionId ? { resume: input.nativeSessionId } : {}),
           ...(input.permissionMode
-            ? { permissionMode: input.permissionMode as PermissionMode }
+            ? {
+                permissionMode: (input.permissionMode === "full-access"
+                  ? "bypassPermissions"
+                  : input.permissionMode === "auto-edit"
+                    ? "acceptEdits"
+                    : input.permissionMode === "ask-for-approval"
+                      ? "default"
+                      : input.permissionMode) as PermissionMode,
+              }
             : {}),
-          ...(input.permissionMode === "bypassPermissions"
+          ...(["bypassPermissions", "full-access"].includes(input.permissionMode)
             ? { allowDangerouslySkipPermissions: true }
             : {}),
           settingSources: ["user", "project", "local"],
@@ -380,6 +410,11 @@ export class ClaudeAdapter implements BackendAdapter {
               );
               return { behavior: "allow", updatedInput: { ...toolInput, answers } };
             }
+            if (
+              permissionDecision(input.permissionMode, { name, input: toolInput }, input.cwd) ===
+              "allow"
+            )
+              return { behavior: "allow", updatedInput: toolInput };
             const allowSession =
               Boolean(options.suggestions?.length) && !options.suppressAlwaysAllowRule;
             const answer = await hooks.approve({
@@ -420,6 +455,9 @@ export class ClaudeAdapter implements BackendAdapter {
             };
           },
           onElicitation: async (request) => {
+            const permission = isPermissionElicitation(object(request));
+            if (permission && input.permissionMode === "full-access")
+              return { action: "accept", content: {} };
             const mode = string(object(request).mode);
             if (mode && !["form", "url"].includes(mode))
               throw new Error(
@@ -429,7 +467,7 @@ export class ClaudeAdapter implements BackendAdapter {
             const schema = object(request).requestedSchema;
             const fields = urlMode ? {} : elicitationForm(schema);
             const answer = await hooks.approve({
-              kind: "question",
+              kind: permission ? "permission" : "question",
               title: "Claude Code MCP 请求输入",
               description: [string(object(request).message), string(object(request).url)]
                 .filter(Boolean)
@@ -492,7 +530,13 @@ export class ClaudeAdapter implements BackendAdapter {
         // Apply before releasing the prompt; these are session-only control calls.
         await active.setModel(model);
         await active.setPermissionMode(
-          (input.permissionMode ||
+          ((input.permissionMode === "full-access"
+            ? "bypassPermissions"
+            : input.permissionMode === "auto-edit"
+              ? "acceptEdits"
+              : input.permissionMode === "ask-for-approval"
+                ? "default"
+                : input.permissionMode) ||
             settings.permissions?.defaultMode ||
             "default") as PermissionMode,
         );

@@ -104,7 +104,7 @@ describe("resolved model and permission selections", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("displays composite Codex policy without making it a selectable permission id", async () => {
+  it("shows unified permissions instead of native profiles without implicitly saving", async () => {
     const onChange = vi.fn();
     render(
       <PermissionSelect
@@ -123,15 +123,14 @@ describe("resolved model and permission selections", () => {
     );
     const trigger = screen.getByRole("combobox", { name: "Permission" });
     expect(trigger.textContent).not.toContain("Default");
-    expect(trigger.textContent).toContain(" · ");
+    expect(trigger.textContent).toContain("Auto edit");
     const list = await openMenu();
-    expect(within(list).getAllByRole("option")).toHaveLength(1);
-    expect(within(list).getByRole("option").dataset.value).toBe(":read-only");
+    expect(within(list).getAllByRole("option")).toHaveLength(3);
     expect(onChange).not.toHaveBeenCalled();
-    const option = within(list).getByRole("option");
+    const option = within(list).getByRole("option", { name: "Ask for approval" });
     fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
     fireEvent.click(option);
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(":read-only");
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("ask-for-approval");
   });
 });
 

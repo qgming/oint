@@ -3,6 +3,11 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  DEFAULT_PERMISSION_MODE,
+  isPermissionMode,
+  migratePermissionMode,
+} from "@/shared/permissions";
+import {
   BACKEND_IDS,
   type BackendId,
   type DelegationTask,
@@ -59,12 +64,13 @@ export function defaultWorkbenchSettings(): WorkbenchSettings {
   return {
     theme: "system",
     language: "zh-CN",
+    defaultPermissionMode: DEFAULT_PERMISSION_MODE,
     backends: {
-      claude: { executable: "", model: "", permissionMode: "" },
-      codex: { executable: "", model: "", permissionMode: "" },
-      pi: { executable: "", model: "", permissionMode: "" },
-      antigravity: { executable: "", model: "", permissionMode: "" },
-      opencode: { executable: "", model: "", permissionMode: "", agent: "" },
+      claude: { executable: "", model: "", permissionMode: DEFAULT_PERMISSION_MODE },
+      codex: { executable: "", model: "", permissionMode: DEFAULT_PERMISSION_MODE },
+      pi: { executable: "", model: "", permissionMode: DEFAULT_PERMISSION_MODE },
+      antigravity: { executable: "", model: "", permissionMode: DEFAULT_PERMISSION_MODE },
+      opencode: { executable: "", model: "", permissionMode: DEFAULT_PERMISSION_MODE, agent: "" },
     },
     tools: { delegation: true, teams: true },
   };
@@ -198,6 +204,9 @@ export function validateSettings(value: unknown): asserts value is WorkbenchSett
     !["zh-CN", "en-US"].includes(String(value.language)) ||
     (value.defaultBackend !== undefined &&
       !BACKEND_IDS.includes(value.defaultBackend as BackendId)) ||
+    (value.defaultPermissionMode !== undefined &&
+      (typeof value.defaultPermissionMode !== "string" ||
+        !isPermissionMode(value.defaultPermissionMode))) ||
     (value.tools !== undefined &&
       (!record(value.tools) ||
         (value.tools.delegation !== undefined && typeof value.tools.delegation !== "boolean") ||
@@ -357,6 +366,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
           ))
       ) ||
       !optionalString(session.parentSessionId) ||
+      !optionalString(session.teamLeadSessionId) ||
       !optionalString(session.teamId) ||
       !(
         session.teamRole === undefined || ["lead", "teammate"].includes(String(session.teamRole))
@@ -380,6 +390,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       !nativeConnection(session.nativeConnection) ||
       !Number.isFinite(session.createdAt) ||
       !Number.isFinite(session.updatedAt) ||
+      !(session.archivedAt === undefined || Number.isFinite(session.archivedAt)) ||
       !Array.isArray(session.messages)
     ) {
       throw new Error("会话记录损坏。");
@@ -441,16 +452,18 @@ function validateData(value: unknown): asserts value is WorkbenchData {
             message.parts.every(
               (part) =>
                 record(part) &&
-                (part.type === "tool"
-                  ? typeof part.toolId === "string"
-                  : ["text", "reasoning"].includes(String(part.type)) &&
-                    typeof part.text === "string" &&
-                    (part.type !== "text" ||
-                      (optionalString(part.sourceId) &&
-                        (part.phase === undefined ||
-                          ["commentary", "partial_answer", "final_answer"].includes(
-                            String(part.phase),
-                          ))))),
+                (part.type === "user-message"
+                  ? typeof part.messageId === "string"
+                  : part.type === "tool"
+                    ? typeof part.toolId === "string"
+                    : ["text", "reasoning"].includes(String(part.type)) &&
+                      typeof part.text === "string" &&
+                      (part.type !== "text" ||
+                        (optionalString(part.sourceId) &&
+                          (part.phase === undefined ||
+                            ["commentary", "partial_answer", "final_answer"].includes(
+                              String(part.phase),
+                            ))))),
             ))
         ) ||
         !Number.isFinite(message.createdAt) ||
@@ -567,15 +580,19 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       const member = team?.members.find((item) => item.sessionId === session.id);
       if (!team || !member || member.role !== session.teamRole)
         throw new Error("会话关联的团队无效。");
+      if (
+        member.role === "teammate" &&
+        session.teamLeadSessionId &&
+        session.teamLeadSessionId !== team.leadSessionId
+      )
+        throw new Error("团队成员所属的 lead 无效。");
     } else if (session.teamRole) {
       throw new Error("会话的团队角色缺少团队。");
     }
-    const lineage = new Set([session.id]);
-    let ancestor = session.parentSessionId;
-    while (ancestor) {
-      if (lineage.has(ancestor)) throw new Error("会话父子关系存在循环。");
-      lineage.add(ancestor);
-      ancestor = sessions.find((item) => item.id === ancestor)?.parentSessionId;
+    if (session.teamLeadSessionId) {
+      const lead = sessions.find((item) => item.id === session.teamLeadSessionId);
+      if (!lead || lead.id === session.id || lead.projectId !== session.projectId)
+        throw new Error("团队成员所属的 lead 无效。");
     }
     if (!session.parentSessionId) continue;
     const parent = sessions.find((candidate) => candidate.id === session.parentSessionId);
@@ -583,6 +600,21 @@ function validateData(value: unknown): asserts value is WorkbenchData {
       throw new Error("会话的父子关系损坏。");
     }
   }
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (id: string): void => {
+    if (visiting.has(id)) throw new Error("会话归属关系存在循环。");
+    if (visited.has(id)) return;
+    visiting.add(id);
+    const session = byId.get(id);
+    if (!session) throw new Error("会话归属关系损坏。");
+    if (session.parentSessionId) visit(session.parentSessionId);
+    if (session.teamLeadSessionId) visit(session.teamLeadSessionId);
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const session of sessions) visit(session.id);
   for (const task of tasks) {
     const child = sessions.find((session) => session.id === task.childSessionId);
     let ancestor = child?.parentSessionId;
@@ -609,6 +641,49 @@ function validateData(value: unknown): asserts value is WorkbenchData {
   }
 }
 
+/** Old team members used the same parent link as delegated subagents. */
+function migrateTeamSessions(data: WorkbenchData): void {
+  const sessions = new Map(data.sessions.map((session) => [session.id, session]));
+  let detached = false;
+  for (const team of data.teams) {
+    for (const member of team.members) {
+      const session = sessions.get(member.sessionId);
+      if (member.role !== "teammate" || !session) continue;
+      session.teamLeadSessionId ??= team.leadSessionId;
+      if (session.parentSessionId === team.leadSessionId) {
+        delete session.parentSessionId;
+        detached = true;
+      }
+    }
+  }
+  if (!detached) return;
+
+  // Direct input to old teammates also produced delegation receipts for the lead.
+  // Retire those links, keeping conversation history, queued input and each member's
+  // own delegated tasks intact. Cross-member delegation links are no longer valid.
+  const retired = new Set<string>();
+  data.tasks = data.tasks.filter((task) => {
+    let ancestor = sessions.get(task.childSessionId)?.parentSessionId;
+    while (ancestor && ancestor !== task.parentSessionId)
+      ancestor = sessions.get(ancestor)?.parentSessionId;
+    if (ancestor) return true;
+    retired.add(task.id);
+    return false;
+  });
+  for (const session of data.sessions) {
+    for (const turn of session.turns ?? [])
+      if (turn.taskId && retired.has(turn.taskId)) delete turn.taskId;
+    session.pendingMessages = session.pendingMessages?.filter((message) => {
+      if (message.taskId && retired.has(message.taskId)) delete message.taskId;
+      if (message.receiptTaskIds?.length) {
+        message.receiptTaskIds = message.receiptTaskIds.filter((id) => !retired.has(id));
+        if (!message.receiptTaskIds.length) return false;
+      }
+      return true;
+    });
+  }
+}
+
 /** Atomic storage for the 0.1.0 workbench schema. */
 export class WorkbenchStore {
   readonly filePath: string;
@@ -632,6 +707,25 @@ export class WorkbenchStore {
       // Older stores predate teams; an empty team list is a lossless migration.
       if (record(data) && data.teams === undefined) data.teams = [];
       validateData(data);
+      migrateTeamSessions(data);
+      validateData(data);
+      data.settings.defaultPermissionMode ??= DEFAULT_PERMISSION_MODE;
+      for (const backend of BACKEND_IDS)
+        data.settings.backends[backend].permissionMode = migratePermissionMode(
+          backend,
+          data.settings.backends[backend].permissionMode,
+        );
+      for (const session of data.sessions) {
+        if (session.permissionCeiling !== 0)
+          session.permissionMode = migratePermissionMode(session.backend, session.permissionMode);
+        if (session.pendingConfiguration && session.permissionCeiling !== 0) {
+          const pending = session.pendingConfiguration;
+          pending.permissionMode = migratePermissionMode(
+            pending.backend ?? session.backend,
+            pending.permissionMode,
+          );
+        }
+      }
       return data;
     } catch (error) {
       // Never replace a corrupt store with an empty one: preserve it for recovery.

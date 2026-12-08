@@ -14,7 +14,7 @@ import {
 } from "@/shared/workbench";
 import type { BackendAdapter, BackendHooks, BackendRunInput, BackendRunResult } from "./backend";
 import { createWorkbenchHost, type WorkbenchHost } from "./host";
-import { WorkbenchStore } from "./store";
+import { type WorkbenchData, WorkbenchStore } from "./store";
 
 type Script = (input: BackendRunInput, hooks: BackendHooks) => Promise<BackendRunResult>;
 
@@ -114,7 +114,301 @@ afterEach(async () => {
   }
 });
 
+describe("conversation archive", () => {
+  it.each(["archiveSession", "deleteSession"] as const)(
+    "%s waits for descendants while the parent's completed turn is still being saved",
+    async (action) => {
+      const completeParent = deferred<void>();
+      const finishSave = deferred<void>();
+      const { host, session, calls, aborted } = await fixture(async (input, hooks) => {
+        if (input.prompt === "parent") {
+          await hooks.delegate({ task: "leaf" });
+          await completeParent.promise;
+        } else {
+          await new Promise<void>((resolve) =>
+            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        }
+        return { text: "done" };
+      });
+      const parent = await session();
+      await host.send({ sessionId: parent.id, text: "parent" });
+      await until(() => calls.length === 2);
+      const child = calls[1]!.sessionId;
+      const original = WorkbenchStore.prototype.save;
+      let savingCompletedTurn = false;
+      vi.spyOn(WorkbenchStore.prototype, "save").mockImplementation(async function (
+        this: WorkbenchStore,
+        data: WorkbenchData,
+      ) {
+        if (
+          !savingCompletedTurn &&
+          data.sessions.find((item) => item.id === parent.id)?.turns?.at(-1)?.status === "completed"
+        ) {
+          savingCompletedTurn = true;
+          await finishSave.promise;
+        }
+        return original.call(this, data);
+      });
+      completeParent.resolve();
+      let finished = false;
+      let operation: Promise<void> | undefined;
+      try {
+        await until(() => savingCompletedTurn);
+        operation = host[action](parent.id).then(() => {
+          finished = true;
+        });
+        await until(() => aborted.includes(child));
+        expect(finished).toBe(false);
+        expect(host.snapshot().sessions).toHaveLength(2);
+      } finally {
+        completeParent.resolve();
+        finishSave.resolve();
+        await operation;
+      }
+      await host.waitForIdle();
+      expect(host.hasActiveRuns()).toBe(false);
+      if (action === "archiveSession") {
+        expect(host.snapshot().sessions.every((item) => item.archivedAt !== undefined)).toBe(true);
+        expect(host.snapshot().tasks[0]?.status).toBe("cancelled");
+      } else expect(host.snapshot().sessions).toEqual([]);
+    },
+  );
+
+  it("round-trips the lead's current and retired members, nested agents and team history without launching tasks", async () => {
+    const { host, session, directory, calls } = await fixture(async (input, hooks) => {
+      if (input.prompt.startsWith("[Oint 团队 /"))
+        await hooks.delegate({ task: "nested review", mode: "wait" });
+      return { text: "History to retain" };
+    });
+    const lead = await session();
+    const unrelated = await session();
+    const { teamId } = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      prompt: "work",
+    });
+    await host.waitForIdle();
+    await host.teamAction({ action: "respawn", teamId, name: "worker" });
+    await host.waitForIdle();
+    await host.teamAction({ action: "task_create", teamId, subject: "Keep task board" });
+    await host.teamAction({ action: "send", teamId, to: "lead", message: "Keep communication" });
+    await host.waitForIdle();
+    await host.teamAction({ action: "close", teamId });
+    const detail = await host.teamDetail(teamId);
+    const before = host.snapshot();
+    const count = calls.length;
+
+    await host.archiveSession(lead.id);
+    await host.archiveSession(lead.id);
+    expect(host.hasActiveRuns()).toBe(false);
+    const archived = host.snapshot().sessions.filter((item) => item.id !== unrelated.id);
+    expect(archived.length).toBeGreaterThanOrEqual(5);
+    expect(new Set(archived.map((item) => item.archivedAt)).size).toBe(1);
+    expect(
+      archived.every((item) => Number.isFinite(item.archivedAt) && item.orchestrationPaused),
+    ).toBe(true);
+    expect(
+      host.snapshot().sessions.find((item) => item.id === unrelated.id)?.archivedAt,
+    ).toBeUndefined();
+    expect(archived.map((item) => item.messages)).toEqual(
+      before.sessions.filter((item) => item.id !== unrelated.id).map((item) => item.messages),
+    );
+    for (const target of archived) {
+      await expect(host.send({ sessionId: target.id, text: "blocked" })).rejects.toThrow("归档");
+      await expect(host.sendQueuedMessage(target.id, "missing", "next")).rejects.toThrow("归档");
+    }
+    await expect(
+      host.teamAction({ action: "spawn", leadSessionId: lead.id, prompt: "blocked" }),
+    ).rejects.toThrow("归档");
+    await expect(host.removeProject(lead.projectId)).rejects.toThrow("归档");
+    const member = archived.find((item) => item.teamLeadSessionId)!;
+    await expect(host.restoreSession(member.id)).rejects.toThrow("所属主会话");
+    expect(calls).toHaveLength(count);
+
+    await host.dispose();
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      nativeUsage: false,
+      factory: () => {
+        throw new Error("unexpected launch");
+      },
+    });
+    hosts.push(reopened);
+    expect(
+      reopened.snapshot().sessions.filter((item) => item.archivedAt !== undefined),
+    ).toHaveLength(archived.length);
+    await reopened.restoreSession(lead.id);
+    expect(reopened.snapshot().sessions.every((item) => item.archivedAt === undefined)).toBe(true);
+    expect(
+      reopened.snapshot().sessions.find((item) => item.id === member.id)?.parentSessionId,
+    ).toBeUndefined();
+    expect(await reopened.teamDetail(teamId)).toEqual(detail);
+    expect(reopened.snapshot().tasks).toEqual(before.tasks);
+    expect(reopened.hasActiveRuns()).toBe(false);
+    await reopened.archiveSession(lead.id);
+    await reopened.deleteSession(lead.id);
+    expect(reopened.snapshot().sessions.map((item) => item.id)).toEqual([unrelated.id]);
+    expect(reopened.snapshot().tasks).toEqual([]);
+    expect(reopened.snapshot().teams).toEqual([]);
+    await expect(
+      readFile(path.join(directory, "state", "teams", teamId, "messages.json")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("stops running members and their approvals, preserving queued input through exit and restore", async () => {
+    const cleanup = deferred<void>();
+    let leaf = "";
+    const { host, session, directory, calls, aborted } = await fixture(
+      async (input, hooks) => {
+        if (input.prompt.startsWith("[Oint 团队 /")) {
+          await hooks.delegate({ task: "approval", mode: "wait" });
+        } else if (input.prompt.startsWith("任务：\napproval")) {
+          leaf = input.sessionId;
+          await hooks.approve({
+            title: "Edit?",
+            description: "edit",
+            kind: "permission",
+            choices: [{ id: "allow", label: "Allow" }],
+          });
+        }
+        return { text: "done" };
+      },
+      {
+        abort: async (input) => {
+          if (input?.sessionId === leaf) await cleanup.promise;
+        },
+      },
+    );
+    const lead = await session();
+    const { teamId } = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      prompt: "work",
+    });
+    await until(() => host.snapshot().approvals.length === 1);
+    const member = host.snapshot().teams[0]!.members[1]!;
+    await host.send({ sessionId: member.sessionId, text: "keep member input", mode: "queue" });
+    await host.send({ sessionId: leaf, text: "keep child input", mode: "queue" });
+    const queue = new Map(host.snapshot().sessions.map((item) => [item.id, item.pendingMessages]));
+    let completed = false;
+    const operation = host.archiveSession(lead.id).then(() => {
+      completed = true;
+    });
+    try {
+      await until(() => aborted.includes(leaf));
+      expect(completed).toBe(false);
+      await expect(host.send({ sessionId: member.sessionId, text: "too late" })).rejects.toThrow(
+        "归档",
+      );
+      await expect(host.teamAction({ action: "resume", teamId })).rejects.toThrow("归档");
+      await expect(host.deleteSession(lead.id)).rejects.toThrow("归档");
+    } finally {
+      cleanup.resolve();
+    }
+    await operation;
+    await host.waitForIdle();
+    expect(host.hasActiveRuns()).toBe(false);
+    expect(host.snapshot().approvals).toEqual([]);
+    expect(calls).toHaveLength(2);
+    for (const id of [member.sessionId, leaf])
+      expect(host.snapshot().sessions.find((item) => item.id === id)?.pendingMessages).toEqual(
+        queue.get(id),
+      );
+    await host.dispose();
+
+    const restoredCalls: string[] = [];
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      nativeUsage: false,
+      factory: () => ({
+        async run(input) {
+          restoredCalls.push(input.prompt);
+          return { text: "done" };
+        },
+        async abort() {},
+        async dispose() {},
+      }),
+    });
+    hosts.push(reopened);
+    reopened.setBackends(infos);
+    for (const id of [member.sessionId, leaf])
+      expect(reopened.snapshot().sessions.find((item) => item.id === id)?.pendingMessages).toEqual(
+        queue.get(id),
+      );
+    await expect(reopened.teamAction({ action: "resume", teamId })).rejects.toThrow("归档");
+    await expect(reopened.stop(lead.id)).rejects.toThrow("归档");
+    await reopened.restoreSession(lead.id);
+    await reopened.waitForIdle();
+    expect(restoredCalls).toEqual([]);
+    await reopened.sendQueuedMessage(leaf, queue.get(leaf)![0]!.id, "next");
+    await reopened.waitForIdle();
+    expect(restoredCalls).toEqual(["keep child input"]);
+    expect(
+      reopened.snapshot().sessions.find((item) => item.id === member.sessionId)?.pendingMessages,
+    ).toEqual(queue.get(member.sessionId));
+  });
+
+  it.each(["abort", "dispose"] as const)(
+    "keeps conversations visible when %s cannot confirm stopping",
+    async (failure) => {
+      let fail = true;
+      const { host, session, calls } = await fixture(
+        async (_input, hooks) => {
+          await new Promise<void>((resolve) =>
+            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+          return { text: "done" };
+        },
+        {
+          [failure]: async () => {
+            if (fail) throw new Error("stop unconfirmed");
+          },
+        },
+      );
+      const current = await session();
+      await host.send({ sessionId: current.id, text: "run" });
+      await until(() => calls.length === 1);
+      await host.send({ sessionId: current.id, text: "keep queued", mode: "queue" });
+      try {
+        await expect(host.archiveSession(current.id)).rejects.toThrow(
+          /stop unconfirmed|停止尚未确认/,
+        );
+        await host.waitForIdle();
+        expect(host.snapshot().sessions[0]?.archivedAt).toBeUndefined();
+        expect(host.snapshot().sessions[0]?.pendingMessages?.[0]?.text).toBe("keep queued");
+      } finally {
+        fail = false;
+      }
+    },
+  );
+});
+
 describe("agent enable preferences", () => {
+  it("uses one persisted default policy for every backend without changing existing conversations", async () => {
+    const { host, session, directory } = await fixture(async () => ({ text: "done" }));
+    const existing = await session();
+    expect(existing.permissionMode).toBe("auto-edit");
+    const settings = host.snapshot().settings;
+    settings.defaultPermissionMode = "full-access";
+    settings.backends.codex.permissionMode = "ask-for-approval";
+    await host.saveSettings(settings);
+    for (const backend of BACKEND_IDS)
+      expect((await session(backend)).permissionMode).toBe("full-access");
+    expect(host.snapshot().sessions.find((item) => item.id === existing.id)?.permissionMode).toBe(
+      "auto-edit",
+    );
+    expect(
+      (await new WorkbenchStore(path.join(directory, "state")).load()).settings
+        .defaultPermissionMode,
+    ).toBe("full-access");
+    await expect(
+      host.saveSettings({ ...settings, defaultPermissionMode: "plan" as never }),
+    ).rejects.toThrow("设置格式无效");
+  });
+
   it("persists disabled agents and blocks create, switch, send and queued delivery with stale discovery", async () => {
     const { host, session, project, directory, calls } = await fixture(async () => ({
       text: "done",
@@ -418,7 +712,7 @@ describe("WorkbenchHost", () => {
     expect(changed.pendingConfiguration).toMatchObject({
       backend: "codex",
       model: "target",
-      permissionMode: ":ask-for-approval",
+      permissionMode: "ask-for-approval",
       reasoningEffort: "high",
     });
     expect(changed.messages).toEqual(history);
@@ -608,6 +902,90 @@ describe("WorkbenchHost", () => {
     finished.resolve({ text: "done" });
     await host.waitForIdle();
     expect(calls.map((item) => item.prompt)).toEqual(["start", "later"]);
+  });
+
+  it("removes only pending messages, returns command and attachments for editing, and never redelivers them", async () => {
+    const finished = deferred<BackendRunResult>();
+    const { host, session, calls, directory } = await fixture(async (input) =>
+      input.prompt === "start" ? finished.promise : { text: "done" },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "start" });
+    await until(() => calls.length === 1);
+    const attachment = {
+      id: "image",
+      name: "image.png",
+      path: path.join(directory, "image.png"),
+      mimeType: "image/png",
+      size: 1,
+    };
+    await host.send({
+      sessionId: current.id,
+      text: "/review",
+      attachments: [attachment],
+      command: { backend: "claude", invocation: "/review" },
+      mode: "queue",
+    });
+    await host.send({ sessionId: current.id, text: "keep", mode: "queue" });
+    const queued = host.snapshot().sessions[0]!.pendingMessages![0]!;
+    expect(await host.removeQueuedMessage(current.id, queued.id)).toEqual(queued);
+    expect(await host.removeQueuedMessage(current.id, queued.id)).toBeUndefined();
+    expect(host.snapshot().sessions[0]!.pendingMessages!.map((item) => item.text)).toEqual([
+      "keep",
+    ]);
+    finished.resolve({ text: "done" });
+    await host.waitForIdle();
+    expect(calls.map((input) => input.prompt)).toEqual(["start", "keep"]);
+    expect(
+      (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!.pendingMessages,
+    ).toEqual([]);
+  });
+
+  it("persists live-input boundaries through streaming snapshots, tool completion and the final result", async () => {
+    const finished = deferred<BackendRunResult>();
+    let events!: BackendHooks["event"];
+    const { host, session, directory } = await fixture(
+      async (_input, hooks) => {
+        events = hooks.event;
+        events({ type: "text", text: "before", sourceId: "reply" });
+        events({ type: "tool", id: "tool", name: "read", status: "running" });
+        return finished.promise;
+      },
+      {
+        steer: async () => {
+          events({ type: "text", text: "beforeafter", sourceId: "reply", replace: true });
+          return true;
+        },
+      },
+    );
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "start" });
+    await until(() => Boolean(events));
+    await host.send({ sessionId: current.id, text: "inserted", mode: "queue" });
+    const id = host.snapshot().sessions[0]!.pendingMessages![0]!.id;
+    await host.sendQueuedMessage(current.id, id, "now");
+    events({ type: "tool", id: "tool", name: "read", status: "completed", output: "ok" });
+    events({ type: "text", text: "BEFOREafter", sourceId: "reply", replace: true });
+    await host.send({ sessionId: current.id, text: "second insertion", mode: "queue" });
+    const secondId = host.snapshot().sessions[0]!.pendingMessages![0]!.id;
+    await host.sendQueuedMessage(current.id, secondId, "now");
+    events({ type: "text", text: "beforeaftertail", sourceId: "reply", replace: true });
+    finished.resolve({ text: "beforeaftertail" });
+    await host.waitForIdle();
+    const stored = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    const assistant = stored.messages.find((message) => message.role === "assistant")!;
+    expect(assistant.parts).toEqual([
+      { type: "text", text: "before", sourceId: "reply" },
+      { type: "tool", toolId: "tool" },
+      { type: "user-message", messageId: id },
+      { type: "text", text: "after", sourceId: "reply" },
+      { type: "user-message", messageId: secondId },
+      { type: "text", text: "tail", sourceId: "reply" },
+    ]);
+    expect(assistant.tools).toEqual([
+      expect.objectContaining({ id: "tool", status: "completed", output: "ok" }),
+    ]);
+    expect(stored.messages.filter((message) => message.id === id)).toHaveLength(1);
   });
 
   it("interrupts an unsupported backend and keeps every user queue entry in the requested order", async () => {
@@ -964,14 +1342,14 @@ describe("WorkbenchHost", () => {
     expect(current).toMatchObject({
       agent: "reviewer",
       model: "provider/model",
-      permissionMode: "",
+      permissionMode: "auto-edit",
     });
     await host.send({ sessionId: current.id, text: "Review this" });
     await host.waitForIdle();
     expect(calls[0]).toMatchObject({
       agent: "reviewer",
       reasoningEffort: "high",
-      permissionMode: "",
+      permissionMode: "auto-edit",
     });
     await host.configureSession(current.id, {
       model: "",
@@ -994,10 +1372,10 @@ describe("WorkbenchHost", () => {
     });
   });
 
-  it("prevents OpenCode's plan agent from gaining write access through delegation", async () => {
+  it("prevents OpenCode's plan agent from escalating the unified approval policy through delegation", async () => {
     const { host, project, calls } = await fixture(async (input, hooks) => {
       expect(input.agent).toBe("plan");
-      expect(input.permissionMode).toBe("");
+      expect(input.permissionMode).toBe("ask-for-approval");
       expect(input.allowDelegation).toBe(true);
       await expect(
         hooks.delegate({ backend: "codex", task: "edit files", permissionMode: ":full-access" }),
@@ -1008,6 +1386,7 @@ describe("WorkbenchHost", () => {
       projectId: project.id,
       backend: "opencode",
       agent: "plan",
+      permissionMode: "ask-for-approval",
     });
     await host.send({ sessionId: current.id, text: "Plan a change" });
     await host.waitForIdle();
@@ -2231,7 +2610,7 @@ describe("WorkbenchHost", () => {
     await host.waitForIdle();
     expect(
       calls.find((input) => input.prompt.includes("continue with codex"))?.permissionMode,
-    ).toBe(":ask-for-approval");
+    ).toBe("auto-edit");
     expect(host.snapshot().tasks.map((task) => task.backend)).toEqual(["claude", "codex"]);
     await host.dispose();
     const reopened = await createWorkbenchHost({
@@ -2742,6 +3121,220 @@ describe("WorkbenchHost", () => {
 });
 
 describe("agent teams", () => {
+  it("keeps teammates independent while their own subagents report back to them", async () => {
+    let workerId = "";
+    let leadChildren: unknown;
+    const { host, session, calls } = await fixture(async (input, hooks) => {
+      if (input.prompt.startsWith("[Oint 团队 /")) {
+        workerId = input.sessionId;
+        await hooks.delegate({ task: "member-owned task", mode: "wait" });
+      } else if (input.prompt === "inspect team") {
+        leadChildren = (await hooks.delegate({ action: "list" })).data;
+        await expect(hooks.delegate({ action: "read", childSessionId: workerId })).rejects.toThrow(
+          "只能操作当前会话创建的子代理",
+        );
+      }
+      return { text: "done" };
+    });
+    const lead = await session();
+    const { teamId } = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      prompt: "delegate a task",
+    });
+    await host.waitForIdle();
+    const worker = host.snapshot().sessions.find((item) => item.id === workerId)!;
+    expect(worker.parentSessionId).toBeUndefined();
+    expect(worker.teamId).toBe(teamId);
+    expect(host.snapshot().tasks).toHaveLength(1);
+    expect(host.snapshot().tasks[0]?.parentSessionId).toBe(worker.id);
+    expect(
+      host.snapshot().sessions.find((item) => item.parentSessionId === worker.id),
+    ).toBeDefined();
+
+    await host.send({ sessionId: worker.id, text: "normal input" });
+    await host.send({ sessionId: lead.id, text: "inspect team" });
+    await host.waitForIdle();
+    expect(leadChildren).toEqual([]);
+    expect(host.snapshot().tasks).toHaveLength(1);
+    expect(calls.filter((input) => input.sessionId === lead.id)).toHaveLength(1);
+
+    await host.configureSession(worker.id, {
+      backend: "codex",
+      model: "new-model",
+      permissionMode: "full-access",
+      reasoningEffort: "",
+    });
+    await host.send({ sessionId: worker.id, text: "configured by user" });
+    await host.waitForIdle();
+    expect(calls.at(-1)).toMatchObject({
+      sessionId: worker.id,
+      model: "new-model",
+      permissionMode: "full-access",
+    });
+    expect(calls.at(-1)?.permissionCeiling).toBeUndefined();
+    expect(
+      host.snapshot().teams[0]?.members.find((item) => item.sessionId === worker.id),
+    ).toMatchObject({
+      backend: "codex",
+      model: "new-model",
+    });
+  });
+
+  it("stopping the lead preserves independent members, while deleting it stops and removes them", async () => {
+    const { host, session, aborted, directory } = await fixture(async (input, hooks) => {
+      if (input.prompt.startsWith("[Oint 团队 /"))
+        await new Promise<void>((resolve) =>
+          hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      return { text: "done" };
+    });
+    const lead = await session();
+    const { teamId } = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      prompt: "work",
+    });
+    const member = host.snapshot().teams.find((item) => item.id === teamId)!.members[1]!;
+    await until(
+      () =>
+        host.snapshot().sessions.find((item) => item.id === member.sessionId)?.status === "running",
+    );
+    await host.stop(lead.id);
+    expect(aborted).not.toContain(member.sessionId);
+    await host.deleteSession(lead.id);
+    expect(aborted).toContain(member.sessionId);
+    expect(host.snapshot().sessions).toEqual([]);
+    expect(host.snapshot().approvals).toEqual([]);
+    await host.waitForIdle();
+    const restored = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(restored.sessions).toEqual([]);
+    expect(restored.teams).toEqual([]);
+    await expect(
+      readFile(path.join(directory, "state", "teams", teamId, "tasks.json")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("deleting a lead waits for a member's nested agents and clears their pending approvals and input", async () => {
+    const cleanup = deferred<void>();
+    let leaf = "";
+    const { host, session, aborted, calls, directory } = await fixture(
+      async (input, hooks) => {
+        if (input.prompt.startsWith("任务：\nleaf")) {
+          leaf = input.sessionId;
+          await hooks.approve({
+            title: "May I edit?",
+            description: "Edit a file",
+            kind: "permission",
+            choices: [{ id: "allow", label: "Allow" }],
+          });
+        } else if (input.prompt.startsWith("任务：\nmiddle")) {
+          await hooks.delegate({ task: "leaf" });
+        } else if (input.prompt.startsWith("[Oint 团队 /")) {
+          await hooks.delegate({ task: "middle" });
+          await new Promise<void>((resolve) =>
+            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        }
+        return { text: "done" };
+      },
+      {
+        abort: async (input) => {
+          if (input?.sessionId === leaf) await cleanup.promise;
+        },
+      },
+    );
+    const lead = await session();
+    const { teamId } = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      prompt: "start",
+    });
+    await until(() => host.snapshot().approvals.length === 1);
+    const member = host.snapshot().teams[0]!.members[1]!;
+    await host.send({ sessionId: member.sessionId, text: "queued member input", mode: "queue" });
+    await host.send({ sessionId: leaf, text: "queued leaf input", mode: "queue" });
+    let completed = false;
+    const deletion = host.deleteSession(lead.id).then(() => {
+      completed = true;
+    });
+    try {
+      await until(() => aborted.includes(leaf));
+      expect(completed).toBe(false);
+      expect(host.snapshot().sessions.some((item) => item.id === leaf)).toBe(true);
+      await expect(host.send({ sessionId: member.sessionId, text: "too late" })).rejects.toThrow(
+        "删除",
+      );
+      await expect(
+        host.teamAction({ action: "send", teamId, to: "worker", message: "too late" }),
+      ).rejects.toThrow("删除");
+    } finally {
+      cleanup.resolve();
+    }
+    await deletion;
+    await host.waitForIdle();
+    expect(host.hasActiveRuns()).toBe(false);
+    expect(host.snapshot().sessions).toEqual([]);
+    expect(host.snapshot().tasks).toEqual([]);
+    expect(host.snapshot().approvals).toEqual([]);
+    expect(
+      calls.some(
+        (input) =>
+          input.prompt.includes("queued member input") ||
+          input.prompt.includes("queued leaf input"),
+      ),
+    ).toBe(false);
+    expect((await new WorkbenchStore(path.join(directory, "state")).load()).sessions).toEqual([]);
+  });
+
+  it.each(["abort", "dispose"] as const)(
+    "preserves a lead's entire ownership tree when member %s fails",
+    async (failure) => {
+      let failCleanup = true;
+      const { host, session, directory } = await fixture(
+        async (_input, hooks) => {
+          await new Promise<void>((resolve) =>
+            hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+          return { text: "done" };
+        },
+        {
+          [failure]: async () => {
+            if (failCleanup) throw new Error("cleanup unconfirmed");
+          },
+        },
+      );
+      const lead = await session();
+      const { teamId } = await host.teamAction({
+        action: "spawn",
+        leadSessionId: lead.id,
+        prompt: "start",
+      });
+      await until(() => host.snapshot().sessions.some((item) => item.status === "running"));
+      try {
+        await expect(host.deleteSession(lead.id)).rejects.toThrow(
+          /cleanup unconfirmed|停止尚未确认/,
+        );
+        await host.waitForIdle();
+        expect(host.snapshot().sessions).toHaveLength(2);
+        expect(host.snapshot().teams[0]?.id).toBe(teamId);
+        const restored = await new WorkbenchStore(path.join(directory, "state")).load();
+        expect(restored.sessions).toHaveLength(2);
+        expect(restored.teams[0]?.id).toBe(teamId);
+        await expect(
+          readFile(path.join(directory, "state", "teams", teamId, "tasks.json"), "utf8"),
+        ).resolves.toBe("[]");
+        if (failure === "dispose")
+          await expect(host.deleteSession(lead.id)).rejects.toThrow("停止尚未确认");
+      } finally {
+        failCleanup = false;
+      }
+    },
+  );
+
   it("inherits the lead's live permissions for spawning and rebuilding teammates", async () => {
     let root = "";
     const { host, session, calls } = await fixture(async (input, hooks) => {
@@ -2772,7 +3365,9 @@ describe("agent teams", () => {
     expect(teammates.filter((input) => input.permissionMode === ":read-only")).toHaveLength(2);
     expect(teammates.every((input) => input.permissionCeiling === 0)).toBe(true);
     expect(teammates.find((input) => input.agent)).toMatchObject({ agent: "plan" });
-    expect(host.snapshot().sessions.find((item) => item.id === root)?.permissionMode).toBe("");
+    expect(host.snapshot().sessions.find((item) => item.id === root)?.permissionMode).toBe(
+      "auto-edit",
+    );
   });
 
   it.each(["codex", "opencode"] as const)(
@@ -2829,7 +3424,7 @@ describe("agent teams", () => {
         status: "offline",
       });
       expect(reopened.snapshot().sessions.find((item) => item.id === root)).toMatchObject({
-        permissionMode: "",
+        permissionMode: "auto-edit",
       });
       expect(
         reopened.snapshot().sessions.find((item) => item.id === original.sessionId),
@@ -3098,7 +3693,7 @@ describe("agent teams", () => {
     const member = team?.members.find((item) => item.name === "pi-1");
     expect(member?.backend).toBe("pi");
     const child = host.snapshot().sessions.find((item) => item.id === member?.sessionId);
-    expect(child?.parentSessionId).toBe(lead.id);
+    expect(child?.parentSessionId).toBeUndefined();
     expect(child?.teamRole).toBe("teammate");
     await until(() => calls.some((input) => input.sessionId === child?.id));
     expect(calls.find((input) => input.sessionId === child?.id)?.prompt).toContain(
@@ -3307,8 +3902,18 @@ describe("agent teams", () => {
     );
   });
 
-  it("removes every team led by a deleted session so a restart validates", async () => {
-    const { host, session, directory } = await fixture(async () => ({ text: "done" }));
+  it("deletes closed and rebuilt members, recursive subagents and child-led teams while preserving unrelated history", async () => {
+    const { host, session, directory } = await fixture(async (input, hooks) => {
+      hooks.event({ type: "usage", usage: { inputTokens: 100, outputTokens: 10 } });
+      if (input.prompt === "root task") await hooks.delegate({ task: "team lead" });
+      else if (input.prompt === "unrelated task") await hooks.delegate({ task: "leaf" });
+      else if (input.prompt.startsWith("任务：\nteam lead"))
+        await hooks.team!({ action: "spawn", name: "nested", prompt: "work" });
+      else if (input.prompt.startsWith("[Oint 团队 /") || input.prompt === "work")
+        await hooks.delegate({ task: "middle" });
+      else if (input.prompt.startsWith("任务：\nmiddle")) await hooks.delegate({ task: "leaf" });
+      return { text: "done" };
+    });
     const settings = host.snapshot().settings;
     settings.tools = { delegation: true, teams: true };
     await host.saveSettings(settings);
@@ -3321,6 +3926,18 @@ describe("agent teams", () => {
       prompt: "work",
     });
     await host.waitForIdle();
+    const oldMember = host.snapshot().teams[0]!.members[1]!.sessionId;
+    await host.teamAction({
+      action: "respawn",
+      teamId: first.teamId,
+      name: "first",
+      prompt: "work",
+    });
+    await host.waitForIdle();
+    expect(host.snapshot().sessions.find((item) => item.id === oldMember)).toMatchObject({
+      teamLeadSessionId: lead.id,
+    });
+    expect(host.snapshot().sessions.find((item) => item.id === oldMember)?.teamId).toBeUndefined();
     await host.teamAction({ action: "close", teamId: first.teamId });
     await host.teamAction({
       action: "spawn",
@@ -3330,7 +3947,32 @@ describe("agent teams", () => {
       prompt: "work",
     });
     await host.waitForIdle();
+    await host.send({ sessionId: lead.id, text: "root task" });
+    await host.waitForIdle();
+    const unrelated = await session();
+    await host.send({ sessionId: unrelated.id, text: "unrelated task" });
+    await host.waitForIdle();
+    const keptIds = host
+      .snapshot()
+      .sessions.filter((item) => item.id === unrelated.id || item.parentSessionId === unrelated.id)
+      .map((item) => item.id);
+    expect(keptIds).toHaveLength(2);
+    const teamIds = host.snapshot().teams.map((team) => team.id);
+    expect(teamIds).toHaveLength(3);
+    expect(host.snapshot().sessions).toHaveLength(16);
+    await writeFile(path.join(directory, "project-file.txt"), "keep project files");
     await host.deleteSession(lead.id);
+    expect(host.snapshot().sessions.map((item) => item.id)).toEqual(keptIds);
+    expect(host.snapshot().tasks).toHaveLength(1);
+    const saved = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(new Set(saved.usage.map((item) => item.sessionId))).toEqual(new Set(keptIds));
+    for (const id of teamIds)
+      await expect(
+        readFile(path.join(directory, "state", "teams", id, "tasks.json")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(path.join(directory, "project-file.txt"), "utf8")).toBe(
+      "keep project files",
+    );
     await host.dispose();
 
     const reopened = await createWorkbenchHost({
@@ -3342,7 +3984,45 @@ describe("agent teams", () => {
     });
     hosts.push(reopened);
     expect(reopened.snapshot().teams).toEqual([]);
-    expect(reopened.snapshot().sessions.some((item) => item.id === lead.id)).toBe(false);
+    expect(reopened.snapshot().sessions.map((item) => item.id)).toEqual(keptIds);
+  });
+
+  it("retains member ownership after expired team metadata is pruned, including across restarts", async () => {
+    const { host, session, directory } = await fixture(async () => ({ text: "done" }));
+    const lead = await session();
+    const { teamId } = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      prompt: "work",
+    });
+    await host.waitForIdle();
+    await host.teamAction({ action: "close", teamId });
+    const memberId = host.snapshot().teams[0]!.members[1]!.sessionId;
+    await host.dispose();
+    const store = new WorkbenchStore(path.join(directory, "state"));
+    const data = await store.load();
+    data.teams[0]!.updatedAt = Date.now() - 31 * 24 * 60 * 60_000;
+    // Exercise migration of an independent member saved by an older version.
+    delete data.sessions.find((item) => item.id === memberId)!.teamLeadSessionId;
+    await store.save(data);
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      nativeUsage: false,
+      factory: () => {
+        throw new Error("unexpected launch");
+      },
+    });
+    hosts.push(reopened);
+    expect(reopened.snapshot().teams).toEqual([]);
+    const member = reopened.snapshot().sessions.find((item) => item.id === memberId)!;
+    expect(member.teamLeadSessionId).toBe(lead.id);
+    expect(member.teamId).toBeUndefined();
+    expect(member.parentSessionId).toBeUndefined();
+    expect(
+      (await store.load()).sessions.find((item) => item.id === memberId)?.teamLeadSessionId,
+    ).toBe(lead.id);
+    await reopened.deleteSession(lead.id);
+    expect((await store.load()).sessions).toEqual([]);
   });
 
   it("reactivates a paused team on send and refuses a single-member resume", async () => {

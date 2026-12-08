@@ -53,6 +53,17 @@ function setup(snapshot: unknown = {}, overrides: Record<string, unknown> = {}) 
 
 beforeEach(() => vi.clearAllMocks());
 
+describe("conversation archive IPC", () => {
+  it.each(["archiveSession", "restoreSession"])("validates and dispatches %s", async (method) => {
+    const action = vi.fn(async () => {});
+    const invoke = setup({}, { [method]: action });
+    await invoke(method, "session");
+    expect(action).toHaveBeenCalledExactlyOnceWith("session");
+    await expect(invoke(method, { id: "session" })).rejects.toThrow();
+    expect(action).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("native command IPC", () => {
   function snapshot() {
     return {

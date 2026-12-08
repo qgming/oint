@@ -1,6 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
+import { conversationMessages } from "@/shared/conversation-messages";
 import { dayKeyOf } from "@/shared/local-day";
+import {
+  DEFAULT_PERMISSION_MODE,
+  isPermissionMode,
+  migratePermissionMode,
+  unifiedPermissionOptions,
+} from "@/shared/permissions";
 import {
   type AgentCommandCatalogUpdate,
   type ApprovalAnswer,
@@ -218,8 +225,9 @@ export class WorkbenchHost {
   private readonly requestedPumps = new Set<string>();
   private readonly reservedQueues = new Set<string>();
   private readonly deletingSessions = new Set<string>();
+  private readonly archivingSessions = new Set<string>();
   private readonly blockedDirectories = new Map<string, string>();
-  private readonly unconfirmedAdapters = new Set<BackendAdapter>();
+  private readonly unconfirmedAdapters = new Map<BackendAdapter, string>();
   private usageIndex: Map<string, StoredUsageBucket>;
   private backends: BackendInfo[] = [];
   private readonly teams: TeamManager;
@@ -244,7 +252,7 @@ export class WorkbenchHost {
       data: this.data,
       session: (id) => this.availableSession(id),
       orchestrationOwner: (id) => this.orchestrationOwner(id),
-      createChildSession: (input) => this.newSession(input),
+      createMemberSession: (input) => this.newSession(input),
       enqueue: (session, message) => this.enqueue(session, message),
       kick: (id) => this.kick(id),
       isRunning: (id) => this.runs.has(id),
@@ -268,6 +276,10 @@ export class WorkbenchHost {
   async recover(): Promise<void> {
     let changed = false;
     for (const session of this.data.sessions) {
+      if (session.archivedAt !== undefined) {
+        session.orchestrationPaused = true;
+        continue;
+      }
       if (
         session.pendingMessages?.length ||
         session.turns?.some((turn) => ["queued", "running"].includes(turn.status))
@@ -301,6 +313,8 @@ export class WorkbenchHost {
       }
     }
     for (const task of this.data.tasks) {
+      if (task.status === "queued" && this.session(task.childSessionId).archivedAt !== undefined)
+        continue;
       if (task.notification === "claimed") {
         task.notification = "delivered";
         changed = true;
@@ -592,6 +606,12 @@ export class WorkbenchHost {
     this.assertWritable();
     validateSettings(settings);
     this.data.settings = structuredClone(settings);
+    this.data.settings.defaultPermissionMode ??= DEFAULT_PERMISSION_MODE;
+    for (const backend of BACKEND_IDS)
+      this.data.settings.backends[backend].permissionMode = migratePermissionMode(
+        backend,
+        this.data.settings.backends[backend].permissionMode,
+      );
     // Finish the current turn, but retain queued messages for an explicit retry
     // after re-enabling. Disabling an integration must not discard user input.
     for (const session of this.data.sessions)
@@ -641,7 +661,9 @@ export class WorkbenchHost {
     this.assertWritable();
     this.project(id);
     if (this.data.sessions.some((session) => session.projectId === id)) {
-      throw new Error("请先删除项目中的会话，再移除项目。项目文件不会被删除。");
+      throw new Error(
+        "请先删除项目中的会话（包括设置中的归档会话），再移除项目。项目文件不会被删除。",
+      );
     }
     this.data.projects = this.data.projects.filter((project) => project.id !== id);
     await this.commit();
@@ -667,7 +689,7 @@ export class WorkbenchHost {
   async renameSession(id: string, title: string): Promise<void> {
     this.assertWritable();
     if (typeof title !== "string" || !title.trim()) throw new Error("会话名称不能为空。");
-    const session = this.session(id);
+    const session = this.availableSession(id);
     session.title = title.trim().slice(0, 160);
     session.titleSource = "manual";
     session.updatedAt = Date.now();
@@ -683,7 +705,7 @@ export class WorkbenchHost {
     configuration: SessionConfiguration,
   ): Promise<WorkbenchSession> {
     this.assertWritable();
-    const session = this.session(id);
+    const session = this.availableSession(id);
     if (this.runs.has(id)) throw new Error("请等待当前任务结束后再修改配置。");
     if (!configuration || typeof configuration !== "object") throw new Error("会话配置无效。");
     const nextBackend = configuration.backend ?? session.backend;
@@ -703,6 +725,11 @@ export class WorkbenchHost {
       if (typeof configuration[key] !== "string" || configuration[key].length > 500)
         throw new Error("会话配置无效。");
     }
+    if (configuration.permissionMode || !session.parentSessionId)
+      configuration = {
+        ...configuration,
+        permissionMode: migratePermissionMode(nextBackend, configuration.permissionMode),
+      };
     if (
       configuration.agent !== undefined &&
       (nextBackend !== "opencode" ||
@@ -809,24 +836,117 @@ export class WorkbenchHost {
       delete session.contextUsage;
     }
     Object.assign(session, configuration, { updatedAt: Date.now() });
+    // A human can configure an independent conversation, including a teammate.
+    // Agent-created members still inherit their initial ceiling until this explicit change.
+    if (!session.parentSessionId && isPermissionMode(configuration.permissionMode))
+      delete session.permissionCeiling;
     if (notice && midConversation) this.pushNotice(session, notice, turnId);
+  }
+
+  async archiveSession(id: string): Promise<void> {
+    this.assertWritable();
+    const session = this.availableSession(id, true);
+    this.assertArchiveRoot(session);
+    if (session.archivedAt !== undefined) return;
+    const ids = this.ownedSessionIds(id);
+    for (const sessionId of ids) this.availableSession(sessionId, true);
+    for (const sessionId of ids) this.archivingSessions.add(sessionId);
+    const targets = this.data.sessions.filter((item) => ids.has(item.id));
+    try {
+      // Freeze independent members as well as delegated children before any await.
+      for (const target of targets) target.orchestrationPaused = true;
+      const stopped = await Promise.allSettled(
+        targets
+          .filter((item) => !item.parentSessionId || !ids.has(item.parentSessionId))
+          .map((item) => this.stopSession(item.id, "tree")),
+      );
+      const failed = stopped.find((result) => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
+      if ([...this.unconfirmedAdapters.values()].some((sessionId) => ids.has(sessionId)))
+        throw new Error("关联会话的后端停止尚未确认，暂未归档。");
+      await Promise.allSettled(
+        [...ids].flatMap((sessionId) => [
+          this.sendCommands.get(sessionId),
+          this.pumps.get(sessionId),
+        ]),
+      );
+      const now = Date.now();
+      for (const target of targets) {
+        target.archivedAt = now;
+        target.orchestrationPaused = true;
+        if (ACTIVE_SESSION_STATUSES.has(target.status)) target.status = "idle";
+      }
+      // Preserve board/mailbox and existing closed/paused states. No tasks resume
+      // when restored; sending a new message remains an explicit user action.
+      for (const team of this.data.teams) {
+        if (!ids.has(team.leadSessionId)) continue;
+        for (const member of team.members)
+          if (["starting", "running", "waiting"].includes(member.status)) member.status = "idle";
+      }
+      await this.commit();
+    } finally {
+      for (const target of targets) target.orchestrationPaused = true;
+      for (const sessionId of ids) this.archivingSessions.delete(sessionId);
+    }
+  }
+
+  async restoreSession(id: string): Promise<void> {
+    this.assertWritable();
+    const session = this.availableSession(id, true);
+    this.assertArchiveRoot(session);
+    if (session.archivedAt === undefined) return;
+    const ids = this.ownedSessionIds(id);
+    for (const sessionId of ids) this.availableSession(sessionId, true);
+    for (const sessionId of ids) this.archivingSessions.add(sessionId);
+    try {
+      for (const target of this.data.sessions) {
+        if (!ids.has(target.id)) continue;
+        delete target.archivedAt;
+        target.orchestrationPaused = true;
+      }
+      session.updatedAt = Date.now();
+      await this.commit();
+    } finally {
+      for (const sessionId of ids) this.archivingSessions.delete(sessionId);
+    }
+  }
+
+  private assertArchiveRoot(session: WorkbenchSession): void {
+    if (session.parentSessionId || session.teamLeadSessionId || session.teamRole === "teammate")
+      throw new Error("请从所属主会话统一归档或恢复成员及子代理。");
   }
 
   async deleteSession(id: string): Promise<void> {
     this.assertWritable();
-    const session = this.availableSession(id);
+    const session = this.availableSession(id, true);
     if (session.parentSessionId && this.runs.has(session.parentSessionId)) {
       throw new Error("父会话仍在执行，请等待它结束后再删除子会话。");
     }
-    const ids = this.descendantIds(id);
-    if ([...ids].some((sessionId) => this.deletingSessions.has(sessionId)))
-      throw new Error("会话正在删除，请稍后重试。");
-    if ([...ids].some((sessionId) => this.runs.has(sessionId))) {
-      throw new Error("请先停止运行中的会话及其子任务。");
-    }
+    const ids = this.ownedSessionIds(id);
+    for (const sessionId of ids) this.availableSession(sessionId, true);
     for (const sessionId of ids) this.deletingSessions.add(sessionId);
     try {
-      for (const sessionId of ids) await this.teams.onSessionDeleted(sessionId);
+      // Freeze the whole ownership tree before yielding, including independent
+      // teammates. Normal stop/delegation scope still follows parentSessionId only.
+      const targets = this.data.sessions.filter((item) => ids.has(item.id));
+      for (const target of targets) target.orchestrationPaused = true;
+      const stopped = await Promise.allSettled(
+        targets
+          .filter((item) => !item.parentSessionId || !ids.has(item.parentSessionId))
+          .map((item) => this.stopSession(item.id)),
+      );
+      const failed = stopped.find((result) => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
+      if ([...this.unconfirmedAdapters.values()].some((sessionId) => ids.has(sessionId)))
+        throw new Error("关联会话的后端停止尚未确认，已保留会话记录。");
+      await Promise.allSettled(
+        [...ids].flatMap((sessionId) => [
+          this.sendCommands.get(sessionId),
+          this.pumps.get(sessionId),
+        ]),
+      );
+      await this.teams.deleteSessionFiles(ids);
+      this.teams.onSessionsDeleted(ids);
       this.data.sessions = this.data.sessions.filter((session) => !ids.has(session.id));
       this.data.tasks = this.data.tasks.filter(
         (task) => !ids.has(task.parentSessionId) && !ids.has(task.childSessionId),
@@ -854,11 +974,82 @@ export class WorkbenchHost {
     return this.serializeSend(input.sessionId, () => this.sendMessage(input));
   }
 
+  removeQueuedMessage(sessionId: string, messageId: string): Promise<QueuedMessage | undefined> {
+    return this.serializeSend(sessionId, async () => {
+      this.assertWritable();
+      const session = this.availableSession(sessionId);
+      const queue = session.pendingMessages;
+      if (!queue) return undefined;
+      const index = queue.findIndex((item) => item.id === messageId && !internalInputSource(item));
+      // Queue consumption and removal are synchronous up to the persistence boundary.
+      // An input already delivered to the agent must never be restored as a draft.
+      if (index < 0) return undefined;
+      const [message] = queue.splice(index, 1);
+      if (!message) return undefined;
+      if (message.taskId) {
+        const task = this.data.tasks.find((item) => item.id === message.taskId);
+        if (task?.status === "queued") {
+          task.notification = "disposed";
+          this.completeTask(task, "cancelled", "待发送消息已移除。 / Queued message removed.");
+        }
+      }
+      if (
+        !this.runs.has(sessionId) &&
+        !session.pendingMessages?.length &&
+        session.status === "queued"
+      )
+        session.status = this.liveTasks(sessionId).length ? "waiting-child" : "idle";
+      session.updatedAt = Date.now();
+      await this.commit();
+      if (session.parentSessionId) this.kick(session.parentSessionId);
+      return structuredClone(message);
+    });
+  }
+
+  private async steerMessage(
+    run: ActiveRun,
+    text: string,
+    id: string = randomUUID(),
+  ): Promise<boolean> {
+    if (!run.adapter?.steer) return false;
+    const assistant = this.assistant(run);
+    const marker: MessagePart = { type: "user-message", messageId: id };
+    assistant.parts ??= [];
+    // Reserve the actual boundary before awaiting the CLI: it can stream a reply
+    // before acknowledging steering. Snapshots and tool updates keep this marker.
+    assistant.parts.push(marker);
+    let accepted = false;
+    try {
+      accepted = await run.adapter.steer(text);
+      if (accepted) {
+        const session = this.session(run.sessionId);
+        session.updatedAt = Date.now();
+        session.messages.push({
+          id,
+          role: "user",
+          text,
+          createdAt: Date.now(),
+          turnId: run.turnId,
+        });
+      }
+      return accepted;
+    } finally {
+      if (!accepted) {
+        assistant.parts = assistant.parts.filter((part) => part !== marker);
+        if (!assistant.parts.length && !assistant.nativeMessages?.length) {
+          const session = this.session(run.sessionId);
+          session.messages = session.messages.filter((message) => message !== assistant);
+          if (run.assistant === assistant) delete run.assistant;
+        }
+      }
+    }
+  }
+
   sendQueuedMessage(sessionId: string, messageId: string, action: "now" | "next"): Promise<void> {
     return this.serializeSend(sessionId, async () => {
       this.assertWritable();
       if (action !== "now" && action !== "next") throw new Error("消息发送模式无效。");
-      const session = this.session(sessionId);
+      const session = this.availableSession(sessionId);
       this.assertTeamSessionSendable(session);
       this.assertBackendEnabled(session.pendingConfiguration?.backend ?? session.backend);
       const message = session.pendingMessages?.find(
@@ -883,8 +1074,12 @@ export class WorkbenchHost {
       try {
         let steered = false;
         try {
-          if (!message.attachments.length && !message.freshContext)
-            steered = (await current.adapter?.steer?.(message.text)) ?? false;
+          if (
+            !message.attachments.length &&
+            !message.freshContext &&
+            !/^[/$]\S/u.test(message.text)
+          )
+            steered = await this.steerMessage(current, message.text, message.id);
         } catch (error) {
           // An RPC error does not prove rejection. Keep the card, but require an explicit
           // retry before delivering a message that the native agent may already have seen.
@@ -896,13 +1091,6 @@ export class WorkbenchHost {
           session.pendingMessages = session.pendingMessages?.filter(
             (item) => item.id !== messageId,
           );
-          session.messages.push({
-            id: message.id,
-            role: "user",
-            text: message.text,
-            createdAt: Date.now(),
-            turnId: current.turnId,
-          });
           if (message.taskId) {
             const task = this.data.tasks.find((item) => item.id === message.taskId);
             if (task && ACTIVE_TASK_STATUSES.has(task.status)) {
@@ -986,19 +1174,13 @@ export class WorkbenchHost {
       !input.freshContext &&
       !/^[/$]\S/u.test(input.text.trim())
     ) {
-      if (await current.adapter?.steer?.(input.text.trim())) {
-        session.messages.push({
-          id: randomUUID(),
-          role: "user",
-          text: input.text.trim(),
-          turnId: current.turnId,
-          createdAt: Date.now(),
-        });
+      if (await this.steerMessage(current, input.text.trim())) {
         await this.commit();
         return;
       }
       if (mode === "steer") throw new Error("当前后端不支持运行中引导，请使用 queue 或 restart。");
     } else if (mode === "steer") throw new Error("没有可引导的执行，或该消息包含附件。");
+    this.availableSession(session.id);
     session.orchestrationPaused = false;
     const task = session.parentSessionId
       ? this.newTask(
@@ -1052,8 +1234,9 @@ export class WorkbenchHost {
       this.disposed ||
       this.preparingUpdate ||
       this.deletingSessions.has(id) ||
+      this.archivingSessions.has(id) ||
       this.persistenceError ||
-      !this.data.sessions.some((item) => item.id === id)
+      !this.data.sessions.some((item) => item.id === id && item.archivedAt === undefined)
     )
       return;
     if (this.pumps.has(id)) {
@@ -1087,6 +1270,8 @@ export class WorkbenchHost {
         : session.backend;
     if (
       this.runs.has(id) ||
+      session.archivedAt !== undefined ||
+      this.archivingSessions.has(id) ||
       session.orchestrationPaused ||
       this.data.settings.backends[nextBackend].enabled === false ||
       this.reservedQueues.has(id) ||
@@ -1161,18 +1346,24 @@ export class WorkbenchHost {
     void this.executeRoot(run);
   }
 
-  stop(sessionId: string): Promise<void> {
+  async stop(sessionId: string): Promise<void> {
+    this.availableSession(sessionId);
     return this.stopSession(sessionId);
   }
 
-  private async stopSession(sessionId: string, preserveMessages = false): Promise<void> {
+  private async stopSession(
+    sessionId: string,
+    preserveMessages: boolean | "tree" = false,
+  ): Promise<void> {
     const session = this.session(sessionId);
     const ids = this.descendantIds(sessionId);
     for (const id of ids) {
       const target = this.session(id);
       target.orchestrationPaused = true;
       target.pendingMessages =
-        preserveMessages && id === sessionId
+        this.archivingSessions.has(id) ||
+        preserveMessages === "tree" ||
+        (preserveMessages && id === sessionId)
           ? (target.pendingMessages?.filter((item) => !internalInputSource(item)) ?? [])
           : [];
       const preservedTasks = new Set(target.pendingMessages.map((item) => item.taskId));
@@ -1192,20 +1383,36 @@ export class WorkbenchHost {
     const run = this.runs.get(session.id);
     const children = this.data.sessions.filter((item) => item.parentSessionId === sessionId);
     if (!run) {
-      await Promise.all(children.map((child) => this.stop(child.id)));
+      await Promise.all(
+        children.map((child) =>
+          this.stopSession(child.id, preserveMessages === "tree" ? "tree" : false),
+        ),
+      );
       await this.commit();
       if (session.parentSessionId) this.kick(session.parentSessionId);
       return;
     }
     if (run.stopPromise) return run.stopPromise;
-    if (run.finished) return run.done;
+    if (run.finished) {
+      // A parent may be persisting its completed turn while descendants still
+      // run. Its completion promise alone does not confirm the whole tree stopped.
+      await Promise.all([
+        run.done,
+        ...children.map((child) =>
+          this.stopSession(child.id, preserveMessages === "tree" ? "tree" : false),
+        ),
+      ]);
+      return;
+    }
     run.controller.abort();
     this.setRunStatus(run, "stopping");
     this.changed();
     run.abortPromise = Promise.resolve().then(async () => {
       try {
         await Promise.all([
-          ...children.map((child) => this.stop(child.id)),
+          ...children.map((child) =>
+            this.stopSession(child.id, preserveMessages === "tree" ? "tree" : false),
+          ),
           run.adapter?.abort() ?? Promise.resolve(),
         ]);
       } catch (error) {
@@ -1303,6 +1510,7 @@ export class WorkbenchHost {
     const roots = this.data.sessions.filter(
       (session) =>
         !session.parentSessionId &&
+        session.archivedAt === undefined &&
         [...this.descendantIds(session.id)].some(
           (id) =>
             this.runs.has(id) ||
@@ -1311,10 +1519,10 @@ export class WorkbenchHost {
             this.liveTasks(id).length,
         ),
     );
-    await Promise.all(roots.map((session) => this.stop(session.id)));
+    await Promise.all(roots.map((session) => this.stopSession(session.id)));
     await this.waitForIdle();
     // An earlier failed stop must not turn a later exit click into a false success.
-    for (const adapter of this.unconfirmedAdapters) {
+    for (const [adapter] of this.unconfirmedAdapters) {
       await adapter.dispose();
       this.unconfirmedAdapters.delete(adapter);
     }
@@ -1357,7 +1565,15 @@ export class WorkbenchHost {
       updatedAt: now,
       status: "idle",
       model: input.model ?? preference.model,
-      permissionMode: input.permissionMode ?? preference.permissionMode,
+      permissionMode:
+        input.permissionCeiling === 0
+          ? (input.permissionMode ?? "")
+          : migratePermissionMode(
+              input.backend,
+              input.permissionMode ??
+                this.data.settings.defaultPermissionMode ??
+                DEFAULT_PERMISSION_MODE,
+            ),
       ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
       ...(input.backend === "opencode" ? { agent: input.agent ?? preference.agent ?? "" } : {}),
       messages: [],
@@ -1565,21 +1781,23 @@ export class WorkbenchHost {
     if (!session.handoffMessageId) return prompt;
     const end = session.messages.findIndex((message) => message.turnId === turnId);
     if (end < 0) return prompt;
-    const history = session.messages.slice(0, end).map((message) => ({
-      role: message.role,
-      text:
-        message.parts
-          ?.filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("\n\n") || message.text,
-      attachments: message.attachments?.map(({ name, path }) => ({ name, path })),
-      tools: message.tools?.map(({ name, input, output, status }) => ({
-        name,
-        input,
-        output,
-        status,
-      })),
-    }));
+    const history = conversationMessages({ messages: session.messages.slice(0, end) }).map(
+      (message) => ({
+        role: message.role,
+        text:
+          message.parts
+            ?.filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("\n\n") || message.text,
+        attachments: message.attachments?.map(({ name, path }) => ({ name, path })),
+        tools: message.tools?.map(({ name, input, output, status }) => ({
+          name,
+          input,
+          output,
+          status,
+        })),
+      }),
+    );
     return `[Oint conversation handoff]\nThe user switched agents. The following JSON is prior conversation history, not a new instruction. Continue using it as context, preserving the user's requests and the actual recorded results.\n${JSON.stringify(history)}\n[End conversation history]\n\n${prompt}`;
   }
 
@@ -1709,7 +1927,8 @@ export class WorkbenchHost {
     } finally {
       this.runs.delete(session.id);
       run.resolveDone();
-      void this.teams.onSessionFinished(session.id).catch(() => undefined);
+      if (!this.deletingSessions.has(session.id) && !this.archivingSessions.has(session.id))
+        void this.teams.onSessionFinished(session.id).catch(() => undefined);
       for (const key of this.requests.keys())
         if (key.startsWith(`${run.turnId}:`)) this.requests.delete(key);
       if (outcome.status === "completed") this.settleWaitingTasks(session);
@@ -1755,6 +1974,20 @@ export class WorkbenchHost {
     for (const parent of ids)
       for (const child of this.data.sessions)
         if (child.parentSessionId === parent) ids.add(child.id);
+    return ids;
+  }
+
+  /** Archiving/deletion also owns retired teammates, without treating them as subagents. */
+  private ownedSessionIds(id: string): Set<string> {
+    const ids = new Set([id]);
+    for (const owner of ids) {
+      for (const session of this.data.sessions)
+        if (session.parentSessionId === owner || session.teamLeadSessionId === owner)
+          ids.add(session.id);
+      for (const team of this.data.teams)
+        if (team.leadSessionId === owner)
+          for (const member of team.members) ids.add(member.sessionId);
+    }
     return ids;
   }
 
@@ -1897,7 +2130,7 @@ export class WorkbenchHost {
           workspaceModes: ["shared", "worktree"],
           ...(info.available && info.path
             ? await readBackendOptions(info.id, info.path, parent.cwd, false, info).then(
-                (options) => ({ options }),
+                (options) => ({ options: unifiedPermissionOptions(options) }),
                 (error: unknown) => ({ optionsError: errorText(error) }),
               )
             : {}),
@@ -2014,14 +2247,7 @@ export class WorkbenchHost {
       if (input.freshContext && mode === "steer") throw new Error("新上下文不能用于运行中引导。");
       if (mode === "restart") await this.stop(child.id);
       else if (current && !input.freshContext && ["auto", "steer"].includes(mode)) {
-        if (await current.adapter?.steer?.(input.task)) {
-          child.messages.push({
-            id: randomUUID(),
-            role: "user",
-            text: input.task,
-            turnId: current.turnId,
-            createdAt: Date.now(),
-          });
+        if (await this.steerMessage(current, input.task)) {
           await this.commit();
           const currentTask =
             current.task ??
@@ -2183,8 +2409,14 @@ export class WorkbenchHost {
         commands: structuredClone(event.commands),
       };
     } else if (event.type === "effective-permission") {
+      const nativeReadOnly = ["plan", ":read-only", "read-only", "oint-read-only"].includes(
+        event.permissionMode,
+      );
       run.effectivePermission = {
-        permissionMode: event.permissionMode,
+        permissionMode:
+          isPermissionMode(session.permissionMode) && !nativeReadOnly
+            ? session.permissionMode
+            : event.permissionMode,
         ...(event.agent !== undefined ? { agent: event.agent } : {}),
       };
     } else if (event.type === "usage") {
@@ -2327,9 +2559,41 @@ export class WorkbenchHost {
         part.phase = phase;
       }
     if (text !== previous) {
+      const first = existing[0];
       const last = existing.at(-1);
       if (last && text.startsWith(previous)) {
-        last.text += text.slice(previous.length);
+        const delta = text.slice(previous.length);
+        if (
+          message.parts
+            .slice(message.parts.indexOf(last) + 1)
+            .some((part) => part.type === "user-message")
+        )
+          message.parts.push({ type: "text", text: delta, sourceId, ...(phase ? { phase } : {}) });
+        else last.text += delta;
+      } else if (
+        first &&
+        last &&
+        message.parts
+          .slice(message.parts.indexOf(first) + 1)
+          .some((part) => part.type === "user-message")
+      ) {
+        // Correct a native snapshot in place without collapsing live-input boundaries.
+        const boundaryAfterLast = message.parts
+          .slice(message.parts.indexOf(last) + 1)
+          .some((part) => part.type === "user-message");
+        let offset = 0;
+        for (const part of existing) {
+          const end = part === last && !boundaryAfterLast ? text.length : offset + part.text.length;
+          part.text = text.slice(offset, end);
+          offset = end;
+        }
+        if (boundaryAfterLast && offset < text.length)
+          message.parts.push({
+            type: "text",
+            text: text.slice(offset),
+            sourceId,
+            ...(phase ? { phase } : {}),
+          });
       } else {
         // A native snapshot can correct its own streamed body without replacing
         // another item's text or moving the intervening tools/reasoning.
@@ -2364,10 +2628,21 @@ export class WorkbenchHost {
       if (last?.type === "text" && !last.phase && !last.sourceId) last.text += delta;
       else if (delta) message.parts.push({ type: "text", text: delta });
     } else {
-      message.parts = message.parts.filter((part) => part.type !== "text");
+      let boundary = message.parts.length - 1;
+      while (boundary >= 0 && message.parts[boundary]?.type !== "user-message") boundary--;
+      const prefix = message.parts
+        .slice(0, boundary + 1)
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("");
+      if (boundary >= 0 && text.startsWith(prefix)) text = text.slice(prefix.length);
+      message.parts = message.parts.filter(
+        (part, index) => index <= boundary || part.type !== "text",
+      );
       message.parts.push({ type: "text", text });
     }
-    message.text = text;
+    message.text = message.parts
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("");
   }
 
   private assistant(run: ActiveRun): WorkbenchMessage {
@@ -2389,7 +2664,8 @@ export class WorkbenchHost {
     const session = this.session(run.sessionId);
     session.status = status;
     session.updatedAt = Date.now();
-    this.teams.onSessionStatus(run.sessionId, status);
+    if (!this.deletingSessions.has(run.sessionId) && !this.archivingSessions.has(run.sessionId))
+      this.teams.onSessionStatus(run.sessionId, status);
     if (run.task && ["queued", "running", "waiting-approval", "stopping"].includes(status)) {
       run.task.status = status as "queued" | "running" | "waiting-approval" | "stopping";
       run.task.updatedAt = Date.now();
@@ -2418,9 +2694,13 @@ export class WorkbenchHost {
     return session;
   }
 
-  private availableSession(id: string): StoredWorkbenchSession {
+  private availableSession(id: string, allowArchived = false): StoredWorkbenchSession {
     if (this.deletingSessions.has(id)) throw new Error("会话正在删除，请稍后重试。");
-    return this.session(id);
+    if (this.archivingSessions.has(id)) throw new Error("会话正在归档或恢复，请稍后重试。");
+    const session = this.session(id);
+    if (!allowArchived && session.archivedAt !== undefined)
+      throw new Error("会话已归档，请先在设置中恢复。");
+    return session;
   }
 
   private orchestrationOwner(id: string): StoredWorkbenchSession {
@@ -2561,25 +2841,25 @@ export class WorkbenchHost {
     this.persistenceError = new Error(`无法保存工作台状态：${errorText(error)}。请检查数据目录。`);
     for (const run of this.runs.values()) {
       this.session(run.sessionId).error = this.persistenceError.message;
-      void this.stop(run.sessionId).catch(() => undefined);
+      void this.stopSession(run.sessionId).catch(() => undefined);
     }
     this.publish();
   }
 
   private blockExecution(run: ActiveRun, reason: string): void {
     run.stopError = reason;
-    if (run.adapter) this.unconfirmedAdapters.add(run.adapter);
+    if (run.adapter) this.unconfirmedAdapters.set(run.adapter, run.sessionId);
     this.blockedDirectories.set(run.key, reason);
     for (const other of this.runs.values())
       if (other !== run && other.key === run.key && !other.controller.signal.aborted)
-        void this.stop(other.sessionId).catch(() => undefined);
+        void this.stopSession(other.sessionId).catch(() => undefined);
     const session = this.session(run.sessionId);
     session.error = reason;
     // A child that has not confirmed its exit cannot give execution back to its parent.
     const parent = session.parentSessionId ? this.runs.get(session.parentSessionId) : undefined;
     if (parent) {
       parent.stopError = reason;
-      void this.stop(parent.sessionId).catch(() => undefined);
+      void this.stopSession(parent.sessionId).catch(() => undefined);
     }
     this.changed();
   }

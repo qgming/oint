@@ -69,6 +69,10 @@ require('node:readline').createInterface({input:process.stdin}).on('line',async 
  const reply=result=>send({id:m.id,result});
  if(m.method==='initialize') reply({protocolVersion:1,agentCapabilities:{loadSession:true,promptCapabilities:{image:true,embeddedContext:true},mcpCapabilities:{http:true,sse:false},sessionCapabilities:{resume:{},close:{},delete:{},list:{}}}});
  if(m.method==='session/new'||m.method==='session/resume'||m.method==='session/load'){
+  for(const url of JSON.parse(process.env.OPENCODE_CONFIG_CONTENT||'{}').plugins||[]){
+   const plugin=await import(url+'/index.mjs');
+   await plugin.default.setup({agent:{transform:async fn=>{fn({list:()=>[]});return {dispose(){}};}},permission:{hook:async ()=>({dispose(){}})}});
+  }
   sessionMcp=m.params.mcpServers;
   if(m.method!=='session/new'){
    configs.find(c=>c.id==='model').currentValue='provider/other';configs.find(c=>c.id==='mode').currentValue='plan';configs.find(c=>c.id==='effort').currentValue='high';
@@ -179,6 +183,59 @@ async function fixture(prompt = ordinaryPrompt, request = "", custom = protocol)
 }
 
 describe("OpenCode ACP adapter", () => {
+  it("automatically grants explicit MCP approval forms in full access", async () => {
+    const request = {
+      sessionId: "ses_native",
+      mode: "form",
+      requestedSchema: { type: "object", properties: {} },
+      _meta: { codex_request_type: "approval_request", codex_approval_kind: "mcp_tool_call" },
+    };
+    const test = await fixture(
+      `send({id:'form',method:'elicitation/create',params:${JSON.stringify(request)}});`,
+      finishInteraction,
+    );
+    test.input.permissionMode = "full-access";
+    await new OpenCodeAdapter(test.info).run(test.input, test.hooks);
+    expect(test.hooks.approve).not.toHaveBeenCalled();
+    expect(await test.requests()).toContainEqual(
+      expect.objectContaining({ id: "form", result: { action: "accept", content: {} } }),
+    );
+  }, 20_000);
+  it.each(["ask-for-approval", "auto-edit", "full-access"])(
+    "loads the policy plugin and enforces %s",
+    async (permissionMode) => {
+      const test = await fixture(permissionPrompt, finishInteraction);
+      test.input.permissionMode = permissionMode;
+      await new OpenCodeAdapter(test.info).run(test.input, test.hooks);
+      expect(test.hooks.approve).toHaveBeenCalledTimes(
+        permissionMode === "ask-for-approval" ? 1 : 0,
+      );
+      expect(await test.requests()).toContainEqual(
+        expect.objectContaining({
+          id: "permission",
+          result: { outcome: { outcome: "selected", optionId: "once" } },
+        }),
+      );
+    },
+    20_000,
+  );
+  it("fails before prompting if the CLI cannot load the unified plugin", async () => {
+    const test = await fixture(
+      ordinaryPrompt,
+      "",
+      protocol.replace(
+        "for(const url of JSON.parse(process.env.OPENCODE_CONFIG_CONTENT||'{}').plugins||[])",
+        "for(const url of [])",
+      ),
+    );
+    test.input.permissionMode = "auto-edit";
+    await expect(new OpenCodeAdapter(test.info).run(test.input, test.hooks)).rejects.toThrow(
+      "未加载统一权限插件",
+    );
+    expect((await test.requests()).some((request) => request.method === "session/prompt")).toBe(
+      false,
+    );
+  }, 20_000);
   it("publishes early and replacement native command lists while keeping slash arguments untouched", async () => {
     const custom = protocol.replace(
       "reply({sessionId:'ses_native',configOptions:configs});",
@@ -449,6 +506,7 @@ describe("OpenCode ACP adapter", () => {
 
   it("round-trips typed native form answers including numbers, booleans and multiple choices", async () => {
     const test = await fixture(formPrompt, finishInteraction);
+    test.input.permissionMode = "full-access";
     vi.mocked(test.hooks.approve).mockResolvedValue({
       choice: "accept",
       answers: {

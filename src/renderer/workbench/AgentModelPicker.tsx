@@ -12,6 +12,7 @@ import {
   ComboboxValue,
 } from "@/renderer/components/ui/combobox";
 import { InputGroupAddon } from "@/renderer/components/ui/input-group";
+import { DEFAULT_PERMISSION_MODE, isPermissionMode } from "@/shared/permissions";
 import {
   BACKEND_IDS,
   BACKEND_LABELS,
@@ -81,7 +82,9 @@ export function AgentModelPicker({
     : {
         model: preference.model,
         reasoningEffort: "",
-        permissionMode: preference.permissionMode,
+        permissionMode: isPermissionMode(configuration.permissionMode)
+          ? configuration.permissionMode
+          : DEFAULT_PERMISSION_MODE,
         ...(browsing === "opencode" ? { agent: preference.agent ?? "" } : {}),
       };
   const currentId = current.model || selectedOptions?.defaultModel;

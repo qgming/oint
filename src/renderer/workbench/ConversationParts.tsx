@@ -95,7 +95,8 @@ function NativeTool({
   const image = subject.kind === "image";
   const [expanded, setExpanded] = useState<boolean>();
   const completedImage = image && tool?.status === "completed";
-  const current = !session || currentAssistant(session)?.id === message.id;
+  const current =
+    !session || Boolean(session.activeTurnId && session.activeTurnId === message.turnId);
   const stopped =
     toolNativeStopped(part.result) ||
     (tool?.status === "running" && message.outcome === "cancelled");

@@ -1,3 +1,4 @@
+import { isPermissionMode } from "@/shared/permissions";
 import type { BackendOptions, Choice } from "@/shared/workbench";
 import { array, type JsonObject, type JsonTransport, object, string } from "./process";
 
@@ -124,7 +125,7 @@ export async function configureOpenCode(
   configuration: OpenCodeConfiguration,
   defaults?: BackendOptions,
 ): Promise<JsonObject> {
-  if (configuration.permissionMode)
+  if (configuration.permissionMode && !isPermissionMode(configuration.permissionMode))
     throw new Error("OpenCode 的权限由原生配置控制，主代理不是权限模式。");
   let session = initial;
   async function set(category: string, value: string) {

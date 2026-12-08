@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isPermissionMode } from "@/shared/permissions";
 import type { BackendInfo, SessionProcessStatus } from "@/shared/workbench";
 import {
   type BackendAdapter,
@@ -16,6 +17,7 @@ import {
   TEAM_TOOL_NAME,
 } from "../backend";
 import { readPiDefaults } from "../options";
+import { permissionDecision } from "../permission-policy";
 import { piCommands, slashCommand } from "./commands";
 import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
 import {
@@ -78,14 +80,16 @@ export function piBridgeSource(
     .join(", ");
   return `export default function (pi) {
   const policy = ${JSON.stringify(permissionMode)};
-  if (policy === "oint-ask" || policy === "oint-read-only") pi.on("tool_call", async (event, ctx) => {
+  if (["oint-ask", "oint-read-only", "ask-for-approval", "auto-edit"].includes(policy))
+    pi.on("session_start", (_event, ctx) => ctx.ui.notify(${JSON.stringify(`OINT_POLICY_READY:${token}`)}, "info"));
+  if (["oint-ask", "oint-read-only", "ask-for-approval", "auto-edit"].includes(policy)) pi.on("tool_call", async (event, ctx) => {
     if ([${exempt}].includes(event.toolName)) return;
     if (policy === "oint-read-only") {
       if (!["read", "grep", "find", "ls"].includes(event.toolName)) return { block: true, reason: "Parent delegated a read-only task." };
       return;
     }
-    const allowed = await ctx.ui.confirm("Pi tool permission: " + event.toolName, JSON.stringify(event.input));
-    if (!allowed) return { block: true, reason: "User denied this tool." };
+    const allowed = await ctx.ui.input(${JSON.stringify(`OINT_PERMISSION:${token}`)}, JSON.stringify({ name: event.toolName, input: event.input }));
+    if (allowed !== "allow") return { block: true, reason: "User denied this tool." };
   });
 ${tools.delegation ? `\n${piDelegationTool(token)}\n` : ""}${tools.teams ? `\n${piTeamTool(token)}\n` : ""}
 }
@@ -175,7 +179,12 @@ export class PiAdapter implements BackendAdapter {
       throw new Error("无法读取 Pi 默认模型与思考强度。 / Could not resolve Pi defaults.");
     if (model) args.push("--model", model);
     if (effort) args.push("--thinking", effort);
-    if (input.allowDelegation || input.allowTeams || input.permissionMode.startsWith("oint-")) {
+    if (
+      input.allowDelegation ||
+      input.allowTeams ||
+      input.permissionMode.startsWith("oint-") ||
+      isPermissionMode(input.permissionMode)
+    ) {
       const bridge = path.join(sessionDir, "oint-delegate.mjs");
       await writeFile(
         bridge,
@@ -193,6 +202,7 @@ export class PiAdapter implements BackendAdapter {
     const transport = new JsonTransport(process, "pi");
     this.transport = transport;
     const done = deferred<void>();
+    let policyReady = false;
     let text = "";
     let error = "";
     let nativeSessionId = input.nativeSessionId;
@@ -232,6 +242,14 @@ export class PiAdapter implements BackendAdapter {
 
     transport.onMessage = (message) => {
       if (hooks.signal.aborted) return;
+      if (
+        message.type === "extension_ui_request" &&
+        message.method === "notify" &&
+        message.message === `OINT_POLICY_READY:${token}`
+      ) {
+        policyReady = true;
+        return;
+      }
       switch (message.type) {
         case "session_info_changed":
           receiveSessionTitle(message.name);
@@ -396,6 +414,16 @@ export class PiAdapter implements BackendAdapter {
 
     try {
       const state = await transport.request("get_state");
+      // Pi binds extensions and emits session_start before accepting RPC commands.
+      if (
+        ["oint-ask", "oint-read-only", "ask-for-approval", "auto-edit"].includes(
+          input.permissionMode,
+        ) &&
+        !policyReady
+      )
+        throw new Error(
+          "Pi 未加载统一权限扩展，请升级 CLI 后重试。 / Pi did not load the permission policy extension.",
+        );
       const contextWindow = object(state.model).contextWindow;
       if (typeof contextWindow === "number")
         hooks.event({ type: "usage", usage: { contextWindow } });
@@ -485,6 +513,33 @@ export class PiAdapter implements BackendAdapter {
     token: string,
     transport: JsonTransport,
   ): Promise<void> {
+    if (message.method === "input" && message.title === `OINT_PERMISSION:${token}`) {
+      const operation = object(JSON.parse(string(message.placeholder)));
+      const decision = permissionDecision(
+        input.permissionMode,
+        { name: string(operation.name), input: operation.input },
+        input.cwd,
+      );
+      const answer =
+        decision === "allow"
+          ? { choice: "allow" }
+          : await hooks.approve({
+              kind: "permission",
+              title: `Pi 请求使用 ${string(operation.name)}`,
+              description: JSON.stringify(operation.input, null, 2),
+              choices: [
+                { id: "allow", label: "允许这次" },
+                { id: "deny", label: "拒绝" },
+              ],
+            });
+      hooks.signal.throwIfAborted();
+      transport.send({
+        type: "extension_ui_response",
+        id: message.id,
+        value: answer.choice === "allow" ? "allow" : "deny",
+      });
+      return;
+    }
     if (message.method === "input" && message.title === `OINT_DELEGATE:${token}`) {
       if (!input.allowDelegation) throw new Error("子代理不允许再次派遣。");
       const payload: unknown = JSON.parse(string(message.placeholder));

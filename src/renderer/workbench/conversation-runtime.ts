@@ -1,3 +1,4 @@
+import type { ConversationMessage } from "@/shared/conversation-messages";
 import type { WorkbenchMessage, WorkbenchSession } from "@/shared/workbench";
 import { toolNativeStopped } from "./tool-details";
 
@@ -46,6 +47,7 @@ export function runtimeMessageContent(message: WorkbenchMessage): RuntimeContent
   const sources = new Map<string, number>();
   const content: RuntimeContent = message.parts?.length
     ? message.parts.flatMap((part, index): RuntimeContent => {
+        if (part.type === "user-message") return [];
         if (part.type === "tool") return toolPart(part.toolId);
         if (part.type === "reasoning") return [{ ...part, id: `reasoning-${index}` }];
         const occurrence = sources.get(part.sourceId ?? "") ?? 0;
@@ -84,7 +86,8 @@ export function isCommentaryPart(part: RuntimePart): boolean {
 }
 
 /** A final answer is explicit, or the trailing answer after a successful native turn. */
-export function finalAnswerStart(message: WorkbenchMessage | undefined): number | undefined {
+export function finalAnswerStart(message: ConversationMessage | undefined): number | undefined {
+  if (message?.continues) return undefined;
   if (message?.role !== "assistant" || (message.outcome && message.outcome !== "completed"))
     return undefined;
   const parts = runtimeMessageContent(message);

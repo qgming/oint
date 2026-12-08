@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import { app, type BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { unifiedPermissionOptions } from "@/shared/permissions";
 import {
   type ApprovalAnswer,
   type Attachment,
@@ -119,12 +120,14 @@ export function registerWorkbenchIpc(
             ? undefined
             : snapshot.projects.find((item) => item.id === (session?.projectId ?? text(args[1])));
         if (args[1] !== undefined && !project) throw new Error("项目不存在。");
-        return readBackendOptions(
-          backend.id,
-          backend.path,
-          session?.cwd ?? project?.path ?? homedir(),
-          args[2] === true,
-          backend,
+        return unifiedPermissionOptions(
+          await readBackendOptions(
+            backend.id,
+            backend.path,
+            session?.cwd ?? project?.path ?? homedir(),
+            args[2] === true,
+            backend,
+          ),
         );
       }
       case "backendCommands": {
@@ -243,6 +246,10 @@ export function registerWorkbenchIpc(
           ...(typeof input.agent === "string" ? { agent: input.agent } : {}),
         });
       }
+      case "archiveSession":
+        return host.archiveSession(text(args[0]));
+      case "restoreSession":
+        return host.restoreSession(text(args[0]));
       case "deleteSession":
         return host.deleteSession(text(args[0]));
       case "sendQueuedMessage":
@@ -251,6 +258,8 @@ export function registerWorkbenchIpc(
           text(args[1]),
           text(args[2]) as "now" | "next",
         );
+      case "removeQueuedMessage":
+        return host.removeQueuedMessage(text(args[0]), text(args[1]));
       case "send": {
         const input = object(args[0]);
         const attachments: Attachment[] = [];

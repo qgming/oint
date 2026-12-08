@@ -6,10 +6,20 @@ export async function startAntigravity(
   executable: string,
   cwd: string,
   launch: BackendLaunchConfiguration = {},
+  permissionMode = "",
 ): Promise<OwnedProcess> {
   const magpie =
     launch.launchMode === "magpie"
       ? await readMagpieAntigravityConfiguration(launch, cwd)
       : undefined;
-  return OwnedProcess.start(executable, [...(magpie?.args ?? []), "acp"], cwd, magpie?.env);
+  return OwnedProcess.start(
+    executable,
+    [
+      ...(magpie?.args ?? []),
+      "acp",
+      ...(permissionMode === "full-access" ? ["--dangerously-skip-permissions"] : []),
+    ],
+    cwd,
+    magpie?.env,
+  );
 }

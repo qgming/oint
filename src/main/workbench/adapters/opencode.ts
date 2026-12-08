@@ -2,11 +2,14 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { elicitationContent, elicitationForm } from "@/shared/elicitation";
+import { isPermissionMode } from "@/shared/permissions";
 import type { BackendInfo, SessionProcessStatus } from "@/shared/workbench";
 import type { BackendAdapter, BackendHooks, BackendRunInput, BackendRunResult } from "../backend";
 import { readBackendOptions } from "../options";
+import { acpAutomaticChoice, isPermissionElicitation } from "../permission-policy";
 import { acpDelegationBridge } from "./antigravity-delegation";
 import { acpCommands, slashCommand } from "./commands";
+import { prepareOpenCodePermissionPlugin } from "./opencode-permissions";
 import {
   configureOpenCode,
   initializeOpenCode,
@@ -87,15 +90,19 @@ async function promptBlocks(input: BackendRunInput, capabilities: JsonObject) {
 /** Session-local config; never writes the user's OpenCode configuration. */
 export function delegatedOpenCodeEnvironment(
   input: BackendRunInput,
+  plugin?: string,
 ): NodeJS.ProcessEnv | undefined {
-  if (input.permissionCeiling === undefined || input.permissionCeiling === 2) return undefined;
+  const unified = isPermissionMode(input.permissionMode ?? "");
+  if (!unified && (input.permissionCeiling === undefined || input.permissionCeiling === 2))
+    return undefined;
   const existing = process.env.OPENCODE_CONFIG_CONTENT;
   const config = existing ? (JSON.parse(existing) as JsonObject) : {};
   if (!config || typeof config !== "object" || Array.isArray(config))
     throw new Error("OpenCode inline configuration is invalid.");
   const rule = (action: string, effect: string) => ({ action, resource: "*", effect });
-  const rules =
-    input.permissionCeiling === 0
+  const rules = unified
+    ? [rule("*", input.permissionMode === "full-access" ? "allow" : "ask")]
+    : input.permissionCeiling === 0
       ? [
           rule("*", "deny"),
           ...["read", "glob", "grep", "list", "oint_*"].map((action) => rule(action, "allow")),
@@ -108,6 +115,7 @@ export function delegatedOpenCodeEnvironment(
     OPENCODE_CONFIG_CONTENT: JSON.stringify({
       ...config,
       permissions: rules,
+      ...(plugin ? { plugins: [...array(config.plugins), plugin] } : {}),
       agents: { ...agents, [agent]: { ...object(agents[agent]), permissions: rules } },
     }),
   };
@@ -154,11 +162,17 @@ export class OpenCodeAdapter implements BackendAdapter {
           { delegation: input.allowDelegation, teams: Boolean(input.allowTeams) },
         );
       hooks.signal.throwIfAborted();
+      const permissionPlugin = isPermissionMode(input.permissionMode)
+        ? await prepareOpenCodePermissionPlugin(
+            path.join(input.dataDir, "native", "opencode", input.sessionId),
+            input.permissionMode,
+          )
+        : undefined;
       this.process = await OwnedProcess.start(
         this.info.path,
         ["acp"],
         input.cwd,
-        delegatedOpenCodeEnvironment(input),
+        delegatedOpenCodeEnvironment(input, permissionPlugin?.url),
       );
       hooks.signal.throwIfAborted();
       if (this.stopped) throw cancelled();
@@ -265,17 +279,26 @@ export class OpenCodeAdapter implements BackendAdapter {
               let reply: JsonObject;
               if (permission) {
                 const options = array(params.options).map(object);
-                const answer = await hooks.approve({
-                  kind: "permission",
-                  title: string(toolCall.title) || "OpenCode CLI 请求权限",
-                  description: serialized(toolCall),
-                  choices: options
-                    .map((option) => ({
-                      id: string(option.optionId),
-                      label: string(option.name) || string(option.optionId),
-                    }))
-                    .filter((option) => option.id),
-                });
+                const automatic = acpAutomaticChoice(
+                  input.permissionMode,
+                  toolCall,
+                  options,
+                  input.cwd,
+                );
+                const answer =
+                  automatic !== undefined
+                    ? { choice: automatic }
+                    : await hooks.approve({
+                        kind: "permission",
+                        title: string(toolCall.title) || "OpenCode CLI 请求权限",
+                        description: serialized(toolCall),
+                        choices: options
+                          .map((option) => ({
+                            id: string(option.optionId),
+                            label: string(option.name) || string(option.optionId),
+                          }))
+                          .filter((option) => option.id),
+                      });
                 const selected = options.find((option) => option.optionId === answer.choice);
                 reply = {
                   outcome: selected
@@ -286,16 +309,20 @@ export class OpenCodeAdapter implements BackendAdapter {
                 if (params.mode && params.mode !== "form")
                   throw new Error(`暂不支持 OpenCode 输入模式 ${string(params.mode)}。`);
                 const schema = params.requestedSchema;
-                const answer = await hooks.approve({
-                  kind: "question",
-                  title: "OpenCode CLI 请求输入",
-                  description: string(params.message),
-                  choices: [
-                    { id: "accept", label: "提交" },
-                    { id: "decline", label: "拒绝" },
-                  ],
-                  ...elicitationForm(schema),
-                });
+                const approvalForm = isPermissionElicitation(params);
+                const answer =
+                  approvalForm && input.permissionMode === "full-access"
+                    ? { choice: "accept", answers: {} }
+                    : await hooks.approve({
+                        kind: approvalForm ? "permission" : "question",
+                        title: "OpenCode CLI 请求输入",
+                        description: string(params.message),
+                        choices: [
+                          { id: "accept", label: "提交" },
+                          { id: "decline", label: "拒绝" },
+                        ],
+                        ...elicitationForm(schema),
+                      });
                 reply =
                   answer.choice === "accept"
                     ? { action: "accept", content: elicitationContent(schema, answer.answers) }
@@ -486,6 +513,7 @@ export class OpenCodeAdapter implements BackendAdapter {
           (!input.agent && nativeOptions.agentModes?.length))
           ? await readBackendOptions("opencode", this.info.path, input.cwd, false, this.info)
           : undefined;
+      await permissionPlugin?.verify();
       const configured = await configureOpenCode(
         rpc,
         this.nativeSessionId,

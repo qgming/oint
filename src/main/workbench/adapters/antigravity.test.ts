@@ -141,6 +141,34 @@ async function fixture(prompt = ordinaryPrompt, request = "", custom = protocol)
 }
 
 describe("Antigravity ACP adapter", () => {
+  it.each(["ask-for-approval", "auto-edit", "full-access"])(
+    "enforces %s with opaque ACP options",
+    async (permissionMode) => {
+      const test = await fixture(
+        `send({id:'permission',method:'session/request_permission',params:{sessionId:'agy-native',toolCall:{kind:'edit',locations:[{path:'a.ts'}]},options:[{optionId:'reject',kind:'reject_once',name:'Reject'},{optionId:'opaque-grant',kind:'allow_once',name:'Allow'}]}});`,
+        `if(m.id==='permission'&&m.result)send({id:promptId,result:{stopReason:'end_turn'}});`,
+      );
+      test.input.permissionMode = permissionMode;
+      vi.mocked(test.hooks.approve).mockResolvedValue({ choice: "opaque-grant" });
+      await new AntigravityAdapter(test.info).run(test.input, test.hooks);
+      expect(test.hooks.approve).toHaveBeenCalledTimes(
+        permissionMode === "ask-for-approval" ? 1 : 0,
+      );
+      expect(await test.requests()).toContainEqual(
+        expect.objectContaining({
+          id: "permission",
+          result: { outcome: { outcome: "selected", optionId: "opaque-grant" } },
+        }),
+      );
+      const args = JSON.parse(
+        (await readFile(path.join(test.directory, "args.jsonl"), "utf8")).trim(),
+      );
+      expect(args.includes("--dangerously-skip-permissions")).toBe(
+        permissionMode === "full-access",
+      );
+    },
+    20_000,
+  );
   it("keeps ACP command updates separate from history and submits the native slash prompt unchanged", async () => {
     const custom = protocol.replace(
       "reply({sessionId:'agy-native',configOptions:configs});",

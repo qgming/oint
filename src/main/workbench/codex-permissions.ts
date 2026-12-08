@@ -32,6 +32,27 @@ function reviewer(value: unknown): string {
 
 /** Native profiles and sandbox settings retain their own approval inheritance. */
 export function codexPermissionOverrides(selection: string): JsonObject {
+  if (["ask-for-approval", "auto-edit", "full-access"].includes(selection))
+    return {
+      // Both restricted policies funnel writes through the host; Auto edit then
+      // approves ordinary workspace patches without showing an approval card.
+      permissions: selection === "full-access" ? ":danger-full-access" : ":read-only",
+      // Even sandboxed destructive commands must reach the host in Auto edit.
+      // `never` also rejects MCP information requests before the client sees them.
+      approvalPolicy:
+        selection === "full-access"
+          ? {
+              granular: {
+                mcp_elicitations: true,
+                request_permissions: false,
+                rules: false,
+                sandbox_approval: false,
+                skill_approval: false,
+              },
+            }
+          : "untrusted",
+      approvalsReviewer: "user",
+    };
   const preset = presets.find((item) => item.id === selection);
   if (preset)
     return {

@@ -30,6 +30,188 @@ async function fixture() {
 }
 
 describe("atomic workbench snapshots", () => {
+  it("persists archive timestamps and rejects invalid archive metadata", async () => {
+    const { store, data } = await fixture();
+    data.projects.push({ id: "project", name: "test", path: store.directory, createdAt: 1 });
+    data.sessions.push({
+      id: "archived",
+      projectId: "project",
+      title: "Archived task",
+      titleSource: "manual",
+      backend: "codex",
+      model: "",
+      permissionMode: "auto-edit",
+      status: "idle",
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt: 1234,
+      orchestrationPaused: true,
+      messages: [],
+    });
+    await store.save(data);
+    expect((await store.load()).sessions[0]?.archivedAt).toBe(1234);
+    const invalid = structuredClone(data);
+    invalid.sessions[0]!.archivedAt = "invalid" as never;
+    await store.save(invalid);
+    await expect(store.load()).rejects.toThrow("会话记录损坏");
+    expect(JSON.parse(await readFile(store.filePath, "utf8")).sessions[0].archivedAt).toBe(
+      "invalid",
+    );
+  });
+
+  it("migrates team members to independent sessions and preserves their own delegation", async () => {
+    const { store, data } = await fixture();
+    data.projects.push({ id: "p", name: "test", path: store.directory, createdAt: 1 });
+    const base = {
+      projectId: "p",
+      backend: "codex" as const,
+      title: "test",
+      titleSource: "manual" as const,
+      createdAt: 1,
+      updatedAt: 1,
+      status: "idle" as const,
+      model: "",
+      permissionMode: "auto-edit",
+      messages: [{ id: "history", role: "user" as const, text: "Keep this history", createdAt: 1 }],
+    };
+    data.sessions.push(
+      { ...base, id: "lead", teamId: "team", teamRole: "lead" },
+      {
+        ...base,
+        id: "member",
+        parentSessionId: "lead",
+        teamId: "team",
+        teamRole: "teammate",
+        permissionCeiling: 1,
+        pendingMessages: [
+          {
+            id: "queued",
+            text: "Keep this input",
+            attachments: [],
+            createdAt: 1,
+            taskId: "old-receipt",
+          },
+        ],
+        turns: [{ id: "turn", createdAt: 1, status: "completed", taskId: "old-receipt" }],
+      },
+      { ...base, id: "child", parentSessionId: "member" },
+    );
+    const task = {
+      parentTurnId: "turn",
+      attemptId: "attempt",
+      requestId: "request",
+      backend: "codex" as const,
+      task: "test",
+      status: "completed" as const,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    data.tasks.push(
+      {
+        ...task,
+        id: "old-receipt",
+        parentSessionId: "lead",
+        childSessionId: "member",
+        notification: "pending",
+      },
+      { ...task, id: "owned-task", parentSessionId: "member", childSessionId: "child" },
+    );
+    data.teams.push({
+      id: "team",
+      projectId: "p",
+      leadSessionId: "lead",
+      name: "Team",
+      status: "active",
+      createdAt: 1,
+      updatedAt: 1,
+      members: ["lead", "member"].map((id) => ({
+        id,
+        sessionId: id,
+        name: id,
+        role: id === "lead" ? "lead" : "teammate",
+        backend: "codex",
+        model: "",
+        status: "idle",
+        joinedAt: 1,
+        lastActiveAt: 1,
+      })),
+    });
+    await store.save(data);
+    const restored = await store.load();
+    expect(restored.sessions[1]?.parentSessionId).toBeUndefined();
+    expect(restored.sessions[1]?.teamLeadSessionId).toBe("lead");
+    expect(restored.sessions[1]?.permissionCeiling).toBe(1);
+    expect(restored.sessions[1]?.messages).toEqual(base.messages);
+    expect(restored.sessions[1]?.pendingMessages?.[0]).toMatchObject({ text: "Keep this input" });
+    expect(restored.sessions[1]?.pendingMessages?.[0]?.taskId).toBeUndefined();
+    expect(restored.sessions[1]?.turns?.[0]?.taskId).toBeUndefined();
+    expect(restored.sessions[2]?.parentSessionId).toBe("member");
+    expect(restored.tasks.map((item) => item.id)).toEqual(["owned-task"]);
+    await store.save(restored);
+    expect(await store.load()).toEqual(restored);
+  });
+
+  it("migrates native modes and staged settings while preserving read-only and custom policies", async () => {
+    const { store, data } = await fixture();
+    delete data.settings.defaultPermissionMode;
+    data.settings.backends.claude.permissionMode = "acceptEdits";
+    data.settings.backends.codex.permissionMode = ":full-access";
+    data.settings.backends.pi.permissionMode = "";
+    data.projects.push({ id: "p", name: "test", path: store.directory, createdAt: 1 });
+    const session = {
+      projectId: "p",
+      title: "test",
+      titleSource: "default" as const,
+      createdAt: 1,
+      updatedAt: 1,
+      status: "idle" as const,
+      model: "",
+      messages: [],
+    };
+    data.sessions.push(
+      {
+        ...session,
+        id: "s",
+        backend: "claude",
+        permissionMode: "bypassPermissions",
+        pendingConfiguration: {
+          backend: "codex",
+          model: "",
+          permissionMode: ":approve-for-me",
+          reasoningEffort: "",
+        },
+      },
+      {
+        ...session,
+        id: "readonly",
+        backend: "opencode",
+        permissionMode: "",
+        permissionCeiling: 0,
+        agent: "plan",
+        pendingConfiguration: { model: "", permissionMode: "", reasoningEffort: "", agent: "plan" },
+      },
+      { ...session, id: "custom", backend: "codex", permissionMode: "my-custom-profile" },
+    );
+    await store.save(data);
+    const restored = await store.load();
+    expect(restored.settings.defaultPermissionMode).toBe("auto-edit");
+    expect(restored.settings.backends.claude.permissionMode).toBe("auto-edit");
+    expect(restored.settings.backends.codex.permissionMode).toBe("full-access");
+    expect(restored.settings.backends.pi.permissionMode).toBe("auto-edit");
+    expect(restored.sessions[0]).toMatchObject({
+      permissionMode: "full-access",
+      pendingConfiguration: { permissionMode: "auto-edit" },
+    });
+    expect(restored.sessions[1]).toMatchObject({
+      permissionMode: "",
+      permissionCeiling: 0,
+      agent: "plan",
+      pendingConfiguration: { permissionMode: "" },
+    });
+    expect(restored.sessions[2]?.permissionMode).toBe("my-custom-profile");
+    await store.save(restored);
+    expect((await store.load()).sessions).toEqual(restored.sessions);
+  });
   it.skipIf(process.platform !== "win32")(
     "retries transient Windows sharing failures without deleting the old snapshot",
     async () => {

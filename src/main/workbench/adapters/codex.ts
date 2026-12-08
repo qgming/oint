@@ -1,4 +1,5 @@
 import { elicitationContent, elicitationForm } from "@/shared/elicitation";
+import { isPermissionMode } from "@/shared/permissions";
 import type { AssistantTextPhase, BackendInfo, Choice } from "@/shared/workbench";
 import {
   type BackendAdapter,
@@ -13,6 +14,8 @@ import {
   TEAM_TOOL_NAME,
 } from "../backend";
 import { codexPermissionOverrides } from "../codex-permissions";
+import { isPermissionElicitation, permissionDecision } from "../permission-policy";
+import { prepareCodexPermissionHooks } from "./codex-permission-hooks";
 import { initializeCodex } from "./codex-protocol";
 import { codexCommands, slashCommand } from "./commands";
 import { delegationInput, dispatchOrchestration, dispatchTeam, teamInput } from "./delegation";
@@ -153,6 +156,7 @@ export class CodexAdapter implements BackendAdapter {
     const reasoningChannels = new Map<string, "summary" | "content">();
     const finishedReasoning = new Set<string>();
     const toolOutput = new Map<string, string>();
+    const fileChanges = new Map<string, unknown>();
     const compactingItems = new Set<string>();
     let retrying = false;
     const processStatus = () =>
@@ -195,6 +199,7 @@ export class CodexAdapter implements BackendAdapter {
     };
     let nativeSessionFile = input.nativeSessionFile;
     let resolvingDefaults = false;
+    let permissionHooks: Awaited<ReturnType<typeof prepareCodexPermissionHooks>> | undefined;
     const ignoredThreads = new Set<string>();
     const pendingThreadNames = new Map<string, string>();
     let emittedThreadName = "";
@@ -277,7 +282,14 @@ export class CodexAdapter implements BackendAdapter {
       if (ignoredThreads.has(string(params.threadId) || string(object(params.thread).id))) return;
       if (message.id !== undefined) {
         const response =
-          method === "item/tool/call" ? delegate(params) : this.request(method, params, hooks);
+          method === "item/tool/call"
+            ? delegate(params)
+            : this.request(
+                method,
+                { ...params, changes: params.changes ?? fileChanges.get(string(params.itemId)) },
+                hooks,
+                input,
+              );
         void response
           .then(
             (result) => {
@@ -378,6 +390,7 @@ export class CodexAdapter implements BackendAdapter {
         }
         case "item/fileChange/patchUpdated":
           nativeProgress();
+          if (params.changes) fileChanges.set(string(params.itemId), params.changes);
           hooks.event({
             type: "tool",
             id: string(params.itemId),
@@ -404,6 +417,7 @@ export class CodexAdapter implements BackendAdapter {
         case "item/started":
         case "item/completed": {
           const item = object(params.item);
+          if (item.type === "fileChange") fileChanges.set(string(item.id), item.changes);
           const id = string(item.id);
           const complete = method === "item/completed";
           if (item.type === "agentMessage" && !complete && finishedMessages.has(id)) break;
@@ -547,7 +561,32 @@ export class CodexAdapter implements BackendAdapter {
         cwd: input.cwd,
         ...codexPermissionOverrides(input.permissionMode),
         ...(input.model ? { model: input.model } : {}),
+        // Remove our previous turn's hook declarations when resuming in Full access.
+        ...(input.permissionMode === "full-access"
+          ? { config: { "hooks.PreToolUse": [], "hooks.PermissionRequest": [] } }
+          : {}),
       };
+      if (isPermissionMode(input.permissionMode) && input.permissionMode !== "full-access") {
+        permissionHooks = await prepareCodexPermissionHooks(input, hooks);
+        options.config = permissionHooks.config;
+        resolvingDefaults = true;
+        const probe = await transport.request(
+          "thread/start",
+          { ...options, ephemeral: true },
+          60_000,
+        );
+        const probeId = string(object(probe.thread).id);
+        if (probeId) ignoredThreads.add(probeId);
+        try {
+          await permissionHooks.trust(transport, probeId);
+        } finally {
+          if (probeId)
+            await transport
+              .request("thread/unsubscribe", { threadId: probeId }, 3000)
+              .catch(() => undefined);
+          resolvingDefaults = false;
+        }
+      }
       if (input.nativeSessionId) {
         // Resume restores prior per-thread overrides. Resolve a fresh ephemeral
         // thread first so "Default" really follows this project's current CLI config.
@@ -582,6 +621,7 @@ export class CodexAdapter implements BackendAdapter {
         else options.sandbox = sandbox;
         if (input.reasoningEffort || defaults.reasoningEffort)
           options.config = {
+            ...object(options.config),
             model_reasoning_effort: input.reasoningEffort || defaults.reasoningEffort,
           };
         if (probeId)
@@ -589,6 +629,9 @@ export class CodexAdapter implements BackendAdapter {
             .request("thread/unsubscribe", { threadId: probeId }, 3000)
             .catch(() => undefined);
       }
+      // Native defaults resolve the model/effort, never replace an explicit product policy.
+      if (isPermissionMode(input.permissionMode))
+        Object.assign(options, codexPermissionOverrides(input.permissionMode));
       const threadResponse = input.nativeSessionId
         ? await transport.request(
             "thread/resume",
@@ -639,14 +682,17 @@ export class CodexAdapter implements BackendAdapter {
       const resolvedProfile = string(object(threadResponse.activePermissionProfile).id);
       hooks.event({
         type: "effective-permission",
-        permissionMode: readOnly
-          ? ":read-only"
-          : resolvedSandbox === "dangerFullAccess" || resolvedProfile === ":danger-full-access"
-            ? ":full-access"
-            : input.permissionMode || ":ask-for-approval",
+        permissionMode: isPermissionMode(input.permissionMode)
+          ? input.permissionMode
+          : readOnly
+            ? ":read-only"
+            : resolvedSandbox === "dangerFullAccess" || resolvedProfile === ":danger-full-access"
+              ? ":full-access"
+              : input.permissionMode || ":ask-for-approval",
       });
       this.threadId = string(thread.id);
       if (!this.threadId) throw new Error("Codex 未返回 thread ID，请升级 Codex CLI 后重试。");
+      await permissionHooks?.verify(transport, this.threadId);
       nativeSessionFile = string(thread.path) || nativeSessionFile;
       hooks.event({ type: "native-session", id: this.threadId, file: nativeSessionFile });
       threadName(this.threadId, pendingThreadNames.get(this.threadId) ?? thread.name);
@@ -712,6 +758,7 @@ export class CodexAdapter implements BackendAdapter {
       hooks.signal.removeEventListener("abort", abort);
       if (completed) await process.finish();
       else await process.stop();
+      await permissionHooks?.close();
       this.process = undefined;
       this.transport = undefined;
       this.threadId = "";
@@ -723,6 +770,7 @@ export class CodexAdapter implements BackendAdapter {
     method: string,
     params: JsonObject,
     hooks: BackendHooks,
+    input: BackendRunInput,
   ): Promise<JsonObject> {
     if (
       [
@@ -734,6 +782,35 @@ export class CodexAdapter implements BackendAdapter {
     ) {
       const available = array(params.availableDecisions);
       const decisions = available.length ? available : permissionChoices.map((choice) => choice.id);
+      const fileChange = method.includes("fileChange") || method === "applyPatchApproval";
+      const changes = Array.isArray(params.changes)
+        ? array(params.changes).map(object)
+        : Object.entries(object(params.changes)).map(([path, change]) => ({
+            ...object(change),
+            path,
+          }));
+      const destructive = changes.some((change) => {
+        const kind = object(change.kind);
+        return (
+          [change.type, change.kind, kind.type].includes("delete") ||
+          Boolean(kind.movePath || change.move_path || change.movePath)
+        );
+      });
+      const operation = fileChange
+        ? {
+            name: "file_change",
+            kind: destructive ? "delete" : "edit",
+            paths: changes.map((change) => string(change.path)),
+          }
+        : { name: "shell", input: { command: params.command, cwd: params.cwd } };
+      if (permissionDecision(input.permissionMode, operation, input.cwd) === "allow")
+        return {
+          decision: decisions.includes("accept")
+            ? "accept"
+            : decisions.includes("acceptForSession")
+              ? "acceptForSession"
+              : "decline",
+        };
       const choices = decisions.map((decision) => {
         const id = typeof decision === "string" ? decision : JSON.stringify(decision);
         return {
@@ -758,6 +835,7 @@ export class CodexAdapter implements BackendAdapter {
           string(params.reason),
           string(params.cwd),
           string(params.grantRoot),
+          ...(fileChange ? [JSON.stringify(params.changes ?? {}, null, 2)] : []),
         ]
           .filter(Boolean)
           .join("\n"),
@@ -810,6 +888,8 @@ export class CodexAdapter implements BackendAdapter {
       };
     }
     if (method === "item/permissions/requestApproval") {
+      if (input.permissionMode === "full-access")
+        return { permissions: params.permissions, scope: "turn" };
       const answer = await hooks.approve({
         kind: "permission",
         title: "Codex 请求额外权限",
@@ -828,6 +908,9 @@ export class CodexAdapter implements BackendAdapter {
       };
     }
     if (method === "mcpServer/elicitation/request") {
+      const permission = isPermissionElicitation(params);
+      if (permission && input.permissionMode === "full-access")
+        return { action: "accept", content: {}, _meta: null };
       const mode = string(params.mode);
       if (mode && !["form", "openai/form", "openaiForm", "url"].includes(mode))
         throw new Error(
@@ -837,7 +920,7 @@ export class CodexAdapter implements BackendAdapter {
       const schema = params.requestedSchema;
       const fields = urlMode ? {} : elicitationForm(schema);
       const answer = await hooks.approve({
-        kind: "question",
+        kind: permission ? "permission" : "question",
         title: `${string(params.serverName)} 请求输入`,
         description: [string(params.message), string(params.url)].filter(Boolean).join("\n"),
         ...(urlMode && string(params.url) ? { url: string(params.url) } : {}),

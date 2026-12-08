@@ -1,9 +1,11 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { isPermissionMode } from "@/shared/permissions";
 import type { BackendInfo } from "@/shared/workbench";
 import type { BackendAdapter, BackendHooks, BackendRunInput, BackendRunResult } from "../backend";
 import { readBackendOptions } from "../options";
+import { acpAutomaticChoice } from "../permission-policy";
 import { antigravityDelegationBridge } from "./antigravity-delegation";
 import { startAntigravity } from "./antigravity-launch";
 import {
@@ -112,7 +114,12 @@ export class AntigravityAdapter implements BackendAdapter {
           { delegation: input.allowDelegation, teams: Boolean(input.allowTeams) },
         );
       hooks.signal.throwIfAborted();
-      const process = await startAntigravity(this.info.path, input.cwd, this.info);
+      const process = await startAntigravity(
+        this.info.path,
+        input.cwd,
+        this.info,
+        input.permissionMode,
+      );
       this.process = process;
       hooks.signal.throwIfAborted();
       if (this.stopped) throw cancelled();
@@ -173,17 +180,26 @@ export class AntigravityAdapter implements BackendAdapter {
           void (async () => {
             try {
               const options = array(params.options).map(object);
-              const answer = await hooks.approve({
-                kind: "permission",
-                title: string(object(params.toolCall).title) || "Antigravity CLI 请求权限",
-                description: serialized(params.toolCall),
-                choices: options
-                  .map((item) => ({
-                    id: string(item.optionId),
-                    label: string(item.name) || string(item.optionId),
-                  }))
-                  .filter((item) => item.id),
-              });
+              const automatic = acpAutomaticChoice(
+                input.permissionMode,
+                object(params.toolCall),
+                options,
+                input.cwd,
+              );
+              const answer =
+                automatic !== undefined
+                  ? { choice: automatic }
+                  : await hooks.approve({
+                      kind: "permission",
+                      title: string(object(params.toolCall).title) || "Antigravity CLI 请求权限",
+                      description: serialized(params.toolCall),
+                      choices: options
+                        .map((item) => ({
+                          id: string(item.optionId),
+                          label: string(item.name) || string(item.optionId),
+                        }))
+                        .filter((item) => item.id),
+                    });
               if (!this.permissions.delete(message.id)) return;
               const selected = options.find((item) => item.optionId === answer.choice);
               rpc.reply(message.id, {
@@ -311,6 +327,15 @@ export class AntigravityAdapter implements BackendAdapter {
       if (commands !== undefined) hooks.event({ type: "commands", ...acpCommands(commands) });
       // Oint already owns history. Replay during session/load must not enter the new turn.
       const nativeOptions = antigravityOptions(session);
+      const controlledMode = nativeOptions.permissionModes.find(
+        (mode) => mode.id === "default",
+      )?.id;
+      if (
+        isPermissionMode(input.permissionMode) &&
+        nativeOptions.permissionModes.length &&
+        !controlledMode
+      )
+        throw new Error("Antigravity CLI 未提供可供统一权限控制的 default 模式。");
       const defaults =
         input.nativeSessionId &&
         ((!input.model && nativeOptions.models.length > 0) ||
@@ -323,7 +348,9 @@ export class AntigravityAdapter implements BackendAdapter {
       );
       const configured = await configureAntigravity(rpc, this.nativeSessionId, session, {
         model: input.model || defaults?.defaultModel || "",
-        permissionMode: input.permissionMode || defaults?.defaultPermission || "",
+        permissionMode: isPermissionMode(input.permissionMode)
+          ? (controlledMode ?? "")
+          : input.permissionMode || defaults?.defaultPermission || "",
         reasoningEffort:
           input.reasoningEffort ||
           (defaultModel ? defaultModel.defaultReasoningEffort : defaults?.defaultReasoningEffort),

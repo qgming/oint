@@ -1,3 +1,4 @@
+import { isPermissionMode, unifiedPermissionChoices } from "@/shared/permissions";
 import type { BackendId, BackendOptions, Choice } from "@/shared/workbench";
 import type { UIStrings } from "./strings";
 
@@ -42,37 +43,29 @@ const labels: Record<BackendId, Record<string, keyof UIStrings>> = {
 };
 
 export function permissionChoices(
-  backend: BackendId,
-  options: BackendOptions | undefined,
-  model = "",
+  _backend: BackendId,
+  _options: BackendOptions | undefined,
+  _model = "",
 ): Choice[] {
-  if (!options) return [];
-  if (backend !== "claude") return options.permissionModes;
-  const selected = model || options.defaultModel;
-  const nativeModel = options.models.find(
-    (item) => item.id === selected || item.aliases?.includes(selected),
-  );
-  return options.permissionModes.filter(
-    (mode) => mode.id !== "auto" || nativeModel?.supportsAutoMode === true,
-  );
+  return unifiedPermissionChoices();
 }
 
 export function permissionAfterModelChange(
-  backend: BackendId,
-  options: BackendOptions | undefined,
-  model: string,
+  _backend: BackendId,
+  _options: BackendOptions | undefined,
+  _model: string,
   current: string,
 ): string {
-  if (
-    backend === "claude" &&
-    current === "auto" &&
-    !permissionChoices(backend, options, model).some((mode) => mode.id === "auto")
-  )
-    return options?.permissionModes.some((mode) => mode.id === "default") ? "default" : "";
   return current;
 }
 
 export function permissionLabel(backend: BackendId, value: string, text: UIStrings): string {
+  if (isPermissionMode(value))
+    return value === "full-access"
+      ? text.permissionFullAccess
+      : value === "auto-edit"
+        ? text.permissionAcceptEdits
+        : text.permissionStandard;
   if (!value) return text.nativeDefault;
   return value
     .split(" · ")

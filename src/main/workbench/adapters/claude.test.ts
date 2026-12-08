@@ -205,6 +205,78 @@ async function fixture() {
 }
 
 describe("Claude SDK bridge", () => {
+  it.each([
+    ["ask-for-approval", "default", "ask"],
+    ["auto-edit", "acceptEdits", "allow"],
+    ["full-access", "bypassPermissions", "allow"],
+  ])(
+    "enforces %s before native allow rules while preserving questions",
+    async (mode, native, editDecision) => {
+      const test = await fixture();
+      test.input.permissionMode = mode!;
+      await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+      expect(sdk.options?.permissionMode).toBe(native);
+      expect(sdk.options?.allowDangerouslySkipPermissions).toBe(
+        mode === "full-access" ? true : undefined,
+      );
+      const hook = sdk.options!.hooks!.PreToolUse![0]!.hooks[0]!;
+      const check = (tool_name: string, tool_input: Record<string, unknown>) =>
+        hook(
+          {
+            hook_event_name: "PreToolUse",
+            tool_name,
+            tool_input,
+            tool_use_id: "tool",
+            session_id: "s",
+            transcript_path: "test",
+            cwd: test.input.cwd,
+          },
+          "tool",
+          { signal: test.hooks.signal },
+        );
+      expect(await check("Edit", { file_path: "a.ts" })).toMatchObject({
+        hookSpecificOutput: { permissionDecision: editDecision },
+      });
+      expect(await check("Bash", { command: "rm -rf src" })).toMatchObject({
+        hookSpecificOutput: { permissionDecision: mode === "full-access" ? "allow" : "ask" },
+      });
+      const options = { signal: test.hooks.signal, toolUseID: "tool", requestId: "request" };
+      if (mode === "full-access") {
+        expect(
+          await sdk.options!.canUseTool!("Bash", { command: "rm -rf src" }, options),
+        ).toMatchObject({ behavior: "allow" });
+        expect(test.hooks.approve).not.toHaveBeenCalled();
+      }
+      expect(await check("AskUserQuestion", {})).toEqual({});
+      await sdk.options!.canUseTool!(
+        "AskUserQuestion",
+        { questions: [{ question: "Choice?", options: [{ label: "first" }] }] },
+        options,
+      );
+      expect(test.hooks.approve).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "question" }),
+      );
+      vi.mocked(test.hooks.approve).mockClear();
+      vi.mocked(test.hooks.approve).mockResolvedValue({ choice: "accept", answers: {} });
+      const approval = {
+        serverName: "example",
+        message: "Approve tool call",
+        mode: "form" as const,
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_request_type: "approval_request", codex_approval_kind: "mcp_tool_call" },
+      };
+      expect(await sdk.options!.onElicitation!(approval, options)).toEqual({
+        action: "accept",
+        content: {},
+      });
+      expect(test.hooks.approve).toHaveBeenCalledTimes(mode === "full-access" ? 0 : 1);
+      if (mode !== "full-access")
+        expect(test.hooks.approve).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "permission" }),
+        );
+    },
+    20_000,
+  );
   it("uses the initialized slash command list and displays native local command output", async () => {
     const test = await fixture();
     test.input.prompt = "/context";

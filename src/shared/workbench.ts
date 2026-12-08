@@ -1,3 +1,4 @@
+import type { PermissionMode } from "./permissions";
 import type { UpdateApi } from "./updates";
 
 export const BACKEND_IDS = ["claude", "codex", "pi", "antigravity", "opencode"] as const;
@@ -120,7 +121,9 @@ export type AssistantTextPhase = "commentary" | "partial_answer" | "final_answer
 export type MessagePart =
   | { type: "text"; text: string; phase?: AssistantTextPhase; sourceId?: string }
   | { type: "reasoning"; text: string }
-  | { type: "tool"; toolId: string };
+  | { type: "tool"; toolId: string }
+  /** Position of an accepted live input within the assistant's streamed output. */
+  | { type: "user-message"; messageId: string };
 
 export interface BackendLaunchConfiguration {
   /** Antigravity launch configuration. */
@@ -142,6 +145,8 @@ export interface WorkbenchSettings {
   language: "zh-CN" | "en-US";
   /** Agent used for new conversations. Defaults to the first enabled agent. */
   defaultBackend?: BackendId;
+  /** Shared permission policy for new conversations. Defaults to auto-edit. */
+  defaultPermissionMode?: PermissionMode;
   backends: Record<BackendId, BackendPreference>;
   /**
    * Built-in tools Oint injects into agent CLI sessions. Each tool has its own
@@ -270,10 +275,15 @@ export interface WorkbenchSession {
   createdAt: number;
   updatedAt: number;
   status: SessionStatus;
+  /** Archived conversations and their owned agents stay paused until restored. */
+  archivedAt?: number;
+  /** Delegated subagents only; team membership does not create a parent/child relationship. */
   parentSessionId?: string;
   /** Team membership for native team tools; absent outside a team. */
   teamId?: string;
   teamRole?: "lead" | "teammate";
+  /** Durable ownership for teammates, retained after rebuilding or expiring a team. */
+  teamLeadSessionId?: string;
   /** Actual execution directory; worktrees keep their own root. */
   cwd?: string;
   workspace?: { mode: "shared" | "worktree"; branch?: string; baseCommit?: string };
@@ -886,6 +896,8 @@ export interface WorkbenchApi extends UpdateApi {
   }): Promise<WorkbenchSession>;
   renameSession(id: string, title: string): Promise<void>;
   configureSession(id: string, configuration: SessionConfiguration): Promise<WorkbenchSession>;
+  archiveSession(id: string): Promise<void>;
+  restoreSession(id: string): Promise<void>;
   deleteSession(id: string): Promise<void>;
   /** Task board and mailbox are loaded on demand for one team. */
   teamDetail(teamId: string): Promise<TeamDetail>;
@@ -893,6 +905,8 @@ export interface WorkbenchApi extends UpdateApi {
   teamAction(input: TeamInput): Promise<TeamResult>;
   send(input: SessionSendInput): Promise<void>;
   sendQueuedMessage(sessionId: string, messageId: string, action: "now" | "next"): Promise<void>;
+  /** Atomically take a pending input out of the queue; absent if already delivered. */
+  removeQueuedMessage(sessionId: string, messageId: string): Promise<QueuedMessage | undefined>;
   stop(sessionId: string): Promise<void>;
   respondApproval(id: string, answer: ApprovalAnswer): Promise<void>;
   pickAttachments(): Promise<Attachment[]>;

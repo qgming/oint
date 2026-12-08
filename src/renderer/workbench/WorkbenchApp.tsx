@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/renderer/components/ui/button";
 import { Input } from "@/renderer/components/ui/input";
 import { Toaster } from "@/renderer/components/ui/sonner";
@@ -26,6 +27,7 @@ import {
   useMotionPreference,
 } from "@/renderer/lib/motion";
 import { UILocaleProvider } from "@/renderer/lib/ui-locale";
+import { DEFAULT_PERMISSION_MODE } from "@/shared/permissions";
 import {
   backendCatalogIdentity,
   backendCommandCatalogIdentity,
@@ -78,7 +80,13 @@ function readSelection(key: string): string | null {
 
 function recentSession(sessions: WorkbenchSession[], projectId: string | null) {
   return sessions.reduce<WorkbenchSession | undefined>((latest, item) => {
-    if (item.parentSessionId) return latest;
+    if (
+      item.archivedAt !== undefined ||
+      item.parentSessionId ||
+      item.teamLeadSessionId ||
+      item.teamRole === "teammate"
+    )
+      return latest;
     if (!latest) return item;
     const inProject = item.projectId === projectId;
     const latestInProject = latest.projectId === projectId;
@@ -143,10 +151,18 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
   const [error, setError] = useState("");
   const [drafts, setDrafts] = useState<Record<string, ConversationDraft>>({});
   const session =
-    snapshot.sessions.find((item) => item.id === selectedId) ??
-    (pendingSession?.id === selectedId ? pendingSession : undefined) ??
+    snapshot.sessions.find((item) => item.id === selectedId && item.archivedAt === undefined) ??
+    (pendingSession?.id === selectedId && !snapshot.sessions.some((item) => item.id === selectedId)
+      ? pendingSession
+      : undefined) ??
     recentSession(snapshot.sessions, projectId);
   const activeSessionId = session?.id ?? null;
+  const sidebarSessionId =
+    session?.teamLeadSessionId ??
+    (session?.teamRole === "teammate"
+      ? (snapshot.teams.find((team) => team.id === session.teamId)?.leadSessionId ??
+        activeSessionId)
+      : activeSessionId);
   const project =
     snapshot.projects.find((item) => item.id === (session?.projectId ?? projectId)) ??
     snapshot.projects[0];
@@ -159,6 +175,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     const next = new Map<string, WorkbenchSession["status"]>();
     const finished: string[] = [];
     for (const item of snapshot.sessions) {
+      if (item.archivedAt !== undefined) continue;
       next.set(item.id, item.status);
       const before = previous.get(item.id);
       if (before && isActive(before) && !isActive(item.status) && item.id !== activeSessionId)
@@ -447,15 +464,13 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
         return;
       }
       const defaults = snapshot.settings.backends[backend];
-      // Pi, Antigravity and OpenCode do not expose native permission modes.
-      const supportsPermissions = backend === "claude" || backend === "codex";
       creatingSession.current = true;
       try {
         const created = await api.createSession({
           projectId: target,
           backend,
           model: defaults.model.trim(),
-          permissionMode: supportsPermissions ? defaults.permissionMode : "",
+          permissionMode: snapshot.settings.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE,
           ...(backend === "opencode" ? { agent: defaults.agent ?? "" } : {}),
         });
         setPendingSession(created);
@@ -475,6 +490,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       snapshot.projects,
       snapshot.settings.backends,
       snapshot.settings.defaultBackend,
+      snapshot.settings.defaultPermissionMode,
       text.noAgents,
     ],
   );
@@ -496,6 +512,24 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     setConfirmationError("");
     setConfirmation({ kind: "delete", session });
   }, []);
+  const archiving = useRef(new Set<string>());
+  const archiveSession = useCallback(
+    async (session: WorkbenchSession) => {
+      if (archiving.current.has(session.id)) return;
+      archiving.current.add(session.id);
+      setOpenMenu(null);
+      const notification = toast.loading(text.archiving);
+      try {
+        await api.archiveSession(session.id);
+        toast.success(text.sessionArchived, { id: notification, duration: 2500 });
+      } catch (reason) {
+        toast.error(errorMessage(reason), { id: notification });
+      } finally {
+        archiving.current.delete(session.id);
+      }
+    },
+    [api, text.archiving, text.sessionArchived],
+  );
   const removeProject = useCallback((project: WorkbenchProject) => {
     setConfirmationError("");
     setConfirmation({ kind: "remove-project", project });
@@ -626,7 +660,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                       current={project?.id === item.id}
                       collapsed={!query && collapsed.has(item.id)}
                       searching={Boolean(query)}
-                      selectedId={activeSessionId}
+                      selectedId={sidebarSessionId}
                       menu={openMenu}
                       text={text}
                       language={snapshot.settings.language}
@@ -635,6 +669,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                       onMenuChange={setOpenMenu}
                       onNewSession={newSession}
                       onRename={renameSession}
+                      onArchive={archiveSession}
                       onDelete={deleteSession}
                       onOpenFolder={openFolder}
                       onEdit={editProject}
@@ -928,6 +963,9 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
               update={update}
               settings={snapshot.settings}
               backends={snapshot.backends}
+              sessions={snapshot.sessions}
+              projects={snapshot.projects}
+              onDeleteSession={deleteSession}
               api={api}
               projectId={project?.id}
               onClose={() => setSettings(false)}

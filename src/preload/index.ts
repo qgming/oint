@@ -51,12 +51,16 @@ const api: WorkbenchApi = {
   createSession: (input) => invoke("createSession", input),
   renameSession: (id, title) => invoke("renameSession", id, title),
   configureSession: (id, configuration) => invoke("configureSession", id, configuration),
+  archiveSession: (id) => invoke("archiveSession", id),
+  restoreSession: (id) => invoke("restoreSession", id),
   deleteSession: (id) => invoke("deleteSession", id),
   teamDetail: (teamId) => invoke("teamDetail", teamId),
   teamAction: (input) => invoke("teamAction", input),
   send: (input) => invoke("send", input),
   sendQueuedMessage: (sessionId, messageId, action) =>
     invoke("sendQueuedMessage", sessionId, messageId, action),
+  removeQueuedMessage: (sessionId, messageId) =>
+    invoke("removeQueuedMessage", sessionId, messageId),
   stop: (sessionId) => invoke("stop", sessionId),
   respondApproval: (id, answer) => invoke("respondApproval", id, answer),
   pickAttachments: () => invoke("pickAttachments"),

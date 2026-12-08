@@ -2,12 +2,18 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { PERMISSION_MODES } from "@/shared/permissions";
+import type { BackendHooks, BackendRunInput } from "../backend";
+import { codexPermissionOverrides } from "../codex-permissions";
 import { executableCommand, findExecutable } from "../discovery";
 import { readBackendOptions } from "../options";
 import { initializeAntigravity } from "./antigravity-protocol";
 import { claudeQuery, claudeSpawnCommand, claudeSpawnEnvironment } from "./claude-command";
+import { prepareCodexPermissionHooks } from "./codex-permission-hooks";
 import { initializeCodex } from "./codex-protocol";
+import { delegatedOpenCodeEnvironment } from "./opencode";
 import { readOpenCodeOptions } from "./opencode-options";
+import { prepareOpenCodePermissionPlugin } from "./opencode-permissions";
 import { configureOpenCode, initializeOpenCode, opencodeOptions } from "./opencode-protocol";
 import { piBridgeSource } from "./pi";
 import { JsonTransport, OwnedProcess, object, spawnOwned, string, timeout } from "./process";
@@ -18,12 +24,115 @@ const opencodeEnabled = enabled || process.env.OINT_OPENCODE_SMOKE === "1";
 const processes: OwnedProcess[] = [];
 const directories: string[] = [];
 
+it.skipIf(!opencodeEnabled)(
+  "installed OpenCode loads the unified policy plugin without a model request",
+  async () => {
+    const target = await findExecutable("opencode");
+    const directory = await mkdtemp(path.join(os.tmpdir(), "oint-opencode-smoke-"));
+    directories.push(directory);
+    for (const mode of PERMISSION_MODES) {
+      const plugin = await prepareOpenCodePermissionPlugin(directory, mode);
+      const process = await OwnedProcess.start(
+        target!,
+        ["acp"],
+        directory,
+        delegatedOpenCodeEnvironment({ permissionMode: mode } as BackendRunInput, plugin.url),
+      );
+      processes.push(process);
+      const rpc = new JsonTransport(process, "acp");
+      await initializeOpenCode(rpc);
+      const session = await rpc.request("session/new", { cwd: directory, mcpServers: [] });
+      try {
+        await plugin.verify();
+      } finally {
+        await rpc.request("session/delete", { sessionId: session.sessionId });
+        await process.stop();
+      }
+    }
+  },
+  60_000,
+);
+
+it.skipIf(!enabled)(
+  "installed Codex accepts all unified permission tuples without a model request",
+  async () => {
+    const target = await findExecutable("codex");
+    const process = await OwnedProcess.start(
+      target!,
+      ["app-server", "--listen", "stdio://"],
+      os.tmpdir(),
+    );
+    processes.push(process);
+    const rpc = new JsonTransport(process, "jsonrpc");
+    await initializeCodex(rpc, target!, os.tmpdir());
+    rpc.send({ method: "initialized", params: {} });
+    for (const mode of PERMISSION_MODES) {
+      const policy = codexPermissionOverrides(mode);
+      const response = await rpc.request("thread/start", {
+        cwd: os.tmpdir(),
+        ephemeral: true,
+        ...policy,
+      });
+      expect(response.approvalPolicy).toEqual(policy.approvalPolicy);
+      expect(object(response.activePermissionProfile).id).toBe(policy.permissions);
+      await rpc.request("thread/unsubscribe", { threadId: object(response.thread).id });
+    }
+  },
+  40_000,
+);
+
+it.skipIf(!enabled)(
+  "installed Codex trusts only the unified policy hooks without a model request",
+  async () => {
+    const target = await findExecutable("codex");
+    const directory = await mkdtemp(path.join(os.tmpdir(), "oint-codex-smoke-"));
+    directories.push(directory);
+    const bridge = await prepareCodexPermissionHooks(
+      {
+        dataDir: directory,
+        sessionId: "test",
+        cwd: directory,
+        permissionMode: "auto-edit",
+      } as BackendRunInput,
+      { signal: new AbortController().signal } as BackendHooks,
+    );
+    const process = await OwnedProcess.start(
+      target!,
+      ["app-server", "--listen", "stdio://"],
+      directory,
+    );
+    processes.push(process);
+    const rpc = new JsonTransport(process, "jsonrpc");
+    try {
+      await initializeCodex(rpc, target!, directory);
+      rpc.send({ method: "initialized", params: {} });
+      const options = {
+        cwd: directory,
+        ephemeral: true,
+        config: bridge.config,
+        ...codexPermissionOverrides("auto-edit"),
+      };
+      const probe = await rpc.request("thread/start", options);
+      await bridge.trust(rpc, string(object(probe.thread).id));
+      await rpc.request("thread/unsubscribe", { threadId: object(probe.thread).id });
+      const active = await rpc.request("thread/start", options);
+      await bridge.verify(rpc, string(object(active.thread).id));
+      expect(bridge.config.bypass_hook_trust).toBeUndefined();
+      await rpc.request("thread/unsubscribe", { threadId: object(active.thread).id });
+    } finally {
+      await process.stop();
+      await bridge.close();
+    }
+  },
+  40_000,
+);
+
 afterEach(async () => {
   for (const process of processes.splice(0)) await process.stop();
   for (const directory of directories.splice(0)) {
     if (
       path.dirname(path.resolve(directory)) !== path.resolve(os.tmpdir()) ||
-      !/^oint-(magpie|pi|opencode)-smoke-/.test(path.basename(directory))
+      !/^oint-(magpie|pi|opencode|codex)-smoke-/.test(path.basename(directory))
     )
       throw new Error("Unexpected native smoke cleanup target");
     await rm(directory, { recursive: true, force: true });
@@ -158,14 +267,14 @@ it.skipIf(!enabled)(
 );
 
 it.skipIf(!enabled)(
-  "installed Pi loads the bridge and serves native state over RPC",
+  "installed Pi loads the unified policy bridge and serves native state over RPC",
   async () => {
     const target = await findExecutable("pi");
     expect(target).toBeTruthy();
     const directory = await mkdtemp(path.join(os.tmpdir(), "oint-pi-smoke-"));
     directories.push(directory);
     const bridge = path.join(directory, "bridge.mjs");
-    await writeFile(bridge, piBridgeSource("test-token"));
+    await writeFile(bridge, piBridgeSource("test-token", "auto-edit"));
     const process = await OwnedProcess.start(
       target!,
       ["--mode", "rpc", "--session-dir", directory, "--extension", bridge],
@@ -173,7 +282,13 @@ it.skipIf(!enabled)(
     );
     processes.push(process);
     const transport = new JsonTransport(process, "pi");
+    let ready = false;
+    transport.onMessage = (message) => {
+      if (message.method === "notify" && message.message === "OINT_POLICY_READY:test-token")
+        ready = true;
+    };
     const state = await transport.request("get_state");
+    expect(ready).toBe(true);
     expect(string(state.sessionId)).toBeTruthy();
     expect(string(state.sessionFile)).toBeTruthy();
     expect(process.stderr).not.toContain("Failed to load extension");

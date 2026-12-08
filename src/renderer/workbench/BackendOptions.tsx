@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from "@/renderer/components/ui/select";
 import { cn } from "@/renderer/lib/utils";
+import { migratePermissionMode } from "@/shared/permissions";
 import type { BackendId, BackendOptions, Choice, WorkbenchApi } from "@/shared/workbench";
 import { permissionChoices, permissionLabel } from "./permissions";
 import type { UIStrings } from "./strings";
@@ -346,13 +347,13 @@ export function PermissionSelect({
 }) {
   const choices = permissionChoices(backend, options, model);
   if (!choices.length) return null;
-  const value = props.value || options?.defaultPermission || "";
+  const value = migratePermissionMode(backend, props.value);
   return (
     <ChoiceSelect
       {...props}
       resolvedValue={value}
       includeDefault={false}
-      showUnavailableChoice={false}
+      showUnavailableChoice={true}
       unavailableLabel={
         value ? permissionLabel(backend, value, props.text) : props.text.unavailable
       }

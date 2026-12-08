@@ -46,10 +46,12 @@ function issueText(issue: ElicitationIssue, text: UIStrings): string {
 
 export function ApprovalCard({
   request,
+  memberName,
   text,
   respond,
 }: {
   request: ApprovalRequest;
+  memberName?: string;
   text: UIStrings;
   respond: (id: string, answer: ApprovalAnswer) => Promise<void>;
 }) {
@@ -84,13 +86,19 @@ export function ApprovalCard({
     }
   }
   return (
-    <section className="wb-approval" aria-label={text.pendingApproval}>
+    <section
+      className="wb-approval"
+      aria-label={text.pendingApproval}
+      data-approval-id={request.id}
+    >
       <div className="wb-approval-heading">
         <ShieldQuestion size={19} />
         <div>
           <strong>{request.title}</strong>
           <small>
-            {text.approvalSource} {BACKEND_LABELS[request.backend]}
+            {text.approvalSource}{" "}
+            {memberName && <span className="wb-approval-member">{memberName} · </span>}
+            {BACKEND_LABELS[request.backend]}
           </small>
         </div>
       </div>

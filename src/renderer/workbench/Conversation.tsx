@@ -42,6 +42,7 @@ import {
 } from "@/renderer/components/ui/message-scroller";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/renderer/components/ui/tooltip";
 import { UILocaleProvider } from "@/renderer/lib/ui-locale";
+import { conversationMessages } from "@/shared/conversation-messages";
 import {
   type AgentCommandReference,
   type Attachment,
@@ -63,6 +64,7 @@ import {
   MessageContent,
   ToolImagePreviewContext,
 } from "./ConversationParts";
+import { conversationApprovals } from "./conversation-approvals";
 import {
   currentAssistant,
   finalAnswerStart,
@@ -175,6 +177,7 @@ export function Conversation({
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const active = isActive(session.status);
+  const messages = useMemo(() => conversationMessages(session), [session]);
   const child = Boolean(session.parentSessionId);
   const activeBackendId = session.pendingConfiguration?.backend ?? session.backend;
   const backend = snapshot.backends.find((item) => item.id === activeBackendId);
@@ -344,22 +347,20 @@ export function Conversation({
   const tasks = delegatedTasks.filter((task) => !linkedTaskIds.has(task.id));
   const linkedTurns = new Set(session.messages.map((message) => message.turnId).filter(Boolean));
   const foldedTaskTurns = new Set(
-    session.messages.flatMap((message) =>
+    messages.flatMap((message) =>
       message.turnId && finalAnswerStart(message) !== undefined ? [message.turnId] : [],
     ),
   );
-  const childIds = new Set([session.id]);
-  for (const parent of childIds)
-    for (const candidate of snapshot.sessions)
-      if (candidate.parentSessionId === parent) childIds.add(candidate.id);
-  const approvals = snapshot.approvals.filter(
-    (request) => request.sessionId === session.id || childIds.has(request.sessionId),
+  const approvals = useMemo(
+    () => conversationApprovals(session, snapshot, embedded),
+    [session, snapshot, embedded],
   );
   const loadToolImage = useCallback(
     (toolId: string) => api.toolImagePreview(session.id, toolId),
     [api, session.id],
   );
-  const current = currentAssistant(session);
+  const currentId = currentAssistant(session)?.id;
+  const current = messages.find((message) => message.id === currentId);
   const renderTasks = (items: typeof tasks) =>
     items.length > 0 ? (
       <DelegationGroup tasks={items} language={snapshot.settings.language} onSelect={onSelect} />
@@ -414,7 +415,7 @@ export function Conversation({
                       </p>
                     </MessageScrollerItem>
                   )}
-                  {session.messages.map((message, index) => {
+                  {messages.map((message, index) => {
                     if (message.role === "system")
                       return (
                         <MessageScrollerItem key={message.id} messageId={message.id}>
@@ -432,7 +433,7 @@ export function Conversation({
                     const user = message.role === "user";
                     const finalStart = finalAnswerStart(message);
                     const lastInTurn = Boolean(
-                      message.turnId && session.messages[index + 1]?.turnId !== message.turnId,
+                      message.turnId && messages[index + 1]?.turnId !== message.turnId,
                     );
                     const turnTasks =
                       !user &&
@@ -519,7 +520,7 @@ export function Conversation({
                                   ) : (
                                     <ConversationRunStatus session={session} text={text} />
                                   ))}
-                                {!running && (
+                                {!running && !message.continues && (
                                   <MessageFooter className="px-0">
                                     <MessageCopy
                                       message={message}
@@ -545,15 +546,6 @@ export function Conversation({
                       {renderTasks(unlinkedTasks)}
                     </MessageScrollerItem>
                   )}
-                  {approvals.map((request) => (
-                    <MessageScrollerItem key={request.id} messageId={`approval:${request.id}`}>
-                      <ApprovalCard
-                        request={request}
-                        text={text}
-                        respond={(id, answer) => api.respondApproval(id, answer)}
-                      />
-                    </MessageScrollerItem>
-                  ))}
                   {session.status === "interrupted" && !session.error && (
                     <MessageScrollerItem messageId={`interrupted:${session.id}`}>
                       <ConversationNotice
@@ -588,9 +580,39 @@ export function Conversation({
                   sessionId={session.id}
                   api={api}
                   text={text}
-                  disabled={!backendEnabled || stopping || session.status === "stopping"}
+                  disabled={
+                    sending || configuring || importing || stopping || session.status === "stopping"
+                  }
+                  sendDisabled={!backendEnabled || !backend?.available}
+                  onEdit={(message) => {
+                    const recovered: ConversationDraft = {
+                      text: message.text,
+                      attachments: message.attachments,
+                      ...(message.command ? { command: message.command } : {}),
+                    };
+                    if (mounted.current) {
+                      saveDraft({
+                        ...mergeDraft(latestDraft.current, recovered),
+                        command: recovered.text ? recovered.command : latestDraft.current.command,
+                      });
+                      textareaRef.current?.focus();
+                    } else onDraftChange(session.id, recovered, true);
+                  }}
                   reportError={reportError}
                 />
+                {approvals.length > 0 && (
+                  <div className="wb-composer-approvals">
+                    {approvals.map(({ request, memberName }) => (
+                      <ApprovalCard
+                        key={request.id}
+                        request={request}
+                        memberName={memberName}
+                        text={text}
+                        respond={(id, answer) => api.respondApproval(id, answer)}
+                      />
+                    ))}
+                  </div>
+                )}
                 <form
                   ref={formRef}
                   data-slot="prompt-input"

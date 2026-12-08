@@ -27,8 +27,8 @@ import { isActive, statusLabel, type UIStrings } from "./strings";
 type ProjectSessions = { visible: WorkbenchSession[]; active: boolean };
 export const emptyProjectSessions: ProjectSessions = { visible: [], active: false };
 
-// Index main conversations only. Child sessions live in the conversation status
-// panel, but still count as active when deciding whether a project can be removed.
+// Team members are reached through their lead's team graph; delegated children
+// live in the status panel. Both still count as active for project removal.
 export function indexProjectSessions(sessions: WorkbenchSession[], query: string) {
   const projects = new Map<string, WorkbenchSession[]>();
   for (const session of sessions) {
@@ -42,7 +42,10 @@ export function indexProjectSessions(sessions: WorkbenchSession[], query: string
       visible: group
         .filter(
           (session) =>
+            session.archivedAt === undefined &&
             !session.parentSessionId &&
+            !session.teamLeadSessionId &&
+            session.teamRole !== "teammate" &&
             (!query || session.title.toLocaleLowerCase().includes(query)),
         )
         .sort((a, b) => b.updatedAt - a.updatedAt),
@@ -58,6 +61,7 @@ interface SessionActions {
   onSelect(id: string): void;
   onMenuChange(menu: string | null): void;
   onRename(session: WorkbenchSession): void;
+  onArchive(session: WorkbenchSession): void;
   onDelete(session: WorkbenchSession): void;
 }
 
@@ -71,6 +75,7 @@ const SessionRow = memo(function SessionRow({
   onSelect,
   onMenuChange,
   onRename,
+  onArchive,
   onDelete,
 }: SessionActions & {
   session: WorkbenchSession;
@@ -122,6 +127,9 @@ const SessionRow = memo(function SessionRow({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="wb-menu-content">
           <DropdownMenuItem onClick={() => onRename(session)}>{text.rename}</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => onArchive(session)}>
+            {text.archiveSession}
+          </DropdownMenuItem>
           <DropdownMenuItem
             variant="destructive"
             disabled={active}
@@ -152,6 +160,7 @@ export const ProjectFolder = memo(function ProjectFolder({
   onMenuChange,
   onNewSession,
   onRename,
+  onArchive,
   onDelete,
   onOpenFolder,
   onEdit,
@@ -266,6 +275,7 @@ export const ProjectFolder = memo(function ProjectFolder({
                 onSelect={onSelect}
                 onMenuChange={onMenuChange}
                 onRename={onRename}
+                onArchive={onArchive}
                 onDelete={onDelete}
               />
             ))}

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialElicitationAnswers } from "@/shared/elicitation";
 import type { BackendId, BackendInfo, DelegationInput } from "@/shared/workbench";
 import type { BackendEvent, BackendHooks, BackendRunInput } from "../backend";
+import { codexPermissionOverrides } from "../codex-permissions";
 import { acpBridgeSource } from "./antigravity-delegation";
 import { CodexAdapter } from "./codex";
 import { delegationInput } from "./delegation";
@@ -61,11 +62,13 @@ const codexMock = `
 const fs=require('node:fs');const path=require('node:path');
 if(process.argv.includes('--version')){process.stdout.write('codex-cli 0.174.0\\n');process.exit(0);}
 const send=(m)=>process.stdout.write(JSON.stringify(m)+'\\n');
-let buffer='';
+let buffer='';let hookConfig={};
 process.stdin.on('data',chunk=>{buffer+=chunk;let end;while((end=buffer.indexOf('\\n'))>=0){let m=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);handle(m)}});
 function handle(m){
  fs.appendFileSync(path.join(__dirname,'requests.jsonl'),JSON.stringify(m)+'\\n');
  if(m.method==='initialize')send({id:m.id,result:{userAgent:'mock'}});
+ if(m.method==='thread/start'||m.method==='thread/resume')hookConfig=m.params.config||{};
+ if(m.method==='hooks/list')send({id:m.id,result:{data:[{hooks:['PreToolUse','PermissionRequest'].flatMap(event=>(hookConfig['hooks.'+event]||[]).flatMap(group=>group.hooks.map(h=>({command:h.command,source:'sessionFlags',enabled:true,eventName:event[0].toLowerCase()+event.slice(1),key:event,currentHash:'hash',trustStatus:hookConfig['hooks.state']?.[event]?'trusted':'untrusted'}))))}]}});
  if(m.method==='thread/start'||m.method==='thread/resume')send({id:m.id,result:{thread:{id:m.params.ephemeral?'probe-thread':'native-thread',path:'native-session.jsonl'},model:'cli-model',modelProvider:'test',reasoningEffort:'medium',approvalPolicy:'on-request',approvalsReviewer:'user',sandbox:{type:'workspaceWrite'},activePermissionProfile:{id:':workspace'}}});
  if(m.method==='thread/unsubscribe'){
   send({id:m.id,result:{status:'unsubscribed'}});
@@ -96,6 +99,8 @@ const fs=require('fs');const args=process.argv;const extension=args.indexOf('--e
 fs.appendFileSync(require('path').join(__dirname,'args.jsonl'),JSON.stringify(args.slice(2))+'\\n');
 const marker=extension>=0?fs.readFileSync(args[extension+1],'utf8').match(/OINT_DELEGATE:[a-f0-9-]+/)[0]:'';
 const send=(m)=>process.stdout.write(JSON.stringify(m)+'\\n');let buffer='';
+const ready=extension>=0?fs.readFileSync(args[extension+1],'utf8').match(/OINT_POLICY_READY:[a-f0-9-]+/)?.[0]:'';
+if(ready)send({type:'extension_ui_request',method:'notify',message:ready});
 process.stdin.on('data',chunk=>{buffer+=chunk;let end;while((end=buffer.indexOf('\\n'))>=0){let m=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);handle(m)}});
 function handle(m){
  if(m.type==='get_state')send({id:m.id,type:'response',success:true,data:{sessionId:'pi-native',sessionFile:'pi-native.jsonl',model:{provider:'test',id:'model',contextWindow:100000},thinkingLevel:'medium'}});
@@ -122,6 +127,163 @@ function handle(m){
 `;
 
 describe("native adapter protocol contracts", () => {
+  it("Pi refuses a restricted turn if its policy extension did not load", async () => {
+    const test = await fixture("pi", piMock.replace("if(ready)send", "if(false)send"));
+    test.input.permissionMode = "auto-edit";
+    await expect(new PiAdapter(test.info).run(test.input, test.hooks)).rejects.toThrow(
+      "未加载统一权限扩展",
+    );
+    expect(test.hooks.approve).not.toHaveBeenCalled();
+  }, 20_000);
+  it.each(["auto-edit", "full-access"])(
+    "Codex treats an explicit empty approval form as permission under %s",
+    async (permissionMode) => {
+      const form = {
+        serverName: "example",
+        mode: "form",
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_request_type: "approval_request", codex_approval_kind: "mcp_tool_call" },
+      };
+      const script = codexMock.replace(
+        "send({id:'approval',method:'item/commandExecution/requestApproval',params:{command:'echo test',availableDecisions:['accept','decline']}});",
+        `send({id:'approval',method:'mcpServer/elicitation/request',params:${JSON.stringify(form)}});`,
+      );
+      const test = await fixture("codex", script);
+      test.input.permissionMode = permissionMode;
+      if (permissionMode !== "full-access")
+        vi.mocked(test.hooks.approve).mockResolvedValueOnce({ choice: "accept", answers: {} });
+      await new CodexAdapter(test.info).run(test.input, test.hooks);
+      expect(vi.mocked(test.hooks.approve).mock.calls.map(([request]) => request.kind)).toEqual(
+        permissionMode === "full-access" ? ["question"] : ["permission", "question"],
+      );
+      const requests = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(requests.find((request) => request.id === "approval").result).toMatchObject({
+        action: "accept",
+        content: {},
+      });
+    },
+    25_000,
+  );
+  it.each(["auto-edit", "full-access"])(
+    "Codex resume reapplies %s instead of restoring native defaults",
+    async (permissionMode) => {
+      const test = await fixture("codex", codexMock);
+      test.input.permissionMode = permissionMode;
+      test.input.nativeSessionId = "native-thread";
+      await new CodexAdapter(test.info).run(test.input, test.hooks);
+      const requests = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const resume = requests.find((request) => request.method === "thread/resume").params;
+      expect(resume).toMatchObject(codexPermissionOverrides(permissionMode));
+      if (permissionMode === "full-access")
+        expect(resume.config).toMatchObject({
+          "hooks.PreToolUse": [],
+          "hooks.PermissionRequest": [],
+        });
+      else
+        expect(resume.config["hooks.state"]).toEqual({
+          PreToolUse: { enabled: true, trusted_hash: "hash" },
+          PermissionRequest: { enabled: true, trusted_hash: "hash" },
+        });
+    },
+    25_000,
+  );
+  it.each(["ask-for-approval", "auto-edit", "full-access"])(
+    "Codex %s keeps questions interactive and resolves native approvals",
+    async (permissionMode) => {
+      const test = await fixture(
+        "codex",
+        codexMock.replace("command:'echo test'", "command:'npm test'"),
+      );
+      test.input.permissionMode = permissionMode;
+      await new CodexAdapter(test.info).run(test.input, test.hooks);
+      const approvals = vi.mocked(test.hooks.approve).mock.calls.map(([request]) => request.kind);
+      expect(approvals).toEqual(
+        permissionMode === "ask-for-approval" ? ["permission", "question"] : ["question"],
+      );
+      const requests = (await readFile(path.join(test.input.cwd, "requests.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(requests.find((request) => request.method === "thread/start").params).toMatchObject(
+        codexPermissionOverrides(permissionMode),
+      );
+      expect(requests.find((request) => request.id === "approval").result.decision).toBe("accept");
+    },
+    25_000,
+  );
+
+  it.each(["add", "delete"])(
+    "Codex uses preceding file-change metadata to classify %s",
+    async (kind) => {
+      const script = codexMock.replace(
+        "send({id:'approval',method:'item/commandExecution/requestApproval',params:{command:'echo test',availableDecisions:['accept','decline']}});",
+        `send({method:'item/started',params:{threadId:'native-thread',item:{type:'fileChange',id:'patch',changes:[{path:'a.ts',kind:{type:'${kind}'},diff:'content'}]}}});send({id:'approval',method:'item/fileChange/requestApproval',params:{itemId:'patch',availableDecisions:['accept','decline']}});`,
+      );
+      const test = await fixture("codex", script);
+      test.input.permissionMode = "auto-edit";
+      await new CodexAdapter(test.info).run(test.input, test.hooks);
+      expect(
+        vi
+          .mocked(test.hooks.approve)
+          .mock.calls.filter(([request]) => request.kind === "permission"),
+      ).toHaveLength(kind === "delete" ? 1 : 0);
+    },
+    25_000,
+  );
+
+  it.each(["ask-for-approval", "auto-edit", "full-access"])(
+    "Pi %s classifies tool permissions separately from real input",
+    async (permissionMode) => {
+      const script = piMock
+        .replace(/OINT_DELEGATE:/g, "OINT_PERMISSION:")
+        .replace(
+          "placeholder:JSON.stringify({backend:'codex',task:'child',requestId:'pi-call'})",
+          "placeholder:JSON.stringify({name:'write',input:{path:'a.ts',content:'new'}})",
+        );
+      const test = await fixture("pi", script);
+      test.input.permissionMode = permissionMode;
+      vi.mocked(test.hooks.approve).mockResolvedValue({ choice: "allow" });
+      await new PiAdapter(test.info).run(test.input, test.hooks);
+      expect(test.hooks.approve).toHaveBeenCalledTimes(
+        permissionMode === "ask-for-approval" ? 1 : 0,
+      );
+      if (permissionMode === "ask-for-approval")
+        expect(test.hooks.approve).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "permission" }),
+        );
+    },
+    25_000,
+  );
+
+  it("Pi's generated hook blocks denied tools and is absent in full access", async () => {
+    let handler: ((event: unknown, ctx: unknown) => Promise<unknown>) | undefined;
+    const on = vi.fn((event, callback) => {
+      if (event === "tool_call") handler = callback;
+    });
+    const build = (mode: string) =>
+      new Function(
+        `return (${piBridgeSource("token", mode, { delegation: false, teams: false }).replace("export default ", "")})`,
+      )();
+    build("auto-edit")({ on });
+    const input = vi.fn(async () => "deny");
+    expect(
+      await handler!({ toolName: "bash", input: { command: "rm -rf src" } }, { ui: { input } }),
+    ).toMatchObject({ block: true });
+    expect(input).toHaveBeenCalledWith(
+      "OINT_PERMISSION:token",
+      JSON.stringify({ name: "bash", input: { command: "rm -rf src" } }),
+    );
+    on.mockClear();
+    build("full-access")({ on });
+    expect(on).not.toHaveBeenCalled();
+  });
+
   const toolSelections = [
     { delegation: false, teams: false },
     { delegation: true, teams: false },
