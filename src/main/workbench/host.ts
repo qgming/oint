@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import path from "node:path";
 import { conversationMessages } from "@/shared/conversation-messages";
 import { dayKeyOf } from "@/shared/local-day";
@@ -56,7 +57,9 @@ import type {
   NativeTitleTarget,
 } from "./backend";
 import { ORCHESTRATION_INPUT } from "./backend";
+import type { BackendMetadataCache } from "./backend-metadata-cache";
 import { type BackgroundJob, readBackgroundTasks } from "./background-tasks";
+import { cachedInstallations } from "./installation-metadata";
 import {
   foldOintUsage,
   NATIVE_SCAN_BACKENDS,
@@ -67,6 +70,7 @@ import {
 import { cachedBackendOptions, readBackendOptions } from "./options";
 import { childConfiguration, delegationCeiling } from "./orchestration-permissions";
 import { createAgentWorktree } from "./orchestration-workspace";
+import { workbenchPerformance } from "./performance";
 import { projectAppearance } from "./project-appearance";
 import { cancelledError, directoryKey, resolveDirectory, SessionScheduler } from "./scheduler";
 import {
@@ -86,7 +90,27 @@ export interface WorkbenchHostOptions {
   onChange?: (snapshot: WorkbenchSnapshot) => void;
   /** Native history roots; `false` disables disk scanning (tests). */
   nativeUsage?: NativeUsageOptions | false;
+  metadataCache?: BackendMetadataCache;
 }
+
+export interface BackendDiscoveryState {
+  settings: WorkbenchSettings;
+  backends: BackendInfo[];
+  sessions: Array<
+    Pick<WorkbenchSession, "backend" | "createdAt" | "updatedAt" | "archivedAt"> & {
+      pendingBackend?: BackendId;
+    }
+  >;
+}
+
+export interface BackendMetadataState {
+  settings: WorkbenchSettings;
+  backends: BackendInfo[];
+  projects: Array<Pick<WorkbenchProject, "id" | "path">>;
+  sessions: Array<Pick<WorkbenchSession, "id" | "projectId" | "backend" | "cwd">>;
+}
+
+export type BackendVerifier = (id: BackendId, signal?: AbortSignal) => Promise<BackendInfo>;
 
 interface RunOutcome {
   status: "completed" | "failed" | "cancelled" | "interrupted";
@@ -128,6 +152,7 @@ interface SessionBackend {
   adapter: BackendAdapter;
   key: string;
   backend: BackendId;
+  installation: string;
   reusable?: boolean;
   nativeSessionId?: string;
   nativeSessionFile?: string;
@@ -217,7 +242,10 @@ export async function createWorkbenchHost(options: WorkbenchHostOptions): Promis
   const store = new WorkbenchStore(options.dataDir);
   const data = await store.load();
   const host = new WorkbenchHost(options, store, data);
-  await host.recover();
+  await workbenchPerformance.measure("host.recover", () => host.recover(), {
+    sessions: data.sessions.length,
+    tasks: data.tasks.length,
+  });
   return host;
 }
 
@@ -243,7 +271,9 @@ export class WorkbenchHost {
   private readonly blockedDirectories = new Map<string, string>();
   private readonly unconfirmedAdapters = new Map<BackendAdapter, string>();
   private usageIndex: Map<string, StoredUsageBucket>;
-  private backends: BackendInfo[] = [];
+  private backends: BackendInfo[];
+  private readonly confirmedBackends = new Map<BackendId, BackendInfo>();
+  private verifyBackend?: BackendVerifier;
   private readonly teams: TeamManager;
   private idleTimer?: ReturnType<typeof setInterval>;
   private emitTimer?: ReturnType<typeof setTimeout>;
@@ -261,6 +291,9 @@ export class WorkbenchHost {
     private readonly data: WorkbenchData,
   ) {
     this.dataDir = options.dataDir;
+    this.backends = cachedInstallations(options.metadataCache, this.data.settings);
+    for (const info of this.backends)
+      if (info.available) this.confirmedBackends.set(info.id, structuredClone(info));
     this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
     this.teams = new TeamManager({
       dataDir: options.dataDir,
@@ -276,8 +309,13 @@ export class WorkbenchHost {
       changed: () => this.changed(),
       backendInfo: (id) => this.backend(id),
     });
+    this.startIdleChecks();
+  }
+
+  private startIdleChecks(): void {
+    if (this.disposed || this.preparingUpdate || this.idleTimer) return;
     this.idleTimer = setInterval(() => {
-      if (this.disposed) return;
+      if (this.disposed || this.preparingUpdate) return;
       try {
         if (this.teams.checkIdle())
           void this.commit().catch((error) => this.recordPersistenceFailure(error));
@@ -482,35 +520,149 @@ export class WorkbenchHost {
     bucket.updates += 1;
   }
 
-  snapshot(): WorkbenchSnapshot {
+  /** Read window appearance without copying every session and message. */
+  settings(): WorkbenchSettings {
+    return structuredClone(this.data.settings);
+  }
+
+  /** CLI probes only need installation settings and session priority, without message history. */
+  discoveryState(): BackendDiscoveryState {
     return structuredClone({
-      revision: this.data.revision,
-      projects: this.data.projects,
-      sessions: this.data.sessions.map(publicSession),
-      tasks: this.data.tasks,
-      teams: this.teams.snapshot(),
-      approvals: [...this.approvals.values()].map(({ request }) => request),
+      settings: this.data.settings,
       backends: this.backends.map((info) => ({
         ...info,
         available: info.available && this.data.settings.backends[info.id].enabled !== false,
+        detecting: info.detecting && this.data.settings.backends[info.id].enabled !== false,
       })),
-      settings: this.data.settings,
+      sessions: this.data.sessions.map((session) => ({
+        backend: session.backend,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+        archivedAt: session.archivedAt,
+        pendingBackend: session.pendingConfiguration?.backend,
+      })),
     });
   }
 
+  /** Directory discovery and IPC routing do not need any conversation message bodies. */
+  metadataState(): BackendMetadataState {
+    return structuredClone({
+      settings: this.data.settings,
+      backends: this.backends.map((info) => ({
+        ...info,
+        available: info.available && this.data.settings.backends[info.id].enabled !== false,
+        detecting: info.detecting && this.data.settings.backends[info.id].enabled !== false,
+      })),
+      projects: this.data.projects.map(({ id, path }) => ({ id, path })),
+      sessions: this.data.sessions.map(({ id, projectId, backend, cwd }) => ({
+        id,
+        projectId,
+        backend,
+        cwd,
+      })),
+    });
+  }
+
+  catalogContext(id: BackendId, contextId?: string) {
+    backendId(id);
+    this.assertBackendEnabled(id);
+    const info = this.backends.find((item) => item.id === id);
+    if (!info?.path)
+      throw new Error(
+        info?.error || "CLI 不可用，请先检查路径。 / CLI unavailable. Check its path first.",
+      );
+    const session =
+      contextId === undefined
+        ? undefined
+        : this.data.sessions.find((item) => item.id === contextId);
+    const project =
+      contextId === undefined
+        ? undefined
+        : this.data.projects.find((item) => item.id === (session?.projectId ?? contextId));
+    if (contextId !== undefined && !project) throw new Error("项目或会话不存在。");
+    return structuredClone({
+      info: { ...info, path: info.path },
+      cwd: session?.cwd ?? project?.path ?? homedir(),
+      ...(session ? { session: { id: session.id, nativeCommands: session.nativeCommands } } : {}),
+    });
+  }
+
+  setBackendVerifier(verify: BackendVerifier): void {
+    this.verifyBackend = verify;
+  }
+
+  snapshot(): WorkbenchSnapshot {
+    return workbenchPerformance.measureSync(
+      "host.snapshot.clone",
+      () =>
+        structuredClone({
+          revision: this.data.revision,
+          projects: this.data.projects,
+          sessions: this.data.sessions.map(publicSession),
+          tasks: this.data.tasks,
+          teams: this.teams.snapshot(),
+          approvals: [...this.approvals.values()].map(({ request }) => request),
+          backends: this.backends.map((info) => ({
+            ...info,
+            available: info.available && this.data.settings.backends[info.id].enabled !== false,
+            detecting: info.detecting && this.data.settings.backends[info.id].enabled !== false,
+          })),
+          settings: this.data.settings,
+        }),
+      workbenchPerformance.enabled
+        ? {
+            sessions: this.data.sessions.length,
+            messages: this.data.sessions.reduce(
+              (count, session) => count + session.messages.length,
+              0,
+            ),
+          }
+        : undefined,
+    );
+  }
+
   setBackends(backends: BackendInfo[]): void {
+    if (this.disposed) return;
+    let catalogsChanged = false;
     for (const session of this.data.sessions) {
-      const previous = this.backends.find((info) => info.id === session.backend);
+      const previous =
+        this.confirmedBackends.get(session.backend) ??
+        this.backends.find((info) => info.id === session.backend);
       const next = backends.find((info) => info.id === session.backend);
+      if (next?.detecting || !next?.available || !next.path || !session.nativeCommands) continue;
+      const identity = backendCatalogIdentity(next);
+      if (session.nativeCommands.identity === identity) continue;
+      const legacy =
+        next.launchMode === "magpie"
+          ? JSON.stringify([next.path, "magpie", next.magpieExecutable ?? ""])
+          : next.path;
+      const installationChanged =
+        previous?.available &&
+        (backendCatalogIdentity(previous) !== identity || previous.version !== next.version);
+      const legacyVersionChanged =
+        session.nativeConnection?.backend === next.id &&
+        session.nativeConnection.lastVersion &&
+        session.nativeConnection.lastVersion !== next.version;
       if (
-        backendCatalogIdentity(previous) !== backendCatalogIdentity(next) ||
-        previous?.version !== next?.version
-      )
+        !installationChanged &&
+        !legacyVersionChanged &&
+        session.nativeCommands.identity === legacy
+      ) {
+        session.nativeCommands.identity = identity;
+      } else {
         delete session.nativeCommands;
+      }
+      catalogsChanged = true;
     }
+    for (const info of backends)
+      if (!info.detecting && info.available)
+        this.confirmedBackends.set(info.id, structuredClone(info));
     this.backends = structuredClone(backends);
-    this.data.revision++;
-    this.publish();
+    if (catalogsChanged) this.changed();
+    else {
+      this.data.revision++;
+      this.publish();
+    }
   }
 
   /** Resource edits refresh the stored live list as well as the renderer cache. */
@@ -1167,6 +1319,11 @@ export class WorkbenchHost {
       throw new Error(
         "命令与当前 Agent 或输入内容不一致，请重新选择。 / Select the command again for the current agent.",
       );
+    if (!this.runs.has(session.id) && this.verifyBackend) {
+      await this.verifyBackend(sendBackend);
+      this.assertWritable();
+      this.availableSession(session.id);
+    }
     this.validateAttachments(attachments, this.backend(sendBackend));
     if (
       /^[/$]\S/u.test(input.text.trim()) &&
@@ -1558,7 +1715,9 @@ export class WorkbenchHost {
     this.assertWritable();
     this.preparingUpdate = true;
     const resume = () => {
+      if (this.disposed) return;
       this.preparingUpdate = false;
+      this.startIdleChecks();
       this.publish();
     };
     try {
@@ -1761,17 +1920,21 @@ export class WorkbenchHost {
     let outcome: RunOutcome;
     try {
       if (run.controller.signal.aborted) throw cancelledError();
-      const info = {
-        ...this.backend(session.backend),
-        ...(session.backend === "antigravity"
-          ? {
-              launchMode: this.data.settings.backends.antigravity.launchMode ?? "direct",
-              ...(this.data.settings.backends.antigravity.magpieExecutable
-                ? { magpieExecutable: this.data.settings.backends.antigravity.magpieExecutable }
-                : {}),
-            }
-          : {}),
-      };
+      const info = this.verifyBackend
+        ? await this.verifyBackend(session.backend, run.controller.signal)
+        : {
+            ...this.backend(session.backend),
+            ...(session.backend === "antigravity"
+              ? {
+                  launchMode: this.data.settings.backends.antigravity.launchMode ?? "direct",
+                  ...(this.data.settings.backends.antigravity.magpieExecutable
+                    ? { magpieExecutable: this.data.settings.backends.antigravity.magpieExecutable }
+                    : {}),
+                }
+              : {}),
+          };
+      run.controller.signal.throwIfAborted();
+      this.assertBackendEnabled(session.backend);
       this.validateAttachments(run.attachments, info);
       this.bindNativeConnection(session, info);
       if (session.nativeSessionId && !info.capabilities.resume)
@@ -1786,6 +1949,7 @@ export class WorkbenchHost {
       // services alive across model/permission changes; only a CLI switch closes them.
       const key = JSON.stringify([
         session.backend,
+        backendCatalogIdentity(info),
         info.path,
         info.launchMode,
         info.magpieExecutable,
@@ -1798,7 +1962,14 @@ export class WorkbenchHost {
         delegationEnabled,
         teamsEnabled,
       ]);
-      if (this.sessionBackends.get(session.id)?.some((entry) => entry.backend !== session.backend))
+      const installation = backendCatalogIdentity(info);
+      if (
+        this.sessionBackends
+          .get(session.id)
+          ?.some(
+            (entry) => entry.backend !== session.backend || entry.installation !== installation,
+          )
+      )
         await this.disposeSessionBackends(session.id);
       const entries = this.sessionBackends.get(session.id) ?? [];
       // A CLI can exit on its own. Release only jobs with no remaining services.
@@ -1821,7 +1992,7 @@ export class WorkbenchHost {
       } else {
         run.adapter = this.options.factory(session.backend, info);
         if (run.adapter.hasSession) {
-          entries.push({ adapter: run.adapter, key, backend: session.backend });
+          entries.push({ adapter: run.adapter, key, backend: session.backend, installation });
           this.sessionBackends.set(session.id, entries);
         }
       }
@@ -2897,6 +3068,10 @@ export class WorkbenchHost {
   private backend(id: BackendId): BackendInfo {
     this.assertBackendEnabled(id);
     const info = this.backends.find((entry) => entry.id === id);
+    if ((!info?.available || !info.path) && info?.detecting)
+      throw new Error(
+        `${BACKEND_LABELS[id]} 正在检测，请稍后重试。 / Agent detection is in progress. Try again shortly.`,
+      );
     if (!info?.available || !info.path)
       throw new Error(info?.error || `未找到可运行的 ${BACKEND_LABELS[id]}，请检查后端设置。`);
     return info;
@@ -2936,6 +3111,7 @@ export class WorkbenchHost {
   }
 
   private changed(): void {
+    workbenchPerformance.count("host.changes");
     this.data.revision++;
     this.publish();
     if (!this.saveTimer) {
@@ -2948,6 +3124,7 @@ export class WorkbenchHost {
   }
 
   private async commit(): Promise<void> {
+    workbenchPerformance.count("host.commits");
     this.data.revision++;
     this.publish();
     await this.persist();
@@ -2965,11 +3142,15 @@ export class WorkbenchHost {
   }
 
   private publish(): void {
-    if (this.emitTimer || !this.options.onChange) return;
+    if (this.disposed || this.emitTimer || !this.options.onChange) return;
     this.emitTimer = setTimeout(() => {
       this.emitTimer = undefined;
+      if (this.disposed) return;
       try {
-        this.options.onChange?.(this.snapshot());
+        workbenchPerformance.count("host.publications");
+        workbenchPerformance.measureSync("host.publish", () =>
+          this.options.onChange?.(this.snapshot()),
+        );
       } catch (error) {
         console.warn("工作台事件订阅失败", errorText(error));
       }

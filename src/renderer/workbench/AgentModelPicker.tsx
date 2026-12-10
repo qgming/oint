@@ -18,7 +18,7 @@ import {
   BACKEND_LABELS,
   type BackendId,
   type BackendOptions,
-  backendCatalogIdentity,
+  backendOptionsCatalogIdentity,
   type SessionConfiguration,
   type WorkbenchApi,
   type WorkbenchSession,
@@ -66,13 +66,12 @@ export function AgentModelPicker({
   }, [activeBackend]);
   const backend = snapshot.backends.find((item) => item.id === browsing);
   const project = snapshot.projects.find((item) => item.id === session.projectId);
-  const ownDirectory = Boolean(session.cwd && session.cwd !== project?.path);
   const catalog = useBackendOptions(
     api,
     browsing,
-    ownDirectory ? session.id : session.projectId,
-    `${backendCatalogIdentity(backend)}${ownDirectory ? `:${session.cwd}` : ""}`,
-    open && Boolean(backend?.available) && snapshot.settings.backends[browsing].enabled !== false,
+    session.cwd && session.cwd !== project?.path ? session.id : session.projectId,
+    backendOptionsCatalogIdentity(backend, session.cwd ?? project?.path),
+    open && Boolean(backend?.path) && snapshot.settings.backends[browsing].enabled !== false,
   );
   const same = browsing === activeBackend;
   const selectedOptions = same ? options : catalog.options;

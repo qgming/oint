@@ -28,17 +28,84 @@ function createCatalog(
   let generation = 0;
   let lastLive = "";
   let pending: Promise<void> | undefined;
+  let forced: Promise<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let retired = false;
   const listeners = new Set<() => void>();
   function publish(next: CatalogState) {
+    if (retired) return;
     state = next;
     for (const listener of listeners) listener();
   }
   function replace(catalog: AgentCommandCatalog, observed = true) {
+    if (retired) return;
+    if (
+      catalog.metadata &&
+      state.catalog?.metadata &&
+      catalog.metadata.updatedAt < state.catalog.metadata.updatedAt
+    )
+      return;
     // A live native notification is newer than any discovery already in flight.
     generation++;
     requested = observed;
-    pending = undefined;
-    publish({ catalog, loading: false, error: "" });
+    publish({
+      catalog,
+      loading: Boolean(catalog.metadata?.refreshing || forced),
+      error: catalog.metadata?.error ?? "",
+    });
+  }
+  function load(refresh = false, revalidate = false): Promise<void> {
+    if (retired) return Promise.resolve();
+    if (forced) return forced;
+    if (pending && !refresh) return pending;
+    if (requested && !refresh && !revalidate) return Promise.resolve();
+    requested = true;
+    const current = ++generation;
+    const previous = pending;
+    publish({ ...state, loading: true, error: "" });
+    let request!: Promise<void>;
+    const invoke = () =>
+      retired ? Promise.resolve(undefined) : api.backendCommands(backend, contextId, refresh);
+    const response = refresh && previous ? previous.then(invoke, invoke) : invoke();
+    request = response.then(
+      (catalog) => {
+        if (pending === request) pending = undefined;
+        if (forced === request) forced = undefined;
+        if (retired || !catalog) return;
+        if (generation === current) replace(catalog);
+        else publish({ ...state, loading: Boolean(state.catalog?.metadata?.refreshing || forced) });
+      },
+      (reason) => {
+        if (pending === request) pending = undefined;
+        if (forced === request) forced = undefined;
+        if (retired) return;
+        publish({
+          ...state,
+          loading: Boolean(state.catalog?.metadata?.refreshing || forced),
+          error:
+            generation === current
+              ? reason instanceof Error
+                ? reason.message
+                : String(reason)
+              : state.error,
+        });
+      },
+    );
+    if (refresh) forced = request;
+    else pending = request;
+    return request;
+  }
+  function schedule() {
+    if (retired || timer || !listeners.size) return;
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        if (retired || !listeners.size) return;
+        void load(false, true);
+        schedule();
+      },
+      24 * 60 * 60 * 1000,
+    );
   }
   return {
     backend,
@@ -46,13 +113,20 @@ function createCatalog(
     identity,
     getSnapshot: () => state,
     subscribe: (listener: () => void) => {
+      if (retired) return () => {};
       listeners.add(listener);
+      schedule();
       return () => {
         listeners.delete(listener);
+        if (!listeners.size && timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
       };
     },
     replace,
     replaceLive(serialized: string) {
+      if (retired) return;
       // Remounting with the same snapshot must not overwrite a newer refresh.
       if (lastLive === serialized) return;
       const catalog = JSON.parse(serialized) as AgentCommandCatalog;
@@ -60,28 +134,13 @@ function createCatalog(
       // Seed immediately, while still letting the workspace attach source watches once.
       replace(catalog, requested);
     },
-    load(refresh = false): Promise<void> {
-      if (requested && !refresh) return pending ?? Promise.resolve();
-      requested = true;
-      const current = ++generation;
-      publish({ ...state, loading: true, error: "" });
-      pending = api.backendCommands(backend, contextId, refresh).then(
-        (catalog) => {
-          if (generation !== current) return;
-          pending = undefined;
-          publish({ catalog, loading: false, error: "" });
-        },
-        (reason) => {
-          if (generation !== current) return;
-          pending = undefined;
-          publish({
-            ...state,
-            loading: false,
-            error: reason instanceof Error ? reason.message : String(reason),
-          });
-        },
-      );
-      return pending;
+    load,
+    retire() {
+      retired = true;
+      generation++;
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      listeners.clear();
     },
   };
 }
@@ -116,7 +175,7 @@ function currentCatalog(
     (item) => item.id === (session?.projectId ?? catalog.contextId),
   );
   return (
-    info?.available === true &&
+    info !== undefined &&
     Boolean(info.path) &&
     (catalog.contextId === undefined || project !== undefined) &&
     catalog.identity === backendCommandCatalogIdentity(info, session?.cwd ?? project?.path)
@@ -131,8 +190,10 @@ export function syncBackendCommands(api: WorkbenchApi, snapshot: WorkbenchSnapsh
     if (
       snapshot.settings.backends[catalog.backend].enabled === false ||
       !currentCatalog(catalog, snapshot)
-    )
+    ) {
+      catalog.retire();
       cache.delete(key);
+    }
   }
 }
 

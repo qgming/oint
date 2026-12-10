@@ -19,6 +19,7 @@ import {
   type WorkbenchSession,
   type WorkbenchSettings,
 } from "@/shared/workbench";
+import { workbenchPerformance } from "./performance";
 import { isProjectIcon } from "./project-appearance";
 
 export interface WorkbenchData {
@@ -694,81 +695,152 @@ function migrateTeamSessions(data: WorkbenchData): void {
 export class WorkbenchStore {
   readonly filePath: string;
   private writes: Promise<void> = Promise.resolve();
+  private waitingWrites = 0;
+  private activeWrites = 0;
 
-  constructor(readonly directory: string) {
+  constructor(
+    readonly directory: string,
+    private readonly diagnostics = workbenchPerformance,
+  ) {
     this.filePath = path.join(directory, "workbench.json");
   }
 
   async load(): Promise<WorkbenchData> {
-    await mkdir(this.directory, { recursive: true });
-    let source: string;
-    try {
-      source = await readFile(this.filePath, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyWorkbenchData();
-      throw error;
-    }
-    try {
-      const data: unknown = JSON.parse(source);
-      // Older stores predate teams; an empty team list is a lossless migration.
-      if (record(data) && data.teams === undefined) data.teams = [];
-      validateData(data);
-      migrateTeamSessions(data);
-      validateData(data);
-      data.settings.defaultPermissionMode ??= DEFAULT_PERMISSION_MODE;
-      for (const backend of BACKEND_IDS)
-        data.settings.backends[backend].permissionMode = migratePermissionMode(
-          backend,
-          data.settings.backends[backend].permissionMode,
+    return this.diagnostics.measure("store.load.total", async () => {
+      await this.diagnostics.measure("store.load.directory", () =>
+        mkdir(this.directory, { recursive: true }),
+      );
+      let source: string;
+      try {
+        source = await this.diagnostics.measure("store.load.read", () =>
+          readFile(this.filePath, "utf8"),
         );
-      for (const session of data.sessions) {
-        if (session.permissionCeiling !== 0)
-          session.permissionMode = migratePermissionMode(session.backend, session.permissionMode);
-        if (session.pendingConfiguration && session.permissionCeiling !== 0) {
-          const pending = session.pendingConfiguration;
-          pending.permissionMode = migratePermissionMode(
-            pending.backend ?? session.backend,
-            pending.permissionMode,
-          );
-        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyWorkbenchData();
+        throw error;
       }
-      return data;
-    } catch (error) {
-      // Never replace a corrupt store with an empty one: preserve it for recovery.
-      throw new Error(`无法读取工作台数据 ${this.filePath}：${String(error)}`);
-    }
+      try {
+        const dimensions = this.diagnostics.enabled
+          ? { bytes: Buffer.byteLength(source, "utf8") }
+          : undefined;
+        const parsed: unknown = this.diagnostics.measureSync(
+          "store.load.parse",
+          () => JSON.parse(source),
+          dimensions,
+        );
+        // Older stores predate teams; an empty team list is a lossless migration.
+        if (record(parsed) && parsed.teams === undefined) parsed.teams = [];
+        const data = this.diagnostics.measureSync(
+          "store.load.validate",
+          () => {
+            validateData(parsed);
+            return parsed;
+          },
+          dimensions,
+        );
+        this.diagnostics.measureSync("store.load.migrate.teams", () => migrateTeamSessions(data));
+        this.diagnostics.measureSync("store.load.validate.final", () => validateData(data));
+        this.diagnostics.measureSync("store.load.migrate.permissions", () => {
+          data.settings.defaultPermissionMode ??= DEFAULT_PERMISSION_MODE;
+          for (const backend of BACKEND_IDS)
+            data.settings.backends[backend].permissionMode = migratePermissionMode(
+              backend,
+              data.settings.backends[backend].permissionMode,
+            );
+          for (const session of data.sessions) {
+            if (session.permissionCeiling !== 0)
+              session.permissionMode = migratePermissionMode(
+                session.backend,
+                session.permissionMode,
+              );
+            if (session.pendingConfiguration && session.permissionCeiling !== 0) {
+              const pending = session.pendingConfiguration;
+              pending.permissionMode = migratePermissionMode(
+                pending.backend ?? session.backend,
+                pending.permissionMode,
+              );
+            }
+          }
+        });
+        return data;
+      } catch (error) {
+        // Never replace a corrupt store with an empty one: preserve it for recovery.
+        throw new Error(`无法读取工作台数据 ${this.filePath}：${String(error)}`);
+      }
+    });
   }
 
   save(data: WorkbenchData): Promise<void> {
-    // Serialize now so later streamed mutations cannot change this queued write.
-    const payload = `${JSON.stringify(data)}\n`;
-    const write = this.writes.then(async () => {
-      const temporary = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temporary, payload, { encoding: "utf8", mode: 0o600 });
-        for (let attempt = 0; ; attempt++) {
-          try {
-            await rename(temporary, this.filePath);
-            break;
-          } catch (error) {
-            // Windows readers and scanners can briefly deny file replacement.
-            // Keep the original snapshot intact and bound the retry to 1.5s.
-            if (
-              process.platform !== "win32" ||
-              attempt >= 5 ||
-              !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")
-            )
-              throw error;
-            await delay(100 * (attempt + 1));
+    return this.diagnostics.measure("store.save.total", () => {
+      // Serialize now so later streamed mutations cannot change this queued write.
+      const payload = this.diagnostics.measureSync(
+        "store.save.serialize",
+        () => `${JSON.stringify(data)}\n`,
+      );
+      const dimensions = this.diagnostics.enabled
+        ? { bytes: Buffer.byteLength(payload, "utf8"), sessions: data.sessions.length }
+        : undefined;
+      if (this.diagnostics.enabled) {
+        this.waitingWrites++;
+        this.diagnostics.count("store.save.enqueued");
+        this.recordWriteQueue();
+      }
+      const previous = this.writes;
+      const queue = this.diagnostics.measure("store.save.queue_wait", () => previous, dimensions);
+      const write = queue.then(async () => {
+        if (this.diagnostics.enabled) {
+          this.waitingWrites--;
+          this.activeWrites++;
+          this.recordWriteQueue();
+        }
+        const temporary = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
+        try {
+          await this.diagnostics.measure(
+            "store.save.write",
+            () => writeFile(temporary, payload, { encoding: "utf8", mode: 0o600 }),
+            dimensions,
+          );
+          await this.diagnostics.measure("store.save.replace", async () => {
+            for (let attempt = 0; ; attempt++) {
+              try {
+                await rename(temporary, this.filePath);
+                break;
+              } catch (error) {
+                // Windows readers and scanners can briefly deny file replacement.
+                // Keep the original snapshot intact and bound the retry to 1.5s.
+                if (
+                  process.platform !== "win32" ||
+                  attempt >= 5 ||
+                  !["EPERM", "EACCES", "EBUSY"].includes(
+                    (error as NodeJS.ErrnoException).code ?? "",
+                  )
+                )
+                  throw error;
+                this.diagnostics.count("store.save.replace_retries");
+                await delay(100 * (attempt + 1));
+              }
+            }
+          });
+        } catch (error) {
+          await rm(temporary, { force: true }).catch(() => undefined);
+          throw error;
+        } finally {
+          if (this.diagnostics.enabled) {
+            this.activeWrites--;
+            this.recordWriteQueue();
           }
         }
-      } catch (error) {
-        await rm(temporary, { force: true }).catch(() => undefined);
-        throw error;
-      }
+      });
+      this.writes = write.catch(() => undefined);
+      return write;
     });
-    this.writes = write.catch(() => undefined);
-    return write;
+  }
+
+  private recordWriteQueue(): void {
+    this.diagnostics.record("store.save.queue_depth", 0, {
+      waiting: this.waitingWrites,
+      active: this.activeWrites,
+    });
   }
 
   async flush(): Promise<void> {

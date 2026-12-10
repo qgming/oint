@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { BACKEND_LABELS, type BackendId, type BackendInfo } from "@/shared/workbench";
-import { readBackendCommands } from "./commands";
+import { disposeBackendCommands, readBackendCommands } from "./commands";
 import { findExecutable } from "./discovery";
 
 it
@@ -36,6 +36,7 @@ it
         `${BACKEND_LABELS[id]}: ${catalog.commands.length} native commands (${[...new Set(catalog.commands.map((command) => command.kind))].join(", ")})`,
       );
     } finally {
+      await disposeBackendCommands();
       const resolved = path.resolve(directory);
       if (
         path.dirname(resolved) === path.resolve(os.tmpdir()) &&

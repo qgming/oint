@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  backendCatalogIdentity,
+  backendOptionsCatalogIdentity,
   type SessionConfiguration,
   type WorkbenchApi,
   type WorkbenchSession,
@@ -46,13 +46,12 @@ export function ComposerConfiguration({
   );
   const effectiveBackend = configuration.backend ?? session.backend;
   const project = snapshot.projects.find((item) => item.id === session.projectId);
-  const ownDirectory = Boolean(session.cwd && session.cwd !== project?.path);
   const catalog = useBackendOptions(
     api,
     effectiveBackend,
-    ownDirectory ? session.id : session.projectId,
-    `${backendCatalogIdentity(backend)}${ownDirectory ? `:${session.cwd}` : ""}`,
-    Boolean(backend?.available) && snapshot.settings.backends[effectiveBackend].enabled !== false,
+    session.cwd && session.cwd !== project?.path ? session.id : session.projectId,
+    backendOptionsCatalogIdentity(backend, session.cwd ?? project?.path),
+    Boolean(backend?.path) && snapshot.settings.backends[effectiveBackend].enabled !== false,
   );
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);

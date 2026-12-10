@@ -23,7 +23,9 @@ export function applyWorkbenchTheme(mode: ThemeMode, style: ThemeStyle) {
   root.dataset.themeStyle = style;
 }
 
-export function useWorkbenchTheme(settings: WorkbenchSettings): ThemeMode {
+export function useWorkbenchTheme(
+  settings: Pick<WorkbenchSettings, "theme" | "themeStyles">,
+): ThemeMode {
   const systemDark = useSyncExternalStore(subscribeSystemTheme, systemIsDark);
   const mode = settings.theme === "system" ? (systemDark ? "dark" : "light") : settings.theme;
   const style = selectedThemeStyle(settings, mode);

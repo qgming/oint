@@ -4,12 +4,14 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendInfo } from "@/shared/workbench";
 import type { BackendEvent, BackendHooks, BackendRunInput } from "../backend";
-import { readBackendOptions } from "../options";
+import { disposeBackendOptions, readBackendOptions } from "../options";
 import { delegatedOpenCodeEnvironment, OpenCodeAdapter } from "./opencode";
 import { object } from "./process";
 
 const directories: string[] = [];
 afterEach(async () => {
+  // Restored defaults may revalidate in the background; drain before removing the fixture.
+  await disposeBackendOptions();
   for (const directory of directories.splice(0)) {
     const resolved = path.resolve(directory);
     if (
@@ -17,7 +19,7 @@ afterEach(async () => {
       !path.basename(resolved).startsWith("oint-opencode-adapter-")
     )
       throw new Error("Unexpected OpenCode test cleanup target");
-    await rm(resolved, { recursive: true, force: true });
+    await rm(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -427,7 +429,7 @@ describe("OpenCode ACP adapter", () => {
 
   it("resets restored model/agent/effort overrides to native directory defaults", async () => {
     const test = await fixture();
-    await readBackendOptions("opencode", test.executable, test.directory);
+    await readBackendOptions("opencode", test.executable, test.directory, false, test.info);
     test.input.nativeSessionId = "ses_native";
     await new OpenCodeAdapter(test.info).run(test.input, test.hooks);
     const requests = await test.requests();

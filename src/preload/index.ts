@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { UPDATE_IPC, type UpdateState } from "@/shared/updates";
 import {
   type AgentCommandCatalogUpdate,
+  type BackendOptionsUpdate,
   TERMINAL_IPC,
   type TerminalEvent,
   WORKBENCH_IPC,
@@ -13,6 +14,8 @@ const invoke = (method: string, ...args: unknown[]) =>
   ipcRenderer.invoke(WORKBENCH_IPC.invoke, method, ...args);
 
 const api: WorkbenchApi = {
+  performanceEnabled: process.env.OINT_PERF === "1",
+  recordPerformance: (samples) => invoke("recordPerformance", samples),
   updateState: () => invoke("updateState"),
   checkForUpdates: () => invoke("checkForUpdates"),
   downloadUpdate: () => invoke("downloadUpdate"),
@@ -30,9 +33,15 @@ const api: WorkbenchApi = {
     ipcRenderer.on(WORKBENCH_IPC.snapshot, listener);
     return () => ipcRenderer.removeListener(WORKBENCH_IPC.snapshot, listener);
   },
-  detectBackends: () => invoke("detectBackends"),
+  detectBackends: (backend) => invoke("detectBackends", backend),
   backendOptions: (backend, projectId, refresh) =>
     invoke("backendOptions", backend, projectId, refresh),
+  subscribeBackendOptions: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, update: BackendOptionsUpdate) =>
+      callback(update);
+    ipcRenderer.on(WORKBENCH_IPC.options, listener);
+    return () => ipcRenderer.removeListener(WORKBENCH_IPC.options, listener);
+  },
   backendCommands: (backend, contextId, refresh) =>
     invoke("backendCommands", backend, contextId, refresh),
   subscribeBackendCommands: (callback) => {

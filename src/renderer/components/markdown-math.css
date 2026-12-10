@@ -1,0 +1,20 @@
+.wb-markdown {
+  min-width: 0;
+}
+
+.wb-markdown .katex {
+  color: inherit;
+}
+
+.wb-markdown .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.25em;
+}
+
+.wb-markdown .katex-error {
+  color: var(--wb-danger, #b4434d);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

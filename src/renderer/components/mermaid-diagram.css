@@ -1,0 +1,23 @@
+[data-slot="mermaid-canvas"] {
+  --pele-bg: var(--wb-bg);
+  --pele-fg: var(--wb-text);
+  --pele-muted: var(--wb-muted);
+  --pele-line: var(--wb-muted);
+  --pele-surface: var(--wb-soft);
+  --pele-surface-alt: var(--wb-accent-soft);
+  --pele-border: var(--wb-muted);
+  --pele-accent: var(--wb-live);
+  --pele-critical: var(--wb-danger);
+  --pele-error: var(--wb-danger);
+  --pele-series-1: var(--wb-chart-1);
+  --pele-series-2: var(--wb-chart-2);
+  --pele-series-3: var(--wb-chart-3);
+  --pele-series-4: var(--wb-chart-4);
+  --pele-series-5: var(--wb-chart-5);
+  font-size: 14px;
+}
+
+[data-slot="mermaid-canvas"] > svg.pele {
+  display: block;
+  margin-inline: auto;
+}

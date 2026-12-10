@@ -21,7 +21,15 @@ import {
 } from "@/renderer/components/ui/select";
 import { cn } from "@/renderer/lib/utils";
 import { migratePermissionMode } from "@/shared/permissions";
-import type { BackendId, BackendOptions, Choice, WorkbenchApi } from "@/shared/workbench";
+import {
+  type BackendId,
+  type BackendOptions,
+  type BackendOptionsUpdate,
+  backendOptionsCatalogIdentity,
+  type Choice,
+  type WorkbenchApi,
+  type WorkbenchSnapshot,
+} from "@/shared/workbench";
 import { permissionChoices, permissionLabel } from "./permissions";
 import type { UIStrings } from "./strings";
 
@@ -34,48 +42,145 @@ interface CatalogState {
 const disabledCatalog: CatalogState = { loading: false, error: "" };
 const catalogs = new WeakMap<WorkbenchApi, Map<string, ReturnType<typeof createCatalog>>>();
 
-function createCatalog(api: WorkbenchApi, backend: BackendId, projectId: string | undefined) {
+function createCatalog(
+  api: WorkbenchApi,
+  backend: BackendId,
+  contextId: string | undefined,
+  identity: string,
+) {
   let state: CatalogState = { loading: true, error: "" };
   let requested = false;
   let generation = 0;
   let pending: Promise<void> | undefined;
+  let forced: Promise<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let retired = false;
   const listeners = new Set<() => void>();
   function publish(next: CatalogState) {
+    if (retired) return;
     state = next;
     for (const listener of listeners) listener();
   }
-  return {
-    getSnapshot: () => state,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    load(refresh = false): Promise<void> {
-      if (requested && !refresh) return pending ?? Promise.resolve();
-      requested = true;
-      const current = ++generation;
-      publish({ ...state, loading: true, error: "" });
-      const request = refresh
-        ? api.backendOptions(backend, projectId, true)
-        : api.backendOptions(backend, projectId);
-      pending = request.then(
-        (options) => {
-          if (generation === current) publish({ options, loading: false, error: "" });
-        },
-        (reason) => {
-          if (generation === current)
+  function older(options: BackendOptions) {
+    return Boolean(
+      options.metadata &&
+        state.options?.metadata &&
+        options.metadata.updatedAt < state.options.metadata.updatedAt,
+    );
+  }
+  function receive(options: BackendOptions) {
+    if (retired || older(options)) return;
+    requested = true;
+    publish({
+      options,
+      loading: Boolean(options.metadata?.refreshing || forced),
+      error: options.metadata?.error ?? "",
+    });
+  }
+  function load(refresh = false, revalidate = false): Promise<void> {
+    if (retired) return Promise.resolve();
+    if (forced) return forced;
+    if (pending && !refresh) return pending;
+    if (requested && !refresh && !revalidate) return Promise.resolve();
+    requested = true;
+    const current = ++generation;
+    const previousUpdate = state.options?.metadata?.updatedAt ?? -1;
+    const previous = pending;
+    publish({ ...state, loading: true, error: "" });
+    let request!: Promise<void>;
+    const invoke = () => {
+      if (retired) return Promise.resolve(undefined);
+      return refresh
+        ? api.backendOptions(backend, contextId, true)
+        : api.backendOptions(backend, contextId);
+    };
+    // A force request follows an ordinary in-flight read. Repeated force
+    // requests share this promise, so the renderer also avoids duplicate IPC.
+    const response = refresh && previous ? previous.then(invoke, invoke) : invoke();
+    request = response.then(
+      (options) => {
+        if (pending === request) pending = undefined;
+        if (forced === request) forced = undefined;
+        if (retired || !options) return;
+        if (generation === current) {
+          if (!older(options)) receive(options);
+          else
             publish({
               ...state,
-              loading: false,
-              error: reason instanceof Error ? reason.message : String(reason),
+              loading: Boolean(state.options?.metadata?.refreshing),
+              error: state.options?.metadata?.error ?? "",
             });
-        },
-      );
-      return pending;
+        }
+      },
+      (reason) => {
+        if (pending === request) pending = undefined;
+        if (forced === request) forced = undefined;
+        if (retired) return;
+        if (generation === current) {
+          const newer =
+            state.options?.metadata && state.options.metadata.updatedAt > previousUpdate;
+          publish({
+            ...state,
+            loading: Boolean(newer && state.options?.metadata?.refreshing),
+            error: newer
+              ? (state.options?.metadata?.error ?? "")
+              : reason instanceof Error
+                ? reason.message
+                : String(reason),
+          });
+        }
+      },
+    );
+    if (refresh) forced = request;
+    else pending = request;
+    return request;
+  }
+  function schedule() {
+    if (retired || timer || !listeners.size) return;
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        if (retired || !listeners.size) return;
+        // Only mounted pickers remain active. The main process checks the TTL
+        // and markers before deciding whether any native read is necessary.
+        void load(false, true);
+        schedule();
+      },
+      24 * 60 * 60 * 1000,
+    );
+  }
+  return {
+    backend,
+    contextId,
+    identity,
+    getSnapshot: () => state,
+    subscribe: (listener: () => void) => {
+      if (retired) return () => {};
+      listeners.add(listener);
+      schedule();
+      return () => {
+        listeners.delete(listener);
+        if (!listeners.size && timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      };
+    },
+    load,
+    update: receive,
+    retire() {
+      if (retired) return;
+      retired = true;
+      generation++;
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      listeners.clear();
     },
   };
+}
+
+function catalogKey(backend: BackendId, contextId: string | undefined, identity: string) {
+  return JSON.stringify([backend, contextId, identity]);
 }
 
 function getCatalog(
@@ -89,13 +194,53 @@ function getCatalog(
     cache = new Map();
     catalogs.set(api, cache);
   }
-  const key = JSON.stringify([backend, projectId, executable]);
+  const key = catalogKey(backend, projectId, executable);
   let catalog = cache.get(key);
   if (!catalog) {
-    catalog = createCatalog(api, backend, projectId);
+    catalog = createCatalog(api, backend, projectId, executable);
     cache.set(key, catalog);
   }
   return catalog;
+}
+
+function currentCatalog(
+  catalog: ReturnType<typeof createCatalog>,
+  snapshot: Pick<WorkbenchSnapshot, "backends" | "sessions" | "projects">,
+) {
+  const info = snapshot.backends.find((item) => item.id === catalog.backend);
+  const session = snapshot.sessions.find((item) => item.id === catalog.contextId);
+  const project = snapshot.projects.find(
+    (item) => item.id === (session?.projectId ?? catalog.contextId),
+  );
+  return (
+    info !== undefined &&
+    Boolean(info.path) &&
+    (catalog.contextId === undefined || project !== undefined) &&
+    catalog.identity === backendOptionsCatalogIdentity(info, session?.cwd ?? project?.path)
+  );
+}
+
+/** Restored contexts attach source watches through a new ordinary cache read. */
+export function syncBackendOptions(api: WorkbenchApi, snapshot: WorkbenchSnapshot) {
+  const cache = catalogs.get(api);
+  if (!cache) return;
+  for (const [key, catalog] of cache) {
+    if (
+      snapshot.settings.backends[catalog.backend].enabled === false ||
+      !currentCatalog(catalog, snapshot)
+    ) {
+      catalog.retire();
+      cache.delete(key);
+    }
+  }
+}
+
+/** Apply background results only to the installed CLI and context that requested them. */
+export function updateBackendOptions(api: WorkbenchApi, update: BackendOptionsUpdate) {
+  const cache = catalogs.get(api);
+  cache
+    ?.get(catalogKey(update.backend, update.projectOrSessionId, update.identity))
+    ?.update(update.options);
 }
 
 export function preloadBackendOptions(

@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/renderer/components/ui/button";
 import { Input } from "@/renderer/components/ui/input";
@@ -28,9 +28,10 @@ import {
 } from "@/renderer/lib/motion";
 import { UILocaleProvider } from "@/renderer/lib/ui-locale";
 import { DEFAULT_PERMISSION_MODE } from "@/shared/permissions";
+import type { ThemeMode } from "@/shared/themes";
 import {
-  backendCatalogIdentity,
   backendCommandCatalogIdentity,
+  backendOptionsCatalogIdentity,
   type WorkbenchApi,
   type WorkbenchProject,
   type WorkbenchSession,
@@ -38,16 +39,22 @@ import {
 } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
 import { SidebarUpdate, useAppUpdates } from "./AppUpdates";
+import { readWorkbenchAppearance, rememberWorkbenchAppearance } from "./appearance";
 import {
   preloadBackendCommands,
   syncBackendCommands,
   updateBackendCommands,
 } from "./BackendCommands";
-import { preloadBackendOptions } from "./BackendOptions";
+import { preloadBackendOptions, syncBackendOptions, updateBackendOptions } from "./BackendOptions";
 import { Conversation, type ConversationDraft } from "./Conversation";
 import { Modal } from "./Modal";
 import { ProjectDialog } from "./ProjectDialog";
 import { ProjectFolder } from "./ProjectFolder";
+import {
+  afterWorkspacePaint,
+  flushRendererPerformance,
+  recordRendererPerformance,
+} from "./performance";
 import { ResizableSidebar } from "./ResizableSidebar";
 import { type InspectorSurface, type InspectorTab, RightSidebar } from "./RightSidebar";
 import { SessionHistory } from "./SessionHistory";
@@ -64,6 +71,7 @@ import {
 import { UsageStatsDialog } from "./UsageStats";
 import { useWorkbenchTheme } from "./useWorkbenchTheme";
 import { WindowControls } from "./WindowControls";
+import { WorkspaceStartup } from "./WorkspaceStartup";
 import "./workbench.css";
 
 const MemoizedConversation = memo(Conversation);
@@ -111,9 +119,16 @@ type Confirmation =
 
 type ProjectEditor = { kind: "add" } | { kind: "edit"; project: WorkbenchProject };
 
-function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSnapshot }) {
+function Workspace({
+  api,
+  snapshot,
+  themeMode,
+}: {
+  api: WorkbenchApi;
+  snapshot: WorkbenchSnapshot;
+  themeMode: ThemeMode;
+}) {
   const text = strings(snapshot.settings.language);
-  const themeMode = useWorkbenchTheme(snapshot.settings);
   const update = useAppUpdates(api);
   const reducedMotion = useMotionPreference();
   const contentHeader = useRef<HTMLDivElement>(null);
@@ -175,6 +190,24 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       : undefined) ??
     recentSession(snapshot.sessions, projectId);
   const activeSessionId = session?.id ?? null;
+  const sessionSwitch = useRef<{ id: string; started: number } | undefined>(undefined);
+  const visibleMessages = useMemo(
+    () => (api.performanceEnabled ? (session?.messages.length ?? 0) : 0),
+    [api.performanceEnabled, session],
+  );
+  useLayoutEffect(() => {
+    const pending = sessionSwitch.current;
+    if (!api.performanceEnabled || !pending || pending.id !== activeSessionId) return;
+    return afterWorkspacePaint(() => {
+      if (sessionSwitch.current !== pending) return;
+      sessionSwitch.current = undefined;
+      recordRendererPerformance(api, {
+        name: "renderer.session.switch_paint",
+        durationMs: performance.now() - pending.started,
+        dimensions: { messages: visibleMessages },
+      });
+    });
+  }, [api, activeSessionId, visibleMessages]);
   const sidebarSessionId =
     session?.teamLeadSessionId ??
     (session?.teamRole === "teammate"
@@ -185,6 +218,9 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     snapshot.projects.find((item) => item.id === (session?.projectId ?? projectId)) ??
     snapshot.projects[0];
   const activeProjectId = project?.id ?? null;
+  const checkingAgents = snapshot.backends.some(
+    (backend) => backend.detecting && snapshot.settings.backends[backend.id].enabled !== false,
+  );
   // Conversations that finished while the user was elsewhere in the workspace.
   const [unread, setUnread] = useState<ReadonlySet<string>>(() => new Set());
   const previousStatuses = useRef<Map<string, WorkbenchSession["status"]>>(new Map());
@@ -338,29 +374,45 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     }
   }, [inspectorOpen]);
   useEffect(() => {
-    for (const backend of snapshot.backends)
-      if (
+    const preferred =
+      session?.pendingConfiguration?.backend ??
+      session?.backend ??
+      snapshot.settings.defaultBackend;
+    const enabled = snapshot.backends.filter(
+      (backend) =>
         backend.available &&
         backend.path &&
-        snapshot.settings.backends[backend.id].enabled !== false
-      ) {
-        void preloadBackendOptions(api, backend.id, project?.id, backendCatalogIdentity(backend));
-        if (project?.id)
-          void preloadBackendCommands(
-            api,
-            backend.id,
-            session?.id ?? project?.id,
-            backendCommandCatalogIdentity(backend, session?.cwd ?? project?.path),
-          );
-      }
+        snapshot.settings.backends[backend.id].enabled !== false,
+    );
+    const backend =
+      enabled.find((item) => item.id === preferred) ?? (!session?.id ? enabled[0] : undefined);
+    if (!backend) return;
+    // Warm only the current CLI. Switching agents loads that agent on demand,
+    // without launching every integration while the workspace is opening.
+    void preloadBackendOptions(
+      api,
+      backend.id,
+      session?.cwd && session.cwd !== project?.path ? session.id : project?.id,
+      backendOptionsCatalogIdentity(backend, session?.cwd ?? project?.path),
+    );
+    if (project?.id)
+      void preloadBackendCommands(
+        api,
+        backend.id,
+        session?.id ?? project?.id,
+        backendCommandCatalogIdentity(backend, session?.cwd ?? project?.path),
+      );
   }, [
     api,
     project?.id,
     project?.path,
     session?.id,
     session?.cwd,
+    session?.backend,
+    session?.pendingConfiguration?.backend,
     snapshot.backends,
     snapshot.settings.backends,
+    snapshot.settings.defaultBackend,
   ]);
   const reportError = useCallback((reason: unknown) => setError(errorMessage(reason)), []);
   const saveDraft = useCallback((id: string, draft: ConversationDraft, recover = false) => {
@@ -416,10 +468,6 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       setPendingSession(null);
   }, [pendingSession, snapshot.sessions]);
 
-  useEffect(() => {
-    document.documentElement.lang = snapshot.settings.language;
-  }, [snapshot.settings.language]);
-
   const openProject = useCallback(() => {
     setOpenMenu(null);
     setProjectEditor({ kind: "add" });
@@ -444,6 +492,8 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
 
   const select = useCallback(
     (id: string, createdProjectId?: string) => {
+      if (api.performanceEnabled && id !== activeSessionId)
+        sessionSwitch.current = { id, started: performance.now() };
       const selected = snapshot.sessions.find((item) => item.id === id);
       const selectedProjectId = selected?.projectId ?? createdProjectId;
       setSelectedId(id);
@@ -455,7 +505,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       }
       if (window.innerWidth < 720) setSidebarOpen(false);
     },
-    [snapshot.sessions, setSidebarOpen],
+    [api, activeSessionId, snapshot.sessions, setSidebarOpen],
   );
   const creatingSession = useRef(false);
   const newSession = useCallback(
@@ -478,6 +528,10 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
           (item) => item.available && snapshot.settings.backends[item.id].enabled !== false,
         )?.id;
       if (!backend) {
+        if (checkingAgents) {
+          setError(text.agentsStillChecking);
+          return;
+        }
         setError(text.noAgents);
         setSettings(true);
         return;
@@ -494,6 +548,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
         });
         setPendingSession(created);
         select(created.id, created.projectId);
+        setError("");
       } catch (reason) {
         reportError(reason);
       } finally {
@@ -502,6 +557,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
     },
     [
       api,
+      checkingAgents,
       projectId,
       reportError,
       select,
@@ -511,6 +567,7 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
       snapshot.settings.defaultBackend,
       snapshot.settings.defaultPermissionMode,
       text.noAgents,
+      text.agentsStillChecking,
     ],
   );
   const toggleProject = useCallback((id: string, open: boolean) => {
@@ -726,6 +783,12 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                     onDelete={deleteSession}
                   />
                 </nav>
+                {checkingAgents && (
+                  <p className="wb-backend-discovery" role="status">
+                    <LoaderCircle size={13} className="wb-spinning" aria-hidden="true" />
+                    {text.checkingAgents}
+                  </p>
+                )}
                 <footer className="wb-sidebar-footer">
                   <Button
                     variant="unstyled"
@@ -859,21 +922,22 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
                           </span>
                         ))}
                       </div>
-                      {!snapshot.backends.some((backend) => backend.available) && (
-                        <div className="wb-empty-notice">
-                          <p>{text.noAgents}</p>
-                          <Button
-                            variant="unstyled"
-                            size="unstyled"
-                            type="button"
-                            className="wb-text-button"
-                            onClick={() => setSettings(true)}
-                          >
-                            {text.backendSettings}
-                            <ChevronRight size={14} />
-                          </Button>
-                        </div>
-                      )}
+                      {!checkingAgents &&
+                        !snapshot.backends.some((backend) => backend.available) && (
+                          <div className="wb-empty-notice">
+                            <p>{text.noAgents}</p>
+                            <Button
+                              variant="unstyled"
+                              size="unstyled"
+                              type="button"
+                              className="wb-text-button"
+                              onClick={() => setSettings(true)}
+                            >
+                              {text.backendSettings}
+                              <ChevronRight size={14} />
+                            </Button>
+                          </div>
+                        )}
                     </div>
                   ) : null}
                 </div>
@@ -1102,19 +1166,64 @@ function Workspace({ api, snapshot }: { api: WorkbenchApi; snapshot: WorkbenchSn
 
 export function WorkbenchApp({ api = window.oint }: { api?: WorkbenchApi }) {
   const [snapshot, setSnapshot] = useState<WorkbenchSnapshot | null>(null);
+  const [appearance] = useState(readWorkbenchAppearance);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const { theme, language, themeStyles } = snapshot?.settings ?? appearance;
+  const themeMode = useWorkbenchTheme({ theme, themeStyles });
+  const lightStyle = themeStyles?.light;
+  const darkStyle = themeStyles?.dark;
+  const initialized = snapshot !== null;
+  const firstReceive = useRef(false);
+  const firstPaint = useRef(false);
+  useLayoutEffect(() => {
+    if (!api?.performanceEnabled || !initialized || firstPaint.current) return;
+    return afterWorkspacePaint(() => {
+      if (firstPaint.current) return;
+      firstPaint.current = true;
+      recordRendererPerformance(api, {
+        name: "renderer.workspace.first_paint",
+        durationMs: performance.now(),
+      });
+    });
+  }, [api, initialized]);
+  useLayoutEffect(() => {
+    document.documentElement.lang = language;
+    if (initialized)
+      rememberWorkbenchAppearance({
+        theme,
+        language,
+        themeStyles: { light: lightStyle, dark: darkStyle },
+      });
+  }, [initialized, theme, language, lightStyle, darkStyle]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: An explicit retry renews the subscription and initial snapshot request.
   useEffect(() => {
     let active = true;
+    let received = false;
+    let revision = -1;
     setError("");
     const receive = (incoming: WorkbenchSnapshot) => {
-      if (active)
-        setSnapshot((current) => {
-          if (current && incoming.revision < current.revision) return current;
-          syncBackendCommands(api, incoming);
-          return incoming;
+      if (!active || incoming.revision < revision) return;
+      received = true;
+      revision = incoming.revision;
+      if (api.performanceEnabled && !firstReceive.current) {
+        firstReceive.current = true;
+        recordRendererPerformance(api, {
+          name: "renderer.snapshot.first_receive",
+          durationMs: performance.now(),
+          dimensions: {
+            sessions: incoming.sessions.length,
+            messages: incoming.sessions.reduce(
+              (count, session) => count + session.messages.length,
+              0,
+            ),
+          },
         });
+      }
+      syncBackendCommands(api, incoming);
+      syncBackendOptions(api, incoming);
+      setSnapshot(incoming);
+      setError("");
     };
     if (!api?.snapshot || !api?.subscribe) {
       setError("请在 Oint 桌面应用中打开工作台。 / Open the workspace in the Oint desktop app.");
@@ -1124,23 +1233,31 @@ export function WorkbenchApp({ api = window.oint }: { api?: WorkbenchApi }) {
     const unsubscribeCommands = api.subscribeBackendCommands((update) =>
       updateBackendCommands(api, update),
     );
+    const unsubscribeOptions = api.subscribeBackendOptions?.((update) =>
+      updateBackendOptions(api, update),
+    );
+    const flushPerformance = () => flushRendererPerformance(api);
+    if (api.performanceEnabled) window.addEventListener("pagehide", flushPerformance);
     void api
       .snapshot()
       .then(receive)
       .catch((reason) => {
-        if (active) setError(errorMessage(reason));
+        if (active && !received) setError(errorMessage(reason));
       });
     return () => {
       active = false;
       unsubscribe();
       unsubscribeCommands();
+      unsubscribeOptions?.();
+      window.removeEventListener("pagehide", flushPerformance);
+      flushPerformance();
     };
   }, [api, attempt]);
   if (snapshot)
     return (
       <UILocaleProvider language={snapshot.settings.language}>
         <MotionProvider>
-          <Workspace api={api} snapshot={snapshot} />
+          <Workspace api={api} snapshot={snapshot} themeMode={themeMode} />
           <Toaster
             theme={snapshot.settings.theme}
             containerAriaLabel={strings(snapshot.settings.language).notifications}
@@ -1148,30 +1265,13 @@ export function WorkbenchApp({ api = window.oint }: { api?: WorkbenchApi }) {
         </MotionProvider>
       </UILocaleProvider>
     );
-  const text = strings("zh-CN");
   return (
-    <div className="wb-app wb-loading-screen">
-      {error ? (
-        <>
-          <TerminalSquare size={30} />
-          <h1>{text.connectionFailed}</h1>
-          <p role="alert">{error}</p>
-          <Button
-            variant="unstyled"
-            size="unstyled"
-            type="button"
-            className="wb-button"
-            onClick={() => setAttempt((previous) => previous + 1)}
-          >
-            {text.retry}
-          </Button>
-        </>
-      ) : (
-        <>
-          <LoaderCircle size={24} className="wb-spinning" />
-          <p>{text.loading}</p>
-        </>
-      )}
-    </div>
+    <WorkspaceStartup
+      api={api}
+      text={strings(language)}
+      error={error}
+      onRetry={() => setAttempt((previous) => previous + 1)}
+      onError={(reason) => setError(errorMessage(reason))}
+    />
   );
 }

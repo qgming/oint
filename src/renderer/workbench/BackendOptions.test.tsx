@@ -10,12 +10,20 @@ import {
 } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackendOptions, WorkbenchApi } from "@/shared/workbench";
+import {
+  type BackendOptions,
+  backendOptionsCatalogIdentity,
+  type WorkbenchApi,
+  type WorkbenchSnapshot,
+} from "@/shared/workbench";
 import {
   ChoiceSelect,
   ModelSelect,
   PermissionSelect,
   preloadBackendOptions,
+  refreshBackendOptions,
+  syncBackendOptions,
+  updateBackendOptions,
   useBackendOptions,
 } from "./BackendOptions";
 import { strings } from "./strings";
@@ -75,6 +83,7 @@ async function selectOption(name: string) {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -132,6 +141,42 @@ describe("resolved model and permission selections", () => {
     fireEvent.click(option);
     expect(onChange).toHaveBeenCalledExactlyOnceWith("ask-for-approval");
   });
+
+  it("preserves an explicitly selected model when a background catalog removes it", async () => {
+    const onChange = vi.fn();
+    const view = render(
+      <ModelSelect
+        label="Model"
+        value="selected"
+        options={{
+          models: [{ id: "selected", label: "Selected model" }],
+          defaultModel: "selected",
+          permissionModes: [],
+          defaultPermission: "",
+        }}
+        text={text}
+        onChange={onChange}
+      />,
+    );
+    view.rerender(
+      <ModelSelect
+        label="Model"
+        value="selected"
+        options={{
+          models: [{ id: "replacement", label: "Replacement model" }],
+          defaultModel: "replacement",
+          permissionModes: [],
+          defaultPermission: "",
+        }}
+        text={text}
+        onChange={onChange}
+      />,
+    );
+    const trigger = screen.getByRole("combobox", { name: "Model" });
+    expect(trigger.getAttribute("data-value")).toBe("selected");
+    expect(trigger.textContent).toContain("selected (Unavailable)");
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });
 
 describe("shared backend catalogs", () => {
@@ -141,6 +186,178 @@ describe("shared backend catalogs", () => {
     defaultModel: id,
     defaultPermission: "",
   });
+  const snapshot = {
+    backends: [{ id: "codex", path: "cli", version: "test", available: true }],
+    projects: [{ id: "project", path: "D:/project" }],
+    sessions: [{ id: "session", projectId: "project" }],
+    settings: { backends: { codex: { enabled: true } } },
+  } as WorkbenchSnapshot;
+  const identity = backendOptionsCatalogIdentity(snapshot.backends[0], snapshot.projects[0]!.path);
+
+  it("re-reads the ordinary cache when a disabled CLI is re-enabled with the same identity", async () => {
+    const backendOptions = vi
+      .fn()
+      .mockResolvedValueOnce(options("cached"))
+      .mockResolvedValueOnce(options("re-enabled"));
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const view = renderHook(
+      ({ enabled }) => useBackendOptions(api, "codex", "session", identity, enabled),
+      { initialProps: { enabled: true } },
+    );
+    await waitFor(() => expect(view.result.current.options?.defaultModel).toBe("cached"));
+    const previousRefresh = view.result.current.refresh;
+    act(() =>
+      syncBackendOptions(api, {
+        ...snapshot,
+        settings: { backends: { codex: { enabled: false } } },
+      } as WorkbenchSnapshot),
+    );
+    view.rerender({ enabled: false });
+    expect(view.result.current.options).toBeUndefined();
+    expect(view.result.current.loading).toBe(false);
+    act(() => previousRefresh());
+    expect(backendOptions).toHaveBeenCalledOnce();
+    syncBackendOptions(api, snapshot);
+    view.rerender({ enabled: true });
+    await waitFor(() => expect(view.result.current.options?.defaultModel).toBe("re-enabled"));
+    expect(backendOptions.mock.calls).toEqual([
+      ["codex", "session"],
+      ["codex", "session"],
+    ]);
+  });
+
+  it("retires removed contexts and a session's previous directory while retaining project and home caches", async () => {
+    const backendOptions = vi.fn().mockResolvedValue(options("cached"));
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const homeIdentity = backendOptionsCatalogIdentity(snapshot.backends[0]);
+    await Promise.all([
+      preloadBackendOptions(api, "codex", "project", identity),
+      preloadBackendOptions(api, "codex", "session", identity),
+      preloadBackendOptions(api, "codex", "removed-session", identity),
+      preloadBackendOptions(api, "codex", undefined, homeIdentity),
+    ]);
+    const worktreeSnapshot = {
+      ...snapshot,
+      sessions: [{ ...snapshot.sessions[0], cwd: "D:/worktree" }],
+    } as WorkbenchSnapshot;
+    syncBackendOptions(api, worktreeSnapshot);
+    backendOptions.mockClear();
+    await Promise.all([
+      preloadBackendOptions(api, "codex", "project", identity),
+      preloadBackendOptions(api, "codex", undefined, homeIdentity),
+    ]);
+    expect(backendOptions).not.toHaveBeenCalled();
+    await preloadBackendOptions(
+      api,
+      "codex",
+      "session",
+      backendOptionsCatalogIdentity(snapshot.backends[0], "D:/worktree"),
+    );
+    syncBackendOptions(api, snapshot);
+    await preloadBackendOptions(api, "codex", "session", identity);
+    await preloadBackendOptions(api, "codex", "removed-session", identity);
+    expect(backendOptions.mock.calls).toEqual([
+      ["codex", "session"],
+      ["codex", "session"],
+      ["codex", "removed-session"],
+    ]);
+  });
+
+  it("retires catalogs when their installation identity changes", async () => {
+    const backendOptions = vi.fn().mockResolvedValue(options("cached"));
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    await preloadBackendOptions(api, "codex", "session", identity);
+    syncBackendOptions(api, {
+      ...snapshot,
+      backends: [{ ...snapshot.backends[0], version: "upgraded" }],
+    } as WorkbenchSnapshot);
+    syncBackendOptions(api, snapshot);
+    await preloadBackendOptions(api, "codex", "session", identity);
+    expect(backendOptions.mock.calls).toEqual([
+      ["codex", "session"],
+      ["codex", "session"],
+    ]);
+  });
+
+  it("keeps the last-good catalog for an enabled offline CLI with a matching known path", async () => {
+    const backendOptions = vi.fn().mockResolvedValue(options("cached"));
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    await preloadBackendOptions(api, "codex", "session", identity);
+    syncBackendOptions(api, {
+      ...snapshot,
+      backends: [{ ...snapshot.backends[0], available: false, error: "CLI offline" }],
+    } as WorkbenchSnapshot);
+    await preloadBackendOptions(api, "codex", "session", identity);
+    const view = renderHook(() => useBackendOptions(api, "codex", "session", identity));
+    expect(view.result.current.options?.defaultModel).toBe("cached");
+    expect(backendOptions).toHaveBeenCalledExactlyOnceWith("codex", "session");
+  });
+
+  it.each(["resolve", "reject"] as const)(
+    "clears timers and cancels queued force after retirement when the old read %ss",
+    async (outcome) => {
+      vi.useFakeTimers();
+      let resolvePrevious!: (value: BackendOptions) => void;
+      let rejectPrevious!: (reason: Error) => void;
+      const backendOptions = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<BackendOptions>((resolve, reject) => {
+              resolvePrevious = resolve;
+              rejectPrevious = reject;
+            }),
+        )
+        .mockResolvedValueOnce(options("re-enabled"));
+      const api = { backendOptions } as unknown as WorkbenchApi;
+      const preload = preloadBackendOptions(api, "codex", "session", identity);
+      const view = renderHook(() => useBackendOptions(api, "codex", "session", identity));
+      const previousState = view.result.current;
+      let forced!: Promise<void>;
+      act(() => {
+        forced = refreshBackendOptions(api, "codex", "session", identity);
+      });
+      expect(backendOptions).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(1);
+      act(() =>
+        syncBackendOptions(api, {
+          ...snapshot,
+          settings: { backends: { codex: { enabled: false } } },
+        } as WorkbenchSnapshot),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      act(() => {
+        previousState.refresh();
+        updateBackendOptions(api, {
+          backend: "codex",
+          projectOrSessionId: "session",
+          identity,
+          options: options("retired-update"),
+        });
+      });
+      await act(async () => {
+        if (outcome === "resolve") resolvePrevious(options("retired-response"));
+        else rejectPrevious(new Error("Retired failure"));
+        await Promise.all([preload, forced]);
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+      });
+      expect(backendOptions).toHaveBeenCalledExactlyOnceWith("codex", "session");
+      expect(view.result.current.options).toBeUndefined();
+      expect(view.result.current.error).toBe("");
+      expect(vi.getTimerCount()).toBe(0);
+      syncBackendOptions(api, snapshot);
+      const restored = renderHook(() => useBackendOptions(api, "codex", "session", identity));
+      await act(async () => {});
+      expect(restored.result.current.options?.defaultModel).toBe("re-enabled");
+      expect(backendOptions).toHaveBeenCalledTimes(2);
+      expect(backendOptions).toHaveBeenLastCalledWith("codex", "session");
+      expect(vi.getTimerCount()).toBe(1);
+      view.unmount();
+      expect(vi.getTimerCount()).toBe(1);
+      restored.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it("isolates project and executable changes even when the previous query returns late", async () => {
     let resolvePrevious: ((value: BackendOptions) => void) | undefined;
@@ -173,7 +390,7 @@ describe("shared backend catalogs", () => {
     expect(backendOptions).toHaveBeenCalledTimes(3);
   });
 
-  it("shares an in-flight preload and ignores its stale result after explicit refresh", async () => {
+  it("shares an in-flight preload and merges force requests into one sequential follow-up", async () => {
     let resolvePrevious: ((value: BackendOptions) => void) | undefined;
     const backendOptions = vi
       .fn()
@@ -188,14 +405,200 @@ describe("shared backend catalogs", () => {
     const preload = preloadBackendOptions(api, "codex", "project", "cli");
     const view = renderHook(() => useBackendOptions(api, "codex", "project", "cli"));
     expect(backendOptions).toHaveBeenCalledTimes(1);
-    act(() => view.result.current.refresh());
-    await waitFor(() => expect(view.result.current.options?.defaultModel).toBe("refreshed"));
-    expect(backendOptions).toHaveBeenLastCalledWith("codex", "project", true);
+    let firstForce!: Promise<void>;
+    let repeated!: Promise<void>;
+    act(() => {
+      firstForce = refreshBackendOptions(api, "codex", "project", "cli");
+      repeated = refreshBackendOptions(api, "codex", "project", "cli");
+    });
+    expect(repeated).toBe(firstForce);
+    expect(backendOptions).toHaveBeenCalledTimes(1);
     await act(async () => {
       resolvePrevious?.(options("stale"));
       await preload;
+      await firstForce;
     });
     expect(view.result.current.options?.defaultModel).toBe("refreshed");
+    expect(backendOptions).toHaveBeenCalledTimes(2);
+    expect(backendOptions).toHaveBeenLastCalledWith("codex", "project", true);
+    expect(view.result.current.loading).toBe(false);
+  });
+
+  const metadata = (
+    id: string,
+    updatedAt: number,
+    status: Partial<NonNullable<BackendOptions["metadata"]>> = {},
+  ): BackendOptions => ({
+    ...options(id),
+    metadata: {
+      identity: "native-source-identity",
+      updatedAt,
+      stale: false,
+      refreshing: false,
+      ...status,
+    },
+  });
+
+  it("retains usable choices while a manual refresh runs and fails", async () => {
+    let rejectRefresh!: (error: Error) => void;
+    const backendOptions = vi
+      .fn()
+      .mockResolvedValueOnce(metadata("cached", 100))
+      .mockImplementationOnce(
+        () =>
+          new Promise<BackendOptions>((_, reject) => {
+            rejectRefresh = reject;
+          }),
+      );
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const view = renderHook(() => useBackendOptions(api, "codex", "project", "cli"));
+    await waitFor(() => expect(view.result.current.options?.defaultModel).toBe("cached"));
+    act(() => view.result.current.refresh());
+    expect(view.result.current.loading).toBe(true);
+    expect(view.result.current.options?.defaultModel).toBe("cached");
+    await act(async () => rejectRefresh(new Error("CLI offline")));
+    expect(view.result.current.options?.defaultModel).toBe("cached");
+    expect(view.result.current.loading).toBe(false);
+    expect(view.result.current.error).toBe("CLI offline");
+  });
+
+  it("applies background events only to the exact backend, context and installation", async () => {
+    const backendOptions = vi.fn().mockResolvedValue(metadata("cached", 100));
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const view = renderHook(() => ({
+      project: useBackendOptions(api, "codex", "project", "cli"),
+      session: useBackendOptions(api, "codex", "session", "cli"),
+      installation: useBackendOptions(api, "codex", "project", "other-cli"),
+    }));
+    await waitFor(() => expect(view.result.current.project.options?.defaultModel).toBe("cached"));
+    act(() => {
+      updateBackendOptions(api, {
+        backend: "pi",
+        projectOrSessionId: "project",
+        identity: "cli",
+        options: metadata("wrong-backend", 200),
+      });
+      updateBackendOptions(api, {
+        backend: "codex",
+        projectOrSessionId: "project",
+        identity: "cli",
+        options: metadata("new", 200),
+      });
+    });
+    expect(view.result.current.project.options?.defaultModel).toBe("new");
+    expect(view.result.current.session.options?.defaultModel).toBe("cached");
+    expect(view.result.current.installation.options?.defaultModel).toBe("cached");
+  });
+
+  it("keeps a newer background result when the initial cached IPC response arrives late", async () => {
+    let resolvePrevious!: (options: BackendOptions) => void;
+    const backendOptions = vi.fn(
+      () =>
+        new Promise<BackendOptions>((resolve) => {
+          resolvePrevious = resolve;
+        }),
+    );
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const view = renderHook(() => useBackendOptions(api, "codex", "project", "cli"));
+    act(() =>
+      updateBackendOptions(api, {
+        backend: "codex",
+        projectOrSessionId: "project",
+        identity: "cli",
+        options: metadata("latest", 200),
+      }),
+    );
+    await act(async () => resolvePrevious(metadata("old", 100)));
+    expect(view.result.current.options?.defaultModel).toBe("latest");
+    expect(view.result.current.loading).toBe(false);
+    expect(view.result.current.error).toBe("");
+  });
+
+  it("keeps a newer background result when an old IPC request fails late", async () => {
+    let rejectPrevious!: (error: Error) => void;
+    const backendOptions = vi.fn(
+      () =>
+        new Promise<BackendOptions>((_, reject) => {
+          rejectPrevious = reject;
+        }),
+    );
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const view = renderHook(() => useBackendOptions(api, "codex", "project", "cli"));
+    act(() =>
+      updateBackendOptions(api, {
+        backend: "codex",
+        projectOrSessionId: "project",
+        identity: "cli",
+        options: metadata("latest", 200),
+      }),
+    );
+    await act(async () => rejectPrevious(new Error("Old failure")));
+    expect(view.result.current.options?.defaultModel).toBe("latest");
+    expect(view.result.current.loading).toBe(false);
+    expect(view.result.current.error).toBe("");
+  });
+
+  it("clears force loading after a stale response while preserving the newer background catalog", async () => {
+    let resolveRefresh!: (options: BackendOptions) => void;
+    const backendOptions = vi
+      .fn()
+      .mockResolvedValueOnce(metadata("cached", 100))
+      .mockImplementationOnce(
+        () =>
+          new Promise<BackendOptions>((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const view = renderHook(() => useBackendOptions(api, "codex", "project", "cli"));
+    await waitFor(() => expect(view.result.current.options?.defaultModel).toBe("cached"));
+    act(() => {
+      view.result.current.refresh();
+      updateBackendOptions(api, {
+        backend: "codex",
+        projectOrSessionId: "project",
+        identity: "cli",
+        options: metadata("newer", 300),
+      });
+    });
+    expect(view.result.current.loading).toBe(true);
+    await act(async () => resolveRefresh(metadata("older", 200)));
+    expect(view.result.current.options?.defaultModel).toBe("newer");
+    expect(view.result.current.loading).toBe(false);
+  });
+
+  it("shows a background failure beside last-good options without clearing them", async () => {
+    const backendOptions = vi.fn().mockResolvedValue(metadata("cached", 100));
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const view = renderHook(() => useBackendOptions(api, "codex", "project", "cli"));
+    await waitFor(() => expect(view.result.current.options?.defaultModel).toBe("cached"));
+    act(() =>
+      updateBackendOptions(api, {
+        backend: "codex",
+        projectOrSessionId: "project",
+        identity: "cli",
+        options: metadata("cached", 100, { stale: true, error: "Background CLI offline" }),
+      }),
+    );
+    expect(view.result.current.options?.defaultModel).toBe("cached");
+    expect(view.result.current.error).toBe("Background CLI offline");
+    expect(view.result.current.loading).toBe(false);
+  });
+
+  it("revalidates only mounted catalogs at the daily interval", async () => {
+    vi.useFakeTimers();
+    const backendOptions = vi.fn().mockResolvedValue(metadata("cached", 100));
+    const api = { backendOptions } as unknown as WorkbenchApi;
+    const view = renderHook(() => useBackendOptions(api, "codex", "project", "cli"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(backendOptions).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000));
+    expect(backendOptions).toHaveBeenCalledTimes(2);
+    expect(backendOptions).toHaveBeenLastCalledWith("codex", "project");
+    view.unmount();
+    await act(async () => vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000));
     expect(backendOptions).toHaveBeenCalledTimes(2);
   });
 });

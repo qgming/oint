@@ -4,7 +4,13 @@ import path from "node:path";
 import { query, resolveSettings, type Settings } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { executableCommand } from "./discovery";
-import { claudePermissionModes, piReasoningEfforts, readBackendOptions } from "./options";
+import { configureMetadataScheduler, sharedMetadataScheduler } from "./metadata-scheduler";
+import {
+  claudePermissionModes,
+  disposeBackendOptions,
+  piReasoningEfforts,
+  readBackendOptions,
+} from "./options";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
@@ -18,9 +24,18 @@ async function fixture(script: string) {
   directories.push(directory);
   const executable = path.join(directory, "cli.cjs");
   await writeFile(executable, script);
+  vi.stubEnv("CODEX_HOME", path.join(directory, "codex-home"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(directory, "claude-home"));
+  vi.stubEnv("PI_CODING_AGENT_DIR", path.join(directory, "pi-home"));
+  vi.stubEnv("XDG_CONFIG_HOME", path.join(directory, "config-home"));
+  vi.stubEnv("XDG_DATA_HOME", path.join(directory, "data-home"));
   return { executable, directory };
 }
 afterEach(async () => {
+  disposeBackendOptions();
+  await sharedMetadataScheduler().close();
+  configureMetadataScheduler();
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
   for (const directory of directories.splice(0)) {
     if (
@@ -45,6 +60,28 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 `;
 
 describe("native model and permission discovery", () => {
+  it("closes a pending Claude initialization when option discovery is disposed", async () => {
+    const { executable, directory } = await fixture(
+      "process.stdout.write('  --permission-mode <mode> Mode (choices: \"default\")');",
+    );
+    const close = vi.fn();
+    vi.mocked(query).mockReturnValue({
+      initializationResult: () => new Promise(() => {}),
+      close,
+    } as unknown as ReturnType<typeof query>);
+    vi.mocked(resolveSettings).mockResolvedValue({
+      effective: {},
+      provenance: {},
+      sources: [],
+    });
+    const request = readBackendOptions("claude", executable, directory);
+    const rejected = request.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(query).toHaveBeenCalledOnce(), { timeout: 12_000 });
+    await disposeBackendOptions();
+    expect(await rejected).toMatchObject({ name: "AbortError" });
+    expect(close).toHaveBeenCalledOnce();
+  }, 20_000);
+
   it.each(["js", "mjs", "cjs", "native"])(
     "keeps the resolved executable for Claude %s catalog discovery in a project",
     async (extension) => {
@@ -158,7 +195,10 @@ else {process.stdout.write(JSON.stringify({execPath:process.execPath,cwd:process
     await expect(readBackendOptions("pi", executable, directory, true)).rejects.toThrow(
       "Catalog unavailable",
     );
-    expect(await readBackendOptions("pi", executable, directory)).toEqual(successful);
+    const retained = await readBackendOptions("pi", executable, directory);
+    expect(retained.models).toEqual(successful.models);
+    expect(retained.defaultModel).toBe(successful.defaultModel);
+    expect(retained.metadata).toMatchObject({ stale: true, error: "Catalog unavailable" });
   }, 20_000);
 
   it("derives Pi thinking levels only from native model capabilities", () => {

@@ -4,13 +4,15 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendInfo } from "@/shared/workbench";
 import type { BackendEvent, BackendHooks, BackendRunInput } from "../backend";
-import { readBackendOptions } from "../options";
+import { disposeBackendOptions, readBackendOptions } from "../options";
 import { AntigravityAdapter } from "./antigravity";
 import { antigravityOptions } from "./antigravity-protocol";
 import { object } from "./process";
 
 const directories: string[] = [];
 afterEach(async () => {
+  // Restored defaults may revalidate in the background; drain their owned processes before rm.
+  await disposeBackendOptions();
   for (const directory of directories.splice(0)) {
     const resolved = path.resolve(directory);
     if (
@@ -18,7 +20,7 @@ afterEach(async () => {
       !path.basename(resolved).startsWith("oint-antigravity-")
     )
       throw new Error("Unexpected Antigravity test cleanup target");
-    await rm(resolved, { recursive: true, force: true });
+    await rm(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -405,7 +407,7 @@ describe("Antigravity ACP adapter", () => {
 
   it("clears restored model/reasoning overrides using CLI defaults from the shared catalog", async () => {
     const test = await fixture();
-    await readBackendOptions("antigravity", test.executable, test.directory);
+    await readBackendOptions("antigravity", test.executable, test.directory, false, test.info);
     test.input.nativeSessionId = "agy-native";
     const result = await new AntigravityAdapter(test.info).run(test.input, test.hooks);
     expect(result.nativeSessionId).toBe("agy-native");

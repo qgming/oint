@@ -1,6 +1,8 @@
 import {
   ArrowLeft,
   ChevronRight,
+  CodeXml,
+  Eye,
   File,
   Folder,
   FolderOpen,
@@ -8,7 +10,7 @@ import {
   LoaderCircle,
   RefreshCw,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/renderer/components/ui/button";
 import {
   CodeBlock,
@@ -31,6 +33,7 @@ import type {
   WorkbenchApi,
   WorkbenchProject,
 } from "@/shared/workbench";
+import { ProjectFileMarkdown } from "./ProjectFileMarkdown";
 import type { UIStrings } from "./strings";
 
 type FileTreeProps = {
@@ -40,6 +43,12 @@ type FileTreeProps = {
   refresh: number;
   onSelect: (path: string) => void;
 };
+
+type FileViewMode = "raw" | "preview";
+
+function isMarkdownFile(path: string) {
+  return /\.(?:md|markdown|mdown|mkd|mkdn)$/i.test(path);
+}
 
 function FileTreeNode({ entry, ...props }: FileTreeProps & { entry: ProjectFileEntry }) {
   const [open, setOpen] = useState(false);
@@ -145,43 +154,58 @@ function FilePreview({
   path,
   text,
   refresh,
+  mode,
+  fragment,
+  onNavigate,
 }: {
   api: WorkbenchApi;
   projectId: string;
   path: string;
   text: UIStrings;
   refresh: number;
+  mode: FileViewMode;
+  fragment?: string;
+  onNavigate: (path: string, fragment?: string) => void;
 }) {
-  const [state, setState] = useState<{ data?: ProjectFilePreview; error?: string }>({});
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Refresh rereads the file from disk.
+  const source = useMemo(
+    () => ({ api, projectId, path, refresh }),
+    [api, projectId, path, refresh],
+  );
+  const [state, setState] = useState<{
+    source?: typeof source;
+    data?: ProjectFilePreview;
+    error?: string;
+  }>({});
   useEffect(() => {
     let active = true;
     setState({});
-    void api.readProjectFile(projectId, path).then(
+    void source.api.readProjectFile(source.projectId, source.path).then(
       (data) => {
-        if (active) setState({ data });
+        if (active) setState({ source, data });
       },
       (error: unknown) => {
-        if (active) setState({ error: String(error instanceof Error ? error.message : error) });
+        if (active)
+          setState({ source, error: String(error instanceof Error ? error.message : error) });
       },
     );
     return () => {
       active = false;
     };
-  }, [api, projectId, path, refresh]);
-  if (state.error)
+  }, [source]);
+  const current = state.source === source ? state : {};
+  if (current.error)
     return (
       <p className="wb-inspector-notice wb-error-text" role="alert">
-        {state.error}
+        {current.error}
       </p>
     );
-  if (!state.data)
+  if (!current.data)
     return (
       <p className="wb-inspector-notice" role="status">
         {text.loadingPreview}
       </p>
     );
-  const { data } = state;
+  const { data } = current;
   if (data.kind === "image")
     return (
       <div className="wb-file-image">
@@ -193,6 +217,20 @@ function FilePreview({
       <p className="wb-inspector-notice">
         {data.kind === "too-large" ? text.fileTooLarge : text.fileBinary}
       </p>
+    );
+  if (mode === "preview" && isMarkdownFile(path))
+    return (
+      <ProjectFileMarkdown
+        api={api}
+        projectId={projectId}
+        path={path}
+        text={text}
+        refresh={refresh}
+        fragment={fragment}
+        onNavigate={onNavigate}
+      >
+        {data.content ?? ""}
+      </ProjectFileMarkdown>
     );
   return (
     <CodeBlock size="sm" className="wb-file-code" aria-label={text.filePreview}>
@@ -221,6 +259,8 @@ export function ProjectFiles({
   visible: boolean;
 }) {
   const [selection, setSelection] = useState<string | null>(null);
+  const [fragment, setFragment] = useState<string>();
+  const [mode, setMode] = useState<FileViewMode>("raw");
   const [refresh, setRefresh] = useState(0);
   const [visited, setVisited] = useState(visible);
   useEffect(() => {
@@ -236,7 +276,11 @@ export function ProjectFiles({
             size="icon-sm"
             aria-label={text.backToFiles}
             title={text.backToFiles}
-            onClick={() => setSelection(null)}
+            onClick={() => {
+              setSelection(null);
+              setFragment(undefined);
+              setMode("raw");
+            }}
           >
             <ArrowLeft />
           </Button>
@@ -244,6 +288,30 @@ export function ProjectFiles({
         <span className="wb-inspector-path" title={selection ?? project.name}>
           {selection ? truncateLabel(selection.split("/").at(-1) ?? selection, 10) : project.name}
         </span>
+        {selection && isMarkdownFile(selection) && (
+          <>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={text.fileRaw}
+              title={text.fileRaw}
+              aria-pressed={mode === "raw"}
+              onClick={() => setMode("raw")}
+            >
+              <CodeXml />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={text.fileRendered}
+              title={text.fileRendered}
+              aria-pressed={mode === "preview"}
+              onClick={() => setMode("preview")}
+            >
+              <Eye />
+            </Button>
+          </>
+        )}
         <Button
           variant="ghost"
           size="icon-sm"
@@ -260,7 +328,11 @@ export function ProjectFiles({
           projectId={project.id}
           text={text}
           refresh={refresh}
-          onSelect={setSelection}
+          onSelect={(path) => {
+            setSelection(path);
+            setFragment(undefined);
+            setMode("raw");
+          }}
         />
       </nav>
       {selection && (
@@ -271,6 +343,13 @@ export function ProjectFiles({
           path={selection}
           text={text}
           refresh={refresh}
+          mode={mode}
+          fragment={fragment}
+          onNavigate={(path, fragment) => {
+            setSelection(path);
+            setFragment(fragment);
+            setMode("preview");
+          }}
         />
       )}
     </div>

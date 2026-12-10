@@ -8,6 +8,7 @@ import {
   BACKEND_IDS,
   type BackendId,
   type BackendInfo,
+  backendCatalogIdentity,
   backendCommandCatalogIdentity,
   type ProjectAppearance,
   type WorkbenchSession,
@@ -499,6 +500,168 @@ describe("conversation archive", () => {
 });
 
 describe("agent enable preferences", () => {
+  it("reads isolated discovery priority metadata without reading full session history", async () => {
+    const { host, session } = await fixture(async () => ({ text: "Previous reply" }));
+    const current = await session("claude");
+    await host.send({ sessionId: current.id, text: "Previous conversation" });
+    await host.waitForIdle();
+    const staged = await host.configureSession(current.id, {
+      backend: "codex",
+      model: "next-model",
+      permissionMode: "",
+      reasoningEffort: "",
+    });
+    const archived = await session("pi");
+    await host.archiveSession(archived.id);
+    const archivedState = host.snapshot().sessions.find((item) => item.id === archived.id)!;
+    expect(staged.messages.length).toBeGreaterThan(0);
+    const snapshot = vi.spyOn(host, "snapshot").mockImplementation(() => {
+      throw new Error("Discovery metadata must not read full session history.");
+    });
+    const state = host.discoveryState();
+    expect(Object.keys(state).sort()).toEqual(["backends", "sessions", "settings"]);
+    expect(state.sessions).toEqual([
+      {
+        backend: "claude",
+        createdAt: staged.createdAt,
+        updatedAt: staged.updatedAt,
+        archivedAt: undefined,
+        pendingBackend: "codex",
+      },
+      {
+        backend: "pi",
+        createdAt: archivedState.createdAt,
+        updatedAt: archivedState.updatedAt,
+        archivedAt: archivedState.archivedAt,
+        pendingBackend: undefined,
+      },
+    ]);
+    state.sessions[0]!.backend = "opencode";
+    state.sessions[0]!.pendingBackend = "antigravity";
+    expect(host.discoveryState().sessions[0]).toMatchObject({
+      backend: "claude",
+      pendingBackend: "codex",
+    });
+    expect(snapshot).not.toHaveBeenCalled();
+  });
+
+  it("masks disabled discovery results and isolates settings and backend capabilities", async () => {
+    const { host } = await fixture(async () => ({ text: "unused" }));
+    const settings = host.settings();
+    settings.backends.pi.enabled = false;
+    await host.saveSettings(settings);
+    host.setBackends(infos.map((info) => ({ ...info, detecting: true })));
+    const publicState = host.snapshot();
+    const state = host.discoveryState();
+    expect(state.backends).toEqual(publicState.backends);
+    expect(state.backends.find((info) => info.id === "pi")).toMatchObject({
+      available: false,
+      detecting: false,
+    });
+    expect(state.backends.find((info) => info.id === "codex")).toMatchObject({
+      available: true,
+      detecting: true,
+    });
+    state.settings.backends.pi.enabled = true;
+    state.settings.backends.codex.executable = "mutated.exe";
+    state.backends[0]!.capabilities.images = false;
+    state.backends.pop();
+    const next = host.discoveryState();
+    expect(next.settings).toEqual(publicState.settings);
+    expect(next.backends).toEqual(publicState.backends);
+  });
+
+  it("starts with every enabled CLI detecting and represents disabled integrations without an installation error", async () => {
+    const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "oint-host-")));
+    temporary.push(directory);
+    const factory = vi.fn((): BackendAdapter => {
+      throw new Error("unexpected CLI launch");
+    });
+    const host = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      factory,
+      nativeUsage: false,
+    });
+    hosts.push(host);
+    expect(host.snapshot().backends.map((info) => info.id)).toEqual(BACKEND_IDS);
+    expect(
+      host
+        .snapshot()
+        .backends.every((info) => info.detecting === true && !info.available && !info.error),
+    ).toBe(true);
+    const project = await host.addProject(directory);
+    const current = await host.createSession({ projectId: project.id, backend: "codex" });
+    await expect(host.send({ sessionId: current.id, text: "Wait for discovery" })).rejects.toThrow(
+      "detection is in progress",
+    );
+    expect(factory).not.toHaveBeenCalled();
+    const settings = host.snapshot().settings;
+    settings.backends.pi.enabled = false;
+    await host.saveSettings(settings);
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      factory,
+      nativeUsage: false,
+    });
+    hosts.push(reopened);
+    expect(reopened.snapshot().backends.find((info) => info.id === "pi")).toMatchObject({
+      available: false,
+      detecting: false,
+      path: null,
+    });
+    expect(reopened.snapshot().backends.find((info) => info.id === "pi")?.error).toBeUndefined();
+  });
+
+  it("preserves matching native commands through a pending placeholder and invalidates only a confirmed changed CLI", async () => {
+    const { host, session, directory } = await fixture(async () => ({ text: "unused" }));
+    const current = await session("codex");
+    const info = infos.find((entry) => entry.id === "codex")!;
+    const catalog = {
+      commands: [
+        { name: "review", invocation: "/review", description: "Review", kind: "builtin" as const },
+      ],
+    };
+    host.updateCommandCatalog({
+      backend: "codex",
+      identity: backendCommandCatalogIdentity(info, directory),
+      catalog,
+    });
+    const commands = host
+      .snapshot()
+      .sessions.find((item) => item.id === current.id)?.nativeCommands;
+    expect(commands?.commands).toEqual(catalog.commands);
+    host.setBackends(
+      infos.map((entry) =>
+        entry.id === "codex"
+          ? { ...entry, path: null, version: null, available: false, detecting: true }
+          : entry,
+      ),
+    );
+    expect(host.snapshot().sessions.find((item) => item.id === current.id)?.nativeCommands).toEqual(
+      commands,
+    );
+    host.setBackends(infos);
+    expect(host.snapshot().sessions.find((item) => item.id === current.id)?.nativeCommands).toEqual(
+      commands,
+    );
+    host.setBackends(
+      infos.map((entry) =>
+        entry.id === "codex" ? { ...entry, version: "changed version" } : entry,
+      ),
+    );
+    expect(
+      host.snapshot().sessions.find((item) => item.id === current.id)?.nativeCommands,
+    ).toBeUndefined();
+  });
+
+  it("ignores late discovery results after the host closes", async () => {
+    const { host } = await fixture(async () => ({ text: "unused" }));
+    await host.dispose();
+    const before = host.snapshot();
+    host.setBackends(infos.map((info) => ({ ...info, version: "late version" })));
+    expect(host.snapshot()).toEqual(before);
+  });
+
   it("uses one persisted default policy for every backend without changing existing conversations", async () => {
     const { host, session, directory } = await fixture(async () => ({ text: "done" }));
     const existing = await session();
@@ -697,7 +860,11 @@ describe("WorkbenchHost", () => {
     host.updateCommandCatalog(update);
     const changed = host.snapshot();
     expect(changed.sessions.find((item) => item.id === codex.id)).toMatchObject({
-      nativeCommands: { backend: "codex", identity: info.path, commands: catalog.commands },
+      nativeCommands: {
+        backend: "codex",
+        identity: backendCatalogIdentity(info),
+        commands: catalog.commands,
+      },
       updatedAt: codex.updatedAt,
     });
     for (const id of [claude.id, other.id])

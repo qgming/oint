@@ -8,7 +8,7 @@ import type { NativeTitleReader, NativeTitleTarget } from "./backend";
 export const readNativeSessionTitles: NativeTitleReader = async (targets) => {
   const titles = new Map<string, string>();
   const nativeGroups = new Map<string, NativeTitleTarget[]>();
-  const reads: Promise<void>[] = [];
+  const reads: (() => Promise<void>)[] = [];
   for (const target of targets) {
     if (target.backend === "codex" || target.backend === "opencode") {
       const key = JSON.stringify([target.backend, target.executable, target.cwd]);
@@ -16,8 +16,8 @@ export const readNativeSessionTitles: NativeTitleReader = async (targets) => {
       group.push(target);
       nativeGroups.set(key, group);
     } else {
-      reads.push(
-        (async () => {
+      reads.push(async () => {
+        try {
           const title =
             target.backend === "claude"
               ? await readClaudeSessionTitle(target.nativeSessionId, target.cwd)
@@ -25,15 +25,17 @@ export const readNativeSessionTitles: NativeTitleReader = async (targets) => {
                 ? await readPiSessionTitle(target.nativeSessionFile, target.nativeSessionId)
                 : undefined;
           if (title) titles.set(target.sessionId, title);
-        })().catch(() => undefined),
-      );
+        } catch {
+          // A missing native title keeps the saved conversation title.
+        }
+      });
     }
   }
   for (const group of nativeGroups.values()) {
     const first = group[0];
     if (!first) continue;
-    reads.push(
-      (async () => {
+    reads.push(async () => {
+      try {
         const read =
           first.backend === "opencode" ? readOpenCodeSessionTitles : readCodexSessionTitles;
         const names = await read(
@@ -45,9 +47,16 @@ export const readNativeSessionTitles: NativeTitleReader = async (targets) => {
           const title = names.get(target.nativeSessionId);
           if (title) titles.set(target.sessionId, title);
         }
-      })().catch(() => undefined),
-    );
+      } catch {
+        // Failure in one CLI does not discard the other title readings.
+      }
+    });
   }
-  await Promise.all(reads);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(2, reads.length) }, async () => {
+      for (let read = reads[next++]; read; read = reads[next++]) await read();
+    }),
+  );
   return titles;
 };

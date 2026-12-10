@@ -1,6 +1,7 @@
 import type { PermissionMode } from "./permissions";
 import type { ThemeMode, ThemeStyle } from "./themes";
 import type { UpdateApi } from "./updates";
+import type { RendererPerformanceSample } from "./workbench-performance";
 
 export const BACKEND_IDS = ["claude", "codex", "pi", "antigravity", "opencode"] as const;
 export type BackendId = (typeof BACKEND_IDS)[number];
@@ -34,6 +35,16 @@ export interface AgentCommand {
 
 export interface AgentCommandCatalog {
   commands: AgentCommand[];
+  metadata?: BackendMetadataStatus;
+}
+
+/** Last successful public CLI metadata; never an execution or permission grant. */
+export interface BackendMetadataStatus {
+  identity: string;
+  updatedAt: number;
+  stale: boolean;
+  refreshing: boolean;
+  error?: string;
 }
 
 export interface AgentCommandReference {
@@ -55,6 +66,10 @@ export interface BackendInfo {
   path: string | null;
   version: string | null;
   available: boolean;
+  /** A background probe is pending; a known available installation remains usable. */
+  detecting?: boolean;
+  /** Main-process installation identity, including the resolved launcher and version. */
+  catalogIdentity?: string;
   error?: string;
   launchMode?: "direct" | "magpie";
   magpieExecutable?: string;
@@ -63,13 +78,25 @@ export interface BackendInfo {
 
 /** Public cache identity includes launch configuration, never authentication material. */
 export function backendCatalogIdentity(info?: BackendInfo): string {
-  return info?.launchMode === "magpie"
-    ? JSON.stringify([info.path, "magpie", info.magpieExecutable ?? ""])
-    : (info?.path ?? "");
+  if (!info) return "";
+  return (
+    info.catalogIdentity ??
+    JSON.stringify([
+      info.id,
+      info.path,
+      info.version,
+      info.launchMode ?? "direct",
+      info.launchMode === "magpie" ? (info.magpieExecutable ?? "") : "",
+    ])
+  );
 }
 
 export function backendCommandCatalogIdentity(info: BackendInfo | undefined, directory?: string) {
   return JSON.stringify([backendCatalogIdentity(info), info?.version, directory]);
+}
+
+export function backendOptionsCatalogIdentity(info: BackendInfo | undefined, directory?: string) {
+  return backendCommandCatalogIdentity(info, directory);
 }
 
 export interface BackendOptions {
@@ -81,6 +108,14 @@ export interface BackendOptions {
   defaultModel: string;
   defaultPermission: string;
   defaultReasoningEffort?: string;
+  metadata?: BackendMetadataStatus;
+}
+
+export interface BackendOptionsUpdate {
+  backend: BackendId;
+  identity: string;
+  projectOrSessionId?: string;
+  options: BackendOptions;
 }
 
 export interface ModelChoice extends Choice {
@@ -871,6 +906,9 @@ export type TerminalEvent =
   | { type: "exit"; id: string; code: number; signal?: number };
 
 export interface WorkbenchApi extends UpdateApi {
+  /** Opt-in numeric diagnostics; ordinary startup never sends these samples. */
+  performanceEnabled?: boolean;
+  recordPerformance?(samples: RendererPerformanceSample[]): Promise<void>;
   snapshot(): Promise<WorkbenchSnapshot>;
   subscribe(callback: (snapshot: WorkbenchSnapshot) => void): () => void;
   /**
@@ -878,12 +916,13 @@ export interface WorkbenchApi extends UpdateApi {
    * to scope it, or `source: "native"` to scan every CLI's own history files.
    */
   usageStats(input?: UsageStatsInput): Promise<UsageStatsReport>;
-  detectBackends(): Promise<BackendInfo[]>;
+  detectBackends(backend?: BackendId): Promise<BackendInfo[]>;
   backendOptions(
     backend: BackendId,
     projectOrSessionId?: string,
     refresh?: boolean,
   ): Promise<BackendOptions>;
+  subscribeBackendOptions?(callback: (update: BackendOptionsUpdate) => void): () => void;
   backendCommands(
     backend: BackendId,
     projectOrSessionId?: string,
@@ -964,6 +1003,7 @@ export const WORKBENCH_IPC = {
   invoke: "oint:workbench:invoke",
   snapshot: "oint:workbench:snapshot",
   commands: "oint:workbench:commands",
+  options: "oint:workbench:options",
 } as const;
 
 export const TERMINAL_IPC = {

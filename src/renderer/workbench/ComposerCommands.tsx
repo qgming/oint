@@ -223,7 +223,7 @@ export function useComposerCommands({
             disabled={state.loading}
             onClick={state.refresh}
           >
-            <RefreshCw />
+            <RefreshCw className={state.loading ? "animate-spin" : undefined} />
           </Button>
         </div>
         <div

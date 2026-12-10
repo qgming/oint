@@ -220,6 +220,21 @@ describe("CLI discovery and executable resolution", () => {
     );
     expect(output).toBe(" M leading.txt\0");
   });
+
+  it("does not launch a command whose discovery signal is already cancelled", async () => {
+    const directory = await fixture();
+    const marker = path.join(directory, "cancelled-invocation.txt");
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      runLocalCommand(
+        process.execPath,
+        ["-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'invoked')`],
+        { signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });
 
 describe("native CLI version requirements", () => {

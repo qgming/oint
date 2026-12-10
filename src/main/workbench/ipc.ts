@@ -1,4 +1,3 @@
-import { homedir } from "node:os";
 import path from "node:path";
 import { app, type BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { unifiedPermissionOptions } from "@/shared/permissions";
@@ -19,12 +18,15 @@ import {
   type WorkspaceOpenerId,
 } from "@/shared/workbench";
 import type { UpdateService } from "../updates";
-import { observeBackendCommands, readBackendCommands } from "./commands";
-import { detectBackends } from "./discovery";
+import type { BackendDiscovery } from "./backend-discovery";
+import { readBackendCommands, seedBackendCommands } from "./commands";
+import { backendDetectionKey } from "./discovery";
 import type { WorkbenchHost } from "./host";
 import { attachmentPreview, importAttachmentData, importAttachments } from "./io";
 import { readNativeSessionTitles } from "./native-titles";
 import { readBackendOptions } from "./options";
+import { workbenchPerformance } from "./performance";
+import { recordRendererPerformance } from "./performance-ipc";
 import {
   gitBranches,
   gitCheckout,
@@ -69,12 +71,16 @@ export function registerWorkbenchIpc(
   window: () => BrowserWindow | null,
   quit: () => Promise<void>,
   updates: UpdateService,
+  discovery: Pick<BackendDiscovery, "detect">,
 ): void {
+  let firstSnapshotMeasured = false;
   ipcMain.handle(WORKBENCH_IPC.invoke, async (event, method: unknown, ...args: unknown[]) => {
     const win = window();
     if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
       throw new Error("无效的应用窗口。");
     switch (method) {
+      case "recordPerformance":
+        return recordRendererPerformance(args[0]);
       case "updateState":
         return updates.snapshot();
       case "checkForUpdates":
@@ -83,8 +89,21 @@ export function registerWorkbenchIpc(
         return updates.download();
       case "installUpdate":
         return updates.install();
-      case "snapshot":
-        return host.snapshot();
+      case "snapshot": {
+        workbenchPerformance.count("ipc.snapshot.requests");
+        const snapshot = workbenchPerformance.measureSync("ipc.snapshot.initial", () =>
+          host.snapshot(),
+        );
+        if (workbenchPerformance.enabled && !firstSnapshotMeasured) {
+          firstSnapshotMeasured = true;
+          const started = performance.now();
+          const bytes = Buffer.byteLength(JSON.stringify(snapshot), "utf8");
+          workbenchPerformance.record("ipc.snapshot.json_estimate", performance.now() - started, {
+            bytes,
+          });
+        }
+        return snapshot;
+      }
       case "backgroundTasks":
         return host.backgroundTasks(text(args[0]));
       case "usageStats": {
@@ -102,63 +121,58 @@ export function registerWorkbenchIpc(
         });
       }
       case "detectBackends": {
-        const detected = await detectBackends(host.snapshot().settings);
-        host.setBackends(detected);
-        await host.refreshSessionTitles(readNativeSessionTitles);
+        let backend: BackendId | undefined;
+        if (args[0] !== undefined) {
+          const value = text(args[0]);
+          if (!BACKEND_IDS.includes(value as BackendId)) throw new Error("不支持的 Agent 后端。");
+          backend = value as BackendId;
+        }
+        const detected = await discovery.detect(backend === undefined ? undefined : [backend], {
+          force: true,
+        });
+        void host.refreshSessionTitles(readNativeSessionTitles).catch(() => undefined);
         return detected;
       }
       case "backendOptions": {
-        const snapshot = host.snapshot();
-        const backend = snapshot.backends.find((item) => item.id === text(args[0]));
-        if (
-          !backend?.available ||
-          !backend.path ||
-          snapshot.settings.backends[backend.id].enabled === false
-        )
-          throw new Error("CLI 不可用，请先检查路径。 / CLI unavailable. Check its path first.");
-        const session = snapshot.sessions.find((item) => item.id === args[1]);
-        const project =
-          args[1] === undefined
-            ? undefined
-            : snapshot.projects.find((item) => item.id === (session?.projectId ?? text(args[1])));
-        if (args[1] !== undefined && !project) throw new Error("项目不存在。");
+        const { info: backend, cwd } = host.catalogContext(
+          text(args[0]) as BackendId,
+          args[1] === undefined ? undefined : text(args[1]),
+        );
         return unifiedPermissionOptions(
           await readBackendOptions(
             backend.id,
             backend.path,
-            session?.cwd ?? project?.path ?? homedir(),
-            args[2] === true,
+            cwd,
+            optionalBoolean(args[2]) === true,
             backend,
           ),
         );
       }
       case "backendCommands": {
-        const snapshot = host.snapshot();
-        const backend = snapshot.backends.find((item) => item.id === text(args[0]));
-        if (
-          !backend?.available ||
-          !backend.path ||
-          snapshot.settings.backends[backend.id].enabled === false
-        )
-          throw new Error("CLI 不可用。 / CLI unavailable.");
-        const contextId = args[1] === undefined ? undefined : text(args[1]);
-        const session = snapshot.sessions.find((item) => item.id === contextId);
-        const project = snapshot.projects.find(
-          (item) => item.id === (session?.projectId ?? contextId),
+        const {
+          info: backend,
+          cwd,
+          session,
+        } = host.catalogContext(
+          text(args[0]) as BackendId,
+          args[1] === undefined ? undefined : text(args[1]),
         );
-        if (contextId !== undefined && !project) throw new Error("项目或会话不存在。");
-        const cwd = session?.cwd ?? project?.path ?? homedir();
+        const refresh = optionalBoolean(args[2]) === true;
+        const legacyIdentity =
+          backend.launchMode === "magpie"
+            ? JSON.stringify([backend.path, "magpie", backend.magpieExecutable ?? ""])
+            : backend.path;
         if (
-          args[2] !== true &&
           session?.nativeCommands?.backend === backend.id &&
-          session.nativeCommands.identity === backendCatalogIdentity(backend)
+          (session.nativeCommands.identity === backendCatalogIdentity(backend) ||
+            session.nativeCommands.identity === legacyIdentity)
         ) {
-          const catalog = { commands: session.nativeCommands.commands };
-          await observeBackendCommands(backend.id, backend, cwd, catalog);
-          return catalog;
+          seedBackendCommands(backend.id, backend, cwd, {
+            commands: session.nativeCommands.commands,
+          });
         }
-        const catalog = await readBackendCommands(backend.id, backend, cwd, args[2] === true);
-        if (args[2] === true)
+        const catalog = await readBackendCommands(backend.id, backend, cwd, refresh);
+        if (refresh)
           host.updateCommandCatalog({
             backend: backend.id,
             identity: backendCommandCatalogIdentity(backend, cwd),
@@ -167,21 +181,17 @@ export function registerWorkbenchIpc(
         return catalog;
       }
       case "saveSettings": {
-        const previous = host.snapshot().settings;
+        const previous = host.settings();
         await host.saveSettings(object(args[0]) as unknown as WorkbenchSettings);
-        const current = host.snapshot().settings;
-        if (
-          BACKEND_IDS.some(
-            (id) =>
-              previous.backends[id].executable !== current.backends[id].executable ||
-              previous.backends[id].enabled !== current.backends[id].enabled ||
-              previous.backends[id].launchMode !== current.backends[id].launchMode ||
-              previous.backends[id].magpieExecutable !== current.backends[id].magpieExecutable,
-          )
-        ) {
-          host.setBackends(await detectBackends(current));
-          await host.refreshSessionTitles(readNativeSessionTitles);
-        }
+        const current = host.settings();
+        const changed = BACKEND_IDS.filter(
+          (id) => backendDetectionKey(previous, id) !== backendDetectionKey(current, id),
+        );
+        if (changed.length)
+          void discovery
+            .detect(changed)
+            .then(() => host.refreshSessionTitles(readNativeSessionTitles))
+            .catch(() => undefined);
         return;
       }
       case "pickProject": {
@@ -194,16 +204,13 @@ export function registerWorkbenchIpc(
       }
       case "pickProjectDirectory": {
         const selected = await dialog.showOpenDialog(win, {
-          title:
-            host.snapshot().settings.language === "zh-CN"
-              ? "选择项目目录"
-              : "Choose project directory",
+          title: host.settings().language === "zh-CN" ? "选择项目目录" : "Choose project directory",
           properties: ["openDirectory"],
         });
         return selected.canceled ? null : (selected.filePaths[0] ?? null);
       }
       case "pickProjectIcon": {
-        const chinese = host.snapshot().settings.language === "zh-CN";
+        const chinese = host.settings().language === "zh-CN";
         const selected = await dialog.showOpenDialog(win, {
           title: chinese ? "选择项目图标" : "Choose project icon",
           properties: ["openFile"],

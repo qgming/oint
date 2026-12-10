@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
 import type { BackendLaunchConfiguration } from "@/shared/workbench";
-import { executableCommand, findMagpieExecutable } from "./discovery";
+import { findMagpieExecutable, runLocalCommand } from "./discovery";
+import { cancelledError } from "./scheduler";
 
 export interface MagpieAntigravityConfiguration {
   args: string[];
@@ -46,28 +46,28 @@ export function parseMagpieAntigravityEnvironment(output: string): MagpieAntigra
 export async function readMagpieAntigravityConfiguration(
   configuration: BackendLaunchConfiguration,
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<MagpieAntigravityConfiguration> {
-  const target = await findMagpieExecutable(configuration.magpieExecutable);
+  signal?.throwIfAborted();
+  const target = await findMagpieExecutable(configuration.magpieExecutable, signal);
+  signal?.throwIfAborted();
   if (!target) throw new Error("找不到 Magpie，请在 Antigravity 设置中检查 Magpie 路径。");
   let output: string;
   const failure =
     "无法读取 Magpie 的 Antigravity 配置。请检查 Magpie 路径与版本，并确认网关正在运行。 / Could not read Magpie configuration. Check its path, version and running gateway.";
   try {
-    const command = await executableCommand(target, ["agy", "env"]);
-    output = await new Promise<string>((resolve, reject) => {
-      execFile(
-        command.executable,
-        command.args,
-        { cwd, env: command.env, windowsHide: true, timeout: 12_000, maxBuffer: 1024 * 1024 },
-        (error, stdout) => {
-          // Errors may echo environment values: never forward stdout/stderr or the raw error.
-          if (error) reject(new Error(failure));
-          else resolve(stdout);
-        },
-      );
+    output = await runLocalCommand(target, ["agy", "env"], {
+      cwd,
+      signal,
+      timeout: 12_000,
+      maxBuffer: 1024 * 1024,
+      trim: false,
     });
   } catch {
+    // The helper drains close on abort; no raw error or provider values escape.
+    if (signal?.aborted) throw cancelledError();
     throw new Error(failure);
   }
+  signal?.throwIfAborted();
   return parseMagpieAntigravityEnvironment(output);
 }

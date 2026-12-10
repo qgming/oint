@@ -215,7 +215,7 @@ export function Conversation({
       backend,
       session.cwd ?? snapshot.projects.find((item) => item.id === session.projectId)?.path,
     ),
-    enabled: Boolean(backend?.available) && backendEnabled && !configuring,
+    enabled: Boolean(backend?.path) && backendEnabled && !configuring,
     value: draft.text,
     textarea: textareaRef,
     text,
@@ -572,7 +572,11 @@ export function Conversation({
               <div className="mx-auto w-full max-w-3xl shrink-0 px-5 pb-5 sm:px-8">
                 {(!backend?.available || !backendEnabled) && (
                   <p className="wb-composer-notice">
-                    {backendEnabled ? text.backendUnavailable : text.backendDisabled}
+                    {!backendEnabled
+                      ? text.backendDisabled
+                      : backend?.detecting
+                        ? text.backendChecking
+                        : text.backendUnavailable}
                   </p>
                 )}
                 <QueuedMessages
@@ -690,7 +694,10 @@ export function Conversation({
                       placeholder={text.placeholder}
                       aria-label={text.placeholder}
                       className="max-h-64 p-3"
-                      disabled={!backend?.available}
+                      disabled={
+                        !backend?.available &&
+                        !(backendEnabled && (backend?.detecting || backend?.path))
+                      }
                       onChange={(event) =>
                         saveDraft({ ...latestDraft.current, text: event.target.value })
                       }

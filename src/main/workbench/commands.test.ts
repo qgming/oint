@@ -10,7 +10,9 @@ import {
   backendCommandCatalogIdentity,
   type WorkbenchSnapshot,
 } from "@/shared/workbench";
+import { OwnedProcess } from "./adapters/process";
 import {
+  disposeBackendCommands,
   readBackendCommands,
   subscribeBackendCommands,
   syncBackendCommandSources,
@@ -20,6 +22,7 @@ const directories: string[] = [];
 const subscriptions: (() => void)[] = [];
 afterEach(async () => {
   for (const unsubscribe of subscriptions.splice(0)) unsubscribe();
+  await disposeBackendCommands();
   vi.unstubAllEnvs();
   for (const directory of directories.splice(0)) {
     const resolved = path.resolve(directory);
@@ -57,6 +60,28 @@ async function fixture(id: BackendId, script: string) {
 }
 
 describe("native command discovery", () => {
+  it("retries an unconfirmed native cleanup when disposal runs later", async () => {
+    const test = await fixture(
+      "pi",
+      `const fs=require('node:fs'),path=require('node:path');fs.writeFileSync(path.join(__dirname,'pid'),String(process.pid));require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);process.stdout.write(JSON.stringify({id:m.id,type:'response',success:true,data:{commands:[]}})+'\\n');});`,
+    );
+    const stop = vi
+      .spyOn(OwnedProcess.prototype, "stop")
+      .mockRejectedValueOnce(new Error("Temporary cleanup failure"));
+    try {
+      await expect(readBackendCommands("pi", test.info, test.directory)).rejects.toThrow(
+        "Temporary cleanup failure",
+      );
+      expect(stop).toHaveBeenCalledTimes(1);
+      const pid = Number(await readFile(path.join(test.directory, "pid"), "utf8"));
+      await disposeBackendCommands();
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      stop.mockRestore();
+    }
+  }, 20_000);
+
   it.each(["antigravity", "opencode"] as BackendId[])(
     "buffers early and delayed ACP command lists for %s and cleans only the probe session",
     async (id) => {
@@ -117,7 +142,7 @@ describe("native command discovery", () => {
     ]);
   }, 20_000);
 
-  it("supersedes an older preload when explicitly refreshed and never restores its late result", async () => {
+  it("runs one forced refresh after an in-flight preload and merges repeated refreshes", async () => {
     const test = await fixture(
       "pi",
       `
@@ -136,10 +161,15 @@ describe("native command discovery", () => {
     await vi.waitFor(async () => expect(await test.requests()).toHaveLength(1), {
       timeout: 10_000,
     });
-    const refreshed = await readBackendCommands("pi", test.info, test.directory, true);
-    expect(refreshed.commands[0]?.invocation).toBe("/fresh");
+    const refresh = readBackendCommands("pi", test.info, test.directory, true);
+    const duplicate = readBackendCommands("pi", test.info, test.directory, true);
+    await delay(100);
+    expect(await test.requests()).toHaveLength(1);
     await writeFile(path.join(test.directory, "release"), "ready");
     expect((await preload).commands[0]?.invocation).toBe("/old");
+    const [refreshed, repeated] = await Promise.all([refresh, duplicate]);
+    expect(refreshed.commands[0]?.invocation).toBe("/fresh");
+    expect(repeated).toEqual(refreshed);
     expect(await readBackendCommands("pi", test.info, test.directory)).toEqual(refreshed);
     expect(await test.requests()).toHaveLength(2);
   }, 30_000);
@@ -197,9 +227,17 @@ describe("native command discovery", () => {
         },
       },
     } as Pick<WorkbenchSnapshot, "backends" | "projects" | "sessions" | "settings">);
+    const count = updates.length;
     await writeFile(resource, "obsolete");
     await delay(1000);
     expect(await test.requests()).toHaveLength(2);
-    expect(updates).toHaveLength(1);
+    expect(updates).toHaveLength(count);
+    expect(
+      updates.filter(
+        (update) =>
+          update.catalog.commands[0]?.invocation === "/after" &&
+          update.catalog.metadata?.refreshing !== true,
+      ),
+    ).toHaveLength(1);
   }, 30_000);
 });

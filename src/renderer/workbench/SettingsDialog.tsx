@@ -22,7 +22,7 @@ import {
   BACKEND_LABELS,
   type BackendId,
   type BackendInfo,
-  backendCatalogIdentity,
+  backendOptionsCatalogIdentity,
   builtinToolEnabled,
   type WorkbenchApi,
   type WorkbenchProject,
@@ -114,6 +114,7 @@ function CliSettings({
   settings,
   api,
   projectId,
+  projectDirectory,
   text,
   save,
   busy,
@@ -123,6 +124,7 @@ function CliSettings({
   settings: WorkbenchSettings;
   api: WorkbenchApi;
   projectId?: string;
+  projectDirectory?: string;
   text: UIStrings;
   save: (patch: SettingsPatch) => Promise<boolean>;
   busy: boolean;
@@ -137,8 +139,8 @@ function CliSettings({
     api,
     backend,
     projectId,
-    backendCatalogIdentity(info),
-    enabled && info?.available === true,
+    backendOptionsCatalogIdentity(info, projectDirectory),
+    enabled && Boolean(info?.path),
   );
   const id = useId();
   const magpieMode = backend === "antigravity" && preference.launchMode === "magpie";
@@ -170,14 +172,23 @@ function CliSettings({
           })))
         )
           return;
-      } else await api.detectBackends();
+      }
+      await api.detectBackends(backend);
       // Detection may resolve a new path before the batched host notification
       // reaches this component. Refresh the catalog for the acknowledged path.
       const snapshot = await api.snapshot();
       const current = snapshot.backends.find((item) => item.id === backend);
       if (current?.available && current.path)
         await Promise.all([
-          refreshBackendOptions(api, backend, projectId, backendCatalogIdentity(current)),
+          refreshBackendOptions(
+            api,
+            backend,
+            projectId,
+            backendOptionsCatalogIdentity(
+              current,
+              snapshot.projects.find((item) => item.id === projectId)?.path,
+            ),
+          ),
           refreshBackendCommands(api, backend, snapshot),
         ]);
     } catch (reason) {
@@ -230,7 +241,13 @@ function CliSettings({
             className={`wb-settings-status-dot${enabled && info?.available ? " is-available" : ""}`}
             aria-hidden="true"
           />
-          {!enabled ? text.agentDisabled : info?.available ? text.installed : text.unavailable}
+          {!enabled
+            ? text.agentDisabled
+            : info?.detecting
+              ? text.detecting
+              : info?.available
+                ? text.installed
+                : text.unavailable}
         </span>
         {info?.version && <span className="wb-settings-version">{info.version}</span>}
         <Button
@@ -238,15 +255,15 @@ function CliSettings({
           size="unstyled"
           type="button"
           className="wb-button wb-button-small"
-          disabled={disabled}
+          disabled={disabled || info?.detecting}
           onClick={() => void detect()}
         >
           <RefreshCw
             size={14}
             aria-hidden="true"
-            className={detecting ? "wb-spinning" : undefined}
+            className={detecting || info?.detecting ? "wb-spinning" : undefined}
           />
-          {detecting ? text.detecting : dirty ? text.saveAndDetect : text.detect}
+          {detecting || info?.detecting ? text.detecting : dirty ? text.saveAndDetect : text.detect}
         </Button>
         <Switch
           aria-label={`${text.enableAgent} ${BACKEND_LABELS[backend]}`}
@@ -639,6 +656,7 @@ export function SettingsDialog({
                     settings={settings}
                     api={api}
                     projectId={projectId}
+                    projectDirectory={projects.find((item) => item.id === projectId)?.path}
                     text={text}
                     save={save}
                     busy={busy}

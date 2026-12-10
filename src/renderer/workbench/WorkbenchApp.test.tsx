@@ -7,7 +7,10 @@ import {
   BACKEND_IDS,
   BACKEND_LABELS,
   type BackendOptions,
+  type BackendOptionsUpdate,
+  backendCatalogIdentity,
   backendCommandCatalogIdentity,
+  backendOptionsCatalogIdentity,
   emptyUsageReport,
   type UsageStatsReport,
   type WorkbenchApi,
@@ -199,6 +202,7 @@ function mockApi(initial: WorkbenchSnapshot) {
     detectBackends: vi.fn(async () => current.backends),
     backendCommands: vi.fn(async () => ({ commands: [] })),
     subscribeBackendCommands: vi.fn(() => () => {}),
+    subscribeBackendOptions: vi.fn(() => () => {}),
     backendOptions: vi.fn(async (backend) => ({
       models: [{ id: `${backend}-test-model`, label: "Test model" }],
       permissionModes:
@@ -362,6 +366,16 @@ function mockApi(initial: WorkbenchSnapshot) {
   return { api, publish };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("oint.workbench.session", "parent");
@@ -468,7 +482,7 @@ function nativeTool(container: HTMLElement, name: string) {
 }
 
 describe("CLI workbench", () => {
-  it("preloads all enabled CLI commands before typing, reuses them on agent switches and updates native changes", async () => {
+  it("preloads current CLI commands before typing, loads switched agents on demand and reuses native changes", async () => {
     const initial = fixture();
     initial.settings.backends.pi.enabled = false;
     const { api, publish } = mockApi(initial);
@@ -483,12 +497,10 @@ describe("CLI workbench", () => {
       ],
     }));
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(BACKEND_IDS.length - 1));
-    expect(api.backendCommands).not.toHaveBeenCalledWith(
-      "pi",
-      expect.anything(),
-      expect.anything(),
-    );
+    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(1));
+    expect(api.backendCommands).toHaveBeenCalledWith("claude", "parent", false);
+    expect(api.backendOptions).toHaveBeenCalledTimes(1);
+    expect(api.backendOptions).toHaveBeenCalledWith("claude", "project");
     expect(screen.queryByRole("listbox")).toBeNull();
     const input = await screen.findByRole("textbox", { name: text.placeholder });
     act(() => input.focus());
@@ -512,10 +524,16 @@ describe("CLI workbench", () => {
       }),
     );
     expect(await screen.findByRole("option", { name: /\/codex-ready/ })).toBeTruthy();
-    expect(api.backendCommands).toHaveBeenCalledTimes(BACKEND_IDS.length - 1);
+    expect(api.backendCommands).toHaveBeenCalledTimes(2);
+    expect(api.backendCommands).toHaveBeenLastCalledWith("codex", "parent", false);
+    expect(api.backendOptions).toHaveBeenCalledTimes(2);
+    act(() => publish({ ...initial, revision: 3 }));
+    expect(await screen.findByRole("option", { name: /\/claude-ready/ })).toBeTruthy();
+    expect(api.backendCommands).toHaveBeenCalledTimes(2);
+    expect(api.backendOptions).toHaveBeenCalledTimes(2);
     const nativeCommands = {
       backend: "codex" as const,
-      identity: initial.backends.find((item) => item.id === "codex")!.path!,
+      identity: backendCatalogIdentity(initial.backends.find((item) => item.id === "codex")),
       commands: [
         {
           name: "changed",
@@ -528,26 +546,32 @@ describe("CLI workbench", () => {
     act(() =>
       publish({
         ...initial,
-        revision: 3,
+        revision: 4,
         sessions: [session({ backend: "codex", nativeCommands })],
       }),
     );
     expect(await screen.findByRole("option", { name: /\/changed/ })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /\/codex-ready/ })).toBeNull();
-    expect(api.backendCommands).toHaveBeenCalledTimes(BACKEND_IDS.length - 1);
+    expect(api.backendCommands).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.backendCommands).mock.calls.map(([backend]) => backend)).toEqual([
+      "claude",
+      "codex",
+    ]);
   });
 
-  it("preloads commands for a project with no conversation and for a new worktree", async () => {
+  it("preloads the default CLI for an empty project and the active CLI for a new worktree", async () => {
     const initial = fixture({ sessions: [] });
+    initial.settings.defaultBackend = "codex";
     const { api, publish } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(BACKEND_IDS.length));
-    for (const backend of BACKEND_IDS)
-      expect(api.backendCommands).toHaveBeenCalledWith(backend, "project", false);
+    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(1));
+    expect(api.backendCommands).toHaveBeenCalledWith("codex", "project", false);
+    expect(api.backendOptions).toHaveBeenCalledWith("codex", "project");
     act(() => publish({ ...initial, revision: 2, sessions: [session({ cwd: "D:/worktree" })] }));
-    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(BACKEND_IDS.length * 2));
-    for (const backend of BACKEND_IDS)
-      expect(api.backendCommands).toHaveBeenCalledWith(backend, "parent", false);
+    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(2));
+    expect(api.backendCommands).toHaveBeenLastCalledWith("claude", "parent", false);
+    act(() => publish({ ...initial, revision: 3, sessions: [session({ cwd: "D:/worktree" })] }));
+    expect(api.backendCommands).toHaveBeenCalledTimes(2);
   });
 
   it("receives background command changes without rereading when the menu opens and unsubscribes on close", async () => {
@@ -561,7 +585,7 @@ describe("CLI workbench", () => {
     });
     const view = render(<WorkbenchApp api={api} />);
     const input = await screen.findByRole("textbox", { name: text.placeholder });
-    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(1));
     act(() =>
       receive({
         backend: "claude",
@@ -581,9 +605,496 @@ describe("CLI workbench", () => {
     act(() => input.focus());
     fireEvent.change(input, { target: { value: "/" } });
     expect(screen.getByRole("option", { name: /\/updated/ })).toBeTruthy();
-    expect(api.backendCommands).toHaveBeenCalledTimes(BACKEND_IDS.length);
+    expect(api.backendCommands).toHaveBeenCalledTimes(1);
     view.unmount();
     expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it("applies background model updates to the mounted picker while preserving the selected model and draft", async () => {
+    const initial = fixture({ sessions: [session({ model: "saved", reasoningEffort: "high" })] });
+    const { api } = mockApi(initial);
+    const catalog: BackendOptions = {
+      models: [{ id: "saved", label: "Saved model", reasoningEfforts: ["high"] }],
+      permissionModes: [],
+      defaultModel: "saved",
+      defaultPermission: "",
+      metadata: { identity: "source-1", updatedAt: 100, stale: false, refreshing: false },
+    };
+    vi.mocked(api.backendOptions).mockResolvedValue(catalog);
+    let receive!: (update: BackendOptionsUpdate) => void;
+    const unsubscribe = vi.fn();
+    vi.mocked(api.subscribeBackendOptions!).mockImplementation((callback) => {
+      receive = callback;
+      return unsubscribe;
+    });
+    const view = render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    const picker = screen.getByRole("combobox", { name: text.model });
+    await waitFor(() => expect(picker.textContent).toContain("Saved model"));
+    fireEvent.change(input, { target: { value: "Keep this unfinished task" } });
+    const update: BackendOptionsUpdate = {
+      backend: "claude",
+      projectOrSessionId: "project",
+      identity: backendOptionsCatalogIdentity(initial.backends[0], initial.projects[0]!.path),
+      options: {
+        ...catalog,
+        models: [
+          { id: "saved", label: "Updated saved model", reasoningEfforts: ["high"] },
+          { id: "new", label: "New default model" },
+        ],
+        defaultModel: "new",
+        metadata: { identity: "source-2", updatedAt: 200, stale: false, refreshing: false },
+      },
+    };
+    act(() => receive({ ...update, identity: "retired-installation" }));
+    expect(picker.textContent).toContain("Saved model");
+    act(() => receive(update));
+    await waitFor(() => expect(picker.textContent).toContain("Updated saved model"));
+    act(() => receive({ ...update, options: catalog }));
+    expect(picker.textContent).toContain("Updated saved model");
+    expect(picker.dataset.value).toBe("saved");
+    expect((input as HTMLTextAreaElement).value).toBe("Keep this unfinished task");
+    expect(api.backendOptions).toHaveBeenCalledTimes(1);
+    expect(api.configureSession).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    view.unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it("shares models in the project root and isolates a moved session's worktree catalog", async () => {
+    const initial = fixture({ sessions: [session({ cwd: "D:\\work\\example" })] });
+    const { api, publish } = mockApi(initial);
+    vi.mocked(api.backendOptions).mockImplementation(async (_backend, context) => ({
+      models: [{ id: "native", label: context === "parent" ? "Worktree model" : "Root model" }],
+      permissionModes: [],
+      defaultModel: "native",
+      defaultPermission: "",
+    }));
+    let receive!: (update: BackendOptionsUpdate) => void;
+    vi.mocked(api.subscribeBackendOptions!).mockImplementation((callback) => {
+      receive = callback;
+      return () => {};
+    });
+    render(<WorkbenchApp api={api} />);
+    const picker = await screen.findByRole("combobox", { name: text.model });
+    await waitFor(() => expect(picker.textContent).toContain("Root model"));
+    expect(api.backendOptions).toHaveBeenCalledOnce();
+    expect(api.backendOptions).toHaveBeenCalledWith("claude", "project");
+    const worktree = "D:\\worktrees\\review";
+    act(() => publish({ ...initial, revision: 2, sessions: [session({ cwd: worktree })] }));
+    await waitFor(() => expect(picker.textContent).toContain("Worktree model"));
+    expect(api.backendOptions).toHaveBeenCalledTimes(2);
+    expect(api.backendOptions).toHaveBeenLastCalledWith("claude", "parent");
+    const updated: BackendOptions = {
+      models: [{ id: "native", label: "Root update" }],
+      permissionModes: [],
+      defaultModel: "native",
+      defaultPermission: "",
+    };
+    act(() =>
+      receive({
+        backend: "claude",
+        projectOrSessionId: "parent",
+        identity: backendOptionsCatalogIdentity(initial.backends[0], initial.projects[0]!.path),
+        options: updated,
+      }),
+    );
+    expect(picker.textContent).toContain("Worktree model");
+    act(() =>
+      receive({
+        backend: "claude",
+        projectOrSessionId: "parent",
+        identity: backendOptionsCatalogIdentity(initial.backends[0], worktree),
+        options: { ...updated, models: [{ id: "native", label: "Worktree update" }] },
+      }),
+    );
+    await waitFor(() => expect(picker.textContent).toContain("Worktree update"));
+    act(() => publish({ ...initial, revision: 3 }));
+    await waitFor(() => expect(picker.textContent).toContain("Root model"));
+    expect(api.backendOptions).toHaveBeenCalledTimes(2);
+    expect(api.configureSession).not.toHaveBeenCalled();
+  });
+
+  it("retains known models and commands when the installed CLI becomes unavailable", async () => {
+    const initial = fixture();
+    const { api, publish } = mockApi(initial);
+    vi.mocked(api.backendCommands).mockResolvedValue({
+      commands: [{ name: "cached", invocation: "/cached", description: "Saved", kind: "command" }],
+    });
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    const picker = screen.getByRole("combobox", { name: text.model });
+    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledOnce());
+    await waitFor(() => expect(picker.textContent).toContain("claude-configured-model"));
+    act(() =>
+      publish({
+        ...initial,
+        revision: 2,
+        backends: initial.backends.map((info) =>
+          info.id === "claude" ? { ...info, available: false, error: "CLI offline" } : info,
+        ),
+      }),
+    );
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "/" } });
+    expect(await screen.findByRole("option", { name: /\/cached/ })).toBeTruthy();
+    expect(picker.textContent).toContain("claude-configured-model");
+    expect(api.backendOptions).toHaveBeenCalledOnce();
+    expect(api.backendCommands).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(true);
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("revalidates models after re-enabling the same CLI installation and preserves its draft", async () => {
+    const initial = fixture({ sessions: [session({ model: "saved" })] });
+    const { api, publish } = mockApi(initial);
+    let reads = 0;
+    vi.mocked(api.backendOptions).mockImplementation(async () => ({
+      models: [{ id: "saved", label: ++reads === 1 ? "Saved model" : "Changed while disabled" }],
+      permissionModes: [],
+      defaultModel: "saved",
+      defaultPermission: "",
+    }));
+    render(<WorkbenchApp api={api} />);
+    const input = await screen.findByRole("textbox", { name: text.placeholder });
+    const picker = screen.getByRole("combobox", { name: text.model });
+    await waitFor(() => expect(picker.textContent).toContain("Saved model"));
+    expect(api.backendOptions).toHaveBeenCalledOnce();
+    fireEvent.change(input, { target: { value: "Continue when enabled" } });
+    act(() =>
+      publish({
+        ...initial,
+        revision: 2,
+        settings: {
+          ...initial.settings,
+          backends: {
+            ...initial.settings.backends,
+            claude: { ...initial.settings.backends.claude, enabled: false },
+          },
+        },
+        backends: initial.backends.map((info) =>
+          info.id === "claude" ? { ...info, available: false } : info,
+        ),
+      }),
+    );
+    expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(true);
+    act(() => publish({ ...initial, revision: 3 }));
+    await waitFor(() => expect(picker.textContent).toContain("Changed while disabled"));
+    expect(vi.mocked(api.backendOptions).mock.calls).toEqual([
+      ["claude", "project"],
+      ["claude", "project"],
+    ]);
+    expect((input as HTMLTextAreaElement).value).toBe("Continue when enabled");
+    expect(api.configureSession).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps the workspace shell, saved selection and window controls while the initial snapshot is pending", async () => {
+    localStorage.setItem("oint.workbench.project", "project");
+    const pending = deferred<WorkbenchSnapshot>();
+    const { api } = mockApi(fixture());
+    vi.mocked(api.snapshot).mockReturnValueOnce(pending.promise);
+    const startupText = strings("zh-CN");
+    const { container } = render(<WorkbenchApp api={api} />);
+
+    const shell = container.querySelector<HTMLElement>("[data-workbench-startup]");
+    expect(shell?.classList.contains("wb-app")).toBe(true);
+    expect(shell?.querySelector(".wb-layout > .wb-sidebar")).toBeTruthy();
+    expect(shell?.querySelector(".wb-layout > .wb-main")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(startupText.loading);
+    expect(screen.getByRole("status").closest("aside")).toBeTruthy();
+    expect(container.querySelector(".wb-loading-screen")).toBeNull();
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+    expect(localStorage.getItem("oint.workbench.project")).toBe("project");
+    expect(api.backendOptions).not.toHaveBeenCalled();
+    expect(api.backendCommands).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: startupText.minimize }));
+    fireEvent.click(screen.getByRole("button", { name: startupText.maximize }));
+    fireEvent.click(screen.getByRole("button", { name: startupText.closeWindow }));
+    await waitFor(() => expect(api.window).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.window).mock.calls).toEqual([["minimize"], ["maximize"], ["close"]]);
+    expect(container.querySelector("[data-workbench-startup]")).toBe(shell);
+    expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+    expect(localStorage.getItem("oint.workbench.project")).toBe("project");
+  });
+
+  it("uses the cached dark palette and language before any snapshot arrives", () => {
+    localStorage.setItem(
+      "oint.workbench.appearance",
+      JSON.stringify({
+        theme: "dark",
+        language: "en-US",
+        themeStyles: { light: "sand", dark: "blue" },
+      }),
+    );
+    const { api } = mockApi(fixture());
+    vi.mocked(api.snapshot).mockReturnValueOnce(deferred<WorkbenchSnapshot>().promise);
+    render(<WorkbenchApp api={api} />);
+
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(document.documentElement.dataset.themeStyle).toBe("blue");
+    expect(document.documentElement.style.getPropertyValue("--wb-bg")).toBe("#151c28");
+    expect(document.documentElement.lang).toBe("en-US");
+    expect(screen.getByRole("status").textContent).toBe(text.loading);
+    expect(screen.getByRole("button", { name: text.closeWindow })).toBeTruthy();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it("follows the system theme during startup when no appearance is cached", () => {
+    let dark = true;
+    const changes = new EventTarget();
+    const originalMatchMedia = window.matchMedia;
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query): MediaQueryList =>
+        query === "(prefers-color-scheme: dark)"
+          ? {
+              ...originalMatchMedia(query),
+              get matches() {
+                return dark;
+              },
+              addEventListener: changes.addEventListener.bind(changes),
+              removeEventListener: changes.removeEventListener.bind(changes),
+            }
+          : originalMatchMedia(query),
+    );
+    const { api } = mockApi(fixture());
+    vi.mocked(api.snapshot).mockReturnValueOnce(deferred<WorkbenchSnapshot>().promise);
+    render(<WorkbenchApp api={api} />);
+
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(document.documentElement.dataset.themeStyle).toBe("classic");
+    expect(document.documentElement.lang).toBe("zh-CN");
+    expect(screen.getByRole("status").textContent).toBe(strings("zh-CN").loading);
+    act(() => {
+      dark = false;
+      changes.dispatchEvent(new Event("change"));
+    });
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(localStorage.getItem("oint.workbench.appearance")).toBeNull();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed startup snapshot without accepting the previous subscription afterward", async () => {
+    localStorage.setItem(
+      "oint.workbench.appearance",
+      JSON.stringify({ theme: "light", language: "en-US" }),
+    );
+    const initial = fixture();
+    const { api } = mockApi(initial);
+    vi.mocked(api.snapshot).mockRejectedValueOnce(new Error("Workspace temporarily offline"));
+    const { container } = render(<WorkbenchApp api={api} />);
+
+    expect((await screen.findByRole("alert")).textContent).toBe("Workspace temporarily offline");
+    expect(container.querySelector("[data-workbench-startup]")).toBeTruthy();
+    expect(container.querySelector(".wb-loading-screen")).toBeNull();
+    const previousReceive = vi.mocked(api.subscribe).mock.calls[0]![0];
+    fireEvent.click(screen.getByRole("button", { name: text.retry }));
+    expect(await screen.findByRole("region", { name: "Review changes" })).toBeTruthy();
+    expect(api.snapshot).toHaveBeenCalledTimes(2);
+    expect(api.subscribe).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("[data-workbench-startup]")).toBeNull();
+    act(() =>
+      previousReceive({
+        ...initial,
+        revision: 100,
+        sessions: [session({ title: "Obsolete subscription" })],
+      }),
+    );
+    expect(screen.getByRole("region", { name: "Review changes" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Obsolete subscription" })).toBeNull();
+    expect(screen.queryByText("Workspace temporarily offline")).toBeNull();
+  });
+
+  it.each(["resolve", "reject"] as const)(
+    "keeps a newer live snapshot when the initial request later %ss",
+    async (result) => {
+      const initial = fixture();
+      const pending = deferred<WorkbenchSnapshot>();
+      const { api, publish } = mockApi(initial);
+      vi.mocked(api.snapshot).mockReturnValueOnce(pending.promise);
+      const { container } = render(<WorkbenchApp api={api} />);
+      act(() =>
+        publish({
+          ...initial,
+          revision: 5,
+          sessions: [session({ title: "Current live workspace" })],
+        }),
+      );
+      expect(await screen.findByRole("region", { name: "Current live workspace" })).toBeTruthy();
+
+      await act(async () => {
+        if (result === "resolve") pending.resolve(initial);
+        else pending.reject(new Error("Obsolete startup failure"));
+      });
+      expect(screen.getByRole("region", { name: "Current live workspace" })).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Review changes" })).toBeNull();
+      expect(screen.queryByText("Obsolete startup failure")).toBeNull();
+      expect(container.querySelector("[data-workbench-startup]")).toBeNull();
+      expect(localStorage.getItem("oint.workbench.session")).toBe("parent");
+    },
+  );
+
+  it("remembers only appearance fields after loading authoritative settings", async () => {
+    const initial = fixture();
+    initial.settings.themeStyles = { light: "sand", dark: "blue" };
+    initial.settings.backends.claude.executable = "D:\\private\\configured-cli.cmd";
+    initial.settings.defaultBackend = "codex";
+    initial.settings.tools = { delegation: false, teams: false };
+    const { api } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("region", { name: "Review changes" });
+
+    const cached = localStorage.getItem("oint.workbench.appearance");
+    expect(JSON.parse(cached!)).toEqual({
+      theme: "light",
+      language: "en-US",
+      themeStyles: { light: "sand", dark: "blue" },
+    });
+    expect(cached).not.toContain("configured-cli");
+    expect(cached).not.toContain("backends");
+    expect(cached).not.toContain("tools");
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows history and preserves an editable draft while its CLI is being discovered", async () => {
+    const initial = fixture();
+    initial.sessions[0]!.messages = [
+      { id: "saved", role: "assistant", text: "Saved review details", createdAt },
+    ];
+    initial.backends = initial.backends.map((backend) => ({
+      ...backend,
+      available: false,
+      detecting: true,
+      path: null,
+      version: null,
+    }));
+    const { api, publish } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+
+    expect(await screen.findByText("Saved review details")).toBeTruthy();
+    expect(screen.getByText(text.checkingAgents).getAttribute("role")).toBe("status");
+    expect(screen.getByText(text.backendChecking)).toBeTruthy();
+    expect(screen.queryByText(text.noAgents)).toBeNull();
+    expect(screen.queryByText(text.backendUnavailable)).toBeNull();
+    const input = screen.getByRole("textbox", { name: text.placeholder }) as HTMLTextAreaElement;
+    expect(input.disabled).toBe(false);
+    fireEvent.change(input, { target: { value: "Continue reviewing when the CLI is ready" } });
+    expect(input.value).toBe("Continue reviewing when the CLI is ready");
+    expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(true);
+    expect(api.backendOptions).not.toHaveBeenCalled();
+    expect(api.backendCommands).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+
+    act(() =>
+      publish({
+        ...initial,
+        revision: 2,
+        backends: initial.backends.map((backend) =>
+          backend.id === "claude"
+            ? {
+                ...backend,
+                available: true,
+                detecting: false,
+                path: "C:\\cli\\claude.cmd",
+                version: "1.0",
+              }
+            : backend,
+        ),
+      }),
+    );
+    expect(screen.getByRole("textbox", { name: text.placeholder })).toBe(input);
+    expect(input.value).toBe("Continue reviewing when the CLI is ready");
+    expect(screen.queryByText(text.backendChecking)).toBeNull();
+    expect(screen.getByText(text.checkingAgents)).toBeTruthy();
+    expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: text.send }));
+    await waitFor(() =>
+      expect(api.send).toHaveBeenCalledWith({
+        sessionId: "parent",
+        text: "Continue reviewing when the CLI is ready",
+        attachments: [],
+      }),
+    );
+  });
+
+  it("waits for discovery before creating a conversation and uses a CLI as soon as it is ready", async () => {
+    const initial = fixture({ sessions: [] });
+    initial.backends = initial.backends.map((backend) => ({
+      ...backend,
+      available: false,
+      detecting: true,
+      path: null,
+      version: null,
+    }));
+    const { api, publish } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    const newConversation = await screen.findByRole("button", {
+      name: "New conversation: Example",
+    });
+    fireEvent.click(newConversation);
+
+    expect(screen.getByText(text.agentsStillChecking)).toBeTruthy();
+    expect(screen.queryByText(text.noAgents)).toBeNull();
+    expect(screen.queryByRole("dialog", { name: text.settings })).toBeNull();
+    expect(api.createSession).not.toHaveBeenCalled();
+    act(() =>
+      publish({
+        ...initial,
+        revision: 2,
+        backends: initial.backends.map((backend) =>
+          backend.id === "claude"
+            ? {
+                ...backend,
+                available: true,
+                detecting: false,
+                path: "C:\\cli\\claude.cmd",
+                version: "1.0",
+              }
+            : backend,
+        ),
+      }),
+    );
+    fireEvent.click(newConversation);
+    expect(await screen.findByRole("region", { name: "New task" })).toBeTruthy();
+    expect(api.createSession).toHaveBeenCalledWith({
+      projectId: "project",
+      backend: "claude",
+      model: "",
+      permissionMode: "auto-edit",
+    });
+    expect(screen.queryByRole("dialog", { name: text.settings })).toBeNull();
+    expect(screen.queryByText(text.agentsStillChecking)).toBeNull();
+  });
+
+  it("reports no installed agents only after discovery finishes in an empty workspace", async () => {
+    const initial = fixture({ projects: [], sessions: [] });
+    initial.backends = initial.backends.map((backend) => ({
+      ...backend,
+      available: false,
+      detecting: true,
+      path: null,
+      version: null,
+    }));
+    const { api, publish } = mockApi(initial);
+    render(<WorkbenchApp api={api} />);
+    await screen.findByRole("heading", { name: text.emptyTitle });
+    expect(screen.getByText(text.checkingAgents)).toBeTruthy();
+    expect(screen.queryByText(text.noAgents)).toBeNull();
+    expect(screen.queryByRole("button", { name: text.backendSettings })).toBeNull();
+
+    act(() =>
+      publish({
+        ...initial,
+        revision: 2,
+        backends: initial.backends.map((backend) => ({ ...backend, detecting: false })),
+      }),
+    );
+    expect(screen.queryByText(text.checkingAgents)).toBeNull();
+    expect(screen.getByText(text.noAgents)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: text.backendSettings }));
+    expect(screen.getByRole("dialog", { name: text.settings })).toBeTruthy();
+    expect(api.createSession).not.toHaveBeenCalled();
   });
 
   it("browses lazy project folders, previews a file, refreshes and restores focus when the right sidebar closes", async () => {
@@ -1610,8 +2121,8 @@ describe("CLI workbench", () => {
       }),
     );
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
-    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.backendCommands).toHaveBeenCalledTimes(1));
     const model = await screen.findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(model.hasAttribute("disabled")).toBe(false));
     expect(model.dataset.value).toBe("saved-model");
@@ -1627,7 +2138,10 @@ describe("CLI workbench", () => {
       expect(within(claude).getByRole("combobox", { name: "Model" }).hasAttribute("disabled")).toBe(
         false,
       );
-      expect(within(settings).queryByText(text.readingCliOptions)).toBeNull();
+      expect(within(claude).queryByText(text.readingCliOptions)).toBeNull();
+      await waitFor(() =>
+        expect(within(settings).queryAllByText(text.readingCliOptions)).toHaveLength(0),
+      );
       fireEvent.click(within(settings).getByRole("button", { name: "Close" }));
 
       fireEvent.click(screen.getByRole("button", { name: "Another task" }));
@@ -1656,21 +2170,22 @@ describe("CLI workbench", () => {
   it("shares explicit refreshes with the composer and retains usable choices after refresh failure", async () => {
     const { api } = mockApi(fixture());
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(1));
     const composer = await screen.findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(composer.hasAttribute("disabled")).toBe(false));
     let resolveRefresh:
       | ((options: Awaited<ReturnType<WorkbenchApi["backendOptions"]>>) => void)
       | undefined;
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const settings = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(settings).getByRole("tab", { name: "Agent" }));
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
     vi.mocked(api.backendOptions).mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveRefresh = resolve;
         }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const settings = screen.getByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(settings).getByRole("tab", { name: "Agent" }));
     const claude = within(settings).getByRole("region", { name: "Claude Code" });
     fireEvent.click(within(claude).getByRole("button", { name: "Detect again" }));
     await waitFor(() =>
@@ -1781,8 +2296,8 @@ describe("CLI workbench", () => {
       defaultReasoningEffort: "high",
     }));
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledWith("antigravity", "project"));
-    const catalogCalls = vi.mocked(api.backendOptions).mock.calls.length;
+    await screen.findByRole("region", { name: "Review changes" });
+    expect(api.backendOptions).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
@@ -1793,6 +2308,8 @@ describe("CLI workbench", () => {
       }),
     );
     await screen.findByRole("region", { name: "New task" });
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledWith("antigravity", "project"));
+    const catalogCalls = vi.mocked(api.backendOptions).mock.calls.length;
     await chooseReasoning("Low");
     await waitFor(() =>
       expect(api.configureSession).toHaveBeenCalledWith("created", {
@@ -1824,8 +2341,8 @@ describe("CLI workbench", () => {
         : originalCatalog(backend, ...args),
     );
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledWith("opencode", "project"));
-    const catalogCalls = vi.mocked(api.backendOptions).mock.calls.length;
+    await screen.findByRole("region", { name: "Review changes" });
+    expect(api.backendOptions).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "New conversation: Example" }));
     await waitFor(() =>
       expect(api.createSession).toHaveBeenCalledWith({
@@ -1837,6 +2354,8 @@ describe("CLI workbench", () => {
       }),
     );
     await screen.findByRole("region", { name: "New task" });
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledWith("opencode", "project"));
+    const catalogCalls = vi.mocked(api.backendOptions).mock.calls.length;
     const picker = await openComposerPicker();
     expect(screen.getByRole("combobox", { name: text.permission })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: text.agentMode }).textContent).toContain(
@@ -4357,7 +4876,8 @@ describe("CLI workbench", () => {
     const catalogCalls = () =>
       vi.mocked(api.backendOptions).mock.calls.filter(([id]) => id === "antigravity");
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(1));
+    expect(api.backendOptions).toHaveBeenCalledWith("antigravity", "project");
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
@@ -4421,13 +4941,23 @@ describe("CLI workbench", () => {
         .getAttribute("value"),
     ).toBe("D:\\Magpie Apps\\magpie.exe");
     const callsBeforeDirect = catalogCalls().length;
+    const forcedBeforeDirect = catalogCalls().filter(([, , force]) => force === true).length;
     await choose(savedLaunchMode, "direct");
     await waitFor(() =>
       expect(
         within(reopenedCard).queryByRole("textbox", { name: "Magpie executable path" }),
       ).toBeNull(),
     );
-    expect(catalogCalls()).toHaveLength(callsBeforeDirect);
+    await waitFor(() => expect(catalogCalls()).toHaveLength(callsBeforeDirect + 1));
+    expect(catalogCalls().slice(callsBeforeDirect)).toEqual([["antigravity", "project"]]);
+    expect(catalogCalls().filter(([, , force]) => force === true)).toHaveLength(forcedBeforeDirect);
+    const direct = await api.snapshot();
+    expect(direct.settings.backends.antigravity.launchMode).toBe("direct");
+    expect(direct.sessions[0]).toMatchObject({
+      model: "saved-model",
+      permissionMode: "plan",
+      reasoningEffort: "high",
+    });
     expect(api.configureSession).not.toHaveBeenCalled();
   });
 
@@ -4437,7 +4967,7 @@ describe("CLI workbench", () => {
     const { api } = mockApi(initial);
     render(<WorkbenchApp api={api} />);
     await screen.findByText(text.backendDisabled);
-    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length - 1));
+    expect(api.backendOptions).not.toHaveBeenCalled();
     expect(vi.mocked(api.backendOptions).mock.calls.some(([backend]) => backend === "claude")).toBe(
       false,
     );
@@ -4447,8 +4977,11 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("button", { name: text.send }).hasAttribute("disabled")).toBe(true);
     const picker = await openComposerPicker();
     expect(screen.getByRole("button", { name: "Claude Code" }).hasAttribute("disabled")).toBe(true);
+    expect(api.backendOptions).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
     const model = await screen.findByRole("option", { name: "Test model" });
+    expect(api.backendOptions).toHaveBeenCalledTimes(1);
+    expect(api.backendOptions).toHaveBeenCalledWith("codex", "project");
     fireEvent.pointerDown(model, { pointerType: "mouse", button: 0 });
     fireEvent.click(model);
     await waitFor(() => expect(picker.getAttribute("aria-expanded")).toBe("false"));
@@ -4499,10 +5032,11 @@ describe("CLI workbench", () => {
     const { api } = mockApi(fixture());
     vi.mocked(api.saveSettings).mockRejectedValueOnce(new Error("Cannot save launch preference"));
     render(<WorkbenchApp api={api} />);
-    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     fireEvent.click(within(dialog).getByRole("tab", { name: "Agent" }));
+    await waitFor(() => expect(api.backendOptions).toHaveBeenCalledTimes(BACKEND_IDS.length));
     const card = within(dialog).getByRole("region", { name: "Antigravity CLI" });
     const launchMode = within(card).getByRole("combobox", { name: text.cliLaunchMode });
     await choose(launchMode, "magpie");
