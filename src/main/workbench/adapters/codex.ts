@@ -4,6 +4,7 @@ import type { AssistantTextPhase, BackendInfo, Choice } from "@/shared/workbench
 import {
   type BackendAdapter,
   type BackendHooks,
+  BackendNotices,
   type BackendRunInput,
   type BackendRunResult,
   DELEGATION_DESCRIPTION,
@@ -170,6 +171,12 @@ export class CodexAdapter implements BackendAdapter {
     const toolOutput = new Map<string, string>();
     const fileChanges = new Map<string, unknown>();
     const compactingItems = new Set<string>();
+    const compactionKeys = new Map<string, string>();
+    const notices = new BackendNotices(input.turnId, hooks);
+    let manualCompactionKey = "";
+    let manualCompactionItem = "";
+    let retryEpisode = 0;
+    let retryKey = "";
     let retrying = false;
     const processStatus = () =>
       hooks.event({
@@ -183,6 +190,8 @@ export class CodexAdapter implements BackendAdapter {
     const nativeProgress = () => {
       if (!retrying) return;
       retrying = false;
+      notices.set(retryKey, "retry", "completed");
+      retryKey = "";
       processStatus();
     };
     const delegated = new Map<string, Promise<string>>();
@@ -451,8 +460,30 @@ export class CodexAdapter implements BackendAdapter {
           if (item.type === "agentMessage" && !complete && finishedMessages.has(id)) break;
           nativeProgress();
           if (item.type === "contextCompaction") {
+            let key = compactionKeys.get(id);
+            if (!key) {
+              // The first native item belongs to the explicit command; any
+              // overlapping native compaction still keeps its own identity.
+              if (manualCompactionKey && !manualCompactionItem) {
+                manualCompactionItem = id;
+                key = manualCompactionKey;
+              } else key = `compaction:${id}`;
+              compactionKeys.set(id, key);
+            }
             if (complete) compactingItems.delete(id);
             else compactingItems.add(id);
+            notices.set(
+              key,
+              "compaction",
+              !complete
+                ? "running"
+                : item.status === "interrupted"
+                  ? "interrupted"
+                  : item.status === "failed" || item.success === false
+                    ? "error"
+                    : "completed",
+              string(object(item.error).message) || undefined,
+            );
             processStatus();
           } else if (item.type === "reasoning" && complete) {
             // Summary and raw reasoning can describe the same work. Keep the
@@ -532,6 +563,16 @@ export class CodexAdapter implements BackendAdapter {
           break;
         }
         case "thread/compacted":
+          if (manualCompactionKey) notices.set(manualCompactionKey, "compaction", "completed");
+          else if (compactingItems.size === 1) {
+            const id = compactingItems.values().next().value;
+            if (id !== undefined) {
+              notices.set(compactionKeys.get(id) || `compaction:${id}`, "compaction", "completed");
+              compactingItems.delete(id);
+              processStatus();
+            }
+          } else if (!compactionKeys.size)
+            notices.set("compaction:thread", "compaction", "completed");
           if (compact) done.resolve();
           break;
         case "turn/completed": {
@@ -545,10 +586,14 @@ export class CodexAdapter implements BackendAdapter {
         case "error": {
           const description = string(object(params.error).message) || "Codex 请求失败。";
           if (params.willRetry === true) {
+            retryKey ||= `retry:${++retryEpisode}`;
             retrying = true;
             processStatus();
-            hooks.event({ type: "notice", topic: "retry", text: description });
-          } else done.reject(new Error(description));
+            notices.set(retryKey, "retry", "running", description);
+          } else {
+            if (retryKey) notices.set(retryKey, "retry", "error", description);
+            done.reject(new Error(description));
+          }
           break;
         }
         case "warning":
@@ -744,6 +789,8 @@ export class CodexAdapter implements BackendAdapter {
           throw new Error(
             "Codex /compact 不接受参数或图片附件。 / Codex /compact does not accept arguments or attachments.",
           );
+        manualCompactionKey = "compaction:manual";
+        notices.set(manualCompactionKey, "compaction", "running");
         hooks.event({ type: "process-status", status: { phase: "compacting" } });
         this.sessionHooks.startTurn();
         await transport.request("thread/compact/start", { threadId: this.threadId }, 60_000);
@@ -790,10 +837,21 @@ export class CodexAdapter implements BackendAdapter {
       hooks.signal.throwIfAborted();
       if (compact) {
         hooks.event({ type: "process-status", status: null });
-        hooks.event({ type: "notice", topic: "info", text: "Codex /compact completed." });
+        notices.set(manualCompactionKey, "compaction", "completed");
       }
       completed = true;
       return { text, nativeSessionId: this.threadId, nativeSessionFile };
+    } catch (error) {
+      if (manualCompactionKey)
+        notices.set(
+          manualCompactionKey,
+          "compaction",
+          hooks.signal.aborted || (error instanceof Error && error.name === "AbortError")
+            ? "interrupted"
+            : "error",
+          hooks.signal.aborted ? undefined : messageOf(error),
+        );
+      throw error;
     } finally {
       closing = true;
       hooks.signal.removeEventListener("abort", abort);

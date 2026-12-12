@@ -707,15 +707,204 @@ describe("Claude SDK bridge", () => {
       { type: "process-status", status: { phase: "requesting" } },
       { type: "process-status", status: null },
     ]);
-    expect(test.events).toContainEqual({
-      type: "notice",
-      topic: "compaction",
-      text: "Native compaction failed",
-    });
+    expect(test.events).toContainEqual(
+      expect.objectContaining({
+        type: "notice",
+        topic: "compaction",
+        status: "error",
+        text: expect.stringContaining("Native compaction failed"),
+      }),
+    );
     expect(test.events.filter((event) => event.type === "text")).toEqual([
       { type: "text", text: "delegation-disabled", sourceId: "msg-1" },
     ]);
   }, 25_000);
+
+  it("keeps retry episodes until root progress and retains native retry diagnostics after recovery", async () => {
+    const test = await fixture();
+    test.input.allowDelegation = false;
+    sdk.messages = [
+      { type: "system", subtype: "api_retry", attempt: 1, max_retries: 3, error_status: 529 },
+      { type: "stream_event", event: { type: "ping" } },
+      { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 12 } } },
+      { type: "system", subtype: "status", status: "requesting" },
+      { type: "system", subtype: "api_retry", attempt: 2, max_retries: 3, error_status: 503 },
+      { type: "stream_event", event: { type: "message_start", message: { id: "recovered" } } },
+      { type: "system", subtype: "api_retry", attempt: 1, error_status: 429 },
+      {
+        type: "assistant",
+        error: "rate_limit",
+        message: { content: [{ type: "text", text: "Native API error" }] },
+      },
+      {
+        type: "stream_event",
+        parent_tool_use_id: "child",
+        event: { type: "message_start", message: { id: "child-response" } },
+      },
+    ];
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    const notices = test.events.filter((event) => event.type === "notice");
+    expect(notices.map((event) => [event.id, event.status])).toEqual([
+      ["turn-test:retry:1", "running"],
+      ["turn-test:retry:1", "running"],
+      ["turn-test:retry:1", "completed"],
+      ["turn-test:retry:2", "running"],
+      ["turn-test:retry:2", "completed"],
+    ]);
+    expect(notices[2]?.text).toContain('"error_status":529');
+    expect(notices[2]?.text).toContain('"error_status":503');
+    const recovered = test.events.findIndex(
+      (event) =>
+        event.type === "notice" && event.id === "turn-test:retry:2" && event.status === "completed",
+    );
+    const apiError = test.events.findIndex(
+      (event) => event.type === "text" && event.text === "Native API error",
+    );
+    expect(recovered).toBeGreaterThan(apiError);
+  }, 25_000);
+
+  it("coalesces manual compaction status and compact_boundary without persisting requesting chatter", async () => {
+    const test = await fixture();
+    test.input.allowDelegation = false;
+    test.input.prompt = "/compact";
+    sdk.commands = [
+      { name: "compact", description: "Compact context", argumentHint: "", builtin: true },
+    ];
+    sdk.messages = [
+      { type: "system", subtype: "status", status: "compacting" },
+      { type: "system", subtype: "status", status: "compacting" },
+      { type: "system", subtype: "status", status: null },
+      { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual" } },
+      { type: "system", subtype: "status", status: "requesting" },
+    ];
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(
+      test.events.flatMap((event) =>
+        event.type === "notice" ? [[event.id, event.topic, event.status]] : [],
+      ),
+    ).toEqual([
+      ["turn-test:compaction:1", "compaction", "running"],
+      ["turn-test:compaction:1", "compaction", "running"],
+      ["turn-test:compaction:1", "compaction", "completed"],
+    ]);
+  }, 25_000);
+
+  it("treats compact_error on the closing status as failure before any success transition", async () => {
+    const test = await fixture();
+    test.input.allowDelegation = false;
+    sdk.messages = [
+      { type: "system", subtype: "status", status: "compacting" },
+      { type: "system", subtype: "status", status: null, compact_error: "Native summary failed" },
+      { type: "system", subtype: "compact_boundary" },
+      { type: "system", subtype: "notification", message: "Native recoverable notification" },
+    ];
+    await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+    expect(
+      test.events.flatMap((event) =>
+        event.type === "notice" && event.topic === "compaction" ? [[event.id, event.status]] : [],
+      ),
+    ).toEqual([
+      ["turn-test:compaction:1", "running"],
+      ["turn-test:compaction:1", "error"],
+    ]);
+    expect(test.events).toContainEqual({
+      type: "notice",
+      topic: "info",
+      text: "Native recoverable notification",
+    });
+  }, 25_000);
+
+  it.each([null, "requesting"] as const)(
+    "honors a native failed compaction result without an error detail (status=%s)",
+    async (status) => {
+      const test = await fixture();
+      test.input.allowDelegation = false;
+      sdk.messages = [
+        { type: "system", subtype: "status", status: "compacting" },
+        { type: "system", subtype: "status", status, compact_result: "failed" },
+        { type: "system", subtype: "compact_boundary" },
+      ];
+      await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+      expect(
+        test.events.flatMap((event) =>
+          event.type === "notice" && event.topic === "compaction" ? [[event.id, event.status]] : [],
+        ),
+      ).toEqual([
+        ["turn-test:compaction:1", "running"],
+        ["turn-test:compaction:1", "error"],
+      ]);
+    },
+    25_000,
+  );
+
+  it.each([null, "requesting"] as const)(
+    "does not infer compaction success from a closing status without a native outcome (status=%s)",
+    async (status) => {
+      const test = await fixture();
+      test.input.allowDelegation = false;
+      sdk.messages = [
+        { type: "system", subtype: "status", status: "compacting" },
+        { type: "system", subtype: "status", status },
+      ];
+      await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+      expect(
+        test.events.flatMap((event) => (event.type === "notice" ? [event.status] : [])),
+      ).toEqual(["running"]);
+    },
+    25_000,
+  );
+
+  it.each([true, false])(
+    "retains an explicitly successful native compaction result (started=%s)",
+    async (started) => {
+      const test = await fixture();
+      test.input.allowDelegation = false;
+      sdk.messages = [
+        ...(started ? [{ type: "system", subtype: "status", status: "compacting" }] : []),
+        { type: "system", subtype: "status", status: null, compact_result: "success" },
+        { type: "system", subtype: "compact_boundary" },
+      ];
+      await new ClaudeAdapter(test.info).run(test.input, test.hooks);
+      expect(
+        test.events.flatMap((event) => (event.type === "notice" ? [[event.id, event.status]] : [])),
+      ).toEqual([
+        ...(started ? [["turn-test:compaction:1", "running"]] : []),
+        ["turn-test:compaction:1", "completed"],
+      ]);
+    },
+    25_000,
+  );
+
+  it.each(["success", "error", "cancel"])(
+    "does not infer unfinished compaction success from %s cleanup",
+    async (outcome) => {
+      const test = await fixture();
+      test.input.allowDelegation = false;
+      sdk.messages = [{ type: "system", subtype: "status", status: "compacting" }];
+      if (outcome === "error")
+        sdk.messages.push({
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: true,
+          result: "Native terminal failure",
+        });
+      if (outcome === "cancel") {
+        const controller = new AbortController();
+        test.hooks.signal = controller.signal;
+        test.hooks.event = (event) => {
+          test.events.push(event);
+          if (event.type === "notice" && event.topic === "compaction") controller.abort();
+        };
+      }
+      const run = new ClaudeAdapter(test.info).run(test.input, test.hooks);
+      if (outcome === "success") await run;
+      else await expect(run).rejects.toThrow();
+      expect(
+        test.events.flatMap((event) => (event.type === "notice" ? [event.status] : [])),
+      ).toEqual(["running"]);
+    },
+    25_000,
+  );
 
   it("updates a native background task on its original tool while preserving arguments and results", async () => {
     const test = await fixture();

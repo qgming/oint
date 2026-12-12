@@ -100,7 +100,7 @@ export function SessionStatus({
         .then(
           (tasks) => {
             if (active) {
-              setBackground(tasks);
+              setBackground(tasks.filter((task) => task.status === "running"));
               setBackgroundError(false);
             }
           },
@@ -428,11 +428,8 @@ export function SessionStatus({
                         {task.name} · {task.pid}
                       </span>
                       <span className="wb-status-value wb-status-current">
-                        <span
-                          className="wb-status-dot"
-                          data-state={task.status === "running" ? "running" : "idle"}
-                        />
-                        {task.status === "running" ? text.backgroundRunning : text.backgroundExited}
+                        <span className="wb-status-dot" data-state="running" />
+                        {text.backgroundRunning}
                       </span>
                     </div>
                   ))

@@ -100,6 +100,31 @@ function optionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
 }
 
+function messageNotice(value: unknown): boolean {
+  return (
+    record(value) &&
+    [
+      "cancelled",
+      "interrupted",
+      "failed",
+      "model",
+      "agent",
+      "agent-mode",
+      "compaction",
+      "retry",
+      "extension",
+      "warning",
+      "info",
+    ].includes(String(value.kind)) &&
+    (value.status === undefined ||
+      ["running", "completed", "interrupted", "error"].includes(String(value.status))) &&
+    optionalString(value.detail) &&
+    optionalString(value.from) &&
+    optionalString(value.to) &&
+    (value.backend === undefined || BACKEND_IDS.includes(value.backend as BackendId))
+  );
+}
+
 function attachments(value: unknown): boolean {
   return (
     value === undefined ||
@@ -414,28 +439,7 @@ function validateData(value: unknown): asserts value is WorkbenchData {
           message.outcome === undefined ||
           ["completed", "cancelled", "error"].includes(String(message.outcome))
         ) ||
-        !(
-          message.notice === undefined ||
-          (record(message.notice) &&
-            [
-              "cancelled",
-              "interrupted",
-              "failed",
-              "model",
-              "agent",
-              "agent-mode",
-              "compaction",
-              "retry",
-              "extension",
-              "warning",
-              "info",
-            ].includes(String(message.notice.kind)) &&
-            optionalString(message.notice.detail) &&
-            optionalString(message.notice.from) &&
-            optionalString(message.notice.to) &&
-            (message.notice.backend === undefined ||
-              BACKEND_IDS.includes(message.notice.backend as (typeof BACKEND_IDS)[number])))
-        ) ||
+        !(message.notice === undefined || messageNotice(message.notice)) ||
         !attachments(message.attachments) ||
         !tools(message.tools) ||
         !(
@@ -463,14 +467,16 @@ function validateData(value: unknown): asserts value is WorkbenchData {
                   ? typeof part.messageId === "string"
                   : part.type === "tool"
                     ? typeof part.toolId === "string"
-                    : ["text", "reasoning"].includes(String(part.type)) &&
-                      typeof part.text === "string" &&
-                      (part.type !== "text" ||
-                        (optionalString(part.sourceId) &&
-                          (part.phase === undefined ||
-                            ["commentary", "partial_answer", "final_answer"].includes(
-                              String(part.phase),
-                            ))))),
+                    : part.type === "notice"
+                      ? typeof part.id === "string" && messageNotice(part.notice)
+                      : ["text", "reasoning"].includes(String(part.type)) &&
+                        typeof part.text === "string" &&
+                        (part.type !== "text" ||
+                          (optionalString(part.sourceId) &&
+                            (part.phase === undefined ||
+                              ["commentary", "partial_answer", "final_answer"].includes(
+                                String(part.phase),
+                              ))))),
             ))
         ) ||
         !Number.isFinite(message.createdAt) ||

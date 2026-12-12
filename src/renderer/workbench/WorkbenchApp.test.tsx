@@ -255,7 +255,22 @@ function mockApi(initial: WorkbenchSnapshot) {
       });
       return updated;
     }),
-    removeProject: vi.fn(async () => {}),
+    removeProject: vi.fn(async (id) => {
+      const ids = new Set(
+        current.sessions.filter((session) => session.projectId === id).map((session) => session.id),
+      );
+      publish({
+        ...current,
+        revision: current.revision + 1,
+        projects: current.projects.filter((project) => project.id !== id),
+        sessions: current.sessions.filter((session) => !ids.has(session.id)),
+        tasks: current.tasks.filter(
+          (task) => !ids.has(task.parentSessionId) && !ids.has(task.childSessionId),
+        ),
+        teams: current.teams.filter((team) => team.projectId !== id),
+        approvals: current.approvals.filter((approval) => !ids.has(approval.sessionId)),
+      });
+    }),
     createSession: vi.fn(async (input) => {
       const created = session({ ...input, id: "created", title: "New task" });
       publish({
@@ -1870,6 +1885,59 @@ describe("CLI workbench", () => {
     expect(screen.getByRole("button", { name: "New conversation: Example" })).toBeTruthy();
     expect(api.createSession).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "removes a project and its Oint archives without restoring them when re-added (other project: %s)",
+    async (keepOther) => {
+      const initial = fixture({
+        sessions: [
+          session(),
+          session({ id: "archived", title: "Archived task", archivedAt: createdAt }),
+        ],
+      });
+      if (keepOther) {
+        initial.projects.push({ id: "other", name: "Other", path: "D:\\other", createdAt });
+        initial.sessions.push(
+          session({ id: "other-session", projectId: "other", title: "Other task" }),
+        );
+      }
+      const { api } = mockApi(initial);
+      render(<WorkbenchApp api={api} />);
+      await screen.findByRole("textbox", { name: text.placeholder });
+      fireEvent.click(screen.getByRole("button", { name: `${text.projectOptions}: Example` }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: text.removeProject }));
+      const dialog = screen.getByRole("dialog", { name: text.removeProject });
+      expect(within(dialog).getByText(text.removeProjectDescription)).toBeTruthy();
+      expect(api.removeProject).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole("button", { name: text.confirmRemove }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(api.removeProject).toHaveBeenCalledExactlyOnceWith("project");
+      expect(screen.queryByRole("button", { name: "Example" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Review changes" })).toBeNull();
+      expect(localStorage.getItem("oint.workbench.session")).toBe(
+        keepOther ? "other-session" : null,
+      );
+      expect(localStorage.getItem("oint.workbench.project")).toBe(keepOther ? "other" : null);
+      if (keepOther) expect(screen.getByRole("region", { name: "Other task" })).toBeTruthy();
+      else expect(screen.queryByRole("textbox", { name: text.placeholder })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: text.settings }));
+      const settings = screen.getByRole("dialog", { name: text.settings });
+      fireEvent.click(within(settings).getByRole("tab", { name: text.archives }));
+      expect(within(settings).getByText(text.archivesEmpty)).toBeTruthy();
+      fireEvent.click(within(settings).getByRole("button", { name: text.close }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await act(() => api.addProject(initial.projects[0]!.path));
+      expect(await screen.findByRole("button", { name: "Added" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+      expect(screen.queryByText("Archived task")).toBeNull();
+      expect(api.archiveSession).not.toHaveBeenCalled();
+      expect(api.restoreSession).not.toHaveBeenCalled();
+      expect(api.deleteSession).not.toHaveBeenCalled();
+      expect(api.createSession).not.toHaveBeenCalled();
+    },
+  );
 
   it("archives the current conversation, restores it from settings and keeps its draft", async () => {
     const { api } = mockApi(

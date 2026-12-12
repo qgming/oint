@@ -487,6 +487,12 @@ describe("native adapter protocol contracts", () => {
     expect((await new PiAdapter(test.info).run(test.input, test.hooks)).text).toBe(
       "Native summary",
     );
+    expect(
+      test.events.flatMap((event) => (event.type === "notice" ? [[event.id, event.status]] : [])),
+    ).toEqual([
+      ["turn-test:compaction:manual", "running"],
+      ["turn-test:compaction:manual", "completed"],
+    ]);
   }, 20_000);
   it.each([false, true])(
     "Codex steering uses the live turn identity and only falls back for an unsupported RPC (%s)",
@@ -640,10 +646,100 @@ describe("native adapter protocol contracts", () => {
     ]);
     expect(
       test.events.filter(
-        (event) => event.type === "notice" && event.text === "Native temporary connection failure",
+        (event) =>
+          event.type === "notice" &&
+          event.status === "running" &&
+          event.text.includes("Native temporary connection failure"),
       ),
     ).toHaveLength(2);
+    const retryNotices = test.events
+      .filter((event) => event.type === "notice")
+      .filter((event) => event.topic === "retry");
+    expect(retryNotices.map((event) => [event.id, event.status])).toEqual([
+      ["turn-test:retry:1", "running"],
+      ["turn-test:retry:1", "completed"],
+      ["turn-test:retry:2", "running"],
+      ["turn-test:retry:2", "completed"],
+    ]);
+    expect(
+      retryNotices.every((event) => event.text.includes("Native temporary connection failure")),
+    ).toBe(true);
   }, 25_000);
+
+  it("Codex keeps retry diagnostics in one episode and does not mistake usage or warnings for recovery", async () => {
+    const notifications = [
+      { method: "error", params: { willRetry: true, error: { message: "Connection dropped" } } },
+      {
+        method: "thread/tokenUsage/updated",
+        params: { tokenUsage: { last: { totalTokens: 12 } } },
+      },
+      { method: "warning", params: { message: "Native recoverable warning" } },
+      {
+        method: "error",
+        params: { willRetry: true, error: { message: "Reconnect attempt failed" } },
+      },
+      { method: "error", params: { willRetry: false, error: { message: "Retries exhausted" } } },
+    ];
+    const script = codexMock.replace(
+      "send({id:'approval',method:",
+      `${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}send({id:'approval',method:`,
+    );
+    const test = await fixture("codex", script);
+    await expect(new CodexAdapter(test.info).run(test.input, test.hooks)).rejects.toThrow(
+      "Retries exhausted",
+    );
+    const notices = test.events.filter((event) => event.type === "notice");
+    expect(
+      notices.filter((event) => event.topic === "retry").map((event) => [event.id, event.status]),
+    ).toEqual([
+      ["turn-test:retry:1", "running"],
+      ["turn-test:retry:1", "running"],
+      ["turn-test:retry:1", "error"],
+    ]);
+    expect(notices.at(-1)?.text).toContain("Connection dropped");
+    expect(notices.at(-1)?.text).toContain("Reconnect attempt failed");
+    expect(notices.at(-1)?.text).toContain("Retries exhausted");
+    expect(notices).toContainEqual({
+      type: "notice",
+      topic: "warning",
+      text: "Native recoverable warning",
+    });
+  }, 25_000);
+
+  it.each(["completed", "failed", "interrupted"])(
+    "Codex coalesces manual and native compaction when %s",
+    async (status) => {
+      const script = codexMock.replace(
+        "function handle(m){",
+        `function handle(m){
+        if(m.method==='thread/compact/start'){
+          send({id:m.id,result:{}});
+          send({method:'item/started',params:{threadId:'native-thread',item:{type:'contextCompaction',id:'manual-native'}}});
+          send({method:'item/completed',params:{threadId:'native-thread',item:{type:'contextCompaction',id:'manual-native',status:'${status}',error:${status === "failed" ? "{message:'Native manual failure'}" : "null"}}}});
+          ${status === "completed" ? "send({method:'thread/compacted',params:{threadId:'native-thread'}});" : ""}
+          send({method:'turn/completed',params:{threadId:'native-thread',turn:{status:'${status}',error:{message:'Native manual failure'}}}});
+          return;
+        }
+      `,
+      );
+      const test = await fixture("codex", script);
+      test.input.prompt = "/compact";
+      const run = new CodexAdapter(test.info).run(test.input, test.hooks);
+      if (status === "completed") await run;
+      else
+        await expect(run).rejects.toThrow(
+          status === "failed" ? "Native manual failure" : "任务已停止",
+        );
+      const compactions = test.events.filter((event) => event.type === "notice");
+      expect(compactions.map((event) => [event.id, event.topic, event.status])).toEqual([
+        ["turn-test:compaction:manual", "compaction", "running"],
+        ["turn-test:compaction:manual", "compaction", "running"],
+        ["turn-test:compaction:manual", "compaction", status === "failed" ? "error" : status],
+      ]);
+      expect(compactions.some((event) => event.topic === "info")).toBe(false);
+    },
+    25_000,
+  );
 
   it("Codex preserves real commentary, partial and final phases and classifies late snapshots by item ID", async () => {
     const params = { threadId: "native-thread", turnId: "native-turn" };
@@ -930,6 +1026,17 @@ describe("native adapter protocol contracts", () => {
     expect(
       test.events.some((event) => event.type === "tool" && event.name === "contextCompaction"),
     ).toBe(false);
+    expect(
+      test.events
+        .filter((event) => event.type === "notice")
+        .filter((event) => event.topic === "compaction")
+        .map((event) => [event.id, event.status]),
+    ).toEqual([
+      ["turn-test:compaction:compact-a", "running"],
+      ["turn-test:compaction:compact-b", "running"],
+      ["turn-test:compaction:compact-a", "completed"],
+      ["turn-test:compaction:compact-b", "completed"],
+    ]);
   }, 25_000);
 
   it("Pi relays native compaction, retries and extension errors without inventing progress", async () => {
@@ -974,6 +1081,146 @@ describe("native adapter protocol contracts", () => {
       type: "notice",
       topic: "extension",
       text: "Native extension failed",
+    });
+  }, 25_000);
+
+  it.each([
+    [{ aborted: false, willRetry: false }, "completed"],
+    [{ aborted: false, errorMessage: "Native summary failed" }, "error"],
+    [{ aborted: true, errorMessage: "Native summary cancelled" }, "interrupted"],
+  ] as const)(
+    "Pi preserves the native automatic compaction outcome %j",
+    async (outcome, status) => {
+      const notifications = [
+        { type: "auto_compaction_start", reason: "threshold" },
+        { type: "auto_compaction_end", ...outcome },
+      ];
+      const script = piMock.replace(
+        "send({type:'agent_end'});",
+        `send({type:'agent_end'});${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}`,
+      );
+      const test = await fixture("pi", script);
+      await new PiAdapter(test.info).run(test.input, test.hooks);
+      const notices = test.events.filter((event) => event.type === "notice");
+      expect(notices.map((event) => [event.id, event.status])).toEqual([
+        ["turn-test:compaction:1", "running"],
+        ["turn-test:compaction:1", status],
+      ]);
+      if ("errorMessage" in outcome) expect(notices.at(-1)?.text).toContain(outcome.errorMessage);
+    },
+    25_000,
+  );
+
+  it.each([true, false])(
+    "Pi waits for the manual compact RPC outcome after native completion (success=%s)",
+    async (success) => {
+      const script = piMock.replace(
+        "function handle(m){",
+        `function handle(m){
+        if(m.type==='get_commands'){send({id:m.id,type:'response',success:true,data:{commands:[]}});return;}
+        if(m.type==='compact'){
+          send({type:'auto_compaction_start'});
+          send({type:'auto_compaction_end',aborted:false,willRetry:false});
+          send({id:m.id,type:'response',success:${success},${success ? "data:{summary:'Manual summary'}" : "error:'Native compact RPC failure'"}});
+          return;
+        }
+      `,
+      );
+      const test = await fixture("pi", script);
+      test.input.prompt = "/compact";
+      const run = new PiAdapter(test.info).run(test.input, test.hooks);
+      if (success) expect((await run).text).toBe("Manual summary");
+      else await expect(run).rejects.toThrow("Native compact RPC failure");
+      expect(
+        test.events.flatMap((event) => (event.type === "notice" ? [[event.id, event.status]] : [])),
+      ).toEqual([
+        ["turn-test:compaction:manual", "running"],
+        ["turn-test:compaction:manual", "running"],
+        ["turn-test:compaction:manual", success ? "completed" : "error"],
+      ]);
+    },
+    25_000,
+  );
+
+  it("Pi keeps an explicitly cancelled manual compact as interrupted", async () => {
+    const script = piMock.replace(
+      "function handle(m){",
+      `function handle(m){
+        if(m.type==='get_commands'){send({id:m.id,type:'response',success:true,data:{commands:[]}});return;}
+        if(m.type==='compact'){send({type:'auto_compaction_start'});return;}
+      `,
+    );
+    const test = await fixture("pi", script);
+    test.input.prompt = "/compact";
+    test.hooks.event = (event) => {
+      test.events.push(event);
+      // Cancel only after the native start, not while preparing the command.
+      if (
+        event.type === "notice" &&
+        test.events.filter((item) => item.type === "notice").length === 2
+      )
+        test.controller.abort();
+    };
+    await expect(new PiAdapter(test.info).run(test.input, test.hooks)).rejects.toThrow();
+    expect(test.events.flatMap((event) => (event.type === "notice" ? [event.status] : []))).toEqual(
+      ["running", "running", "interrupted"],
+    );
+  }, 25_000);
+
+  it.each([true, false])(
+    "Pi persists native retry recovery/exhaustion without losing diagnostics (success=%s)",
+    async (success) => {
+      const notifications = [
+        {
+          type: "message_end",
+          message: { role: "assistant", stopReason: "error", errorMessage: "Previous API failure" },
+        },
+        {
+          type: "auto_retry_start",
+          errorMessage: "Provider overloaded",
+          attempt: 1,
+          maxAttempts: 3,
+        },
+        { type: "auto_retry_start", errorMessage: "Connection reset", attempt: 2, maxAttempts: 3 },
+        {
+          type: "auto_retry_end",
+          success,
+          finalError: success ? undefined : "Retry budget exhausted",
+        },
+      ];
+      const script = piMock.replace(
+        "send({type:'agent_end'});",
+        `send({type:'agent_end'});${notifications.map((event) => `send(${JSON.stringify(event)});`).join("")}`,
+      );
+      const test = await fixture("pi", script);
+      const run = new PiAdapter(test.info).run(test.input, test.hooks);
+      if (success) await run;
+      else await expect(run).rejects.toThrow("Retry budget exhausted");
+      const notices = test.events.filter((event) => event.type === "notice");
+      expect(notices.map((event) => [event.id, event.status])).toEqual([
+        ["turn-test:retry:1", "running"],
+        ["turn-test:retry:1", "running"],
+        ["turn-test:retry:1", success ? "completed" : "error"],
+      ]);
+      expect(notices.at(-1)?.text).toContain("Provider overloaded");
+      expect(notices.at(-1)?.text).toContain("Connection reset");
+    },
+    25_000,
+  );
+
+  it("Pi leaves unfinished lifecycle notices running instead of treating settlement cleanup as success", async () => {
+    const script = piMock.replace(
+      "send({type:'agent_end'});",
+      "send({type:'agent_end'});send({type:'auto_compaction_start'});send({type:'auto_retry_start',errorMessage:'Still retrying'});",
+    );
+    const test = await fixture("pi", script);
+    await new PiAdapter(test.info).run(test.input, test.hooks);
+    expect(test.events.flatMap((event) => (event.type === "notice" ? [event.status] : []))).toEqual(
+      ["running", "running"],
+    );
+    expect(test.events.filter((event) => event.type === "process-status").at(-1)).toEqual({
+      type: "process-status",
+      status: null,
     });
   }, 25_000);
 

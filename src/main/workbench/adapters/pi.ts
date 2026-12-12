@@ -6,6 +6,7 @@ import type { BackendInfo, SessionProcessStatus } from "@/shared/workbench";
 import {
   type BackendAdapter,
   type BackendHooks,
+  BackendNotices,
   type BackendRunInput,
   type BackendRunResult,
   type BuiltinTools,
@@ -216,6 +217,7 @@ export class PiAdapter implements BackendAdapter {
     let policyReady = this.policyReady;
     let text = "";
     let error = "";
+    let terminalRetryError = "";
     let nativeSessionId = input.nativeSessionId;
     let nativeSessionFile = input.nativeSessionFile;
     let sessionTitle = "";
@@ -237,6 +239,14 @@ export class PiAdapter implements BackendAdapter {
       string(message.id) || `pi:${input.turnId}:message:${++messageSequence}`;
     let completed = false;
     const processStatuses = new Map<string, SessionProcessStatus>();
+    const notices = new BackendNotices(input.turnId, hooks);
+    let compactionEpisode = 0;
+    let compactionKey = "";
+    let manualCompactionKey = "";
+    let retryEpisode = 0;
+    let retryKey = "";
+    let summaryRetryKey = "";
+    let resubmitKey = "";
     const processStatus = (source: string, status: SessionProcessStatus | null) => {
       processStatuses.delete(source);
       if (status) processStatuses.set(source, status);
@@ -274,11 +284,19 @@ export class PiAdapter implements BackendAdapter {
           receiveSessionTitle(message.name);
           break;
         case "message_start": {
-          if (processStatuses.has("compaction-resubmit"))
+          const body = object(message.message);
+          if (
+            (!body.role || body.role === "assistant") &&
+            processStatuses.has("compaction-resubmit")
+          ) {
             processStatus("compaction-resubmit", null);
+            if (resubmitKey && !terminalRetryError) {
+              notices.set(resubmitKey, "retry", "completed");
+              resubmitKey = "";
+            }
+          }
           streamedText = false;
           streamedThinking = false;
-          const body = object(message.message);
           textSourceId = !body.role || body.role === "assistant" ? messageSource(body) : undefined;
           break;
         }
@@ -329,7 +347,7 @@ export class PiAdapter implements BackendAdapter {
             }
             if (messageBody.stopReason === "error")
               error = string(messageBody.errorMessage) || "Pi 模型请求失败。";
-            else if (messageBody.stopReason !== "aborted") error = "";
+            else if (messageBody.stopReason && messageBody.stopReason !== "aborted") error = "";
             textSourceId = undefined;
             streamedText = false;
             streamedThinking = false;
@@ -367,22 +385,36 @@ export class PiAdapter implements BackendAdapter {
           });
           break;
         }
+        case "auto_compaction_start":
         case "compaction_start":
+          compactionKey ||= manualCompactionKey || `compaction:${++compactionEpisode}`;
+          notices.set(compactionKey, "compaction", "running");
           processStatus("compaction", { phase: "compacting" });
           break;
-        case "compaction_end":
+        case "auto_compaction_end":
+        case "compaction_end": {
+          const key = compactionKey || manualCompactionKey || `compaction:${++compactionEpisode}`;
+          const diagnostic = string(message.errorMessage);
+          const status = message.aborted ? "interrupted" : diagnostic ? "error" : "completed";
+          // The explicit compact RPC must itself succeed before claiming success.
+          if (!manualCompactionKey || status !== "completed")
+            notices.set(key, "compaction", status, diagnostic || undefined);
+          if (summaryRetryKey) {
+            notices.set(summaryRetryKey, "retry", status, diagnostic || undefined);
+            summaryRetryKey = "";
+          }
+          if (!manualCompactionKey) compactionKey = "";
           processStatus("compaction", null);
-          if (message.willRetry === true)
+          if (message.willRetry === true && !message.aborted) {
+            resubmitKey ||= `retry:compaction-resubmit:${++retryEpisode}`;
+            notices.set(resubmitKey, "retry", "running", diagnostic || undefined);
             processStatus("compaction-resubmit", { phase: "retrying" });
-          if (string(message.errorMessage))
-            hooks.event({
-              type: "notice",
-              topic: "compaction",
-              text: string(message.errorMessage),
-            });
+          }
           break;
+        }
         case "auto_retry_start":
-          error = "";
+          retryKey ||= `retry:${++retryEpisode}`;
+          notices.set(retryKey, "retry", "running", string(message.errorMessage) || undefined);
           processStatus("retry", {
             phase: "retrying",
             ...(string(message.errorMessage) ? { label: string(message.errorMessage) } : {}),
@@ -390,21 +422,50 @@ export class PiAdapter implements BackendAdapter {
           break;
         case "auto_retry_end":
           processStatus("retry", null);
-          if (message.success === false) error = string(message.finalError) || "Pi 重试失败。";
+          if (message.success === false && !message.aborted)
+            terminalRetryError = error = string(message.finalError) || "Pi 重试失败。";
+          if (retryKey && (message.aborted || typeof message.success === "boolean")) {
+            notices.set(
+              retryKey,
+              "retry",
+              message.aborted ? "interrupted" : message.success ? "completed" : "error",
+              string(message.finalError) || undefined,
+            );
+            retryKey = "";
+          }
+          if (message.success === true && !message.aborted && !terminalRetryError) error = "";
           break;
         case "summarization_retry_scheduled":
+          summaryRetryKey ||= `retry:summary:${++retryEpisode}`;
+          notices.set(
+            summaryRetryKey,
+            "retry",
+            "running",
+            string(message.errorMessage) || undefined,
+          );
           processStatus("summary-retry", {
             phase: "retrying",
             ...(string(message.errorMessage) ? { label: string(message.errorMessage) } : {}),
           });
           break;
         case "summarization_retry_attempt_start":
+          summaryRetryKey ||= `retry:summary:${++retryEpisode}`;
+          notices.set(summaryRetryKey, "retry", "running");
           processStatus("summary-retry", {
             phase: message.source === "compaction" ? "compacting" : "retrying",
           });
           break;
         case "summarization_retry_finished":
           processStatus("summary-retry", null);
+          if (summaryRetryKey && (message.aborted || typeof message.success === "boolean")) {
+            notices.set(
+              summaryRetryKey,
+              "retry",
+              message.aborted ? "interrupted" : message.success ? "completed" : "error",
+              string(message.errorMessage) || undefined,
+            );
+            summaryRetryKey = "";
+          }
           break;
         case "extension_error":
           if (string(message.error))
@@ -475,6 +536,8 @@ export class PiAdapter implements BackendAdapter {
         !array(commands?.commands).some((value) => object(value).name === "compact")
       ) {
         if (images.length) throw new Error("/compact 不接受图片附件。");
+        compactionKey = manualCompactionKey = "compaction:manual";
+        notices.set(manualCompactionKey, "compaction", "running");
         hooks.event({ type: "process-status", status: { phase: "compacting" } });
         this.sessionHooks.startTurn();
         const result = await transport
@@ -484,6 +547,8 @@ export class PiAdapter implements BackendAdapter {
             300_000,
           )
           .finally(() => this.sessionHooks.settleTurn());
+        hooks.signal.throwIfAborted();
+        notices.set(manualCompactionKey, "compaction", "completed");
         hooks.event({ type: "process-status", status: null });
         if (string(result.summary)) {
           text = string(result.summary);
@@ -500,7 +565,7 @@ export class PiAdapter implements BackendAdapter {
         else await Promise.race([done.promise, transport.failed.promise]);
       }
       hooks.signal.throwIfAborted();
-      if (error) throw new Error(error);
+      if (terminalRetryError || error) throw new Error(terminalRetryError || error);
       const finalState = await transport.request("get_state");
       const stats = await transport.request("get_session_stats", {}, 3000).catch(() => undefined);
       const context = object(stats?.contextUsage);
@@ -520,6 +585,15 @@ export class PiAdapter implements BackendAdapter {
       receiveSessionTitle(finalState.sessionName);
       completed = true;
       return { text, nativeSessionId, nativeSessionFile };
+    } catch (error) {
+      if (manualCompactionKey)
+        notices.set(
+          manualCompactionKey,
+          "compaction",
+          hooks.signal.aborted || this.stopped ? "interrupted" : "error",
+          hooks.signal.aborted || this.stopped ? undefined : messageOf(error),
+        );
+      throw error;
     } finally {
       hooks.signal.removeEventListener("abort", abort);
       if (input.keepAlive && process.alive) {

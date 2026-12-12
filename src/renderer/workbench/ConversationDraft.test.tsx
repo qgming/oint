@@ -282,6 +282,154 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("conversation composer primary action", () => {
+  const text = strings("en-US");
+
+  it.each(["running", "queued", "waiting-child", "waiting-approval"] as const)(
+    "switches one button between stop and send while %s without losing focus or submitting an empty draft",
+    async (status) => {
+      const { snapshot, api } = fixture();
+      snapshot.sessions[0]!.status = status;
+      const view = render(
+        <Conversation
+          session={snapshot.sessions[0]!}
+          snapshot={snapshot}
+          text={text}
+          api={api}
+          onSelect={vi.fn()}
+          reportError={vi.fn()}
+          onDraftChange={vi.fn()}
+        />,
+      );
+      await act(async () => {});
+      const action = screen.getByRole("button", { name: text.stop });
+      expect(action.getAttribute("type")).toBe("button");
+      expect(screen.queryByRole("button", { name: text.queueMessage })).toBeNull();
+      expect(
+        view.container.querySelectorAll('[data-slot="input-group"] button[type="submit"]'),
+      ).toHaveLength(0);
+      fireEvent.keyDown(draftInput(), { key: "Enter", code: "Enter" });
+      expect(api.send).not.toHaveBeenCalled();
+      expect(api.stop).not.toHaveBeenCalled();
+
+      action.focus();
+      fireEvent.change(draftInput(), { target: { value: "Next instruction" } });
+      expect(screen.getByRole("button", { name: text.queueMessage })).toBe(action);
+      expect(document.activeElement).toBe(action);
+      expect(action.getAttribute("type")).toBe("submit");
+      expect(screen.queryByRole("button", { name: text.stop })).toBeNull();
+      expect(action.hasAttribute("disabled")).toBe(false);
+      fireEvent.change(draftInput(), { target: { value: "   " } });
+      expect(screen.getByRole("button", { name: text.stop })).toBe(action);
+      fireEvent.click(action);
+      await waitFor(() => expect(api.stop).toHaveBeenCalledExactlyOnceWith("A"));
+      expect(api.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["text", "attachment"] as const)(
+    "queues a %s draft from the single action and switches back to stop after sending",
+    async (content) => {
+      const { snapshot, api } = fixture();
+      snapshot.sessions[0]!.status = "running";
+      const submitted = deferred<void>();
+      vi.mocked(api.send).mockReturnValueOnce(submitted.promise);
+      render(
+        <Conversation
+          session={snapshot.sessions[0]!}
+          snapshot={snapshot}
+          text={text}
+          api={api}
+          onSelect={vi.fn()}
+          reportError={vi.fn()}
+          onDraftChange={vi.fn()}
+          initialDraft={
+            content === "attachment"
+              ? { text: "", attachments: [attachment] }
+              : { text: "Next instruction", attachments: [] }
+          }
+        />,
+      );
+      await act(async () => {});
+      const action = screen.getByRole("button", { name: text.queueMessage });
+      expect(screen.queryByRole("button", { name: text.stop })).toBeNull();
+      fireEvent.click(action);
+      expect(api.send).toHaveBeenCalledExactlyOnceWith({
+        sessionId: "A",
+        text: content === "text" ? "Next instruction" : "",
+        attachments: content === "attachment" ? [attachment] : [],
+        mode: "queue",
+      });
+      expect(screen.getByRole("button", { name: text.queueMessage })).toBe(action);
+      expect(action.hasAttribute("disabled")).toBe(true);
+      expect(screen.queryByRole("button", { name: text.stop })).toBeNull();
+      await act(async () => submitted.resolve());
+      expect(screen.getByRole("button", { name: text.stop })).toBe(action);
+      expect(action.hasAttribute("disabled")).toBe(false);
+      expect(screen.queryByRole("button", { name: text.queueMessage })).toBeNull();
+      expect(api.stop).not.toHaveBeenCalled();
+    },
+  );
+
+  it("restores the send action and draft after a failed queued send", async () => {
+    const { snapshot, api } = fixture();
+    snapshot.sessions[0]!.status = "running";
+    const reportError = vi.fn();
+    vi.mocked(api.send).mockRejectedValueOnce(new Error("Queue failed"));
+    render(
+      <Conversation
+        session={snapshot.sessions[0]!}
+        snapshot={snapshot}
+        text={text}
+        api={api}
+        onSelect={vi.fn()}
+        reportError={reportError}
+        onDraftChange={vi.fn()}
+        initialDraft={{ text: "Keep my instruction", attachments: [] }}
+      />,
+    );
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", { name: text.queueMessage }));
+    await waitFor(() => expect(reportError).toHaveBeenCalled());
+    expect(draftInput().value).toBe("Keep my instruction");
+    expect(screen.queryByRole("button", { name: text.stop })).toBeNull();
+    expect(screen.getByRole("button", { name: text.queueMessage }).hasAttribute("disabled")).toBe(
+      false,
+    );
+  });
+
+  it.each([false, true])(
+    "disables the single action while stopping (draft: %s)",
+    async (withDraft) => {
+      const { snapshot, api } = fixture();
+      snapshot.sessions[0]!.status = "stopping";
+      render(
+        <Conversation
+          session={snapshot.sessions[0]!}
+          snapshot={snapshot}
+          text={text}
+          api={api}
+          onSelect={vi.fn()}
+          reportError={vi.fn()}
+          onDraftChange={vi.fn()}
+          initialDraft={{ text: withDraft ? "Wait for stop" : "", attachments: [] }}
+        />,
+      );
+      await act(async () => {});
+      const action = screen.getByRole("button", {
+        name: withDraft ? text.queueMessage : text.stop,
+      });
+      expect(action.hasAttribute("disabled")).toBe(true);
+      expect(
+        screen.queryByRole("button", { name: withDraft ? text.stop : text.queueMessage }),
+      ).toBeNull();
+      fireEvent.click(action);
+      expect(api.send).not.toHaveBeenCalled();
+      expect(api.stop).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("conversation draft attachment restoration", () => {
   it("copies the original user message from a control inside its visible message box", async () => {
     const { snapshot, api } = fixture();

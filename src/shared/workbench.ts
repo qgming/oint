@@ -158,6 +158,8 @@ export type MessagePart =
   | { type: "text"; text: string; phase?: AssistantTextPhase; sourceId?: string }
   | { type: "reasoning"; text: string }
   | { type: "tool"; toolId: string }
+  /** Durable native activity at its actual position in the assistant stream. */
+  | { type: "notice"; id: string; notice: MessageNotice }
   /** Position of an accepted live input within the assistant's streamed output. */
   | { type: "user-message"; messageId: string };
 
@@ -276,6 +278,8 @@ export type NoticeTopic = "compaction" | "retry" | "extension" | "warning" | "in
 
 export interface MessageNotice {
   kind: ConversationNoticeKind;
+  /** Native lifecycle outcome, retained after the activity stops being current. */
+  status?: "running" | "completed" | "interrupted" | "error";
   /** Original native or diagnostic detail revealed from the notice's info icon. */
   detail?: string;
   /** Display labels for the previous value of a configuration switch. */

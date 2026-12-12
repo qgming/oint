@@ -19,6 +19,7 @@ import type { BackendInfo } from "@/shared/workbench";
 import {
   type BackendAdapter,
   type BackendHooks,
+  BackendNotices,
   type BackendRunInput,
   type BackendRunResult,
   DELEGATION_DESCRIPTION,
@@ -118,6 +119,12 @@ export class ClaudeAdapter implements BackendAdapter {
     const toolResults = new Map<string, string>();
     const nativeTasks = new Map<string, NativeTask>();
     let processPhase: "compacting" | "retrying" | "requesting" | null = null;
+    const notices = new BackendNotices(input.turnId, hooks);
+    let compactionEpisode = 0;
+    let compactionKey = "";
+    let compactionBoundaryPending = "";
+    let retryEpisode = 0;
+    let retryKey = "";
     const blocks = new Map<string, string>();
     const thinkingBlocks = new Set<string>();
     const streamingTools = new Map<string, { id: string; name: string; input: string }>();
@@ -130,6 +137,12 @@ export class ClaudeAdapter implements BackendAdapter {
     const processStatus = (phase: typeof processPhase) => {
       processPhase = phase;
       hooks.event({ type: "process-status", status: phase ? { phase } : null });
+    };
+    const retryResumed = () => {
+      if (!retryKey) return;
+      notices.set(retryKey, "retry", "completed");
+      retryKey = "";
+      if (processPhase === "retrying") processStatus(null);
     };
     const taskForTool = (id: string) =>
       [...nativeTasks.values()].find((task) => task.toolId === id);
@@ -659,7 +672,12 @@ export class ClaudeAdapter implements BackendAdapter {
             continue;
           }
           const event = object(message.event);
-          if (processPhase === "retrying" && event.type !== "ping") processStatus(null);
+          if (
+            ["message_start", "content_block_start", "content_block_delta"].includes(
+              string(event.type),
+            )
+          )
+            retryResumed();
           if (event.type === "message_start") streamingMessageId = string(object(event.message).id);
           const blockKey = `${streamingMessageId}:${String(event.index)}`;
           if (event.type === "content_block_start") {
@@ -697,8 +715,14 @@ export class ClaudeAdapter implements BackendAdapter {
             }
           }
         } else if (message.type === "assistant") {
-          if (!message.parent_tool_use_id && processPhase === "retrying") processStatus(null);
           const body = object(message.message);
+          if (
+            !message.parent_tool_use_id &&
+            !message.error &&
+            !message.isApiErrorMessage &&
+            array(body.content).length
+          )
+            retryResumed();
           const envelopeId = message.parent_tool_use_id
             ? string(message.uuid) || `envelope-${++nativeEnvelope}`
             : "";
@@ -873,22 +897,56 @@ export class ClaudeAdapter implements BackendAdapter {
           )
             nativeTask(message);
           else if (message.subtype === "status") {
+            // Native results outrank status transitions. Clearing the current
+            // phase alone cannot prove success, and a failed result may omit detail.
+            if (message.compact_result === "failed" || string(message.compact_error)) {
+              compactionKey ||= compactionBoundaryPending || `compaction:${++compactionEpisode}`;
+              notices.set(
+                compactionKey,
+                "compaction",
+                "error",
+                string(message.compact_error) || undefined,
+              );
+              compactionBoundaryPending = compactionKey;
+              compactionKey = "";
+            } else if (message.compact_result === "success") {
+              const key =
+                compactionKey || compactionBoundaryPending || `compaction:${++compactionEpisode}`;
+              notices.set(key, "compaction", "completed");
+              compactionBoundaryPending = key;
+              compactionKey = "";
+            } else if (message.status === "compacting") {
+              compactionBoundaryPending = "";
+              compactionKey ||= `compaction:${++compactionEpisode}`;
+              notices.set(compactionKey, "compaction", "running");
+            } else if (
+              compactionKey &&
+              (message.status === null || message.status === "requesting")
+            ) {
+              // Older CLIs confirm completion separately via compact_boundary.
+              compactionBoundaryPending = compactionKey;
+              compactionKey = "";
+            }
             if (
               message.status === "compacting" ||
               message.status === "requesting" ||
               message.status === null
             )
               processStatus(message.status);
-            if (string(message.compact_error))
-              hooks.event({
-                type: "notice",
-                topic: "compaction",
-                text: string(message.compact_error),
-              });
+          } else if (message.subtype === "compact_boundary") {
+            const key =
+              compactionKey || compactionBoundaryPending || `compaction:${++compactionEpisode}`;
+            notices.set(key, "compaction", "completed");
+            compactionKey = "";
+            compactionBoundaryPending = "";
+            if (processPhase === "compacting") processStatus(null);
           } else if (message.subtype === "notification")
             hooks.event({ type: "notice", topic: "info", text: string(message.message) });
-          else if (message.subtype === "api_retry") processStatus("retrying");
-          else if (message.subtype === "session_writes_lost")
+          else if (message.subtype === "api_retry") {
+            retryKey ||= `retry:${++retryEpisode}`;
+            notices.set(retryKey, "retry", "running", JSON.stringify(message));
+            processStatus("retrying");
+          } else if (message.subtype === "session_writes_lost")
             throw new Error("Claude Code 无法持久化当前原生会话。请检查磁盘与目录权限后重试。");
         }
       }

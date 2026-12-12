@@ -388,11 +388,88 @@ describe("OpenCode ACP adapter", () => {
       { phase: "retrying", label: "Retry again" },
       null,
     ]);
-    expect(test.events).toContainEqual({
-      type: "notice",
-      topic: "compaction",
-      text: "Native compaction failed",
-    });
+    expect(test.events).toContainEqual(
+      expect.objectContaining({
+        type: "notice",
+        topic: "compaction",
+        status: "error",
+        text: expect.stringContaining("Native compaction failed"),
+      }),
+    );
+  }, 20000);
+
+  it("keeps retry attempts together until native progress, without treating usage as recovery", async () => {
+    const test = await fixture(`
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/retry':{attempt:1,error:{message:'Rate limited'}}}});
+      update({sessionUpdate:'usage_update',used:30,size:1000});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/retry':{attempt:2,error:{message:'Connection reset'}}}});
+      update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Recovered'}});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/retry':null}});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/retry':{attempt:1,error:{message:'Retry second episode'}}}});
+      reply({stopReason:'end_turn'});
+    `);
+    await new OpenCodeAdapter(test.info).run(test.input, test.hooks);
+    const notices = test.events.filter((event) => event.type === "notice");
+    expect(notices.map((event) => [event.id, event.status])).toEqual([
+      ["oint-turn:retry:1", "running"],
+      ["oint-turn:retry:1", "running"],
+      ["oint-turn:retry:1", "completed"],
+      ["oint-turn:retry:2", "running"],
+      ["oint-turn:retry:2", "completed"],
+    ]);
+    expect(notices[2]?.text).toContain("Rate limited");
+    expect(notices[2]?.text).toContain("Connection reset");
+    const recoveredAt = test.events.findIndex(
+      (event) => event.type === "text" && event.text === "Recovered",
+    );
+    expect(recoveredAt).toBeGreaterThan(0);
+    expect(
+      test.events
+        .slice(0, recoveredAt)
+        .filter((event) => event.type === "process-status")
+        .at(-1),
+    ).toEqual({ type: "process-status", status: null });
+  }, 20000);
+
+  it.each(["failure", "cancelled"])(
+    "does not mistake retry marker removal for recovery on %s",
+    async (outcome) => {
+      const test = await fixture(`
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/retry':{attempt:1,error:{message:'Native reconnect failure'}}}});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/retry':null}});
+      ${outcome === "failure" ? "send({id:m.id,error:{code:-32603,message:'Provider failed'}});" : "reply({stopReason:'cancelled'});"}
+    `);
+      await expect(new OpenCodeAdapter(test.info).run(test.input, test.hooks)).rejects.toThrow();
+      expect(
+        test.events.flatMap((event) => (event.type === "notice" ? [event.status] : [])),
+      ).toEqual(["running"]);
+    },
+    20000,
+  );
+
+  it("preserves overlapping native compaction identities and only records explicit outcomes", async () => {
+    const test = await fixture(`
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/compaction':{status:'started',messageId:'compact-a'}}});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/compaction':{status:'started',messageId:'compact-b'}}});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/compaction':{status:'completed',messageId:'compact-a'}}});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/compaction':{status:'failed',messageId:'compact-b',error:{message:'Native overlapping failure'}}}});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/compaction':{status:'started',messageId:'compact-c'}}});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/compaction':{status:'cancelled',messageId:'compact-c'}}});
+      update({sessionUpdate:'session_info_update',_meta:{'opencode/compaction':{status:'started',messageId:'compact-dangling'}}});
+      reply({stopReason:'end_turn'});
+    `);
+    await new OpenCodeAdapter(test.info).run(test.input, test.hooks);
+    expect(
+      test.events.flatMap((event) => (event.type === "notice" ? [[event.id, event.status]] : [])),
+    ).toEqual([
+      ["oint-turn:compaction:compact-a", "running"],
+      ["oint-turn:compaction:compact-b", "running"],
+      ["oint-turn:compaction:compact-a", "completed"],
+      ["oint-turn:compaction:compact-b", "error"],
+      ["oint-turn:compaction:compact-c", "running"],
+      ["oint-turn:compaction:compact-c", "interrupted"],
+      ["oint-turn:compaction:compact-dangling", "running"],
+    ]);
   }, 20000);
 
   it.each([true, false])(
