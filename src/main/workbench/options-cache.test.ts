@@ -1,8 +1,10 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendId, BackendInfo, BackendOptions } from "@/shared/workbench";
+import * as nativeProcesses from "./adapters/process";
 import { BackendMetadataCache, configureBackendMetadataCache } from "./backend-metadata-cache";
 import { CommandSourceWatcher } from "./command-sources";
 import { backendInfo } from "./discovery";
@@ -33,11 +35,8 @@ const protocol = String.raw`
 const fs=require('node:fs');const path=require('node:path');
 const root=__dirname;const log=path.join(root,'launches.jsonl');
 const runs=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').filter(Boolean).length:0;
-const run=runs+1;let overlapping=false;
-const previous=path.join(root,'previous-pid');
-if(fs.existsSync(previous)){try{process.kill(Number(fs.readFileSync(previous,'utf8')),0);overlapping=true;}catch{}}
-fs.writeFileSync(previous,String(process.pid));
-fs.appendFileSync(log,JSON.stringify({run,cwd:process.cwd(),overlapping})+'\n');
+const run=runs+1;
+fs.appendFileSync(log,JSON.stringify({run,cwd:process.cwd()})+'\n');
 const config=path.join(process.cwd(),'.pi','settings.json');
 const selected=JSON.parse(fs.readFileSync(config,'utf8')).model;
 if(fs.existsSync(path.join(root,'touch-config')))fs.writeFileSync(config,JSON.stringify({model:selected+'-native-'+run}));
@@ -91,6 +90,18 @@ async function fixture() {
   const cache = await BackendMetadataCache.open(cacheDirectory);
   caches.push(cache);
   configureBackendMetadataCache(cache);
+  const active = new Set<ChildProcessWithoutNullStreams>();
+  const overlapping: boolean[] = [];
+  const spawnOwned = nativeProcesses.spawnOwned;
+  vi.spyOn(nativeProcesses, "spawnOwned").mockImplementation((...args) => {
+    // Track the exact owned child through close, not a PID the OS can recycle.
+    const overlap = active.size > 0;
+    const child = spawnOwned(...args);
+    active.add(child);
+    overlapping.push(overlap);
+    child.once("close", () => active.delete(child));
+    return child;
+  });
   return {
     directory,
     executable,
@@ -107,7 +118,12 @@ async function fixture() {
         .trim()
         .split("\n")
         .filter(Boolean)
-        .map((line) => JSON.parse(line));
+        .map((line) => {
+          const launch: Omit<Launch, "overlapping"> = JSON.parse(line);
+          const overlap = overlapping[launch.run - 1];
+          if (overlap === undefined) throw new Error("Missing owned catalog process observation");
+          return { ...launch, overlapping: overlap };
+        });
     },
     async hold(run: number) {
       const gate = path.join(directory, `hold-${run}`);
@@ -225,6 +241,33 @@ describe("persistent CLI option catalogs", () => {
     await validation.mock.results[0]?.value;
     await Promise.resolve();
     expect(await test.launches()).toHaveLength(1);
+  }, 20_000);
+
+  it("detects genuinely overlapping owned catalog processes", async () => {
+    const test = await fixture();
+    const start = () =>
+      new nativeProcesses.OwnedProcess(
+        nativeProcesses.spawnOwned(process.execPath, [test.executable], test.project, process.env),
+      );
+    const first = start();
+    let second: nativeProcesses.OwnedProcess | undefined;
+    try {
+      await waitFor(async () => expect(await test.launches()).toHaveLength(1));
+      second = start();
+      await waitFor(async () => expect(await test.launches()).toHaveLength(2));
+      expect((await test.launches()).map((launch) => launch.overlapping)).toEqual([false, true]);
+    } finally {
+      await Promise.all([first.stop(), second?.stop()]);
+    }
+  }, 20_000);
+
+  it("does not mistake a stale PID reused by another process for an overlapping read", async () => {
+    const test = await fixture();
+    await readBackendOptions("pi", test.executable, test.project);
+    // Simulate the old CLI PID being recycled by a process that is still alive.
+    await writeFile(path.join(test.directory, "previous-pid"), String(process.pid));
+    await readBackendOptions("pi", test.executable, test.project, true);
+    expect((await test.launches()).map((launch) => launch.overlapping)).toEqual([false, false]);
   }, 20_000);
 
   it("shows the old project result immediately and publishes changed configuration in the background", async () => {
