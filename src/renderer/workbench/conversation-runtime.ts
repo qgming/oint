@@ -1,5 +1,10 @@
 import type { ConversationMessage } from "@/shared/conversation-messages";
-import type { WorkbenchMessage, WorkbenchSession } from "@/shared/workbench";
+import type {
+  MessageNotice,
+  SessionProcessStatus,
+  WorkbenchMessage,
+  WorkbenchSession,
+} from "@/shared/workbench";
 import { toolNativeStopped } from "./tool-details";
 
 export type RuntimePart =
@@ -10,6 +15,7 @@ export type RuntimePart =
       providerMetadata?: { oint: { phase?: string; sourceId?: string } };
     }
   | { type: "reasoning"; text: string; id?: string }
+  | { type: "notice"; id: string; notice: MessageNotice }
   | {
       type: "tool-call";
       toolCallId: string;
@@ -49,6 +55,7 @@ export function runtimeMessageContent(message: WorkbenchMessage): RuntimeContent
     ? message.parts.flatMap((part, index): RuntimeContent => {
         if (part.type === "user-message") return [];
         if (part.type === "tool") return toolPart(part.toolId);
+        if (part.type === "notice") return [part];
         if (part.type === "reasoning") return [{ ...part, id: `reasoning-${index}` }];
         const occurrence = sources.get(part.sourceId ?? "") ?? 0;
         sources.set(part.sourceId ?? "", occurrence + 1);
@@ -143,9 +150,20 @@ export function formatRunDuration(milliseconds: number, language: "zh-CN" | "en-
     : `Took ${days ? `${days}d ` : ""}${days || hours ? `${hours}h ` : ""}${minutes || hours || days ? `${minutes}m ` : ""}${seconds}s`;
 }
 
-export function processOwnsRunStatus(message: WorkbenchMessage | undefined): boolean {
+export function processOwnsRunStatus(
+  message: WorkbenchMessage | undefined,
+  processStatus?: SessionProcessStatus,
+): boolean {
   if (message?.outcome) return false;
   const parts = message ? runtimeMessageContent(message) : [];
+  if (processStatus)
+    return parts.some(
+      (part) =>
+        part.type === "notice" &&
+        part.notice.status === "running" &&
+        ((processStatus.phase === "compacting" && part.notice.kind === "compaction") ||
+          (processStatus.phase === "retrying" && part.notice.kind === "retry")),
+    );
   if (parts.at(-1)?.type === "reasoning") return true;
   // Parallel tools can finish out of order. The trailing group owns the
   // activity indicator only while at least one real native call is pending.

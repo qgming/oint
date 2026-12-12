@@ -762,11 +762,14 @@ if(process.argv.includes('--version')){
     );
     const request = readBackendOptions("codex", test.executable, test.project);
     const rejected = request.catch((error: unknown) => error);
-    const versionFile = path.join(test.directory, "version-pid");
-    await waitFor(async () => expect(await readFile(versionFile, "utf8")).toMatch(/^\d+$/));
+    const pidFiles = ["version-pid", "server-pid"].map((file) => path.join(test.directory, file));
+    // Both child entrypoints must have started before testing their cancellation.
+    await waitFor(async () => {
+      for (const file of pidFiles) expect(await readFile(file, "utf8")).toMatch(/^\d+$/);
+    });
     await disposeBackendOptions();
     expect(await rejected).toMatchObject({ name: "AbortError" });
-    for (const file of [versionFile, path.join(test.directory, "server-pid")]) {
+    for (const file of pidFiles) {
       const pid = Number(await readFile(file, "utf8"));
       expect(() => process.kill(pid, 0)).toThrow();
     }

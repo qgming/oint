@@ -38,9 +38,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("shows background processes below subagents with status on the right, refreshes and stops polling when closed", async () => {
+it("shows only running background processes below subagents, removes exited tasks and stops polling when closed", async () => {
   let tasks: BackgroundTask[] = [
     { id: "job:42:1", name: "node", pid: 42, backend: "codex", status: "running" },
+    { id: "job:43:1", name: "finished", pid: 43, backend: "pi", status: "exited" },
   ];
   const backgroundTasks = vi.fn(async () => tasks);
   const child: WorkbenchSession = {
@@ -72,6 +73,8 @@ it("shows background processes below subagents with status on the right, refresh
   fireEvent.click(screen.getByRole("button", { name: text.sessionStatus }));
   const section = await screen.findByRole("region", { name: text.backgroundTasks });
   await within(section).findByText("node · 42");
+  expect(within(section).queryByText("finished · 43")).toBeNull();
+  expect(within(section).queryByText(text.backgroundExited)).toBeNull();
   expect(section.previousElementSibling?.getAttribute("aria-label")).toBe(text.subagents);
   expect(
     within(section).getByText(text.backgroundRunning).classList.contains("wb-status-value"),
@@ -83,7 +86,9 @@ it("shows background processes below subagents with status on the right, refresh
   await act(async () => {});
   tasks = [{ ...tasks[0]!, status: "exited" }];
   await act(async () => vi.advanceTimersByTime(2000));
-  expect(screen.getByText(text.backgroundExited)).toBeTruthy();
+  expect(screen.queryByText("node · 42")).toBeNull();
+  expect(screen.queryByText(text.backgroundExited)).toBeNull();
+  expect(screen.getByText(text.noBackgroundTasks)).toBeTruthy();
   backgroundTasks.mockRejectedValueOnce(new Error("unavailable"));
   await act(async () => vi.advanceTimersByTime(2000));
   expect(screen.getByText(text.backgroundTasksUnavailable)).toBeTruthy();

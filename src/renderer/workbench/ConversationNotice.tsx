@@ -14,6 +14,15 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/renderer/components/ui/trace";
 import { BACKEND_LABELS, type MessageNotice } from "@/shared/workbench";
 import type { UIStrings } from "./strings";
 
@@ -67,9 +76,27 @@ export function noticeLabel(notice: MessageNotice, text: UIStrings): string {
         notice.to || text.noticeDefaultAgent
       }`;
     case "compaction":
-      return withSource(text.noticeCompaction, notice);
+      return withSource(
+        notice.status === "running"
+          ? text.compacting
+          : notice.status === "completed"
+            ? text.noticeCompactionCompleted
+            : notice.status === "interrupted"
+              ? text.noticeCompactionInterrupted
+              : text.noticeCompaction,
+        notice,
+      );
     case "retry":
-      return withSource(text.noticeRetry, notice);
+      return withSource(
+        notice.status === "completed"
+          ? text.noticeRetryCompleted
+          : notice.status === "interrupted"
+            ? text.noticeRetryInterrupted
+            : notice.status === "error"
+              ? text.noticeRetryFailed
+              : text.noticeRetry,
+        notice,
+      );
     case "extension":
       return withSource(text.noticeExtension, notice);
     case "warning":
@@ -153,7 +180,63 @@ function NoticeDetails({
   );
 }
 
-/** Centered divider notices reveal their original detail on hover or click. */
+/** Native activity shares the thinking/tool trace, rather than breaking the conversation. */
+export function ConversationActivity({
+  notice,
+  text,
+  detail,
+  alert = false,
+  reportError,
+}: {
+  notice: MessageNotice;
+  text: UIStrings;
+  detail?: string;
+  alert?: boolean;
+  reportError(error: unknown): void;
+}) {
+  const Icon = noticeIcon(notice.kind);
+  const body = notice.detail ?? detail;
+  const line = (
+    <TraceLine
+      status={
+        notice.status === "running" ? "running" : notice.status === "error" ? "error" : undefined
+      }
+    >
+      <TraceIcon>
+        <Icon
+          className={
+            notice.kind === "retry" && notice.status === "running" ? "animate-spin" : undefined
+          }
+        />
+      </TraceIcon>
+      <TraceTitle>{noticeLabel(notice, text)}</TraceTitle>
+    </TraceLine>
+  );
+  return (
+    <Trace
+      data-part-type="notice"
+      data-kind={notice.kind}
+      data-notice-status={notice.status}
+      role={alert ? "alert" : "status"}
+    >
+      {body?.trim() ? (
+        <TraceCollapsible>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+            <NoticeDetails key={body} body={body} text={text} reportError={reportError} />
+          </div>
+          <TraceCollapsibleContent>
+            <div className="whitespace-pre-wrap text-xs">{body}</div>
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
+      ) : (
+        line
+      )}
+    </Trace>
+  );
+}
+
+/** Only turn boundaries and configuration changes retain divider presentation. */
 export function ConversationNotice({
   notice,
   text,
@@ -172,6 +255,23 @@ export function ConversationNotice({
   if (!notice) {
     return <p className="text-center text-xs text-muted-foreground">{fallback}</p>;
   }
+  if (
+    notice.kind !== "cancelled" &&
+    notice.kind !== "interrupted" &&
+    notice.kind !== "failed" &&
+    notice.kind !== "model" &&
+    notice.kind !== "agent" &&
+    notice.kind !== "agent-mode"
+  )
+    return (
+      <ConversationActivity
+        notice={notice}
+        text={text}
+        detail={detail}
+        alert={alert}
+        reportError={reportError}
+      />
+    );
   const Icon = noticeIcon(notice.kind);
   const body = notice.detail ?? detail;
   return (

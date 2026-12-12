@@ -76,6 +76,76 @@ describe("atomic workbench snapshots", () => {
     );
   });
 
+  it("round-trips ordered native activities and validates both nested and legacy notice metadata", async () => {
+    const { store, data } = await fixture();
+    data.projects.push({ id: "project", name: "test", path: store.directory, createdAt: 1 });
+    data.sessions.push({
+      id: "session",
+      projectId: "project",
+      title: "Native history",
+      titleSource: "manual",
+      backend: "codex",
+      model: "",
+      permissionMode: "auto-edit",
+      status: "idle",
+      createdAt: 1,
+      updatedAt: 1,
+      messages: [
+        {
+          id: "answer",
+          role: "assistant",
+          text: "BeforeAfter",
+          createdAt: 1,
+          parts: [
+            { type: "text", text: "Before" },
+            {
+              type: "notice",
+              id: "compact",
+              notice: {
+                kind: "compaction",
+                status: "completed",
+                backend: "codex",
+                detail: "Native success",
+              },
+            },
+            { type: "text", text: "After" },
+            ...(["running", "interrupted", "error"] as const).map((status) => ({
+              type: "notice" as const,
+              id: status,
+              notice: { kind: "retry" as const, status },
+            })),
+          ],
+        },
+        {
+          id: "legacy",
+          role: "system",
+          text: "Legacy warning",
+          createdAt: 1,
+          notice: { kind: "warning", detail: "Legacy warning" },
+        },
+      ],
+    });
+    await store.save(data);
+    expect((await store.load()).sessions[0]!.messages).toEqual(data.sessions[0]!.messages);
+    for (const invalidPart of [
+      { id: undefined },
+      { notice: undefined },
+      { notice: { kind: "unknown" } },
+      { notice: { kind: "retry", status: "queued" } },
+      { notice: { kind: "warning", detail: 42 } },
+      { notice: { kind: "retry", backend: "unknown" } },
+    ]) {
+      const invalid = structuredClone(data);
+      Object.assign(invalid.sessions[0]!.messages[0]!.parts![1]!, invalidPart);
+      await store.save(invalid);
+      await expect(store.load()).rejects.toThrow("消息记录损坏");
+    }
+    const invalid = structuredClone(data);
+    Object.assign(invalid.sessions[0]!.messages[1]!.notice!, { status: "unknown" });
+    await store.save(invalid);
+    await expect(store.load()).rejects.toThrow("消息记录损坏");
+  });
+
   it("migrates team members to independent sessions and preserves their own delegation", async () => {
     const { store, data } = await fixture();
     data.projects.push({ id: "p", name: "test", path: store.directory, createdAt: 1 });

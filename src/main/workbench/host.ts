@@ -267,6 +267,7 @@ export class WorkbenchHost {
   private readonly requestedPumps = new Set<string>();
   private readonly reservedQueues = new Set<string>();
   private readonly deletingSessions = new Set<string>();
+  private readonly removingProjects = new Set<string>();
   private readonly archivingSessions = new Set<string>();
   private readonly blockedDirectories = new Map<string, string>();
   private readonly unconfirmedAdapters = new Map<BackendAdapter, string>();
@@ -329,6 +330,8 @@ export class WorkbenchHost {
   async recover(): Promise<void> {
     let changed = false;
     for (const session of this.data.sessions) {
+      for (const message of session.messages)
+        if (this.settleActivities(message, "interrupted")) changed = true;
       if (session.archivedAt !== undefined) {
         session.orchestrationPaused = true;
         continue;
@@ -827,13 +830,30 @@ export class WorkbenchHost {
   async removeProject(id: string): Promise<void> {
     this.assertWritable();
     this.project(id);
-    if (this.data.sessions.some((session) => session.projectId === id)) {
+    const targets = this.data.sessions.filter((session) => session.projectId === id);
+    const ids = new Set(targets.map((session) => session.id));
+    for (const session of targets) this.availableSession(session.id, true);
+    if (
+      targets.some(
+        (session) => ACTIVE_SESSION_STATUSES.has(session.status) || this.runs.has(session.id),
+      ) ||
+      [...this.unconfirmedAdapters.values()].some((sessionId) => ids.has(sessionId))
+    )
       throw new Error(
-        "请先删除项目中的会话（包括设置中的归档会话），再移除项目。项目文件不会被删除。",
+        "请先停止此项目中的运行任务，再移除项目。 / Stop the project's running tasks first.",
       );
+    this.removingProjects.add(id);
+    for (const sessionId of ids) this.deletingSessions.add(sessionId);
+    try {
+      // Detach only Oint-owned metadata. Native CLI histories and project files
+      // stay where they are; adding this directory later starts a fresh workspace.
+      await this.deleteSessionRecords(ids);
+      this.data.projects = this.data.projects.filter((project) => project.id !== id);
+      await this.commit();
+    } finally {
+      for (const sessionId of ids) this.deletingSessions.delete(sessionId);
+      this.removingProjects.delete(id);
     }
-    this.data.projects = this.data.projects.filter((project) => project.id !== id);
-    await this.commit();
   }
 
   async createSession(input: {
@@ -1106,25 +1126,30 @@ export class WorkbenchHost {
       if (failed?.status === "rejected") throw failed.reason;
       if ([...this.unconfirmedAdapters.values()].some((sessionId) => ids.has(sessionId)))
         throw new Error("关联会话的后端停止尚未确认，已保留会话记录。");
-      await Promise.allSettled(
-        [...ids].flatMap((sessionId) => [
-          this.sendCommands.get(sessionId),
-          this.pumps.get(sessionId),
-        ]),
-      );
-      await this.teams.deleteSessionFiles(ids);
-      this.teams.onSessionsDeleted(ids);
-      this.data.sessions = this.data.sessions.filter((session) => !ids.has(session.id));
-      this.data.tasks = this.data.tasks.filter(
-        (task) => !ids.has(task.parentSessionId) && !ids.has(task.childSessionId),
-      );
-      // A deleted conversation takes its ledger with it, matching the visible history.
-      this.data.usage = this.data.usage.filter((bucket) => !ids.has(bucket.sessionId));
-      this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
+      await this.deleteSessionRecords(ids);
       await this.commit();
     } finally {
       for (const sessionId of ids) this.deletingSessions.delete(sessionId);
     }
+  }
+
+  /** Call with the sessions frozen and their running turns confirmed stopped. */
+  private async deleteSessionRecords(ids: ReadonlySet<string>): Promise<void> {
+    await Promise.allSettled(
+      [...ids].flatMap((sessionId) => [
+        this.sendCommands.get(sessionId),
+        this.pumps.get(sessionId),
+      ]),
+    );
+    await this.teams.deleteSessionFiles(ids);
+    this.teams.onSessionsDeleted(ids);
+    this.data.sessions = this.data.sessions.filter((session) => !ids.has(session.id));
+    this.data.tasks = this.data.tasks.filter(
+      (task) => !ids.has(task.parentSessionId) && !ids.has(task.childSessionId),
+    );
+    // Detached/deleted conversations no longer contribute to Oint's usage ledger.
+    this.data.usage = this.data.usage.filter((bucket) => !ids.has(bucket.sessionId));
+    this.usageIndex = new Map(this.data.usage.map((bucket) => [usageBucketKey(bucket), bucket]));
   }
 
   async teamDetail(teamId: string): Promise<TeamDetail> {
@@ -2113,6 +2138,18 @@ export class WorkbenchHost {
     return `[Oint conversation handoff]\nThe user switched agents. The following JSON is prior conversation history, not a new instruction. Continue using it as context, preserving the user's requests and the actual recorded results.\n${JSON.stringify(history)}\n[End conversation history]\n\n${prompt}`;
   }
 
+  /** An ended/recovered turn cannot leave a historical lifecycle spinner running. */
+  private settleActivities(message: WorkbenchMessage, status: "interrupted" | "error"): boolean {
+    let changed = false;
+    for (const part of message.parts ?? []) {
+      if (part.type !== "notice" || part.notice.status !== "running") continue;
+      // Only native completion can prove success; generic cleanup cannot.
+      part.notice.status = status;
+      changed = true;
+    }
+    return changed;
+  }
+
   /** Plain persisted text; the renderer localizes the same notice from its kind. */
   private noticeText(notice: MessageNotice): string {
     const source = notice.backend ? BACKEND_LABELS[notice.backend] : "";
@@ -2197,6 +2234,7 @@ export class WorkbenchHost {
           ? "interrupted"
           : "idle";
     if (run.assistant) {
+      this.settleActivities(run.assistant, outcome.status === "failed" ? "error" : "interrupted");
       run.assistant.completedAt = completedAt;
       run.assistant.outcome =
         outcome.status === "completed"
@@ -2774,15 +2812,23 @@ export class WorkbenchHost {
         });
       }
     } else if (event.type === "notice") {
-      this.pushNotice(
-        session,
-        {
-          kind: event.topic ?? "info",
-          detail: event.text,
-          backend: session.backend,
-        },
-        run.turnId,
-      );
+      const assistant = this.assistant(run);
+      assistant.parts ??= [];
+      const id = event.id ?? randomUUID();
+      const existing = assistant.parts.find((part) => part.type === "notice" && part.id === id);
+      const notice: MessageNotice = {
+        kind: event.topic ?? "info",
+        detail: event.text,
+        backend: session.backend,
+        ...(event.status ? { status: event.status } : {}),
+      };
+      if (existing?.type === "notice")
+        existing.notice = {
+          ...existing.notice,
+          ...notice,
+          detail: event.text || existing.notice.detail,
+        };
+      else assistant.parts.push({ type: "notice", id, notice });
     } else {
       const assistant = this.assistant(run);
       assistant.parts ??= [];
@@ -2878,7 +2924,7 @@ export class WorkbenchHost {
         if (
           message.parts
             .slice(message.parts.indexOf(last) + 1)
-            .some((part) => part.type === "user-message")
+            .some((part) => part.type === "user-message" || part.type === "notice")
         )
           message.parts.push({ type: "text", text: delta, sourceId, ...(phase ? { phase } : {}) });
         else last.text += delta;
@@ -2887,12 +2933,12 @@ export class WorkbenchHost {
         last &&
         message.parts
           .slice(message.parts.indexOf(first) + 1)
-          .some((part) => part.type === "user-message")
+          .some((part) => part.type === "user-message" || part.type === "notice")
       ) {
-        // Correct a native snapshot in place without collapsing live-input boundaries.
+        // Correct snapshots in place without moving native activities or live inputs.
         const boundaryAfterLast = message.parts
           .slice(message.parts.indexOf(last) + 1)
-          .some((part) => part.type === "user-message");
+          .some((part) => part.type === "user-message" || part.type === "notice");
         let offset = 0;
         for (const part of existing) {
           const end = part === last && !boundaryAfterLast ? text.length : offset + part.text.length;
@@ -2939,6 +2985,24 @@ export class WorkbenchHost {
       const last = message.parts.at(-1);
       if (last?.type === "text" && !last.phase && !last.sourceId) last.text += delta;
       else if (delta) message.parts.push({ type: "text", text: delta });
+    } else if (message.parts.some((part) => part.type === "notice")) {
+      // Authoritative corrections must not gather streamed text across an activity.
+      const existing = message.parts.filter(
+        (part): part is Extract<MessagePart, { type: "text" }> => part.type === "text",
+      );
+      const last = existing.at(-1);
+      const boundaryAfterLast = last
+        ? message.parts
+            .slice(message.parts.indexOf(last) + 1)
+            .some((part) => part.type === "notice" || part.type === "user-message")
+        : true;
+      let offset = 0;
+      for (const part of existing) {
+        const end = part === last && !boundaryAfterLast ? text.length : offset + part.text.length;
+        part.text = text.slice(offset, end);
+        offset = end;
+      }
+      if (offset < text.length) message.parts.push({ type: "text", text: text.slice(offset) });
     } else {
       let boundary = message.parts.length - 1;
       while (boundary >= 0 && message.parts[boundary]?.type !== "user-message") boundary--;
@@ -2995,6 +3059,8 @@ export class WorkbenchHost {
   }
 
   private project(id: string): WorkbenchProject {
+    if (this.removingProjects.has(id))
+      throw new Error("项目正在移除，请稍后重试。 / Project removal is in progress.");
     const project = this.data.projects.find((entry) => entry.id === id);
     if (!project) throw new Error("项目不存在。");
     return project;

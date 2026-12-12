@@ -1,6 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WorkbenchApi, WorkbenchSession, WorkbenchSnapshot } from "@/shared/workbench";
+import type {
+  WorkbenchApi,
+  WorkbenchMessage,
+  WorkbenchSession,
+  WorkbenchSnapshot,
+} from "@/shared/workbench";
 import { Conversation } from "./Conversation";
 import { strings } from "./strings";
 
@@ -219,9 +224,149 @@ describe("conversation notices", () => {
     });
     expect(screen.getByText("Codex · 警告")).toBeTruthy();
     expect(screen.queryByText("Native warning")).toBeNull();
-    expect(container.querySelector(".wb-notice")?.getAttribute("data-kind")).toBe("warning");
+    expect(container.querySelector('[data-part-type="notice"]')?.getAttribute("data-kind")).toBe(
+      "warning",
+    );
+    expect(container.querySelector(".wb-notice-rule")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: text.noticeDetails }));
     expect(await screen.findByText("Native warning")).toBeTruthy();
+  });
+
+  it.each(["retry", "compaction", "extension", "warning", "info"] as const)(
+    "renders legacy %s notices like tools without horizontal divider rules",
+    async (kind) => {
+      const { container } = await fixture({
+        status: "idle",
+        messages: [
+          {
+            id: "native",
+            role: "system",
+            text: "Original diagnostic",
+            createdAt: 1,
+            notice: { kind, detail: "Original diagnostic", backend: "codex" },
+          },
+        ],
+      });
+      const activity = container.querySelector('[data-part-type="notice"]')!;
+      expect(activity.querySelector('[data-slot="trace-line"]')).toBeTruthy();
+      expect(container.querySelector(".wb-notice-rule")).toBeNull();
+      const expand = activity.querySelector<HTMLButtonElement>(
+        '[data-slot="trace-collapsible-trigger"]',
+      )!;
+      expect(expand.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(expand);
+      expect(await screen.findByText("Original diagnostic")).toBeTruthy();
+    },
+  );
+
+  it("keeps retry activity at its streamed position as output resumes instead of repeating it at the bottom", async () => {
+    const answer: WorkbenchMessage = {
+      id: "answer",
+      role: "assistant",
+      text: "Before",
+      createdAt: 1,
+      turnId: "turn",
+      parts: [
+        { type: "text", text: "Before" },
+        {
+          type: "notice",
+          id: "retry",
+          notice: {
+            kind: "retry",
+            status: "running",
+            backend: "codex",
+            detail: "Native disconnect",
+          },
+        },
+      ],
+    };
+    const { container, update } = await fixture({
+      status: "running",
+      activeTurnId: "turn",
+      processStatus: { phase: "retrying" },
+      messages: [answer],
+    });
+    const activity = container.querySelector('[data-part-type="notice"]')!;
+    expect(activity.textContent).toContain("Codex · 连接异常 · 正在重试");
+    expect(activity.getAttribute("data-notice-status")).toBe("running");
+    expect(container.querySelector('[data-part-type="run-status"]')).toBeNull();
+    update({
+      processStatus: undefined,
+      messages: [
+        {
+          ...answer,
+          text: "BeforeAfter",
+          parts: [
+            answer.parts![0]!,
+            {
+              type: "notice",
+              id: "retry",
+              notice: {
+                kind: "retry",
+                status: "completed",
+                backend: "codex",
+                detail: "Native disconnect",
+              },
+            },
+            { type: "text", text: "After" },
+          ],
+        },
+      ],
+    });
+    expect(container.querySelector('[data-part-type="notice"]')).toBe(activity);
+    expect(activity.textContent).toContain("Codex · 连接已恢复");
+    expect(activity.getAttribute("data-notice-status")).toBe("completed");
+    expect(activity.querySelector(".animate-spin")).toBeNull();
+    const body = container.querySelector('[data-native-message-id="answer"]')!.textContent!;
+    expect(body.indexOf("Before")).toBeLessThan(body.indexOf("连接已恢复"));
+    expect(body.indexOf("连接已恢复")).toBeLessThan(body.indexOf("After"));
+    expect(container.querySelector(".wb-notice-rule")).toBeNull();
+  });
+
+  it("retains successful compaction after tools and inside the completed execution history", async () => {
+    const { container } = await fixture({
+      status: "idle",
+      messages: [
+        {
+          id: "answer",
+          role: "assistant",
+          turnId: "turn",
+          text: "Final answer",
+          createdAt: 1,
+          completedAt: 2,
+          outcome: "completed",
+          tools: [
+            { id: "read", name: "Read", input: "a.ts", output: "Contents", status: "completed" },
+          ],
+          parts: [
+            { type: "tool", toolId: "read" },
+            {
+              type: "notice",
+              id: "compact",
+              notice: {
+                kind: "compaction",
+                status: "completed",
+                backend: "codex",
+                detail: "Native compaction completed",
+              },
+            },
+            { type: "text", text: "Final answer", phase: "final_answer" },
+          ],
+        },
+      ],
+    });
+    const history = container.querySelector("[data-final-process]")!;
+    fireEvent.click(
+      history.querySelector<HTMLButtonElement>('[data-slot="trace-collapsible-trigger"]')!,
+    );
+    const compacted = await screen.findByText("Codex · 上下文压缩成功");
+    expect(compacted.closest("[data-final-process]")).toBe(history);
+    expect(compacted.closest('[data-part-type="notice"]')?.getAttribute("data-notice-status")).toBe(
+      "completed",
+    );
+    expect(screen.queryByText("Codex · 上下文压缩失败")).toBeNull();
+    expect(screen.getByText("Final answer").closest("[data-final-process]")).toBeNull();
+    expect(container.querySelector(".wb-notice-rule")).toBeNull();
   });
 
   it("copies the exact original detail from the icon and the open detail", async () => {

@@ -33,6 +33,7 @@ import {
 } from "@/renderer/components/ui/trace";
 import type { WorkbenchMessage, WorkbenchSession } from "@/shared/workbench";
 import { AgentIcon } from "./AgentIcon";
+import { ConversationActivity } from "./ConversationNotice";
 import {
   currentAssistant,
   finalAnswerStart,
@@ -345,6 +346,7 @@ function Parts({
   message,
   session,
   text,
+  reportError,
   finalHistory = false,
 }: {
   parts: RuntimePart[];
@@ -352,6 +354,7 @@ function Parts({
   message: WorkbenchMessage;
   session?: WorkbenchSession;
   text: UIStrings;
+  reportError(error: unknown): void;
   finalHistory?: boolean;
 }) {
   const nodes: ReactNode[] = [];
@@ -439,6 +442,15 @@ function Parts({
           {part.text}
         </Markdown>,
       );
+    } else if (part.type === "notice") {
+      nodes.push(
+        <ConversationActivity
+          key={part.id}
+          notice={part.notice}
+          text={text}
+          reportError={reportError}
+        />,
+      );
     } else if (part.type === "reasoning") {
       const reasoning = [part.text];
       while (parts[index + 1]?.type === "reasoning") {
@@ -513,11 +525,13 @@ export function MessageContent({
   text,
   session,
   historyExtra,
+  reportError = console.error,
 }: {
   message: WorkbenchMessage;
   text: UIStrings;
   session?: WorkbenchSession;
   historyExtra?: ReactNode;
+  reportError?(error: unknown): void;
 }) {
   const parts = runtimeMessageContent(message);
   const finalStart = finalAnswerStart(message);
@@ -530,6 +544,7 @@ export function MessageContent({
             message={message}
             session={session}
             text={text}
+            reportError={reportError}
             finalHistory
           />
           {historyExtra}
@@ -541,6 +556,7 @@ export function MessageContent({
         message={message}
         session={session}
         text={text}
+        reportError={reportError}
       />
     </>
   );

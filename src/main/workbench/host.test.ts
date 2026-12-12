@@ -335,7 +335,6 @@ describe("conversation archive", () => {
     await expect(
       host.teamAction({ action: "spawn", leadSessionId: lead.id, prompt: "blocked" }),
     ).rejects.toThrow("归档");
-    await expect(host.removeProject(lead.projectId)).rejects.toThrow("归档");
     const member = archived.find((item) => item.teamLeadSessionId)!;
     await expect(host.restoreSession(member.id)).rejects.toThrow("所属主会话");
     expect(calls).toHaveLength(count);
@@ -1446,6 +1445,157 @@ describe("WorkbenchHost", () => {
     await host.waitForIdle();
     expect(calls).toHaveLength(1);
   });
+  it("removes only Oint project records, including archives and teams, without touching native histories", async () => {
+    const nativeDirectory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), "oint-host-native-")),
+    );
+    temporary.push(nativeDirectory);
+    const histories = new Map<string, string>();
+    const { host, directory, project, session, calls } = await fixture(async (input, hooks) => {
+      const file = path.join(nativeDirectory, `${input.sessionId}.jsonl`);
+      const history = `${JSON.stringify({ id: input.sessionId, prompt: input.prompt })}\n`;
+      await writeFile(file, history, "utf8");
+      histories.set(file, history);
+      hooks.event({ type: "native-session", id: `native-${input.sessionId}`, file });
+      hooks.event({ type: "usage", usage: { inputTokens: 100, outputTokens: 20 } });
+      if (input.prompt.startsWith("[Oint 团队 /"))
+        await hooks.delegate({ task: "nested review", mode: "wait" });
+      return { text: "Native history stays available" };
+    });
+    const projectFile = path.join(directory, "keep.txt");
+    await writeFile(projectFile, "Keep project files", "utf8");
+    const conversations: WorkbenchSession[] = [];
+    for (const backend of BACKEND_IDS) {
+      const current = await session(backend);
+      conversations.push(current);
+      await host.send({ sessionId: current.id, text: "Keep CLI history" });
+      await host.waitForIdle();
+    }
+    const lead = conversations[0]!;
+    const { teamId } = await host.teamAction({
+      action: "spawn",
+      leadSessionId: lead.id,
+      name: "worker",
+      prompt: "work",
+    });
+    await host.waitForIdle();
+    await host.teamAction({ action: "respawn", teamId, name: "worker" });
+    await host.waitForIdle();
+    await host.teamAction({ action: "task_create", teamId, subject: "Oint task board" });
+    await host.archiveSession(lead.id);
+    await host.archiveSession(conversations[1]!.id);
+
+    const otherDirectory = path.join(directory, "other");
+    await mkdir(otherDirectory);
+    const otherProject = await host.addProject(otherDirectory);
+    const otherSession = await host.createSession({ projectId: otherProject.id, backend: "pi" });
+    await host.send({ sessionId: otherSession.id, text: "Keep other Oint project" });
+    await host.waitForIdle();
+    const before = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(before.sessions.some((item) => item.archivedAt !== undefined)).toBe(true);
+    expect(before.tasks.length).toBeGreaterThan(0);
+    expect(before.usage.length).toBeGreaterThan(1);
+    const callCount = calls.length;
+
+    await host.removeProject(project.id);
+    expect(host.snapshot().projects).toEqual([otherProject]);
+    expect(host.snapshot().sessions.map((item) => item.id)).toEqual([otherSession.id]);
+    expect(host.snapshot().tasks).toEqual([]);
+    expect(host.snapshot().teams).toEqual([]);
+    expect(calls).toHaveLength(callCount);
+    const saved = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(saved.sessions).toEqual(before.sessions.filter((item) => item.projectId !== project.id));
+    expect(saved.usage).toEqual(before.usage.filter((item) => item.projectId !== project.id));
+    expect(saved.tasks).toEqual([]);
+    expect(saved.teams).toEqual([]);
+    await expect(
+      readFile(path.join(directory, "state", "teams", teamId, "tasks.json")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(host.restoreSession(lead.id)).rejects.toThrow("不存在");
+    await expect(host.removeProject(project.id)).rejects.toThrow("项目不存在");
+    expect(await readFile(projectFile, "utf8")).toBe("Keep project files");
+    for (const [file, history] of histories) expect(await readFile(file, "utf8")).toBe(history);
+
+    await host.dispose();
+    const reopened = await createWorkbenchHost({
+      dataDir: path.join(directory, "state"),
+      nativeUsage: false,
+      factory: () => {
+        throw new Error("Adding a project must not restore native CLI sessions");
+      },
+    });
+    hosts.push(reopened);
+    const added = await reopened.addProject(directory);
+    expect(added.id).not.toBe(project.id);
+    expect(reopened.snapshot().sessions.map((item) => item.id)).toEqual([otherSession.id]);
+    expect(reopened.snapshot().tasks).toEqual([]);
+    expect(reopened.snapshot().teams).toEqual([]);
+    const reloaded = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(reloaded.sessions).toEqual(saved.sessions);
+    expect(reloaded.usage).toEqual(saved.usage);
+    for (const [file, history] of histories) expect(await readFile(file, "utf8")).toBe(history);
+  });
+
+  it("requires running project tasks to stop before removing their Oint records", async () => {
+    const { host, project, session, calls, aborted } = await fixture(async (_input, hooks) => {
+      await new Promise<void>((resolve) =>
+        hooks.signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      return { text: "Stopped" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Running task" });
+    await until(() => calls.length === 1);
+    await expect(host.removeProject(project.id)).rejects.toThrow("请先停止");
+    expect(host.snapshot().projects).toEqual([project]);
+    expect(host.snapshot().sessions[0]?.id).toBe(current.id);
+    expect(aborted).toEqual([]);
+    await host.stop(current.id);
+    await host.removeProject(project.id);
+    expect(host.snapshot().projects).toEqual([]);
+    expect(host.snapshot().sessions).toEqual([]);
+  });
+
+  it("freezes the project and waits for in-flight sends before removing Oint records", async () => {
+    const verified = deferred<void>();
+    let verifying = false;
+    const { host, project, session, calls, directory } = await fixture(async () => ({
+      text: "unused",
+    }));
+    const current = await session();
+    host.setBackendVerifier(async (backend) => {
+      verifying = true;
+      await verified.promise;
+      return infos.find((info) => info.id === backend)!;
+    });
+    const sending = expect(
+      host.send({ sessionId: current.id, text: "Do not start" }),
+    ).rejects.toThrow("删除");
+    await until(() => verifying);
+    let completed = false;
+    const removing = host.removeProject(project.id).then(() => {
+      completed = true;
+    });
+    try {
+      await expect(session()).rejects.toThrow("移除");
+      await expect(host.updateProject(project.id, { name: "Too late" })).rejects.toThrow("移除");
+      await expect(host.removeProject(project.id)).rejects.toThrow("移除");
+      await expect(host.archiveSession(current.id)).rejects.toThrow("删除");
+      await expect(host.deleteSession(current.id)).rejects.toThrow("删除");
+      expect(completed).toBe(false);
+    } finally {
+      verified.resolve();
+      await sending;
+      await removing;
+    }
+    expect(calls).toEqual([]);
+    expect(host.snapshot().projects).toEqual([]);
+    expect(host.snapshot().sessions).toEqual([]);
+    const saved = await new WorkbenchStore(path.join(directory, "state")).load();
+    expect(saved.projects).toEqual([]);
+    expect(saved.sessions).toEqual([]);
+  });
+
   it("persists custom project names and icons while keeping directory imports idempotent", async () => {
     const { host, directory, project } = await fixture(async () => ({ text: "unused" }));
     const target = path.join(directory, "actual-folder");
@@ -2044,6 +2194,220 @@ describe("WorkbenchHost", () => {
       host.snapshot().sessions[0]?.messages.some((message) => message.role === "assistant"),
     ).toBe(false);
   });
+
+  it("anchors native notices and lifecycle outcomes inside the assistant stream and persists them", async () => {
+    const { host, session, directory } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "text", text: "Before" });
+      hooks.event({
+        type: "notice",
+        topic: "retry",
+        id: "retry-1",
+        status: "running",
+        text: "Connection reset",
+      });
+      hooks.event({ type: "text", text: "Resumed" });
+      hooks.event({
+        type: "notice",
+        topic: "retry",
+        id: "retry-1",
+        status: "completed",
+        text: "Connection reset",
+      });
+      hooks.event({ type: "tool", id: "read", name: "Read", input: "a.ts", status: "completed" });
+      hooks.event({
+        type: "notice",
+        topic: "compaction",
+        id: "compact-1",
+        status: "running",
+        text: "Native compaction",
+      });
+      hooks.event({ type: "text", text: "After" });
+      hooks.event({
+        type: "notice",
+        topic: "compaction",
+        id: "compact-1",
+        status: "completed",
+        text: "Native compaction",
+      });
+      for (let index = 0; index < 2; index++)
+        hooks.event({ type: "notice", topic: "warning", text: "Recoverable warning" });
+      hooks.event({
+        type: "notice",
+        topic: "compaction",
+        id: "compact-2",
+        status: "error",
+        text: "Compaction failed; continuing",
+      });
+      return { text: "BeforeResumedAfter" };
+    });
+    const current = await session("codex");
+    await host.send({ sessionId: current.id, text: "Go" });
+    await host.waitForIdle();
+    const saved = (await new WorkbenchStore(path.join(directory, "state")).load()).sessions[0]!;
+    expect(saved.status).toBe("idle");
+    expect(saved.error).toBeUndefined();
+    expect(saved.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    const answer = saved.messages[1]!;
+    expect(answer.text).toBe("BeforeResumedAfter");
+    expect(answer.parts).toMatchObject([
+      { type: "text", text: "Before" },
+      {
+        type: "notice",
+        id: "retry-1",
+        notice: {
+          kind: "retry",
+          status: "completed",
+          backend: "codex",
+          detail: "Connection reset",
+        },
+      },
+      { type: "text", text: "Resumed" },
+      { type: "tool", toolId: "read" },
+      { type: "notice", id: "compact-1", notice: { kind: "compaction", status: "completed" } },
+      { type: "text", text: "After" },
+      { type: "notice", notice: { kind: "warning", detail: "Recoverable warning" } },
+      { type: "notice", notice: { kind: "warning", detail: "Recoverable warning" } },
+      { type: "notice", id: "compact-2", notice: { kind: "compaction", status: "error" } },
+    ]);
+    const notices = answer.parts!.filter((part) => part.type === "notice");
+    expect(new Set(notices.map((part) => part.id)).size).toBe(5);
+    expect(host.snapshot().sessions[0]!.messages[1]!.parts).toEqual(answer.parts);
+  });
+
+  it("keeps native notices fixed across late source snapshots and authoritative text corrections", async () => {
+    const { host, session } = await fixture(async (_input, hooks) => {
+      hooks.event({ type: "text", text: "before", sourceId: "reply" });
+      hooks.event({ type: "notice", topic: "warning", text: "Warning at this point" });
+      hooks.event({ type: "text", text: "beforeafter", sourceId: "reply", replace: true });
+      hooks.event({
+        type: "notice",
+        topic: "compaction",
+        id: "compact",
+        status: "completed",
+        text: "Compacted",
+      });
+      hooks.event({ type: "text", text: "BEFOREaftertail", sourceId: "reply", replace: true });
+      return { text: "Beforeaftertail!" };
+    });
+    const current = await session();
+    await host.send({ sessionId: current.id, text: "Go" });
+    await host.waitForIdle();
+    const answer = host.snapshot().sessions[0]!.messages[1]!;
+    expect(answer.text).toBe("Beforeaftertail!");
+    expect(answer.parts).toMatchObject([
+      { type: "text", sourceId: "reply", text: "Before" },
+      { type: "notice", notice: { kind: "warning" } },
+      { type: "text", sourceId: "reply", text: "after" },
+      { type: "notice", id: "compact", notice: { status: "completed" } },
+      { type: "text", sourceId: "reply", text: "tail!" },
+    ]);
+  });
+
+  it.each(["completed", "failed", "cancelled"] as const)(
+    "settles unfinished native activities on %s without inventing successful compaction",
+    async (outcome) => {
+      const done = deferred<BackendRunResult>();
+      let events: BackendHooks["event"] | undefined;
+      const { host, session } = await fixture(async (_input, hooks) => {
+        events = hooks.event;
+        hooks.event({
+          type: "notice",
+          topic: "compaction",
+          id: "unknown",
+          status: "running",
+          text: "No native completion",
+        });
+        hooks.event({
+          type: "notice",
+          topic: "compaction",
+          id: "known",
+          status: "completed",
+          text: "Native success",
+        });
+        hooks.signal.addEventListener("abort", () => done.resolve({ text: "" }), { once: true });
+        return done.promise;
+      });
+      const current = await session();
+      await host.send({ sessionId: current.id, text: "Go" });
+      await until(() => events !== undefined);
+      if (outcome === "cancelled") await host.stop(current.id);
+      else if (outcome === "failed") done.reject(new Error("Terminal request failure"));
+      else done.resolve({ text: "" });
+      await host.waitForIdle();
+      const answer = host
+        .snapshot()
+        .sessions[0]!.messages.find((message) => message.role === "assistant")!;
+      expect(answer.parts).toMatchObject([
+        {
+          type: "notice",
+          id: "unknown",
+          notice: { status: outcome === "failed" ? "error" : "interrupted" },
+        },
+        { type: "notice", id: "known", notice: { status: "completed" } },
+      ]);
+      events!({
+        type: "notice",
+        topic: "compaction",
+        id: "unknown",
+        status: "completed",
+        text: "Late completion",
+      });
+      expect(
+        host.snapshot().sessions[0]!.messages.find((message) => message.id === answer.id)?.parts,
+      ).toEqual(answer.parts);
+    },
+  );
+
+  it.each([false, true])(
+    "settles persisted native activities on recovery (archived: %s)",
+    async (archived) => {
+      const { host, session, directory } = await fixture(async () => ({ text: "" }));
+      const current = await session();
+      await host.dispose();
+      const store = new WorkbenchStore(path.join(directory, "state"));
+      const data = await store.load();
+      Object.assign(
+        data.sessions[0]!,
+        archived ? { archivedAt: 2, status: "idle" } : { status: "running", activeTurnId: "turn" },
+      );
+      data.sessions[0]!.messages.push({
+        id: "answer",
+        role: "assistant",
+        turnId: "turn",
+        text: "",
+        createdAt: 1,
+        parts: [
+          {
+            type: "notice",
+            id: "retry",
+            notice: { kind: "retry", status: "running", detail: "Original error" },
+          },
+          { type: "notice", id: "compact", notice: { kind: "compaction", status: "completed" } },
+        ],
+      });
+      await store.save(data);
+      const reopened = await createWorkbenchHost({
+        dataDir: store.directory,
+        nativeUsage: false,
+        factory: () => {
+          throw new Error("Must not start a native CLI");
+        },
+      });
+      hosts.push(reopened);
+      const recovered = reopened.snapshot().sessions.find((entry) => entry.id === current.id)!;
+      expect(recovered.messages[0]!.parts).toEqual([
+        {
+          type: "notice",
+          id: "retry",
+          notice: { kind: "retry", status: "interrupted", detail: "Original error" },
+        },
+        { type: "notice", id: "compact", notice: { kind: "compaction", status: "completed" } },
+      ]);
+      expect((await store.load()).sessions[0]!.messages[0]!.parts).toEqual(
+        recovered.messages[0]!.parts,
+      );
+    },
+  );
 
   it("persists next-turn configuration and keeps streaming parts in native order", async () => {
     const { host, session, calls, directory } = await fixture(async (input, hooks) => {

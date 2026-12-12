@@ -183,8 +183,12 @@ export function Conversation({
   const backend = snapshot.backends.find((item) => item.id === activeBackendId);
   const backendEnabled = snapshot.settings.backends[activeBackendId].enabled !== false;
   const importing = pendingFiles.size > 0;
+  const hasDraft = Boolean(draft.text.trim() || draft.attachments.length || importing);
+  const showStop = active && !hasDraft && !sending;
+  const actionLabel = showStop ? text.stop : active ? text.queueMessage : text.send;
   const canSend =
     session.status !== "stopping" &&
+    !stopping &&
     !sending &&
     !configuring &&
     !importing &&
@@ -502,6 +506,7 @@ export function Conversation({
                                     message={message}
                                     text={text}
                                     session={session}
+                                    reportError={reportError}
                                     historyExtra={
                                       finalStart !== undefined && turnTasks.length > 0
                                         ? historyTasks
@@ -512,11 +517,15 @@ export function Conversation({
                                 {finalStart === undefined && historyTasks}
                                 {running &&
                                   (session.status === "running" &&
-                                  !session.processStatus &&
-                                  processOwnsRunStatus(message) ? (
-                                    <span role="status" className="sr-only">
-                                      {text.thinking}
-                                    </span>
+                                  processOwnsRunStatus(
+                                    currentAssistant(session),
+                                    session.processStatus,
+                                  ) ? (
+                                    !session.processStatus && (
+                                      <span role="status" className="sr-only">
+                                        {text.thinking}
+                                      </span>
+                                    )
                                   ) : (
                                     <ConversationRunStatus session={session} text={text} />
                                   ))}
@@ -745,28 +754,23 @@ export function Conversation({
                         onBusy={setConfiguring}
                         reportError={reportError}
                       />
-                      {active && (
-                        <InputGroupButton
-                          size="icon-sm"
-                          variant="default"
-                          className="rounded-full"
-                          aria-label={text.stop}
-                          disabled={stopping || session.status === "stopping"}
-                          onClick={() => void stop()}
-                        >
-                          <Square />
-                        </InputGroupButton>
-                      )}
                       <InputGroupButton
-                        type="submit"
+                        type={showStop ? "button" : "submit"}
                         size="icon-sm"
                         variant="default"
                         className="rounded-full"
-                        aria-label={active ? text.queueMessage : text.send}
-                        title={active ? text.queueMessage : text.send}
-                        disabled={!canSend}
+                        aria-label={actionLabel}
+                        title={actionLabel}
+                        disabled={showStop ? stopping || session.status === "stopping" : !canSend}
+                        onClick={showStop ? () => void stop() : undefined}
                       >
-                        {sending ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
+                        {sending ? (
+                          <LoaderCircle className="animate-spin" />
+                        ) : showStop ? (
+                          <Square />
+                        ) : (
+                          <ArrowUp />
+                        )}
                       </InputGroupButton>
                     </InputGroupAddon>
                   </InputGroup>

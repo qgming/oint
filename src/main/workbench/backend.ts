@@ -13,6 +13,7 @@ import {
   type ContextUsage,
   type DelegationInput,
   type DelegationResult,
+  type MessageNotice,
   type NativeAgentMessage,
   type NoticeTopic,
   type SessionProcessStatus,
@@ -47,7 +48,61 @@ export type BackendEvent =
     }
   | { type: "native-session"; id: string; file?: string }
   | { type: "session-title"; title: string }
-  | { type: "notice"; text: string; topic?: NoticeTopic };
+  | {
+      type: "notice";
+      text: string;
+      topic?: NoticeTopic;
+      id?: string;
+      status?: MessageNotice["status"];
+    };
+
+/** One turn's native lifecycle entries; terminal updates retain their diagnostics. */
+export class BackendNotices {
+  private readonly entries = new Map<
+    string,
+    { status: MessageNotice["status"]; diagnostics: string[] }
+  >();
+
+  constructor(
+    private readonly turnId: string,
+    private readonly hooks: Pick<BackendHooks, "event">,
+  ) {}
+
+  set(
+    key: string,
+    topic: "compaction" | "retry",
+    status: NonNullable<MessageNotice["status"]>,
+    diagnostic?: string,
+  ): void {
+    const previous = this.entries.get(key);
+    // Duplicate/stale native starts must not reopen an already settled entry.
+    if (previous && previous.status !== "running") return;
+    const diagnostics = previous?.diagnostics ?? [];
+    if (diagnostic && !diagnostics.includes(diagnostic)) diagnostics.push(diagnostic);
+    this.entries.set(key, { status, diagnostics });
+    const text =
+      topic === "compaction"
+        ? {
+            running: "Compacting context.",
+            completed: "Context compaction completed.",
+            interrupted: "Context compaction interrupted.",
+            error: "Context compaction failed.",
+          }[status]
+        : {
+            running: "Retrying request.",
+            completed: "Request resumed after retry.",
+            interrupted: "Request retry interrupted.",
+            error: "Request retry failed.",
+          }[status];
+    this.hooks.event({
+      type: "notice",
+      id: `${this.turnId}:${key}`,
+      topic,
+      status,
+      text: [...diagnostics, text].join("\n"),
+    });
+  }
+}
 
 export interface NativeTitleTarget {
   sessionId: string;

@@ -4,7 +4,13 @@ import { pathToFileURL } from "node:url";
 import { elicitationContent, elicitationForm } from "@/shared/elicitation";
 import { isPermissionMode } from "@/shared/permissions";
 import type { BackendInfo, SessionProcessStatus } from "@/shared/workbench";
-import type { BackendAdapter, BackendHooks, BackendRunInput, BackendRunResult } from "../backend";
+import {
+  type BackendAdapter,
+  type BackendHooks,
+  BackendNotices,
+  type BackendRunInput,
+  type BackendRunResult,
+} from "../backend";
 import { readBackendOptions } from "../options";
 import { acpAutomaticChoice, isPermissionElicitation } from "../permission-policy";
 import { acpDelegationBridge } from "./antigravity-delegation";
@@ -195,6 +201,9 @@ export class OpenCodeAdapter implements BackendAdapter {
       const toolInputs = new Map<string, string>();
       const knownChildren = new Set<string>();
       const processStatuses = new Map<string, SessionProcessStatus>();
+      const notices = new BackendNotices(input.turnId, hooks);
+      let retryEpisode = 0;
+      let retryKey = "";
       let text = "";
       let segment = 0;
       let lastWasText = false;
@@ -207,6 +216,13 @@ export class OpenCodeAdapter implements BackendAdapter {
           status: [...processStatuses.values()].at(-1) ?? null,
         });
       };
+      const nativeProgress = () => {
+        if (!retryKey) return;
+        notices.set(retryKey, "retry", "completed");
+        retryKey = "";
+        // Real output has resumed, even if native retry-marker cleanup arrives later.
+        if (live && processStatuses.has("retry")) processStatus("retry", null);
+      };
       const rememberChild = (value: JsonObject) => {
         const id = childSession(value);
         if (id) knownChildren.add(id);
@@ -217,6 +233,7 @@ export class OpenCodeAdapter implements BackendAdapter {
         const child = rememberChild(update);
         const rawId = string(update.toolCallId);
         if (!rawId) return;
+        if (!child) nativeProgress();
         const id = child && !rawId.startsWith(`${child}:`) ? `${child}:${rawId}` : rawId;
         const previous = tools.get(id) ?? {};
         const tool = { ...previous, ...update };
@@ -401,6 +418,7 @@ export class OpenCodeAdapter implements BackendAdapter {
           case "agent_message_chunk": {
             const chunk = string(object(update.content).text);
             if (!chunk) break;
+            nativeProgress();
             if (!lastWasText) segment++;
             lastWasText = true;
             text += chunk;
@@ -413,8 +431,10 @@ export class OpenCodeAdapter implements BackendAdapter {
           }
           case "agent_thought_chunk":
             lastWasText = false;
-            if (string(object(update.content).text))
+            if (string(object(update.content).text)) {
+              nativeProgress();
               hooks.event({ type: "reasoning", text: string(object(update.content).text) });
+            }
             break;
           case "tool_call":
           case "tool_call_update":
@@ -426,6 +446,15 @@ export class OpenCodeAdapter implements BackendAdapter {
             const meta = object(update._meta);
             if (Object.hasOwn(meta, "opencode/retry")) {
               const retry = object(meta["opencode/retry"]);
+              if (meta["opencode/retry"]) {
+                retryKey ||= `retry:${++retryEpisode}`;
+                notices.set(
+                  retryKey,
+                  "retry",
+                  "running",
+                  string(object(retry.error).message) || JSON.stringify(retry),
+                );
+              }
               processStatus(
                 "retry",
                 meta["opencode/retry"]
@@ -439,12 +468,23 @@ export class OpenCodeAdapter implements BackendAdapter {
                 `compaction:${string(compaction.messageId)}`,
                 compaction.status === "started" ? { phase: "compacting" } : null,
               );
-              if (compaction.status === "failed" && string(object(compaction.error).message))
-                hooks.event({
-                  type: "notice",
-                  topic: "compaction",
-                  text: string(object(compaction.error).message),
-                });
+              const status =
+                compaction.status === "started"
+                  ? "running"
+                  : compaction.status === "completed"
+                    ? "completed"
+                    : compaction.status === "failed"
+                      ? "error"
+                      : ["cancelled", "aborted", "interrupted"].includes(string(compaction.status))
+                        ? "interrupted"
+                        : undefined;
+              if (status)
+                notices.set(
+                  `compaction:${string(compaction.messageId)}`,
+                  "compaction",
+                  status,
+                  string(object(compaction.error).message) || undefined,
+                );
             }
             break;
           }
@@ -467,6 +507,7 @@ export class OpenCodeAdapter implements BackendAdapter {
             });
             break;
           case "plan":
+            nativeProgress();
             lastWasText = false;
             hooks.event({
               type: "tool",
@@ -596,6 +637,9 @@ export class OpenCodeAdapter implements BackendAdapter {
         throw new Error(
           `OpenCode CLI 未完成本轮：${string(result.stopReason) || "缺少 stopReason"}。`,
         );
+      // A native successful prompt result is evidence of recovery; mere retry
+      // marker removal (also sent during failure cleanup) is not.
+      nativeProgress();
       const nativeUsage = object(result.usage);
       const usage: {
         inputTokens?: number;
