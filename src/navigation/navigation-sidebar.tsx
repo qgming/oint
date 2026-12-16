@@ -1,0 +1,235 @@
+import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { Button, Input, TitleBar } from "nsh/base";
+import { AgentIcon, Icon, ProjectIcon } from "../design/icons";
+import { groupHistory, isActive, sessionStatus, visibleSessions } from "./navigation";
+import type { Project, Session } from "../workbench";
+
+import { IconButton, ICON_BUTTON } from "../design/controls";
+import { ActionMenu } from "../design/action-menu";
+
+const ROW_ACTION = "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100";
+const EMPTY_TEXT = "text-[11px] text-muted-foreground";
+
+interface SessionActions {
+  onSelectSession(sessionId: string): void;
+  /** Open the host's rename dialog; this component does not write the title. */
+  onRenameSession(session: Session): void;
+  onDeleteSession(session: Session): void;
+  onArchiveSession(session: Session): void;
+}
+
+export interface NavigationSidebarProps extends SessionActions {
+  projects: readonly Project[];
+  sessions: readonly Session[];
+  selectedProjectId?: string | null;
+  selectedSessionId?: string | null;
+  searchQuery?: string;
+  searchOpen?: boolean;
+  expandedProjectIds?: ReadonlySet<string>;
+  settingsOpen?: boolean;
+  archivedView?: boolean;
+  onArchivedViewChange?(archived: boolean): void;
+  onSearchQueryChange?(query: string): void;
+  onSearchOpenChange?(open: boolean): void;
+  onExpandedProjectsChange?(projectIds: ReadonlySet<string>): void;
+  /** A project heading selects the project and toggles its session group. */
+  onSelectProject?(projectId: string): void;
+  onCollapse(): void;
+  onAddProject(): void;
+  onNewSession(projectId: string): void;
+  onEditProject(project: Project): void;
+  onBrowseProject(projectId: string): void;
+  onRemoveProject(project: Project): void;
+  /** Open the project in the system file manager, using its workbench ID. */
+  onOpenProjectFolder(projectId: string): void;
+  onOpenSettings(): void;
+}
+
+export function NavigationSidebar(props: NavigationSidebarProps) {
+  const localQuery = signal("");
+  const localSearchOpen = signal(false);
+  const localExpanded = signal<ReadonlySet<string>>(new Set());
+  const today = signal(new Date().setHours(0, 0, 0, 0));
+  const searchOpen = () => props.searchOpen ?? localSearchOpen();
+  const query = () => props.searchQuery ?? localQuery();
+  const effectiveQuery = () => searchOpen() ? query() : "";
+  const normalizedQuery = computed(() => effectiveQuery().trim().toLocaleLowerCase());
+  const expandedIds = () => props.expandedProjectIds ?? localExpanded();
+  const sessions = computed(() => visibleSessions(props.sessions, effectiveQuery(), props.archivedView ?? false, props.projects));
+  const byProject = computed(() => {
+    const index = new Map<string, Session[]>();
+    for (const session of sessions()) {
+      const rows = index.get(session.projectId);
+      if (rows) rows.push(session);
+      else index.set(session.projectId, [session]);
+    }
+    return index;
+  });
+  const projects = computed(() => props.projects.filter((project) => !normalizedQuery()
+    || project.name.toLocaleLowerCase().includes(normalizedQuery())
+    || byProject().has(project.id)));
+  const projectNames = computed(() => new Map(props.projects.map((project) => [project.id, project.name])));
+  const history = computed(() => groupHistory(sessions(), today()));
+
+  // Keep history headings correct over midnight, including local DST changes.
+  effect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const refreshDay = () => {
+      const now = new Date();
+      today.set(new Date(now).setHours(0, 0, 0, 0));
+      const tomorrow = new Date(now);
+      tomorrow.setHours(24, 0, 0, 0);
+      timer = setTimeout(refreshDay, Math.max(1, tomorrow.getTime() - now.getTime()));
+    };
+    refreshDay();
+    return () => clearTimeout(timer);
+  });
+
+  const changeQuery = (value: string) => {
+    localQuery.set(value);
+    props.onSearchQueryChange?.(value);
+  };
+  const toggleSearch = () => {
+    const open = !searchOpen();
+    localSearchOpen.set(open);
+    props.onSearchOpenChange?.(open);
+    if (!open) changeQuery("");
+  };
+  const toggleProject = (projectId: string) => {
+    props.onSelectProject?.(projectId);
+    // Search temporarily expands matches, without overwriting saved expansion.
+    if (normalizedQuery()) return;
+    const next = new Set(expandedIds());
+    if (next.has(projectId)) next.delete(projectId);
+    else next.add(projectId);
+    localExpanded.set(next);
+    props.onExpandedProjectsChange?.(next);
+  };
+
+  return (
+    <View testID="navigation-sidebar" role="navigation" accessibilityLabel="工作区" class="min-h-0 min-w-0 flex-1 bg-sidebar text-sidebar-foreground">
+      <TitleBar class="relative h-11 shrink-0"><View class="min-w-0 flex-1 flex-row items-center gap-0.5 px-2 pl-10">
+        <Text role="header" accessibilityLevel={1} class="min-w-0 flex-1 px-1 text-sm font-medium line-clamp-1">Oint</Text>
+        <IconButton testID="navigation-search-toggle" label="查找会话" icon="search" expanded={searchOpen()} onPress={toggleSearch} />
+        <IconButton testID="navigation-add-project" label="添加项目" icon="folderPlus" onPress={props.onAddProject} />
+      </View><View class="absolute left-2 top-2"><IconButton testID="navigation-collapse" label="收起项目栏" icon="panelLeft" onPress={props.onCollapse} /></View></TitleBar>
+
+      {searchOpen() && (
+        <View class="mx-2 mb-1 h-8 shrink-0 flex-row items-center gap-1 rounded-lg border border-border bg-background px-2 focus-within:border-ring">
+          <Icon name="search" size={14} class="text-muted-foreground" />
+          <Input testID="navigation-search-input" autoFocus autoCorrect={false} autoCapitalize="none" class="h-full min-w-0 flex-1 bg-transparent px-1 text-xs text-foreground placeholder:text-muted-foreground" accessibilityLabel="查找项目和会话" placeholder="查找项目和会话" value={query()} onChange={({ value }) => changeQuery(value)} />
+          {query().length > 0 && (
+            <Button class={`${ICON_BUTTON} h-6 w-6`} accessibilityLabel="清空搜索" tooltip="清空搜索" onPress={() => changeQuery("")}>
+              <Icon name="close" size={12} />
+            </Button>
+          )}
+        </View>
+      )}
+
+      <Scroll testID="navigation-scroll" class="min-h-0 flex-1" contentClass="px-2 pt-2 pb-6">
+        <View class="shrink-0 gap-0.5">
+          <Text role="header" accessibilityLevel={2} class="px-1.5 pt-0.5 pb-1 text-[11px] leading-[18px] text-muted-foreground">工作区</Text>
+          <Each of={projects()} key={(project) => project.id}>
+            {(project) => {
+              const expanded = () => !!normalizedQuery() || expandedIds().has(project().id);
+              const projectSessions = () => byProject().get(project().id) ?? [];
+              return (
+                <View>
+                  <View class="group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 hover:bg-accent focus-within:bg-accent">
+                    <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium focus-visible:bg-accent ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={project().path} expanded={expanded()} onPress={() => toggleProject(project().id)}>
+                      <View class="h-5 w-7 shrink-0 items-center justify-center">
+                        <ProjectIcon icon={project().icon} expanded={expanded()} size={16} />
+                      </View>
+                      <Text class="min-w-0 flex-1 pr-1 line-clamp-1">{project().name}</Text>
+                    </Button>
+                    <Button testID={`navigation-new-session-${project().id}`} class={`${ICON_BUTTON} ${ROW_ACTION} h-[25px] w-[22px]`} accessibilityLabel={`新建会话：${project().name}`} tooltip="新建会话" onPress={() => props.onNewSession(project().id)}>
+                      <Icon name="squarePen" size={14} />
+                    </Button>
+                    <ActionMenu trigger={
+                      <Button testID={`navigation-project-menu-${project().id}`} class={`${ICON_BUTTON} ${ROW_ACTION} h-[25px] w-[23px]`} accessibilityLabel={`项目操作：${project().name}`} tooltip="项目操作">
+                        <Icon name="more" size={15} />
+                      </Button>
+                    } items={[
+                      { testID: "project-browse", label: "浏览项目文件", icon: "folder", onSelect: () => props.onBrowseProject(project().id) },
+                      { testID: "project-edit", label: "编辑项目", icon: "squarePen", onSelect: () => props.onEditProject(project()) },
+                      { testID: "project-open-folder", label: "打开项目文件夹", icon: "folderOpen", onSelect: () => props.onOpenProjectFolder(project().id) },
+                      { testID: "project-remove", label: "移除项目", icon: "trash", destructive: true, disabled: props.sessions.some((item) => item.projectId === project().id && isActive(item.status)), onSelect: () => props.onRemoveProject(project()) },
+                    ]} />
+                  </View>
+                  {expanded() && (
+                    <View testID={`navigation-project-sessions-${project().id}`} class="ml-4 gap-0.5 pt-0.5 pb-1">
+                      <Each of={projectSessions()} key={(session) => session.id}>
+                        {(session) => <NavigationSessionRow session={session()} selected={props.selectedSessionId === session().id} location="project" onSelectSession={props.onSelectSession} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
+                      </Each>
+                      {projectSessions().length === 0 && <Text class={`${EMPTY_TEXT} ml-7 mt-1 mb-2`}>{normalizedQuery() ? "没有匹配的会话" : "还没有会话"}</Text>}
+                    </View>
+                  )}
+                </View>
+              );
+            }}
+          </Each>
+          {props.projects.length === 0 && (
+            <Button testID="navigation-empty-add-project" class="my-1 min-h-9 flex-row items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" onPress={props.onAddProject}>
+              <Icon name="folderOpen" size={19} /><Text>添加项目</Text>
+            </Button>
+          )}
+        </View>
+
+        <View accessibilityLabel="按时间" class="mt-4 shrink-0 gap-3">
+          {(props.archivedView || props.sessions.some((item) => item.archived)) && <View class="flex-row items-center px-1.5">
+            <Text role="header" accessibilityLevel={2} class="flex-1 text-[11px] leading-[18px] text-muted-foreground">{props.archivedView ? "已归档" : "最近会话"}</Text>
+            <Button testID="navigation-toggle-archive" class={`${ICON_BUTTON} h-6 w-6`} accessibilityLabel={props.archivedView ? "显示最近会话" : "显示已归档会话"} tooltip={props.archivedView ? "显示最近会话" : "显示已归档会话"} onPress={() => props.onArchivedViewChange?.(!props.archivedView)}><Icon name={props.archivedView ? "chevronLeft" : "archive"} size={14} /></Button>
+          </View>}
+          <Each of={history()} key={(group) => group.id}>
+            {(group) => (
+              <View testID={`navigation-history-${group().id}`}>
+                <Text role="header" accessibilityLevel={2} class="px-1.5 pt-0.5 pb-1 text-[11px] leading-[18px] text-muted-foreground">{group().label}</Text>
+                <View class="gap-0.5">
+                  <Each of={group().sessions} key={(session) => session.id}>
+                    {(session) => <NavigationSessionRow session={session()} selected={props.selectedSessionId === session().id} projectName={projectNames().get(session().projectId)} location="history" onSelectSession={props.onSelectSession} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
+                  </Each>
+                </View>
+              </View>
+            )}
+          </Each>
+          {history().length === 0 && <Text testID="navigation-history-empty" class={`${EMPTY_TEXT} mx-1.5 mt-1 mb-2`}>{normalizedQuery() ? "没有匹配的会话" : "还没有会话"}</Text>}
+        </View>
+      </Scroll>
+
+      <View class="shrink-0 flex-row items-center gap-0.5 p-2">
+        <Button testID="navigation-settings" class={`${ICON_BUTTON} selected:bg-accent selected:text-foreground`} selected={props.settingsOpen ?? false} accessibilityLabel="设置" tooltip="设置" onPress={props.onOpenSettings}>
+          <Icon name="settings" size={16} />
+        </Button>
+      </View>
+    </View>
+  );
+}
+
+function NavigationSessionRow(props: SessionActions & {
+  session: Session;
+  selected: boolean;
+  projectName?: string;
+  location: "project" | "history";
+}) {
+  const menuOpen = signal(false);
+  const active = () => isActive(props.session.status);
+  const rowId = () => `navigation-${props.location}-session-${props.session.id}`;
+  return (
+    <View class={`group h-[30px] shrink-0 flex-row items-center rounded-[10px] hover:bg-accent focus-within:bg-accent ${props.selected ? "bg-accent" : ""}`}>
+      <Button testID={rowId()} class={`h-full min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-left text-xs focus-visible:bg-accent group-hover:text-foreground group-focus-within:text-foreground ${props.selected ? "text-accent-foreground" : "text-muted-foreground"}`} selected={props.selected} accessibilityState={{ current: props.selected ? "page" : false }} accessibilityLabel={props.session.title} accessibilityDescription={[props.projectName, sessionStatus(props.session.status)].filter(Boolean).join(" · ")} tooltip={[props.projectName, props.session.title].filter(Boolean).join(" · ")} onPress={() => props.onSelectSession(props.session.id)}>
+        <AgentIcon backend={props.session.backend} size={15} />
+        <Text class="min-w-0 flex-1 line-clamp-1">{props.session.title}</Text>
+      </Button>
+      <ActionMenu open={menuOpen()} onOpenChange={menuOpen.set} trigger={
+        <Button testID={`${rowId()}-menu`} class={`${ICON_BUTTON} h-[25px] w-[25px] mr-1 ${active() || menuOpen() ? "" : ROW_ACTION}`} accessibilityLabel={`会话操作：${props.session.title}`} accessibilityDescription={sessionStatus(props.session.status)} tooltip="会话操作">
+          {active() && !menuOpen() && <Icon name="loader" size={15} class="animate-spin motion-reduce:animate-none group-hover:hidden group-focus-within:hidden" />}
+          <Icon name="more" size={15} class={active() && !menuOpen() ? "hidden group-hover:flex group-focus-within:flex" : ""} />
+        </Button>
+      } items={[
+        { testID: `${rowId()}-rename`, label: "重命名会话", icon: "squarePen", onSelect: () => props.onRenameSession(props.session) },
+        { testID: `${rowId()}-archive`, label: props.session.archived ? "恢复会话" : "归档会话", icon: props.session.archived ? "restore" : "archive", disabled: active(), tooltip: active() ? "请先停止会话" : undefined, onSelect: () => props.onArchiveSession(props.session) },
+        { testID: `${rowId()}-delete`, label: "删除会话", icon: "trash", destructive: true, disabled: active(), onSelect: () => props.onDeleteSession(props.session) },
+      ]} />
+    </View>
+  );
+}

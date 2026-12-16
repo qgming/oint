@@ -1,0 +1,355 @@
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+use crate::{Backend, ManagedProcess, ProcessOptions, Protocol, ProtocolOptions, magpie, process};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launcher {
+    pub executable: PathBuf,
+    pub script: Option<PathBuf>,
+    pub backend: Backend,
+    magpie_executable: Option<PathBuf>,
+}
+
+fn npm_entry(backend: Backend, bin: &Path) -> Option<PathBuf> {
+    let modules = bin.join("node_modules");
+    let platform = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    let target = if platform == "arm64" {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+    let candidates = match backend {
+        Backend::Claude => vec!["@anthropic-ai/claude-code/bin/claude.exe".to_owned()],
+        Backend::OpenCode => vec![
+            "@opencode/cli/bin/opencode.exe".to_owned(),
+            format!("opencode-ai/node_modules/opencode-windows-{platform}/bin/opencode.exe"),
+        ],
+        Backend::Codex => {
+            let package = format!("@openai/codex-win32-{platform}/vendor/{target}-pc-windows-msvc");
+            ["@openai/codex/node_modules/", ""]
+                .iter()
+                .flat_map(|prefix| {
+                    [
+                        format!("{prefix}{package}/bin/codex.exe"),
+                        format!("{prefix}{package}/codex/codex.exe"),
+                    ]
+                })
+                .collect()
+        }
+        Backend::Pi => vec![
+            "@earendil-works/pi-coding-agent/dist/bundle/cli.js".to_owned(),
+            "@mariozechner/pi-coding-agent/dist/cli.js".to_owned(),
+        ],
+        Backend::Antigravity => return None,
+    };
+    candidates
+        .into_iter()
+        .map(|file| modules.join(file))
+        .find(|file| file.is_file())
+}
+
+impl Launcher {
+    pub fn resolve(backend: Backend, path: &Path) -> Result<Self, String> {
+        if !path.is_absolute() || !path.is_file() {
+            return Err("CLI 入口必须是已存在的绝对路径".into());
+        }
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let entry = match extension.as_str() {
+            "exe" => path.to_owned(),
+            "js" | "mjs" if backend == Backend::Pi => path.to_owned(),
+            "cmd" | "ps1" | "" => npm_entry(backend, path.parent().ok_or("缺少安装目录")?)
+                .ok_or("未找到对应的 npm 平台包，请指定真实的 .exe 或 Pi cli.js")?,
+            _ => return Err("不支持该入口，请指定 CLI 可执行文件".into()),
+        };
+        let (executable, script) = if entry
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            (entry, None)
+        } else {
+            let search = std::env::var_os("PATH").unwrap_or_default();
+            let node = std::env::split_paths(&search)
+                .filter(|entry| entry.is_absolute())
+                .map(|dir| dir.join("node.exe"))
+                .find(|file| file.is_file())
+                .ok_or("Pi 需要 PATH 中的 node.exe")?;
+            (node, Some(entry))
+        };
+        Ok(Self {
+            executable,
+            script,
+            backend,
+            magpie_executable: None,
+        })
+    }
+
+    pub fn with_magpie(mut self, configured: &str) -> Result<Self, String> {
+        if self.backend != Backend::Antigravity {
+            return Err("只有 Antigravity 支持通过 Magpie 启动。".into());
+        }
+        self.magpie_executable = Some(magpie::find_executable(configured)?);
+        Ok(self)
+    }
+
+    pub fn version(&self) -> Result<String, String> {
+        let cwd = self.executable.parent().ok_or("CLI 安装路径无效")?;
+        let mut args = Vec::new();
+        if let Some(script) = &self.script {
+            args.push(script.to_string_lossy().into_owned());
+        }
+        args.push("--version".into());
+        let output = process::capture(
+            &self.executable,
+            &args,
+            cwd,
+            std::time::Duration::from_secs(3),
+        )
+        .map_err(|error| match error {
+            crate::ProcessError::Timeout => "读取 CLI 版本超时".to_owned(),
+            _ => format!("读取 CLI 版本失败：{error}"),
+        })?;
+        output
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(|line| line.chars().take(80).collect())
+            .ok_or_else(|| "CLI 未返回版本信息".into())
+    }
+
+    pub fn magpie_executable(&self) -> Option<&Path> {
+        self.magpie_executable.as_deref()
+    }
+
+    pub fn launch(
+        &self,
+        cwd: &Path,
+        options: ProtocolOptions,
+        native_dir: &Path,
+    ) -> Result<(ManagedProcess, Protocol), String> {
+        self.launch_inner(cwd, options, Some(native_dir))
+    }
+
+    pub(crate) fn launch_catalog(
+        &self,
+        cwd: &Path,
+        model: String,
+    ) -> Result<(ManagedProcess, Protocol), String> {
+        let native_cli_version = (self.backend == Backend::Codex)
+            .then(|| process::codex_version(&self.executable))
+            .transpose()?;
+        self.launch_inner(
+            cwd,
+            ProtocolOptions {
+                model,
+                native_cli_version,
+                ..ProtocolOptions::default()
+            },
+            None,
+        )
+    }
+
+    fn launch_inner(
+        &self,
+        cwd: &Path,
+        mut options: ProtocolOptions,
+        native_dir: Option<&Path>,
+    ) -> Result<(ManagedProcess, Protocol), String> {
+        let mut args = Vec::new();
+        if let Some(script) = &self.script {
+            args.push(script.to_str().ok_or("Pi 入口路径无效")?.to_owned());
+        }
+        if options.model.starts_with('-') || options.model.chars().any(char::is_control) {
+            return Err("模型 ID 无效".into());
+        }
+        if options.reasoning_effort.starts_with('-')
+            || options.reasoning_effort.chars().any(char::is_control)
+        {
+            return Err("思考强度无效".into());
+        }
+        if options.session_id.as_ref().is_some_and(|id| {
+            id.is_empty() || id.starts_with('-') || id.chars().any(char::is_control)
+        }) {
+            return Err("原生会话 ID 无效".into());
+        }
+        if self.backend == Backend::Antigravity
+            && options.model.starts_with("magpie/") != self.magpie_executable.is_some()
+        {
+            options.model.clear();
+        }
+        let magpie = self
+            .magpie_executable
+            .as_deref()
+            .map(|path| magpie::Configuration::read(path, cwd, &options.model))
+            .transpose()?;
+        if let Some(config) = &magpie {
+            args.extend_from_slice(&config.args);
+            options.model.clone_from(&config.gateway.name);
+            options.reasoning_effort.clear();
+        }
+        let permission = match (native_dir, options.bridge.as_ref()) {
+            (Some(directory), Some(bridge))
+                if options.restricted || self.backend == Backend::Pi =>
+            {
+                let prepared = crate::permissions::prepare(
+                    self.backend,
+                    directory,
+                    bridge,
+                    options.restricted,
+                )?;
+                args.extend(prepared.args.iter().cloned());
+                options.permission_config = prepared.configuration.clone();
+                Some(prepared)
+            }
+            _ => None,
+        };
+        if let (Some(directory), Some(bridge)) = (native_dir, options.bridge.as_ref())
+            && matches!(
+                self.backend,
+                Backend::Claude | Backend::Antigravity | Backend::OpenCode
+            )
+        {
+            let server = crate::bridge::install_mcp(directory, bridge)?;
+            if self.backend == Backend::Claude {
+                let mut environment = json!({});
+                for entry in server["env"].as_array().into_iter().flatten() {
+                    let name = entry["name"].as_str().ok_or("协作工具环境名称无效。")?;
+                    environment[name] = entry["value"].clone();
+                }
+                let config = json!({"mcpServers":{"oint":{"command":server["command"],"args":server["args"],"env":environment}}});
+                let entry = directory.join("oint-mcp.json");
+                std::fs::write(
+                    &entry,
+                    serde_json::to_vec(&config).map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| format!("无法写入 Claude 协作配置：{error}"))?;
+                args.extend([
+                    "--mcp-config".into(),
+                    entry
+                        .to_str()
+                        .ok_or("Claude 协作配置路径无效。")?
+                        .to_owned(),
+                ]);
+            } else {
+                options.mcp_servers.push(server);
+            }
+        }
+        let flags: &[&str] = match self.backend {
+            Backend::Claude => &[
+                "--print",
+                "--verbose",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--include-partial-messages",
+                "--permission-prompts",
+                "host",
+            ],
+            Backend::Codex => {
+                options.native_cli_version = Some(process::codex_version(&self.executable)?);
+                &["app-server", "--listen", "stdio://"]
+            }
+            Backend::Pi => &["--mode", "rpc"],
+            Backend::Antigravity | Backend::OpenCode => &["acp"],
+        };
+        args.extend(flags.iter().map(|flag| flag.to_string()));
+        if native_dir.is_none() {
+            let catalog_flags: &[&str] = match self.backend {
+                Backend::Claude => &["--no-session-persistence", "--strict-mcp-config"],
+                Backend::Pi => &[
+                    "--no-session",
+                    "--no-mcp",
+                    "--no-skills",
+                    "--no-prompt-templates",
+                    "--no-themes",
+                    "--no-context-files",
+                ],
+                _ => &[],
+            };
+            args.extend(catalog_flags.iter().map(|flag| flag.to_string()));
+        }
+        if self.backend == Backend::Pi
+            && let Some(native_dir) = native_dir
+        {
+            if !native_dir.is_absolute() {
+                return Err("Pi 会话目录必须是绝对路径".into());
+            }
+            std::fs::create_dir_all(native_dir)
+                .map_err(|error| format!("无法创建 Pi 会话目录: {error}"))?;
+            let directory = native_dir.to_str().ok_or("Pi 会话目录无效")?;
+            let directory = directory
+                .strip_prefix(r"\\?\")
+                .filter(|path| Path::new(path).is_absolute())
+                .unwrap_or(directory);
+            args.extend(["--session-dir".into(), directory.to_owned()]);
+        }
+        if matches!(self.backend, Backend::Claude | Backend::Pi) {
+            if !options.reasoning_effort.is_empty() {
+                let flag = if self.backend == Backend::Claude {
+                    "--effort"
+                } else {
+                    "--thinking"
+                };
+                args.extend([flag.into(), options.reasoning_effort.clone()]);
+            }
+            if !options.model.is_empty() {
+                args.extend(["--model".into(), options.model.clone()]);
+            }
+            if let Some(context) = &options.session_id {
+                let flag = if self.backend == Backend::Claude {
+                    "--resume"
+                } else {
+                    "--session"
+                };
+                args.extend([flag.into(), context.clone()]);
+            }
+        }
+        let mut limits = ProcessOptions {
+            max_frame_bytes: 8 * 1024 * 1024,
+            ..ProcessOptions::default()
+        };
+        let mut environment: Vec<_> = magpie
+            .as_ref()
+            .into_iter()
+            .flat_map(magpie::Configuration::environment)
+            .collect();
+        if let Some(prepared) = &permission {
+            environment.extend(
+                prepared
+                    .environment
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            );
+        }
+        if let Some(bridge) = options.bridge.as_ref() {
+            limits.redact.push(bridge.token.clone());
+        }
+        if magpie.is_some() {
+            limits.stderr_tail_bytes = 0;
+        }
+        let process = ManagedProcess::spawn_with_environment(
+            &self.executable,
+            &args,
+            cwd,
+            limits,
+            &environment,
+        )
+        .map_err(|error| format!("无法启动 {}: {error}", self.backend.as_str()))?;
+        let restricted = options.restricted;
+        let mut protocol = Protocol::new(self.backend, options);
+        protocol.gateway = magpie.map(|config| config.gateway);
+        if restricted {
+            protocol.permission_gate = permission.map(|prepared| prepared.gate);
+        }
+        Ok((process, protocol))
+    }
+}

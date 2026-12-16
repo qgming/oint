@@ -1,0 +1,11 @@
+.nsh/
+target/
+dist/
+node_modules/
+.data/
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite3-shm
+*.sqlite-wal
+*.sqlite3-wal

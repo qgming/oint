@@ -1,0 +1,30 @@
+{
+  "name": "Oint",
+  "id": "com.qgming.oint",
+  "version": "0.1.0",
+  "build": 1,
+  "icon": "assets/branding/oint.png",
+  "appearance": "system",
+  "theme": "theme.json",
+  "dependencies": {
+    "oint-workbench": {
+      "path": "ext/oint-workbench"
+    },
+    "nsh-icon": "^0.2.5",
+    "nsh-icon-lucide": "^0.2.5"
+  },
+  "application": {
+    "quitMode": "lastWindowClosed"
+  },
+  "window": {
+    "title": "Oint",
+    "defaultSize": {
+      "width": 1320,
+      "height": 860
+    },
+    "minSize": {
+      "width": 860,
+      "height": 600
+    }
+  }
+}

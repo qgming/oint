@@ -1,0 +1,29 @@
+import { Text, View } from "nsh";
+import { Select } from "nsh/base";
+import { PERMISSION_MODES, permissionIcon, permissionLabel } from "../configuration";
+import { Icon } from "../design/icons";
+
+interface PermissionPickerProps {
+  value: string;
+  disabled: boolean;
+  compact?: boolean;
+  iconOnly?: boolean;
+  onChange(value: string): void;
+}
+
+const choices = PERMISSION_MODES.map((mode) => ({ value: mode.id, title: mode.label }));
+
+export function PermissionPicker(props: PermissionPickerProps) {
+  return <View class={props.iconOnly ? "h-8 w-8 shrink-0" : props.compact ? "min-w-32" : "gap-1.5"}>
+    {!props.compact && !props.iconOnly && <Text class="text-xs font-medium">权限模式</Text>}
+    <Select testID="session-permission" accessibilityLabel="权限模式" value={props.value} items={choices}
+      placement="top" align="start" offset={0} margin={8}
+      disabled={props.disabled} onChange={({ value }) => { if (value && value !== props.value) props.onChange(value); }}
+      trigger={<View class={props.iconOnly ? "h-8 w-8 flex-row items-center justify-center rounded-full border border-border hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" : "h-8 flex-row items-center gap-1.5 rounded-md border border-input px-2"}>
+        <Icon name={permissionIcon(props.value)} size={14} />{!props.iconOnly && <><Text class="min-w-0 flex-1 text-xs">{permissionLabel(props.value)}</Text><Icon name="chevronDown" size={12} /></>}
+      </View>}
+      popupClass="rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+      itemClass="min-h-8 rounded-md px-2 text-left text-xs hover:bg-accent focus-visible:bg-accent selected:bg-accent"
+      renderItem={(item) => <View class="flex-row items-center gap-2"><Icon name={permissionIcon(item.value)} size={15} /><Text class="text-xs">{item.title}</Text></View>} />
+  </View>;
+}

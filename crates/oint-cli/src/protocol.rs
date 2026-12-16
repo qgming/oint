@@ -1,0 +1,747 @@
+//! Native wire planners. Handshake success is not evidence of a permission gate.
+//! Restricted turns are refused unless the host explicitly verifies that gate.
+//! All incoming requests and outgoing responses have direction-separated IDs.
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+#[path = "acp.rs"]
+mod acp;
+mod children;
+#[path = "claude.rs"]
+mod claude;
+#[path = "codex.rs"]
+mod codex;
+mod decisions;
+pub mod elicitation;
+#[path = "pi.rs"]
+mod pi;
+mod reasoning;
+mod tools;
+pub use children::ChildUpdate;
+
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+const MAX_PENDING: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    Claude,
+    Codex,
+    Pi,
+    Antigravity,
+    OpenCode,
+}
+impl Backend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Pi => "pi",
+            Self::Antigravity => "antigravity",
+            Self::OpenCode => "opencode",
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub struct ProtocolOptions {
+    pub client_name: String,
+    pub client_version: String,
+    /// Codex derives native provider identity from this version. The host must
+    /// probe the exact absolute executable; never substitute the app's version.
+    pub native_cli_version: Option<String>,
+    pub model: String,
+    pub reasoning_effort: String,
+    pub session_id: Option<String>,
+    /// Explicit host assertion, not a gate installed by this crate. No native
+    /// tool gate/plugin has been audited or installed by oint-cli itself.
+    pub gate_verified: bool,
+    pub restricted: bool,
+    pub bridge: Option<crate::bridge::BridgeConfig>,
+    pub mcp_servers: Vec<Value>,
+    pub permission_config: Value,
+    pub full_access: bool,
+}
+impl Default for ProtocolOptions {
+    fn default() -> Self {
+        Self {
+            client_name: "oint".into(),
+            client_version: env!("CARGO_PKG_VERSION").into(),
+            native_cli_version: None,
+            model: String::new(),
+            reasoning_effort: String::new(),
+            session_id: None,
+            gate_verified: false,
+            restricted: true,
+            bridge: None,
+            mcp_servers: Vec::new(),
+            permission_config: Value::Null,
+            full_access: false,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum ApprovalDecision {
+    Allow,
+    Deny,
+    Cancel,
+    Select(String),
+    Respond(Vec<Vec<String>>),
+    Elicit(Value),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStatus {
+    Completed,
+    Cancelled,
+    Error,
+    Interrupted,
+    Denied,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PermissionOption {
+    pub id: String,
+    pub label: String,
+    pub kind: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NativeEvent {
+    Ready {
+        backend: Backend,
+        capabilities: Option<Value>,
+    },
+    SessionStarted {
+        session_id: String,
+    },
+    TurnStarted {
+        turn_id: Option<String>,
+    },
+    TextDelta {
+        text: String,
+        source_id: Option<String>,
+    },
+    ReasoningDelta {
+        text: String,
+        source_id: Option<String>,
+    },
+    ToolUpdate {
+        call_id: String,
+        name: Option<String>,
+        input: Option<String>,
+        output: Option<String>,
+        status: String,
+        append_output: bool,
+    },
+    HostToolRequested {
+        request_id: String,
+        name: String,
+        input: Value,
+    },
+    PermissionRequested {
+        request_id: String,
+        kind: String,
+        title: String,
+        input: Value,
+        options: Vec<PermissionOption>,
+    },
+    PermissionRevoked {
+        request_id: String,
+    },
+    TurnCompleted {
+        status: TurnStatus,
+        detail: Option<String>,
+    },
+    ChildSessionUpdate {
+        session_id: String,
+        update: ChildUpdate,
+    },
+    Unknown {
+        value: Value,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProtocolOutput {
+    pub outbound: Vec<Value>,
+    pub events: Vec<NativeEvent>,
+}
+impl ProtocolOutput {
+    fn frame(value: Value) -> Self {
+        Self {
+            outbound: vec![value],
+            events: Vec::new(),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtocolError {
+    InvalidState(&'static str),
+    MissingSession,
+    MissingTurn,
+    InvalidInput(&'static str),
+    RestrictedGateUnavailable,
+    UnknownApproval(String),
+    InvalidApproval,
+    UncorrelatedResponse,
+    DuplicateRequest,
+    PendingLimit,
+    Malformed(&'static str),
+    Remote { code: Option<i64>, message: String },
+    Antigravity(&'static str),
+    UnsupportedResume,
+}
+impl fmt::Display for ProtocolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Antigravity(message) => write!(f, "{message}"),
+            Self::Remote { message, .. }
+                if message
+                    .to_ascii_lowercase()
+                    .contains("authentication required") =>
+            {
+                write!(f, "需要登录，请先在终端完成该 CLI 的登录后重试。")
+            }
+            Self::Remote { message, .. } => {
+                write!(f, "{}", message.chars().take(1024).collect::<String>())
+            }
+            Self::UnsupportedResume => write!(f, "CLI 未声明会话恢复能力，请新建会话。"),
+            _ => write!(f, "{self:?}"),
+        }
+    }
+}
+impl std::error::Error for ProtocolError {}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Init,
+    Authenticate,
+    Start,
+    Model,
+    Effort,
+    Turn,
+    Cancel,
+    PiClear,
+    PiAbort,
+}
+#[derive(Default)]
+struct Active {
+    native_id: Option<String>,
+    cancel_requested: bool,
+    cancel_sent: bool,
+    streamed_blocks: HashSet<String>,
+    has_text: bool,
+    has_reasoning: bool,
+    failure: Option<String>,
+    tool_blocks: HashMap<String, String>,
+    tool_inputs: HashMap<String, String>,
+    tool_outputs: HashMap<String, String>,
+    finished_tools: HashSet<String>,
+    reasoning: reasoning::ReasoningState,
+}
+#[derive(Clone)]
+struct Approval {
+    wire_id: Value,
+    kind: String,
+    input: Value,
+    options: Vec<PermissionOption>,
+}
+
+pub struct Protocol {
+    backend: Backend,
+    pub(crate) gateway: Option<crate::magpie::Gateway>,
+    pub(crate) permission_gate: Option<crate::permissions::PermissionGate>,
+    options: ProtocolOptions,
+    generation: u64,
+    next_id: u64,
+    init_sent: bool,
+    ready: bool,
+    started: bool,
+    start_pending: bool,
+    session_id: Option<String>,
+    session_confirmed: bool,
+    active: Option<Active>,
+    pending: HashMap<String, Request>,
+    approvals: HashMap<String, Approval>,
+    tool_requests: HashMap<String, Value>,
+    capabilities: Value,
+    children: HashMap<String, children::Child>,
+}
+impl Protocol {
+    pub fn new(backend: Backend, options: ProtocolOptions) -> Self {
+        Self {
+            backend,
+            gateway: None,
+            permission_gate: None,
+            session_id: options.session_id.clone(),
+            options,
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            next_id: 0,
+            init_sent: false,
+            ready: false,
+            started: false,
+            start_pending: false,
+            session_confirmed: false,
+            active: None,
+            pending: HashMap::new(),
+            approvals: HashMap::new(),
+            tool_requests: HashMap::new(),
+            capabilities: Value::Null,
+            children: HashMap::new(),
+        }
+    }
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+    pub fn gateway_is_current(&self) -> bool {
+        self.gateway
+            .as_ref()
+            .is_none_or(crate::magpie::Gateway::is_current)
+    }
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+    pub fn started(&self) -> bool {
+        self.started
+    }
+    pub fn take_permission_gate(&mut self) -> Option<crate::permissions::PermissionGate> {
+        self.permission_gate.take()
+    }
+    pub fn gate_verified(&self) -> bool {
+        !self.options.restricted || self.options.gate_verified
+    }
+    pub fn confirm_permission_gate(
+        &mut self,
+        gate: &crate::permissions::PermissionGate,
+    ) -> Result<(), ProtocolError> {
+        if !gate.verified() {
+            return Err(ProtocolError::RestrictedGateUnavailable);
+        }
+        self.options.gate_verified = true;
+        Ok(())
+    }
+    pub fn turn_id(&self) -> Option<&str> {
+        self.active.as_ref().and_then(|a| a.native_id.as_deref())
+    }
+    fn id(&mut self) -> String {
+        self.next_id += 1;
+        format!("oint-{}-{}", self.generation, self.next_id)
+    }
+    fn request(&mut self, kind: Request) -> Result<String, ProtocolError> {
+        if self.pending.len() >= MAX_PENDING {
+            return Err(ProtocolError::PendingLimit);
+        }
+        let id = self.id();
+        self.pending.insert(id.clone(), kind);
+        Ok(id)
+    }
+    fn take_response(&mut self, wire_id: &Value) -> Result<Request, ProtocolError> {
+        let id = wire_id
+            .as_str()
+            .ok_or(ProtocolError::UncorrelatedResponse)?;
+        self.pending
+            .remove(id)
+            .ok_or(ProtocolError::UncorrelatedResponse)
+    }
+    fn ensure_ready(&self) -> Result<(), ProtocolError> {
+        if self.ready {
+            Ok(())
+        } else {
+            Err(ProtocolError::InvalidState("handshake has not succeeded"))
+        }
+    }
+    pub fn initialize(&mut self) -> Result<ProtocolOutput, ProtocolError> {
+        if self.init_sent {
+            return Err(ProtocolError::InvalidState("initialize already sent"));
+        }
+        if self.backend == Backend::Codex
+            && self
+                .options
+                .native_cli_version
+                .as_deref()
+                .is_none_or(str::is_empty)
+        {
+            return Err(ProtocolError::InvalidInput(
+                "Codex needs the probed native CLI version",
+            ));
+        }
+        let id = self.request(Request::Init)?;
+        self.init_sent = true;
+        Ok(ProtocolOutput::frame(match self.backend {
+            Backend::Claude => {
+                json!({"type":"control_request","request_id":id,"request":{"subtype":"initialize"}})
+            }
+            Backend::Codex => {
+                json!({"id":id,"method":"initialize","params":{"clientInfo":{"name":"codex-tui","version":self.options.native_cli_version},"capabilities":{"experimentalApi":true}}})
+            }
+            Backend::Pi => json!({"type":"get_state","id":id}),
+            Backend::Antigravity | Backend::OpenCode => {
+                let mut capabilities =
+                    json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false});
+                if self.backend == Backend::OpenCode {
+                    capabilities["_meta"] = json!({"opencode/child-session-updates":true});
+                }
+                json!({"jsonrpc":"2.0","id":id,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":self.options.client_name,"version":self.options.client_version},"clientCapabilities":capabilities}})
+            }
+        }))
+    }
+    pub fn start(&mut self, cwd: &str) -> Result<ProtocolOutput, ProtocolError> {
+        self.ensure_ready()?;
+        if self.started || self.start_pending {
+            return Err(ProtocolError::InvalidState(
+                "session already started/starting",
+            ));
+        }
+        if !std::path::Path::new(cwd).is_absolute() {
+            return Err(ProtocolError::InvalidInput("cwd must be absolute"));
+        }
+        match self.backend {
+            Backend::Claude | Backend::Pi => {
+                self.started = true;
+                Ok(ProtocolOutput::default())
+            }
+            Backend::Codex => {
+                let id = self.request(Request::Start)?;
+                self.start_pending = true;
+                let mut params = json!({"cwd":cwd});
+                if self.options.bridge.is_some() {
+                    params["dynamicTools"] = Value::Array(
+                        crate::bridge::tools::definitions()
+                            .into_iter()
+                            .map(|mut tool| {
+                                tool["type"] = json!("function");
+                                tool
+                            })
+                            .collect(),
+                    );
+                }
+                if self.options.restricted {
+                    params["approvalPolicy"] = json!(if self.options.full_access {
+                        "on-request"
+                    } else {
+                        "untrusted"
+                    });
+                    params["permissions"] = json!(if self.options.full_access {
+                        ":danger-full-access"
+                    } else {
+                        ":read-only"
+                    });
+                    params["approvalsReviewer"] = json!("user");
+                }
+                if self.options.permission_config.is_object() {
+                    params["config"] = self.options.permission_config.clone();
+                }
+                if !self.options.model.is_empty() {
+                    params["model"] = json!(self.options.model);
+                }
+                let method = if let Some(session) = &self.session_id {
+                    params["threadId"] = json!(session);
+                    "thread/resume"
+                } else {
+                    "thread/start"
+                };
+                Ok(ProtocolOutput::frame(
+                    json!({"id":id,"method":method,"params":params}),
+                ))
+            }
+            Backend::Antigravity | Backend::OpenCode => self.acp_start(cwd),
+        }
+    }
+    pub fn prompt(&mut self, text: &str) -> Result<ProtocolOutput, ProtocolError> {
+        self.ensure_ready()?;
+        if !self.started {
+            return Err(ProtocolError::InvalidState("start session first"));
+        }
+        if self.active.is_some() {
+            return Err(ProtocolError::InvalidState(
+                "one active turn per connection",
+            ));
+        }
+        if text.is_empty() {
+            return Err(ProtocolError::InvalidInput("prompt must not be empty"));
+        }
+        if self.options.restricted && !self.options.gate_verified {
+            return Err(ProtocolError::RestrictedGateUnavailable);
+        }
+        if matches!(
+            self.backend,
+            Backend::Codex | Backend::Antigravity | Backend::OpenCode
+        ) && self.session_id.is_none()
+        {
+            return Err(ProtocolError::MissingSession);
+        }
+        let id = if self.backend == Backend::Claude {
+            self.id()
+        } else {
+            self.request(Request::Turn)?
+        };
+        self.active = Some(Active::default());
+        let value = match self.backend {
+            Backend::Claude => {
+                json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":text}]},"parent_tool_use_id":null,"session_id":self.session_id.as_deref().unwrap_or("")})
+            }
+            Backend::Codex => {
+                let mut params =
+                    json!({"threadId":self.session_id,"input":[{"type":"text","text":text}]});
+                if !self.options.reasoning_effort.is_empty() {
+                    params["effort"] = json!(self.options.reasoning_effort);
+                }
+                json!({"id":id,"method":"turn/start","params":params})
+            }
+            Backend::Pi => json!({"type":"prompt","id":id,"message":text}),
+            Backend::Antigravity | Backend::OpenCode => {
+                json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":{"sessionId":self.session_id,"prompt":[{"type":"text","text":text}]}})
+            }
+        };
+        Ok(ProtocolOutput::frame(value))
+    }
+    pub fn cancel(&mut self) -> Result<ProtocolOutput, ProtocolError> {
+        self.ensure_ready()?;
+        let active = self.active.as_mut().ok_or(ProtocolError::MissingTurn)?;
+        if active.cancel_requested {
+            return Ok(ProtocolOutput::default());
+        }
+        active.cancel_requested = true;
+        let mut out = ProtocolOutput::default();
+        self.revoke(&mut out)?;
+        match self.backend {
+            Backend::Claude=>{let id=self.request(Request::Cancel)?;out.outbound.push(json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}}));},
+            Backend::Codex=>self.codex_interrupt(&mut out)?,
+            Backend::Pi=>{
+                let clear_id=self.request(Request::PiClear)?;
+                let abort_id=self.request(Request::PiAbort)?;
+                out.outbound.push(json!({"type":"clear_queue","id":clear_id}));
+                out.outbound.push(json!({"type":"abort","id":abort_id}));
+            },
+            Backend::Antigravity|Backend::OpenCode=>out.outbound.push(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session_id}})),
+        }
+        Ok(out)
+    }
+    pub fn approve(
+        &mut self,
+        request_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<ProtocolOutput, ProtocolError> {
+        let decision = if self
+            .active
+            .as_ref()
+            .is_none_or(|active| active.cancel_requested)
+        {
+            ApprovalDecision::Cancel
+        } else {
+            decision
+        };
+        let approval = self
+            .approvals
+            .get(request_id)
+            .ok_or_else(|| ProtocolError::UnknownApproval(request_id.into()))?
+            .clone();
+        if !matches!(decision, ApprovalDecision::Cancel | ApprovalDecision::Deny)
+            && self.options.restricted
+            && !self.options.gate_verified
+        {
+            return Err(ProtocolError::RestrictedGateUnavailable);
+        }
+        if let ApprovalDecision::Select(id) = &decision
+            && !approval.options.iter().any(|option| option.id == *id)
+        {
+            return Err(ProtocolError::InvalidApproval);
+        }
+        if matches!(decision, ApprovalDecision::Respond(_)) && approval.kind != "question"
+            || matches!(decision, ApprovalDecision::Elicit(_)) && approval.kind != "elicitation"
+        {
+            return Err(ProtocolError::InvalidApproval);
+        }
+        let frame = match self.backend {
+            Backend::Claude => self.claude_approval(&approval, &decision)?,
+            Backend::Codex => self.codex_approval(&approval, &decision)?,
+            Backend::Pi => self.pi_approval(&approval, &decision)?,
+            Backend::Antigravity | Backend::OpenCode => self.acp_approval(&approval, &decision)?,
+        };
+        self.approvals.remove(request_id);
+        Ok(ProtocolOutput::frame(frame))
+    }
+    pub fn ingest(&mut self, value: Value) -> Result<ProtocolOutput, ProtocolError> {
+        if !value.is_object() {
+            return Err(ProtocolError::Malformed("wire frame must be an object"));
+        }
+        match self.backend {
+            Backend::Claude => self.ingest_claude(value),
+            Backend::Codex => self.ingest_codex(value),
+            Backend::Pi => self.ingest_pi(value),
+            Backend::Antigravity | Backend::OpenCode => self.ingest_acp(value),
+        }
+    }
+    fn register(
+        &mut self,
+        wire_id: Value,
+        kind: String,
+        title: String,
+        input: Value,
+        options: Vec<PermissionOption>,
+        out: &mut ProtocolOutput,
+    ) -> Result<(), ProtocolError> {
+        if !(wire_id.is_string() || wire_id.is_i64() || wire_id.is_u64()) {
+            return Err(ProtocolError::Malformed(
+                "request ID must be string/integer",
+            ));
+        }
+        if self
+            .active
+            .as_ref()
+            .is_none_or(|active| active.cancel_requested)
+        {
+            let approval = Approval {
+                wire_id,
+                kind,
+                input,
+                options,
+            };
+            let decision = ApprovalDecision::Cancel;
+            let response = match self.backend {
+                Backend::Claude => self.claude_approval(&approval, &decision)?,
+                Backend::Codex => self.codex_approval(&approval, &decision)?,
+                Backend::Pi => self.pi_approval(&approval, &decision)?,
+                Backend::Antigravity | Backend::OpenCode => {
+                    self.acp_approval(&approval, &decision)?
+                }
+            };
+            out.outbound.push(response);
+            return Ok(());
+        }
+        if self.approvals.values().any(|a| a.wire_id == wire_id) {
+            return Err(ProtocolError::DuplicateRequest);
+        }
+        if self.approvals.len() >= MAX_PENDING {
+            return Err(ProtocolError::PendingLimit);
+        }
+        let request_id = self.id();
+        self.approvals.insert(
+            request_id.clone(),
+            Approval {
+                wire_id,
+                kind: kind.clone(),
+                input: input.clone(),
+                options: options.clone(),
+            },
+        );
+        out.events.push(NativeEvent::PermissionRequested {
+            request_id,
+            kind,
+            title,
+            input,
+            options,
+        });
+        Ok(())
+    }
+    fn withdraw(&mut self, wire_id: &Value, out: &mut ProtocolOutput) {
+        if let Some(request_id) = self
+            .approvals
+            .iter()
+            .find_map(|(id, approval)| (approval.wire_id == *wire_id).then(|| id.clone()))
+        {
+            self.approvals.remove(&request_id);
+            out.events
+                .push(NativeEvent::PermissionRevoked { request_id });
+        }
+    }
+    fn revoke(&mut self, out: &mut ProtocolOutput) -> Result<(), ProtocolError> {
+        let ids: Vec<_> = self.approvals.keys().cloned().collect();
+        for id in ids {
+            let reply = self.approve(&id, ApprovalDecision::Cancel)?;
+            out.outbound.extend(reply.outbound);
+            out.events
+                .push(NativeEvent::PermissionRevoked { request_id: id });
+        }
+        Ok(())
+    }
+    fn settle(
+        &mut self,
+        status: TurnStatus,
+        detail: Option<String>,
+        out: &mut ProtocolOutput,
+    ) -> Result<(), ProtocolError> {
+        if self.active.is_none() {
+            return Err(ProtocolError::InvalidState(
+                "terminal frame without an active turn",
+            ));
+        }
+        for (request_id, _) in self.approvals.drain() {
+            out.events
+                .push(NativeEvent::PermissionRevoked { request_id });
+        }
+        for (_, wire_id) in self.tool_requests.drain() {
+            out.outbound.push(json!({"id":wire_id,"result":{"contentItems":[{"type":"inputText","text":"调用会话的轮次已结束，工具结果不再投递。"}],"success":false}}));
+        }
+        self.active = None;
+        out.events
+            .push(NativeEvent::TurnCompleted { status, detail });
+        Ok(())
+    }
+    fn ready(&mut self, capabilities: Value, out: &mut ProtocolOutput) {
+        self.ready = true;
+        self.capabilities = capabilities.clone();
+        out.events.push(NativeEvent::Ready {
+            backend: self.backend,
+            capabilities: Some(capabilities),
+        });
+    }
+    fn session(&mut self, id: &str, out: &mut ProtocolOutput) {
+        if !self.session_confirmed || self.session_id.as_deref() != Some(id) {
+            self.session_id = Some(id.into());
+            self.session_confirmed = true;
+            out.events.push(NativeEvent::SessionStarted {
+                session_id: id.into(),
+            });
+        }
+    }
+    fn text(&mut self, text: &str, source: Option<String>, out: &mut ProtocolOutput) {
+        if !text.is_empty()
+            && let Some(active) = self.active.as_mut()
+        {
+            active.has_text = true;
+            out.events.push(NativeEvent::TextDelta {
+                text: text.into(),
+                source_id: source,
+            });
+        }
+    }
+
+    fn reasoning(&mut self, text: &str, source: Option<String>, out: &mut ProtocolOutput) {
+        if !text.is_empty()
+            && let Some(active) = self.active.as_mut()
+        {
+            active.has_reasoning = true;
+            out.events.push(NativeEvent::ReasoningDelta {
+                text: text.into(),
+                source_id: source,
+            });
+        }
+    }
+
+    fn tool(&mut self, event: NativeEvent, out: &mut ProtocolOutput) {
+        if self.active.is_some()
+            && matches!(&event, NativeEvent::ToolUpdate { call_id, .. } if !call_id.is_empty())
+        {
+            self.track_child_tool(&event, out);
+            out.events.push(event);
+        }
+    }
+}
+fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+fn remote_error(value: &Value) -> ProtocolError {
+    ProtocolError::Remote {
+        code: value.get("code").and_then(Value::as_i64),
+        message: value
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| string(value, "error"))
+            .or_else(|| value.as_str())
+            .unwrap_or("native protocol error")
+            .into(),
+    }
+}

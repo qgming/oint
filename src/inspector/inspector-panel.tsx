@@ -1,0 +1,151 @@
+import { Scroll, Text, View } from "nsh";
+import { Button, Menu, Tab, Tabs, TitleBar } from "nsh/base";
+import { Icon, type IconName } from "../design/icons";
+import { IconButton, ICON_BUTTON, MENU as MENU_POPUP } from "../design/controls";
+import { ActionMenuItem } from "../design/action-menu";
+import type { DirectoryPage, FilePreview, Project, Session } from "../workbench";
+import { GitSurface } from "./git/git-surface";
+import { FilesSurface } from "./files-surface";
+import { AgentsSurface } from "./agents-surface";
+import { TeamSurface } from "./team/team-surface";
+
+export const INSPECTOR_SURFACES = ["files", "diff", "git", "agents", "team"] as const;
+export type InspectorSurface = typeof INSPECTOR_SURFACES[number];
+export type InspectorPanelSurface = InspectorSurface;
+export type InspectorView = InspectorSurface;
+export type InspectorPanelId = InspectorView | "menu";
+export type InspectorLanguage = "zh" | "en";
+
+export interface InspectorPanelProps {
+  open: () => boolean;
+  panel: () => InspectorPanelId;
+  surfaces: () => readonly InspectorView[];
+  onOpenChange: (open: boolean) => void;
+  onPanelChange: (panel: InspectorPanelId) => void;
+  onSurfacesChange: (surfaces: InspectorView[]) => void;
+  language?: () => InspectorLanguage;
+
+  /** The independently selected *file* project, not necessarily the session's project. */
+  project: () => Project | null | undefined;
+  projects?: () => readonly Project[];
+  session: () => Session | null | undefined;
+  catalog?: () => import("../workbench").AgentCatalog | null | undefined;
+  sessions?: () => readonly Session[];
+  selectedAgentId?: () => string;
+  agentSelectionVersion?: () => number;
+  onSelectSession?: (id: string) => void;
+
+  directory: () => DirectoryPage | null;
+  preview: () => FilePreview | null;
+  fileBusy: () => boolean;
+  /** An inline file-specific error; errors must be caught by the read callbacks. */
+  fileError?: () => string | null | undefined;
+  onOpenDirectory: (projectId: string, relativePath: string) => void;
+  onOpenFile: (projectId: string, relativePath: string) => void;
+  onClearPreview: () => void;
+
+}
+
+export default InspectorPanel;
+
+const COPY = {
+  zh: {
+    openSurface: "打开侧栏内容", addSurface: "选择侧栏内容", openSurfaces: "已打开的内容",
+    files: "文件", diff: "差异", git: "Git", agents: "子代理", team: "Agent 团队",
+    close: "关闭", inspector: "右侧栏", unavailable: "当前版本尚未接入此功能",
+    selectProject: "选择文件项目", noProject: "添加项目后可浏览文件。", openFiles: "打开项目文件",
+    parent: "返回上一级", refresh: "刷新文件", reading: "读取中…", retry: "重试",
+    emptyDirectory: "此文件夹为空。", directoryTruncated: "此目录仅显示前 500 项。",
+    raw: "原始内容", rendered: "预览", backToFiles: "返回文件树", filePreview: "文件预览", previewTruncated: "预览已截断",
+    binary: "二进制文件不支持文本预览。", unknownFile: "此文件类型暂不支持预览。", emptyFile: "此文件为空。", link: "符号链接（不跟随）",
+  },
+  en: {
+    openSurface: "Open a surface", addSurface: "Choose sidebar content", openSurfaces: "Open surfaces",
+    files: "Files", diff: "Changes", git: "Git", agents: "Subagents", team: "Agent team",
+    close: "Close", inspector: "Right sidebar", unavailable: "This feature is not connected in the current version.",
+    selectProject: "Choose file project", noProject: "Add a project to browse its files.", openFiles: "Open project files",
+    parent: "Go to parent directory", refresh: "Refresh files", reading: "Loading…", retry: "Retry",
+    emptyDirectory: "This folder is empty.", directoryTruncated: "Only the first 500 entries are shown.",
+    raw: "Source", rendered: "Preview", backToFiles: "Back to file tree", filePreview: "File preview", previewTruncated: "Preview truncated",
+    binary: "Binary files cannot be previewed as text.", unknownFile: "Preview is not available for this file type.", emptyFile: "This file is empty.", link: "Symbolic link (not followed)",
+  },
+};
+type InspectorText = typeof COPY.zh;
+
+const SURFACE_ICON_NAMES: Record<InspectorView, IconName> = {
+  files: "inspectorFiles", diff: "inspectorDiff", git: "git", agents: "inspectorAgents",
+  team: "inspectorTeam",
+};
+
+function SurfaceIcon(props: { surface: InspectorView; size: number }) {
+  return <Icon name={SURFACE_ICON_NAMES[props.surface]} size={props.size} />;
+}
+
+export function InspectorPanel(props: InspectorPanelProps) {
+  const text = () => COPY[props.language?.() ?? "zh"];
+  const opened = (): InspectorView[] => {
+    const result = [...new Set(props.surfaces())];
+    const active = props.panel();
+    if (active !== "menu" && !result.includes(active)) result.push(active);
+    return result;
+  };
+  const supported = (surface: InspectorView) => INSPECTOR_SURFACES.includes(surface);
+  const choose = (surface: InspectorView) => {
+    if (!supported(surface)) return;
+    const next = opened();
+    if (!next.includes(surface)) next.push(surface);
+    props.onSurfacesChange(next);
+    props.onPanelChange(surface);
+    props.onOpenChange(true);
+  };
+  const close = (surface: InspectorView) => {
+    const next = opened().filter((item) => item !== surface);
+    props.onSurfacesChange(next);
+    if (props.panel() === surface) props.onPanelChange(next[next.length - 1] ?? "menu");
+
+  };
+
+  return <View testID="inspector-panel" role="region" accessibilityLabel={text().inspector} class="min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground" style={{ display: props.open() ? "flex" : "none" }}>
+    <TitleBar class="h-11 min-w-0 shrink-0"><View testID="inspector-header" class="min-w-0 flex-1 flex-row items-center gap-1 px-2">
+      {opened().length > 0 && <Scroll horizontal scrollbar={false} class="min-w-0 shrink" contentClass="flex-row items-center">
+        <Tabs testID="inspector-tabs" orientation="horizontal" accessibilityLabel={text().openSurfaces} class="flex-row items-center gap-1">
+          <Each of={opened()} key={(surface) => surface}>
+            {(surface) => <View class={`h-7 min-w-0 flex-row items-center rounded-[7px] ${props.panel() === surface() ? "bg-muted text-foreground" : "text-muted-foreground"}`}>
+              <Tab testID={`inspector-tab-${surface()}`} selected={props.panel() === surface()} accessibilityLabel={text()[surface()]} class="h-7 min-w-0 max-w-[148px] flex-row items-center gap-1.5 rounded-md px-2 text-xs hover:text-foreground focus-visible:bg-accent" onPress={() => choose(surface())}>
+                <SurfaceIcon surface={surface()} size={14} />
+                <Text class="min-w-0 line-clamp-1 text-xs">{text()[surface()]}</Text>
+              </Tab>
+              <Button testID={`inspector-close-${surface()}`} class="mr-0.5 h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent" accessibilityLabel={`${text().close}: ${text()[surface()]}`} onPress={() => close(surface())}><Icon name="close" size={12} /></Button>
+            </View>}
+          </Each>
+        </Tabs>
+      </Scroll>}
+      <Menu presentation="popover" placement="bottom" align="start" offset={8} defaultOpen={false} popupClass={MENU_POPUP} trigger={<Button testID="inspector-add-surface" class={ICON_BUTTON} accessibilityLabel={text().addSurface} tooltip={<Text class="text-xs">{text().addSurface}</Text>}><Icon name="plus" size={16} /></Button>}>
+        <Each of={INSPECTOR_SURFACES} key={(surface) => surface}>
+          {(surface) => <ActionMenuItem testID={`inspector-add-${surface()}`} disabled={!supported(surface())}
+            presentation={{ label: text()[surface()], icon: SURFACE_ICON_NAMES[surface()] }} onSelect={() => choose(surface())} />}
+        </Each>
+      </Menu>
+      <View class="min-w-0 flex-1" />
+      <IconButton testID="toggle-inspector" icon="panelRight" expanded label={props.language?.() === "en" ? "Collapse right sidebar" : "收起右侧栏"} onPress={() => props.onOpenChange(false)} />
+    </View></TitleBar>
+    {props.panel() === "menu" ? <Scroll testID="inspector-chooser" class="min-h-0 min-w-0 flex-1" contentClass="grow items-center justify-center p-6">
+      <View class="w-full max-w-[260px]">
+        <Text role="header" accessibilityLevel={2} class="mb-4 text-center text-sm font-medium">{text().openSurface}</Text>
+        <Each of={INSPECTOR_SURFACES} key={(surface) => surface}>
+          {(surface) => <Button testID={`inspector-choose-${surface()}`} disabled={!supported(surface())} tooltip={supported(surface()) ? undefined : text().unavailable} class="disabled:opacity-50 min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-muted focus-visible:bg-muted" onPress={() => choose(surface())}>
+            <SurfaceIcon surface={surface()} size={18} /><Text class="flex-1 text-[13px]">{text()[surface()]}</Text><Icon name="chevronRight" size={14} class="text-muted-foreground" />
+          </Button>}
+        </Each>
+      </View>
+    </Scroll> : <View role="tabpanel" accessibilityLabel={text()[props.panel() as InspectorView]} class="min-h-0 min-w-0 flex-1">
+      {props.panel() === "files" ? <FilesSurface inspector={props} text={text} />
+        : props.panel() === "git" || props.panel() === "diff" ? <GitSurface project={props.project()} grouped={props.panel() === "git"} />
+        : props.panel() === "agents" ? <AgentsSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} projects={props.projects?.()} selectedAgentId={props.selectedAgentId?.()} selectionVersion={props.agentSelectionVersion?.()} language={props.language?.()} onSelectSession={props.onSelectSession} />
+        : props.panel() === "team" ? <TeamSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} language={props.language?.()} onSelectSession={props.onSelectSession} />
+        : <Scroll class="min-h-0 flex-1" contentClass="p-4"><Text testID="inspector-unavailable" accessibilityLiveRegion="polite" class="text-xs leading-5 text-muted-foreground">{text().unavailable}</Text></Scroll>}
+    </View>}
+  </View>;
+}
+
+export type SurfaceProps = { inspector: InspectorPanelProps; text: () => InspectorText };

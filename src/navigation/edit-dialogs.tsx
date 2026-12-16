@@ -1,0 +1,326 @@
+import { Button, Input, Menu, MenuItem } from "nsh/base";
+import { cleanup, effect, signal, Text, View, type InputRef, type ViewRef } from "nsh";
+import { MENU } from "../design/controls";
+import { Icon, ProjectIcon, PROJECT_ICONS } from "../design/icons";
+import { ModalDialog as EditDialogFrame } from "../design/modal-dialog";
+import { ActionMenuItem } from "../design/action-menu";
+import { renameSession, updateProject, type Project, type Session } from "../workbench";
+
+/**
+ * Controlled selection: return null to close. Drafts are captured on opening or
+ * changing the entity ID, not on background refreshes of the same entity.
+ * onClose must clear that selection. It runs on cancellation and after a
+ * successful save, before onSaved; neither callback runs for a failed write.
+ * User dismissal is blocked while saving. Externally closing/replacing a dialog
+ * cannot cancel an in-flight write, but its stale result will not close a newer
+ * dialog or invoke its callbacks. Mount inside the existing Window.
+ */
+export interface ProjectEditDialogProps {
+  project: () => Project | null;
+  onClose: () => void;
+  onSaved?: (project: Project) => void;
+  /** Optional persistence seam; defaults to the existing workbench function. */
+  updateProject?: typeof updateProject;
+}
+
+/** Same controlled-selection/callback lifecycle as ProjectEditDialogProps. */
+export interface SessionRenameDialogProps {
+  session: () => Session | null;
+  onClose: () => void;
+  onSaved?: (session: Session) => void;
+  /** Optional persistence seam; defaults to the existing workbench function. */
+  renameSession?: typeof renameSession;
+}
+
+export type ConfirmationTarget =
+  | { kind: "delete"; session: Session }
+  | { kind: "remove-project"; project: Project };
+
+export interface ConfirmationDialogProps {
+  confirmation: () => ConfirmationTarget | null;
+  onConfirm: (target: ConfirmationTarget) => Promise<void>;
+  onClose: () => void;
+  onConfirmed?: (target: ConfirmationTarget) => void;
+}
+
+const COPY = {
+  editProject: "编辑项目",
+  projectName: "项目名称",
+  projectNamePlaceholder: "为项目起个名字",
+  projectDirectory: "项目目录",
+  projectDirectoryFixed: "会话继续使用此目录。",
+  chooseProjectIcon: "选择项目图标",
+  changeProjectIcon: "更换项目图标",
+  resetProjectIcon: "恢复文件夹图标",
+  rename: "重命名会话",
+  sessionTitle: "会话名称",
+  delete: "删除会话",
+  removeProject: "移除项目",
+  deleteDescription: "永久删除此会话和消息记录。项目文件和原生 CLI 历史会保留。",
+  removeProjectDescription: "永久删除 Oint 中此项目的所有会话，包括已归档的会话。项目文件和原生 CLI 历史会保留。重新添加项目无法恢复这些记录。",
+  confirmDelete: "确认删除",
+  confirmRemove: "确认移除",
+  cancel: "取消",
+  close: "关闭",
+  save: "保存",
+  saving: "正在保存…",
+} as const;
+
+const INPUT = "h-[35px] min-w-0 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring disabled:opacity-50";
+function confirmationKey(target: ConfirmationTarget): string {
+  return target.kind === "delete" ? `delete:${target.session.id}` : `remove-project:${target.project.id}`;
+}
+
+/** A per-opening write lock and generation guard, shared by all three dialogs. */
+function dialogState<T>(read: () => T | null, key: (target: T) => string, resetDraft?: (target: T) => void) {
+  const target = signal<T | null>(null);
+  const saving = signal(false);
+  const error = signal("");
+  let activeKey: string | null = null;
+  let generation = 0;
+  let disposed = false;
+
+  effect(() => {
+    const next = read();
+    const nextKey = next ? key(next) : null;
+    if (nextKey === activeKey) return;
+    activeKey = nextKey;
+    generation += 1;
+    saving.set(false);
+    error.set("");
+    target.set(next);
+    if (next) resetDraft?.(next);
+  });
+  cleanup(() => {
+    disposed = true;
+    generation += 1;
+  });
+
+  async function submit<R>(write: (selected: T) => Promise<R>, onSaved: (saved: R) => void) {
+    const selected = target();
+    const current = read();
+    if (disposed || saving() || !selected || !current || key(current) !== key(selected)) return;
+    const request = generation;
+    const selectedKey = key(selected);
+    const isCurrent = () => {
+      const next = read();
+      return !disposed && generation === request && next != null && key(next) === selectedKey;
+    };
+    saving.set(true);
+    error.set("");
+    try {
+      const saved = await write(selected);
+      if (isCurrent()) onSaved(saved);
+    } catch (reason) {
+      if (isCurrent()) error.set(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (isCurrent()) saving.set(false);
+    }
+  }
+
+  return { target, saving, error, submit };
+}
+
+/** Edits display name/icon only; the fixed directory is never sent as a write. */
+export function ProjectEditDialog(props: ProjectEditDialogProps) {
+  const name = signal("");
+  const icon = signal("folder");
+  const iconMenuOpen = signal(false);
+  let nameInput: InputRef | undefined;
+  let composing = false;
+  const state = dialogState(props.project, (project) => project.id, (project) => {
+    name.set(project.name);
+    icon.set(project.icon);
+    iconMenuOpen.set(false);
+    composing = false;
+    nameInput?.focus();
+    nameInput?.setSelection(0, project.name.length);
+  });
+  const dirty = () => name().trim() !== state.target()?.name || icon() !== state.target()?.icon;
+  const canSave = () => !!name().trim() && dirty();
+  const save = () => {
+    if (!canSave() || composing) return;
+    const nextName = name().trim();
+    const nextIcon = icon();
+    void state.submit((project) => (props.updateProject ?? updateProject)(project.id, nextName, nextIcon), (saved) => {
+      props.onClose();
+      props.onSaved?.(saved);
+    });
+  };
+
+  return (
+    <EditDialogFrame
+      testID="project-edit-dialog"
+      open={() => state.target() != null}
+      title={() => COPY.editProject}
+      state={state}
+      onClose={props.onClose}
+      onOpen={() => { nameInput?.focus(); nameInput?.setSelection(0, name().length); }}
+      confirmLabel={() => COPY.save}
+      confirmDisabled={() => !canSave()}
+      onConfirm={save}
+    >
+      <View class="flex-row items-end gap-3.5">
+        <View class="w-14 shrink-0">
+          <Menu
+            open={iconMenuOpen() && !state.saving() && state.target() != null}
+            presentation="popover"
+            popupClass={MENU}
+            onOpenChange={({ open }) => iconMenuOpen.set(open && !state.saving())}
+            trigger={<Button
+              testID="project-edit-icon"
+              class="relative h-14 w-14 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              accessibilityLabel={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon}
+              tooltip={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon}
+              disabled={state.saving()}
+            >
+              <ProjectIcon icon={icon()} size={28} />
+              <View accessibilityElementsHidden class="absolute -bottom-1 -right-1 h-5 w-5 items-center justify-center rounded-md border border-border bg-sidebar"><Icon name="plus" size={12} /></View>
+            </Button>}
+          >
+            {PROJECT_ICONS.map((item) => <ActionMenuItem
+              testID={`project-edit-icon-${item.id}`}
+              disabled={state.saving()}
+              presentation={{ label: item.label, icon: item.name, radio: true, checked: icon() === item.id }}
+              onSelect={() => { if (!state.saving()) { icon.set(item.id); state.error.set(""); } }}
+            />)}
+          </Menu>
+        </View>
+        <View class="min-w-0 flex-1 gap-2">
+          <Text class="text-xs font-medium">{COPY.projectName}</Text>
+          <Input
+            ref={(value) => { nameInput = value; }}
+            testID="project-edit-name"
+            class={INPUT}
+            accessibilityLabel={COPY.projectName}
+            autoFocus
+            selectTextOnFocus
+            autoComplete="off"
+            autoCorrect={false}
+            maxLength={160}
+            submitBehavior="submit"
+            placeholder={COPY.projectNamePlaceholder}
+            value={name()}
+            disabled={state.saving()}
+            onChange={({ value }) => { name.set(value); state.error.set(""); }}
+            onCompositionChange={({ composing: value }) => { composing = value; }}
+            onSubmit={save}
+          />
+        </View>
+      </View>
+      {icon() !== "folder" && <Button
+        testID="project-edit-reset-icon"
+        class="self-start rounded px-1 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        disabled={state.saving()}
+        onPress={() => { icon.set("folder"); state.error.set(""); }}
+      >{COPY.resetProjectIcon}</Button>}
+      <View class="gap-2">
+        <Text class="text-xs font-medium">{COPY.projectDirectory}</Text>
+        <Input
+          testID="project-edit-directory"
+          class={`${INPUT} text-muted-foreground`}
+          accessibilityLabel={COPY.projectDirectory}
+          accessibilityDescription={COPY.projectDirectoryFixed}
+          readonly
+          value={state.target()?.path ?? ""}
+          tooltip={state.target()?.path ?? ""}
+        />
+        <Text class="text-xs text-muted-foreground">{COPY.projectDirectoryFixed}</Text>
+      </View>
+    </EditDialogFrame>
+  );
+}
+
+export function SessionRenameDialog(props: SessionRenameDialogProps) {
+  const title = signal("");
+  let titleInput: InputRef | undefined;
+  let composing = false;
+  const state = dialogState(props.session, (session) => session.id, (session) => {
+    title.set(session.title);
+    composing = false;
+    titleInput?.focus();
+    titleInput?.setSelection(0, session.title.length);
+  });
+  const canSave = () => !!title().trim() && title().trim() !== state.target()?.title;
+  const save = () => {
+    if (!canSave() || composing) return;
+    const nextTitle = title().trim();
+    void state.submit((session) => (props.renameSession ?? renameSession)(session.id, nextTitle), (saved) => {
+      props.onClose();
+      props.onSaved?.(saved);
+    });
+  };
+  return (
+    <EditDialogFrame
+      testID="session-rename-dialog"
+      open={() => state.target() != null}
+      title={() => COPY.rename}
+      state={state}
+      onClose={props.onClose}
+      onOpen={() => { titleInput?.focus(); titleInput?.setSelection(0, title().length); }}
+      confirmLabel={() => COPY.save}
+      confirmDisabled={() => !canSave()}
+      onConfirm={save}
+    >
+      <View class="gap-2">
+        <Text class="text-xs font-medium">{COPY.sessionTitle}</Text>
+        <Input
+          ref={(value) => { titleInput = value; }}
+          testID="session-rename-title"
+          class={INPUT}
+          accessibilityLabel={COPY.sessionTitle}
+          autoFocus
+          selectTextOnFocus
+          autoComplete="off"
+          autoCorrect={false}
+          maxLength={200}
+          submitBehavior="submit"
+          value={title()}
+          disabled={state.saving()}
+          onChange={({ value }) => { title.set(value); state.error.set(""); }}
+          onCompositionChange={({ composing: value }) => { composing = value; }}
+          onSubmit={save}
+        />
+      </View>
+    </EditDialogFrame>
+  );
+}
+
+/** Callback-only shell: this does not add a delete or remove backend endpoint. */
+export function ConfirmationDialog(props: ConfirmationDialogProps) {
+  let cancelButton: ViewRef | undefined;
+  const state = dialogState(props.confirmation, confirmationKey, () => cancelButton?.focus());
+  const isDelete = () => state.target()?.kind === "delete";
+  const description = () => isDelete() ? COPY.deleteDescription : COPY.removeProjectDescription;
+  const targetName = () => {
+    const target = state.target();
+    return target?.kind === "delete" ? target.session.title : target?.project.name ?? "";
+  };
+  const confirm = () => {
+    void state.submit(async (target) => {
+      await props.onConfirm(target);
+      return target;
+    }, (target) => {
+      props.onClose();
+      props.onConfirmed?.(target);
+    });
+  };
+  return (
+    <EditDialogFrame
+      testID="confirmation-dialog"
+      open={() => state.target() != null}
+      title={() => isDelete() ? COPY.delete : COPY.removeProject}
+      description={() => `${description()}\n${targetName()}`}
+      state={state}
+      destructive
+      onClose={props.onClose}
+      onOpen={() => cancelButton?.focus()}
+      cancelRef={(value) => { cancelButton = value; }}
+      confirmLabel={() => isDelete() ? COPY.confirmDelete : COPY.confirmRemove}
+      onConfirm={confirm}
+    >
+      <Text class="text-xs leading-relaxed">{description()}</Text>
+      <Text testID="confirmation-target-name" class="text-sm font-semibold">{targetName()}</Text>
+    </EditDialogFrame>
+  );
+}

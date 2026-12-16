@@ -1,0 +1,913 @@
+//! Application-owned actor. Neither a TSX view nor a subscription owns execution.
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use oint_cli::{ManagedProcess, ProcessError, ProcessEvent};
+use oint_core::{TurnStatus, Workbench};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
+
+#[path = "runtime/approval.rs"]
+mod approval;
+#[path = "runtime/collaboration/mod.rs"]
+mod collaboration;
+#[path = "runtime/connection.rs"]
+mod connection;
+#[path = "runtime/discovery.rs"]
+mod discovery;
+#[path = "runtime/execution.rs"]
+mod execution;
+#[cfg(test)]
+#[path = "runtime/fixture.rs"]
+mod fixture;
+#[path = "runtime/native_tools.rs"]
+mod native_tools;
+#[path = "runtime/policy.rs"]
+mod policy;
+use connection::Connection;
+pub(crate) use discovery::resolve as resolve_launcher;
+use discovery::*;
+use tokio::sync::{oneshot, watch};
+
+use crate::dto::*;
+
+type Reply<T> = oneshot::Sender<Result<T, String>>;
+const MAX_CONNECTIONS: usize = 8;
+const MAX_INPUT: usize = 64 * 1024;
+
+pub(crate) enum Command {
+    Overview(Reply<OverviewView>),
+    AddProject {
+        path: String,
+        reply: Reply<ProjectView>,
+    },
+    RemoveProject {
+        project: String,
+        reply: Reply<bool>,
+    },
+    DeleteSession {
+        session: String,
+        reply: Reply<bool>,
+    },
+    NewSession {
+        project: String,
+        reply: Reply<SessionView>,
+    },
+    AgentCatalog {
+        refresh: bool,
+        reply: Reply<AgentCatalog>,
+    },
+    ConfigureBackend {
+        backend: String,
+        enabled: bool,
+        path: String,
+        model: String,
+        launch_mode: String,
+        magpie_executable: String,
+        reply: Reply<AgentCatalog>,
+    },
+    SetDefaults {
+        backend: String,
+        permission_mode: String,
+        reply: Reply<AgentCatalog>,
+    },
+    ConfigureSession {
+        session: String,
+        backend: String,
+        model: String,
+        reasoning_effort: String,
+        permission_mode: String,
+        reply: Reply<SessionView>,
+    },
+    UpdateProject {
+        project: String,
+        name: String,
+        icon: String,
+        reply: Reply<ProjectView>,
+    },
+    RenameSession {
+        session: String,
+        title: String,
+        reply: Reply<SessionView>,
+    },
+    ArchiveSession {
+        session: String,
+        archived: bool,
+        reply: Reply<SessionView>,
+    },
+    Preferences(Reply<Vec<PreferenceView>>),
+    SetPreference {
+        key: String,
+        value: String,
+        reply: Reply<bool>,
+    },
+    Page {
+        session: String,
+        before: Option<i64>,
+        reply: Reply<SessionPage>,
+    },
+    MessageText {
+        id: String,
+        offset: u64,
+        tool_input: bool,
+        reply: Reply<String>,
+    },
+    Start {
+        session: String,
+        command: String,
+        text: String,
+        reply: Reply<TurnView>,
+    },
+    Cancel {
+        session: String,
+        turn: String,
+        reply: Reply<bool>,
+    },
+    Approve {
+        session: String,
+        approval: String,
+        turn: String,
+        answer: ApprovalAnswer,
+        reply: Reply<bool>,
+    },
+    CollaborationState {
+        session: String,
+        reply: Reply<String>,
+    },
+    CollaborationAction {
+        session: String,
+        tool: String,
+        input: Value,
+        reply: Reply<String>,
+    },
+    Shutdown(Reply<bool>),
+}
+
+/// The handle owns a single actor, bounded queues and coalesced change notifications.
+/// Dropping the final handle asks the actor to release only its owned processes.
+pub(crate) struct Client {
+    normal: SyncSender<Command>,
+    control: SyncSender<Command>,
+    stopped: Arc<AtomicBool>,
+    changes: watch::Receiver<ChangeStamp>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+impl Client {
+    pub(crate) fn open(home: PathBuf) -> Result<Arc<Self>, String> {
+        let store = Workbench::open(&home).map_err(|e| e.to_string())?;
+        let (normal, rx) = mpsc::sync_channel(32);
+        let (control, controls) = mpsc::sync_channel(16);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let runtime_id = format!(
+            "{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let (changes, subscription) = watch::channel(ChangeStamp {
+            runtime_id: runtime_id.clone(),
+            sequence: 1,
+        });
+        let groups = collaboration::GroupStore::load(&store)?;
+        let mut actor = Actor {
+            store,
+            #[cfg(test)]
+            fixture: None,
+            connections: HashMap::new(),
+            last: HashMap::new(),
+            failures: HashMap::new(),
+            catalog: None,
+            error: None,
+            changes,
+            runtime_id: runtime_id.clone(),
+            groups,
+            native_tools: Vec::new(),
+        };
+        // Client::open is called on a blocking worker, never from the UI thread.
+        actor.refresh_catalog()?;
+        let stop = stopped.clone();
+        let worker = thread::Builder::new()
+            .name("oint-workbench".into())
+            .spawn(move || actor.run(rx, controls, stop))
+            .map_err(|e| format!("cannot start workbench worker: {e}"))?;
+        Ok(Arc::new(Self {
+            normal,
+            control,
+            stopped,
+            changes: subscription,
+            worker: Mutex::new(Some(worker)),
+        }))
+    }
+
+    pub(crate) fn stamp(&self) -> ChangeStamp {
+        self.changes.borrow().clone()
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<ChangeStamp> {
+        let mut subscription = self.changes.clone();
+        subscription.borrow_and_update();
+        subscription
+    }
+
+    pub(crate) fn stop_and_join(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
+    }
+
+    pub(crate) async fn call<T>(
+        &self,
+        priority: bool,
+        make: impl FnOnce(Reply<T>) -> Command,
+    ) -> Result<T, String> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err("工作台已关闭".into());
+        }
+        let (reply, result) = oneshot::channel();
+        let queue = if priority {
+            &self.control
+        } else {
+            &self.normal
+        };
+        queue
+            .try_send(make(reply))
+            .map_err(|_| "工作台命令队列已满或已关闭；未接受此次操作".to_owned())?;
+        // If the caller goes away after enqueue, the accepted command still runs.
+        // The caller must reuse commandId rather than inventing a retry.
+        result
+            .await
+            .map_err(|_| "工作台中断；外部发送结果可能未知，请勿自动重放".to_owned())?
+    }
+}
+
+struct Actor {
+    store: Workbench,
+    #[cfg(test)]
+    fixture: Option<PathBuf>,
+    connections: HashMap<String, Connection>,
+    last: HashMap<String, String>,
+    failures: HashMap<String, String>,
+    catalog: Option<AgentCatalog>,
+    error: Option<String>,
+    changes: watch::Sender<ChangeStamp>,
+    runtime_id: String,
+    groups: collaboration::GroupStore,
+    native_tools: Vec<native_tools::PendingTool>,
+}
+impl Actor {
+    fn changed(&self) {
+        let sequence = self.changes.borrow().sequence.wrapping_add(1);
+        self.changes.send_replace(ChangeStamp {
+            runtime_id: self.runtime_id.clone(),
+            sequence,
+        });
+    }
+    fn run(mut self, rx: Receiver<Command>, controls: Receiver<Command>, stopped: Arc<AtomicBool>) {
+        while !stopped.load(Ordering::Acquire) {
+            // Bound work per tick so a noisy CLI cannot starve cancel/approval.
+            let command = match controls.try_recv() {
+                Ok(command) => Some(command),
+                Err(_) => match rx.try_recv() {
+                    Ok(command) => Some(command),
+                    Err(TryRecvError::Disconnected) => break,
+                    Err(TryRecvError::Empty) => None,
+                },
+            };
+            if let Some(command) = command {
+                if let Command::Shutdown(reply) = command {
+                    let result = self.shutdown();
+                    let ok = result.is_ok();
+                    let _ = reply.send(result.map(|_| true));
+                    if ok {
+                        stopped.store(true, Ordering::Release);
+                        break;
+                    }
+                } else {
+                    self.handle(command);
+                }
+            }
+            self.pump();
+            self.pump_collaboration();
+            self.pump_native_tools();
+            thread::sleep(Duration::from_millis(4));
+        }
+        // Covers window disposal/VM teardown too. A Job handle is never global.
+        let _ = self.shutdown();
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::MessageText {
+                id,
+                offset,
+                tool_input,
+                reply,
+            } => {
+                let _ = reply.send(self.message_text(&id, offset, tool_input));
+            }
+            Command::Overview(reply) => {
+                let _ = reply.send(self.overview());
+            }
+            Command::AddProject { path, reply } => {
+                let _ = reply.send(self.add_project(&path));
+            }
+            Command::RemoveProject { project, reply } => {
+                let result = self.remove_project(&project);
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::DeleteSession { session, reply } => {
+                let result = self.delete_session(&session);
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::NewSession { project, reply } => {
+                let result = self.new_session(&project).map_err(|e| e.to_string());
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::AgentCatalog { refresh, reply } => {
+                let result = if refresh {
+                    self.refresh_catalog()
+                } else {
+                    self.agent_catalog()
+                };
+                if refresh && result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::ConfigureBackend {
+                backend,
+                enabled,
+                path,
+                model,
+                launch_mode,
+                magpie_executable,
+                reply,
+            } => {
+                let result = self
+                    .store
+                    .configure_backend_with_launch(
+                        &backend,
+                        enabled,
+                        &path,
+                        &model,
+                        &launch_mode,
+                        &magpie_executable,
+                    )
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| self.refresh_catalog());
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::SetDefaults {
+                backend,
+                permission_mode,
+                reply,
+            } => {
+                let result = self
+                    .store
+                    .set_defaults(&backend, &permission_mode)
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| self.refresh_catalog());
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::ConfigureSession {
+                session,
+                backend,
+                model,
+                reasoning_effort,
+                permission_mode,
+                reply,
+            } => {
+                let result = if self.connections.iter().any(|(id, connection)| {
+                    connection.turn.is_some()
+                        && (id == &session
+                            || self
+                                .groups
+                                .get(&session)
+                                .is_some_and(|group| group.find(id).is_some()))
+                }) {
+                    Err("请先停止当前会话和子代理的轮次再切换配置".into())
+                } else {
+                    self.store
+                        .configure_session_with_effort(
+                            &session,
+                            &backend,
+                            &model,
+                            &permission_mode,
+                            &reasoning_effort,
+                        )
+                        .map(Into::into)
+                        .map_err(|error| error.to_string())
+                };
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::UpdateProject {
+                project,
+                name,
+                icon,
+                reply,
+            } => {
+                let result = self
+                    .store
+                    .update_project(&project, &name, &icon)
+                    .map(Into::into)
+                    .map_err(|e| e.to_string());
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::RenameSession {
+                session,
+                title,
+                reply,
+            } => {
+                let result = self
+                    .store
+                    .rename_session(&session, &title)
+                    .map(Into::into)
+                    .map_err(|e| e.to_string());
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::ArchiveSession {
+                session,
+                archived,
+                reply,
+            } => {
+                let result = self
+                    .store
+                    .set_session_archived(&session, archived)
+                    .map(Into::into)
+                    .map_err(|e| e.to_string());
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::Preferences(reply) => {
+                let result = self
+                    .store
+                    .get_preferences()
+                    .map(|values| values.into_iter().map(Into::into).collect())
+                    .map_err(|e| e.to_string());
+                let _ = reply.send(result);
+            }
+            Command::SetPreference { key, value, reply } => {
+                let result = self
+                    .store
+                    .set_preference(&key, &value)
+                    .map(|_| {
+                        self.changed();
+                        true
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = reply.send(result);
+            }
+            Command::Page {
+                session,
+                before,
+                reply,
+            } => {
+                let _ = reply.send(self.page(&session, before));
+            }
+            Command::Start {
+                session,
+                command,
+                text,
+                reply,
+            } => {
+                let result = self.submit(&session, &command, &text, Default::default());
+                let _ = reply.send(result);
+            }
+            Command::Cancel {
+                session,
+                turn,
+                reply,
+            } => {
+                let result = self.cancel(&session, &turn);
+                let _ = reply.send(result);
+            }
+            Command::Approve {
+                session,
+                approval,
+                turn,
+                answer,
+                reply,
+            } => {
+                let result = self.approve(&session, &approval, &turn, answer);
+                let _ = reply.send(result);
+            }
+            Command::CollaborationState { session, reply } => {
+                let _ = reply.send(self.collaboration_state(&session));
+            }
+            Command::CollaborationAction {
+                session,
+                tool,
+                input,
+                reply,
+            } => {
+                self.handle_collaboration(session, tool, input, reply);
+            }
+            Command::Shutdown(_) => unreachable!(),
+        }
+    }
+
+    fn agent_catalog(&mut self) -> Result<AgentCatalog, String> {
+        self.catalog
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(|| self.refresh_catalog())
+    }
+
+    fn refresh_catalog(&mut self) -> Result<AgentCatalog, String> {
+        let mut catalog: AgentCatalog = self
+            .store
+            .agent_settings()
+            .map_err(|e| e.to_string())?
+            .into();
+        let search_path = std::env::var_os("PATH");
+        for backend in &mut catalog.backends {
+            let discovery = passive_discover_in(
+                &backend.id,
+                &backend.configured_path,
+                search_path.as_deref(),
+                metadata_is_file,
+            );
+            backend.available = discovery.path.is_some();
+            backend.executable_path = discovery.path.unwrap_or_default();
+            backend.status = discovery.status.into();
+            backend.error = discovery.error;
+            if backend.available {
+                match resolve(backend) {
+                    Ok(launcher) => {
+                        if let Some(path) = launcher.magpie_executable() {
+                            backend.detected_magpie_path = path.to_string_lossy().into_owned();
+                        }
+                        let target = launcher.script.as_ref().unwrap_or(&launcher.executable);
+                        backend.executable_path = target.to_string_lossy().into_owned();
+                    }
+                    Err(error) => {
+                        backend.available = false;
+                        backend.status = "invalid".into();
+                        backend.error = error;
+                    }
+                }
+            }
+        }
+        self.catalog = Some(catalog.clone());
+        Ok(catalog)
+    }
+
+    fn new_session(&mut self, project: &str) -> Result<SessionView, String> {
+        let catalog = self.agent_catalog()?;
+        let (backend, model) = select_session_backend(&catalog)?;
+        let permission = oint_core::PermissionMode::parse(&catalog.default_permission_mode)
+            .map_err(|error| error.to_string())?;
+        self.store
+            .create_session_with_configuration(project, backend, &model, permission, "新会话")
+            .map_err(|e| e.to_string())
+            .map(Into::into)
+    }
+
+    fn overview(&self) -> Result<OverviewView, String> {
+        let value = self.store.overview().map_err(|e| e.to_string())?;
+        let mut sessions = value
+            .sessions
+            .into_iter()
+            .map(SessionView::from)
+            .collect::<Vec<_>>();
+        let mut collaboration = Vec::new();
+        for root_id in self.groups.roots() {
+            let Some(group) = self.groups.get(&root_id) else {
+                continue;
+            };
+            for agent in &group.agents {
+                if let Some(session) = sessions.iter_mut().find(|session| session.id == agent.id) {
+                    session.collaboration_root_id = Some(root_id.clone());
+                }
+                collaboration.push(CollaborationMembershipView {
+                    root_id: root_id.clone(),
+                    session_id: agent.id.clone(),
+                    name: agent.name.clone(),
+                    backend: agent.backend.clone(),
+                    member: agent.member,
+                    stopped: agent.stopped,
+                    status: agent.status.clone(),
+                });
+            }
+        }
+        Ok(OverviewView {
+            runtime_id: self.runtime_id.clone(),
+            sequence: self.changes.borrow().sequence,
+            revision: value.revision,
+            projects: value.projects.into_iter().map(Into::into).collect(),
+            sessions,
+            collaboration,
+            error: self.error.clone(),
+        })
+    }
+    fn add_project(&self, path: &str) -> Result<ProjectView, String> {
+        let path = Path::new(path);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("项目必须是已存在的绝对目录".into());
+        }
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        let path_text = path.to_str().ok_or("项目路径必须是有效 Unicode")?;
+        let name = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or(path_text);
+        let project = self
+            .store
+            .add_project(path_text, name)
+            .map_err(|e| e.to_string())?;
+        self.changed();
+        Ok(project.into())
+    }
+    fn remove_project(&mut self, project: &str) -> Result<bool, String> {
+        let sessions = self
+            .store
+            .overview()
+            .map_err(|error| error.to_string())?
+            .sessions
+            .into_iter()
+            .filter(|session| session.project_id == project)
+            .collect::<Vec<_>>();
+        // Never dispose an owned process or otherwise disturb execution to make
+        // deletion possible: the core transaction rejects any active session.
+        if let Some(session) = sessions.iter().find(|session| {
+            matches!(
+                session.status,
+                oint_core::SessionStatus::Running | oint_core::SessionStatus::AwaitingApproval
+            ) || self
+                .connections
+                .get(&session.id)
+                .is_some_and(|connection| connection.turn.is_some())
+        }) {
+            return Err(format!(
+                "cannot delete active session {}; stop it first",
+                session.id
+            ));
+        }
+        let sessions = sessions
+            .into_iter()
+            .map(|session| session.id)
+            .collect::<Vec<_>>();
+        let roots = self
+            .groups
+            .roots()
+            .into_iter()
+            .filter(|root| sessions.contains(root))
+            .collect::<Vec<_>>();
+        self.cleanup_collaboration_workspaces(&roots)?;
+        self.store
+            .remove_project(project)
+            .map_err(|error| error.to_string())?;
+        for session in sessions {
+            self.connections.remove(&session);
+            self.last.remove(&session);
+            self.failures.remove(&session);
+            self.groups.remove(&session);
+        }
+        Ok(true)
+    }
+
+    fn delete_session(&mut self, session: &str) -> Result<bool, String> {
+        let mut sessions = vec![session.to_owned()];
+        if let Some(group) = self.groups.get(session) {
+            sessions.extend(group.agents.iter().map(|agent| agent.id.clone()));
+        }
+        if sessions.iter().any(|id| {
+            self.connections
+                .get(id)
+                .is_some_and(|connection| connection.turn.is_some())
+        }) {
+            return Err(format!(
+                "cannot delete active session {session}; stop it first"
+            ));
+        }
+        self.cleanup_collaboration_workspaces(&[session.to_owned()])?;
+        self.store
+            .delete_session(session)
+            .map_err(|error| error.to_string())?;
+        for id in sessions {
+            self.connections.remove(&id);
+            self.last.remove(&id);
+            self.failures.remove(&id);
+        }
+        self.groups.remove(session);
+        Ok(true)
+    }
+
+    fn message_text(&self, id: &str, offset: u64, tool_input: bool) -> Result<String, String> {
+        let mut bytes = if tool_input {
+            self.store.read_tool_input(id, offset, 128 * 1024)
+        } else {
+            self.store.read_message_text(id, offset, 128 * 1024)
+        }
+        .map_err(|error| error.to_string())?;
+        if let Err(error) = std::str::from_utf8(&bytes) {
+            if error.error_len().is_some() || error.valid_up_to() == 0 {
+                return Err("消息正文的 UTF-8 字节偏移无效".into());
+            }
+            bytes.truncate(error.valid_up_to());
+        }
+        String::from_utf8(bytes).map_err(|error| error.to_string())
+    }
+
+    fn page(&self, session: &str, before: Option<i64>) -> Result<SessionPage, String> {
+        let page = self
+            .store
+            .read_messages(session, before, 40)
+            .map_err(|e| e.to_string())?;
+        let root = self.groups.root_of(session);
+        let group = self.groups.get(&root);
+        let mut sources = vec![session.to_owned()];
+        if let Some(group) = group {
+            sources.extend(
+                group
+                    .agents
+                    .iter()
+                    .filter(|agent| session == root || group.descendant(&agent.id, session))
+                    .map(|agent| agent.id.clone()),
+            );
+        }
+        let mut approvals = Vec::new();
+        for source in sources {
+            let pending = self
+                .store
+                .pending_approvals(&source)
+                .map_err(|error| error.to_string())?;
+            for item in pending {
+                if let Some(request) = self
+                    .connections
+                    .get(&source)
+                    .and_then(|connection| connection.approvals.get(&item.id))
+                {
+                    let mut approval = request.view(item);
+                    approval.source_name = group
+                        .and_then(|group| group.find(&source))
+                        .map(|agent| agent.name.clone())
+                        .unwrap_or_default();
+                    approvals.push(approval);
+                }
+            }
+        }
+        let collaboration_state = self.collaboration_state_for_session(session, &root)?;
+        Ok(SessionPage {
+            runtime_id: self.runtime_id.clone(),
+            sequence: self.changes.borrow().sequence,
+            session_id: session.into(),
+            items: page.items.into_iter().map(Into::into).collect(),
+            next_before: page.next_before,
+            approvals,
+            active_turn_id: self.connections.get(session).and_then(|c| c.turn.clone()),
+            last_status: self.last.get(session).cloned(),
+            error: self.failures.get(session).cloned(),
+            collaboration_state,
+        })
+    }
+
+    fn collaboration_state_for_session(
+        &self,
+        session: &str,
+        root: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(group) = self.groups.snapshot(root) else {
+            return Ok(None);
+        };
+        let value = project_collaboration_state(
+            serde_json::to_value(group).map_err(|error| error.to_string())?,
+            session,
+        );
+        serde_json::to_string(&value)
+            .map(Some)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn project_collaboration_state(mut value: Value, session: &str) -> Value {
+    let mut visible = std::collections::HashSet::from([session.to_owned()]);
+    loop {
+        let previous = visible.len();
+        if let Some(agents) = value.get("agents").and_then(Value::as_array) {
+            for agent in agents {
+                let id = agent.get("id").and_then(Value::as_str);
+                let parent = agent.get("parent").and_then(Value::as_str);
+                if parent.is_some_and(|parent| visible.contains(parent))
+                    && let Some(id) = id
+                {
+                    visible.insert(id.to_owned());
+                }
+            }
+        }
+        if previous == visible.len() {
+            break;
+        }
+    }
+    for field in ["agents", "nativeAgents", "tasks", "mailbox", "receipts"] {
+        if let Some(items) = value.get_mut(field).and_then(Value::as_array_mut) {
+            items.retain(|item| match field {
+                "agents" => item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| visible.contains(id)),
+                "nativeAgents" => item
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| visible.contains(id)),
+                "tasks" => ["parent", "childSessionId"].into_iter().any(|key| {
+                    item.get(key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| visible.contains(id))
+                }),
+                "mailbox" => ["from", "to"].into_iter().any(|key| {
+                    item.get(key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| visible.contains(id))
+                }),
+                "receipts" => item
+                    .get("caller")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| visible.contains(id)),
+                _ => false,
+            });
+        }
+    }
+    value
+}
+
+#[cfg(test)]
+#[path = "runtime_tests.rs"]
+mod runtime_tests;
+
+#[cfg(test)]
+mod page_collaboration_tests {
+    use super::*;
+
+    #[test]
+    fn session_page_projects_only_current_session_descendants_and_related_mail() {
+        let state = project_collaboration_state(
+            serde_json::json!({
+                "agents": [
+                    {"id": "child", "parent": "lead"},
+                    {"id": "grandchild", "parent": "child"},
+                    {"id": "sibling", "parent": "lead"}
+                ],
+                "nativeAgents": [{"owner": "child"}, {"owner": "sibling"}],
+                "tasks": [
+                    {"parent": "child", "childSessionId": "grandchild"},
+                    {"parent": "lead", "childSessionId": "sibling"}
+                ],
+                "mailbox": [
+                    {"id": "parent-to-child", "from": "lead", "to": "child"},
+                    {"id": "sibling-to-parent", "from": "sibling", "to": "lead"}
+                ],
+                "receipts": [{"caller": "child"}, {"caller": "sibling"}]
+            }),
+            "child",
+        );
+        assert_eq!(state["agents"].as_array().unwrap().len(), 2);
+        assert_eq!(state["mailbox"].as_array().unwrap().len(), 1);
+        assert_eq!(state["receipts"].as_array().unwrap().len(), 1);
+    }
+}

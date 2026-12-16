@@ -1,0 +1,1065 @@
+use super::*;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        // Windows clock readings can repeat across parallel tests. Never let
+        // two fixtures share a store just because their timestamps match.
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "oint-workbench-runtime-test-{}-{suffix}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).expect("create temporary test directory");
+        Self { path }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn parallel_fixtures_use_distinct_temporary_directories() {
+    let barrier = Arc::new(std::sync::Barrier::new(16));
+    let workers: Vec<_> = (0..16)
+        .map(|_| {
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                barrier.wait();
+                TempDir::new()
+            })
+        })
+        .collect();
+    // Keep every directory alive while checking so cleanup cannot hide aliasing.
+    let directories: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().expect("temporary directory worker"))
+        .collect();
+    let paths: std::collections::HashSet<_> = directories
+        .iter()
+        .map(|directory| &directory.path)
+        .collect();
+    assert_eq!(paths.len(), directories.len());
+}
+
+struct FixtureCase {
+    actor: Actor,
+    session_id: String,
+    temp: TempDir,
+}
+
+fn fixture_path() -> PathBuf {
+    if let Some(value) = std::env::var_os("OINT_FIXTURE") {
+        let path = PathBuf::from(value);
+        assert!(
+            path.is_file(),
+            "OINT_FIXTURE must point to an existing fixture executable: {}",
+            path.display()
+        );
+        return path;
+    }
+
+    let name = if cfg!(windows) {
+        "oint-fixture.exe"
+    } else {
+        "oint-fixture"
+    };
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug")
+        .join(name);
+    assert!(
+        path.is_file(),
+        "fixture executable not found at {}; build it with `cargo build -p oint-cli --bin oint-fixture` or set OINT_FIXTURE",
+        path.display()
+    );
+    path.canonicalize().unwrap_or(path)
+}
+
+fn allow() -> ApprovalAnswer {
+    ApprovalAnswer {
+        choice: "allow".into(),
+        answers: vec![],
+        form_answers: vec![],
+    }
+}
+
+fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
+    let groups = collaboration::GroupStore::load(&store).expect("load collaboration state");
+    let runtime_id = format!(
+        "test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos()
+    );
+    let (changes, _subscription) = watch::channel(ChangeStamp {
+        runtime_id: runtime_id.clone(),
+        sequence: 1,
+    });
+    Actor {
+        store,
+        fixture: Some(fixture),
+        connections: HashMap::new(),
+        last: HashMap::new(),
+        failures: HashMap::new(),
+        catalog: None,
+        error: None,
+        changes,
+        runtime_id,
+        groups,
+        native_tools: Vec::new(),
+    }
+}
+
+fn setup() -> FixtureCase {
+    let temp = TempDir::new();
+    let project_path = temp.path.join("project");
+    let home = temp.path.join("home");
+    fs::create_dir_all(&project_path).expect("create project directory");
+    let actor = make_actor(
+        Workbench::open(&home).expect("open test workbench"),
+        fixture_path(),
+    );
+    let project = actor
+        .add_project(project_path.to_str().expect("project path is UTF-8"))
+        .expect("add fixture project");
+    let session = actor
+        .store
+        .create_session(&project.id, "fixture", "Local fixture")
+        .expect("create fixture session");
+    FixtureCase {
+        actor,
+        session_id: session.id,
+        temp,
+    }
+}
+
+fn pump_until(actor: &mut Actor, ready: impl Fn(&Actor) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !ready(actor) {
+        assert!(
+            Instant::now() < deadline,
+            "fixture did not reach expected state; error={:?}, last={:?}",
+            actor.error,
+            actor.last
+        );
+        actor.pump();
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn handle<T>(actor: &mut Actor, make: impl FnOnce(Reply<T>) -> Command) -> Result<T, String> {
+    let (reply, mut response) = oneshot::channel();
+    actor.handle(make(reply));
+    response.try_recv().expect("actor must synchronously reply")
+}
+
+#[test]
+fn passive_path_discovery_ignores_relative_and_empty_entries() {
+    let temp = TempDir::new();
+    let absolute = temp.path.join("tools with spaces");
+    let path = std::env::join_paths([
+        Path::new(""),
+        Path::new("relative"),
+        Path::new("."),
+        &absolute,
+    ])
+    .unwrap();
+    let inspected = std::cell::RefCell::new(Vec::new());
+    let result = passive_discover_in("claude", "", Some(&path), |candidate| {
+        inspected.borrow_mut().push(candidate.to_path_buf());
+        false
+    });
+    assert_eq!(result.status, "unavailable");
+    assert_eq!(*inspected.borrow(), candidate_paths(&absolute, "claude"));
+    assert!(
+        inspected
+            .borrow()
+            .iter()
+            .all(|candidate| candidate.is_absolute())
+    );
+    let missing = passive_discover_in("claude", "", None, |_| panic!("no PATH must not probe CWD"));
+    assert_eq!(missing.status, "unavailable");
+    let relative = passive_discover_in("claude", "relative/claude", Some(&path), |_| {
+        panic!("relative custom paths must not inspect the filesystem")
+    });
+    assert_eq!(relative.status, "invalid");
+}
+
+#[test]
+fn passive_discovery_accepts_metadata_only_paths_and_never_falls_through_custom_path() {
+    let temp = TempDir::new();
+    let tools = temp.path.join("tools with spaces");
+    fs::create_dir(&tools).unwrap();
+    let path = std::env::join_paths([&tools]).unwrap();
+    for backend in oint_core::BackendId::NATIVE {
+        // Invalid executable bytes still count as found: no launch, content read,
+        // --version, model, authentication or permission check is implied.
+        for candidate in candidate_paths(&tools, backend.as_str()) {
+            fs::write(&candidate, b"metadata only; this is not an executable").unwrap();
+            let found = passive_discover_in(backend.as_str(), "", Some(&path), metadata_is_file);
+            assert_eq!(found.status, "available");
+            assert_eq!(found.path.as_deref(), candidate.to_str());
+            assert!(found.error.is_empty());
+            fs::remove_file(candidate).unwrap();
+        }
+    }
+    let custom = tools.join("custom wrapper.cmd");
+    fs::write(&custom, b"not a CLI; never execute this file").unwrap();
+    let found = passive_discover_in(
+        "codex",
+        custom.to_str().unwrap(),
+        Some(&path),
+        |candidate| {
+            assert_eq!(candidate, custom);
+            metadata_is_file(candidate)
+        },
+    );
+    assert_eq!(found.path.as_deref(), custom.to_str());
+    assert_eq!(found.status, "available");
+    let missing = tools.join("missing.exe");
+    let invalid = passive_discover_in(
+        "codex",
+        missing.to_str().unwrap(),
+        Some(&path),
+        |candidate| {
+            assert_eq!(
+                candidate, missing,
+                "explicit custom paths never fall back to PATH"
+            );
+            metadata_is_file(candidate)
+        },
+    );
+    assert_eq!(invalid.status, "invalid");
+    assert!(invalid.path.is_none());
+    assert!(!invalid.error.is_empty());
+    let directory = passive_discover_in("codex", tools.to_str().unwrap(), None, metadata_is_file);
+    assert_eq!(directory.status, "invalid");
+}
+
+#[test]
+fn session_backend_selection_requires_enabled_found_and_uses_canonical_fallback_order() {
+    let temp = TempDir::new();
+    let store = Workbench::open(&temp.path).unwrap();
+    let mut catalog: AgentCatalog = store.agent_settings().unwrap().into();
+    for backend in &mut catalog.backends {
+        backend.available = true;
+        backend.default_model = format!("{}-model", backend.id);
+    }
+    catalog.backends.reverse();
+    catalog.default_backend = "opencode".into();
+    assert_eq!(
+        select_session_backend(&catalog).unwrap(),
+        (oint_core::BackendId::OpenCode, String::new())
+    );
+    let selected = catalog
+        .backends
+        .iter_mut()
+        .find(|backend| backend.id == "opencode")
+        .unwrap();
+    selected.launch_mode = "magpie".into();
+    assert_eq!(
+        select_session_backend(&catalog).unwrap(),
+        (oint_core::BackendId::OpenCode, String::new())
+    );
+    catalog
+        .backends
+        .iter_mut()
+        .find(|backend| backend.id == "opencode")
+        .unwrap()
+        .available = false;
+    assert_eq!(
+        select_session_backend(&catalog).unwrap().0,
+        oint_core::BackendId::Claude
+    );
+    catalog.default_backend = "codex".into();
+    catalog
+        .backends
+        .iter_mut()
+        .find(|backend| backend.id == "codex")
+        .unwrap()
+        .available = false;
+    assert_eq!(
+        select_session_backend(&catalog).unwrap().0,
+        oint_core::BackendId::Claude
+    );
+    catalog
+        .backends
+        .iter_mut()
+        .find(|backend| backend.id == "codex")
+        .unwrap()
+        .available = true;
+    catalog
+        .backends
+        .iter_mut()
+        .find(|backend| backend.id == "opencode")
+        .unwrap()
+        .available = true;
+    catalog.default_backend = "unavailable-preference".into();
+    for candidate in oint_core::BackendId::NATIVE {
+        assert_eq!(
+            select_session_backend(&catalog).unwrap(),
+            (candidate, String::new())
+        );
+        catalog
+            .backends
+            .iter_mut()
+            .find(|backend| backend.id == candidate.as_str())
+            .unwrap()
+            .enabled = false;
+    }
+    assert!(select_session_backend(&catalog).is_err());
+    for backend in &mut catalog.backends {
+        backend.enabled = true;
+        backend.available = true;
+    }
+    catalog
+        .backends
+        .iter_mut()
+        .find(|backend| backend.id == "opencode")
+        .unwrap()
+        .enabled = false;
+    assert_eq!(
+        select_session_backend(&catalog).unwrap().0,
+        oint_core::BackendId::Claude
+    );
+    catalog.default_backend = "fixture".into();
+    assert_eq!(
+        select_session_backend(&catalog).unwrap(),
+        (oint_core::BackendId::Claude, String::new())
+    );
+}
+
+#[test]
+fn native_configuration_persists_and_invalid_launcher_does_not_dispatch() {
+    let mut case = setup();
+    let project = case.actor.overview().unwrap().projects[0].id.clone();
+    let custom = case.temp.path.join("configured native.exe");
+    fs::write(&custom, b"not an executable; native execution is forbidden").unwrap();
+    let catalog = handle(&mut case.actor, |reply| Command::ConfigureBackend {
+        backend: "codex".into(),
+        enabled: true,
+        path: custom.to_str().unwrap().into(),
+        model: "selected-model".into(),
+        launch_mode: "direct".into(),
+        magpie_executable: String::new(),
+        reply,
+    })
+    .unwrap();
+    let codex = catalog
+        .backends
+        .iter()
+        .find(|backend| backend.id == "codex")
+        .unwrap();
+    assert_eq!(codex.status, "available");
+    assert!(codex.available);
+    assert_eq!(codex.executable_path, custom.to_str().unwrap());
+    assert_eq!(catalog.execution_mode, "native");
+    assert!(
+        case.actor.connections.is_empty(),
+        "discovery must not spawn any CLI"
+    );
+    fs::remove_file(&custom).unwrap();
+    let cached = handle(&mut case.actor, |reply| Command::AgentCatalog {
+        refresh: false,
+        reply,
+    })
+    .unwrap();
+    assert!(
+        cached
+            .backends
+            .iter()
+            .find(|backend| backend.id == "codex")
+            .unwrap()
+            .available
+    );
+    let refreshed = handle(&mut case.actor, |reply| Command::AgentCatalog {
+        refresh: true,
+        reply,
+    })
+    .unwrap();
+    let codex = refreshed
+        .backends
+        .iter()
+        .find(|backend| backend.id == "codex")
+        .unwrap();
+    assert!(!codex.available);
+    assert_eq!(codex.status, "invalid");
+    fs::write(&custom, b"still not executable").unwrap();
+    handle(&mut case.actor, |reply| Command::SetDefaults {
+        backend: "codex".into(),
+        permission_mode: "full-access".into(),
+        reply,
+    })
+    .unwrap();
+    let session = handle(&mut case.actor, |reply| Command::NewSession {
+        project,
+        reply,
+    })
+    .unwrap();
+    assert_eq!(session.backend, "codex");
+    assert_eq!(session.model, "");
+    assert_eq!(session.permission_mode, "full-access");
+    assert_eq!(session.execution_mode, "native");
+    assert!(case.actor.connections.is_empty());
+
+    let error = case
+        .actor
+        .start(&session.id, "native-selection", "hello", true, false)
+        .unwrap_err();
+    assert!(
+        error.contains("Codex")
+            || error.contains("探测")
+            || error.contains("启动")
+            || error.contains("版本")
+    );
+    assert!(case.actor.connections.is_empty());
+    let changed = handle(&mut case.actor, |reply| Command::ConfigureSession {
+        session: session.id.clone(),
+        backend: "pi".into(),
+        model: "next-model".into(),
+        reasoning_effort: "high".into(),
+        permission_mode: "auto-edit".into(),
+        reply,
+    })
+    .unwrap();
+    assert_eq!(changed.backend, "pi");
+    let original = case
+        .actor
+        .store
+        .start_turn(&session.id, "native-selection", "hello")
+        .unwrap();
+    assert_eq!(original.configuration.backend, oint_core::BackendId::Codex);
+    assert_eq!(
+        original.configuration.permission_mode,
+        oint_core::PermissionMode::FullAccess
+    );
+    assert_eq!(original.status, TurnStatus::Interrupted);
+    assert!(original.replayed);
+    case.actor.shutdown().unwrap();
+
+    let home = case.temp.path.join("home");
+    let FixtureCase { actor, temp, .. } = case;
+    drop(actor);
+    let mut reopened = make_actor(Workbench::open(home).unwrap(), fixture_path());
+    let persisted = reopened.refresh_catalog().unwrap();
+    assert_eq!(persisted.default_backend, "codex");
+    assert_eq!(persisted.default_permission_mode, "full-access");
+    assert_eq!(
+        persisted
+            .backends
+            .iter()
+            .find(|backend| backend.id == "codex")
+            .unwrap()
+            .configured_path,
+        custom.to_str().unwrap()
+    );
+    let persisted = reopened
+        .overview()
+        .unwrap()
+        .sessions
+        .into_iter()
+        .find(|value| value.id == session.id)
+        .unwrap();
+    assert_eq!(persisted.backend, "pi");
+    assert_eq!(persisted.model, "next-model");
+    assert_eq!(persisted.reasoning_effort, "high");
+    assert_eq!(persisted.permission_mode, "auto-edit");
+    assert_eq!(persisted.execution_mode, "native");
+    let replay = reopened
+        .store
+        .start_turn(&session.id, "native-selection", "hello")
+        .unwrap();
+    assert_eq!(replay.configuration, original.configuration);
+    assert!(reopened.connections.is_empty());
+    drop(reopened);
+    drop(temp);
+}
+
+#[test]
+fn invalid_native_executable_never_falls_back_to_fixture() {
+    let mut case = setup();
+    let custom = case.temp.path.join("native.exe");
+    fs::write(&custom, b"not executable").unwrap();
+    case.actor
+        .store
+        .configure_backend("claude", true, custom.to_str().unwrap(), "configured-model")
+        .unwrap();
+    case.actor
+        .store
+        .configure_session(
+            &case.session_id,
+            "claude",
+            "configured-model",
+            "ask-for-approval",
+        )
+        .unwrap();
+
+    let failure = case
+        .actor
+        .start(&case.session_id, "missing-fixture", "hello", false, false)
+        .unwrap_err();
+    assert!(failure.contains("无法启动 claude"));
+    assert!(case.actor.connections.is_empty());
+    let replay = case
+        .actor
+        .store
+        .start_turn(&case.session_id, "missing-fixture", "hello")
+        .unwrap();
+    assert_eq!(replay.status, TurnStatus::Interrupted);
+    assert_eq!(
+        replay.configuration.execution_mode,
+        oint_core::ExecutionMode::Native
+    );
+    assert_eq!(
+        case.actor.page(&case.session_id, None).unwrap().items.len(),
+        1
+    );
+}
+
+#[test]
+fn lifecycle_commands_publish_metadata_and_preferences_and_survive_reopen() {
+    let mut case = setup();
+    let initial = case.actor.overview().expect("initial overview");
+    let project = &initial.projects[0];
+    let project_id = project.id.clone();
+    assert_eq!(project.icon, "folder");
+    let renamed_project = handle(&mut case.actor, |reply| Command::UpdateProject {
+        project: project_id.clone(),
+        name: "Project name".into(),
+        icon: "terminal".into(),
+        reply,
+    })
+    .expect("update project");
+    assert_eq!(renamed_project.path, project.path);
+    assert_eq!(renamed_project.name, "Project name");
+    assert_eq!(renamed_project.icon, "terminal");
+    assert_eq!(
+        case.actor.overview().unwrap().sequence,
+        initial.sequence + 1
+    );
+    let session = handle(&mut case.actor, |reply| Command::NewSession {
+        project: project_id,
+        reply,
+    })
+    .expect("new session");
+    assert_eq!(session.title, "新会话");
+    let first_turn = case
+        .actor
+        .submit(
+            &session.id,
+            "title-command",
+            "修复会话标题\n并继续",
+            Default::default(),
+        )
+        .expect("start titled turn");
+    assert_eq!(
+        case.actor
+            .overview()
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|item| item.id == session.id)
+            .unwrap()
+            .title,
+        "修复会话标题"
+    );
+    case.actor
+        .store
+        .finish_turn(&first_turn.id, TurnStatus::Completed)
+        .unwrap();
+    assert!(!session.archived);
+    assert!(session.created_at > 0);
+    assert_eq!(session.updated_at, session.created_at);
+    let renamed = handle(&mut case.actor, |reply| Command::RenameSession {
+        session: session.id.clone(),
+        title: "Session name".into(),
+        reply,
+    })
+    .expect("rename session");
+    assert_eq!(renamed.title, "Session name");
+    assert_eq!(renamed.created_at, session.created_at);
+    assert!(renamed.updated_at >= session.updated_at);
+    let archived = handle(&mut case.actor, |reply| Command::ArchiveSession {
+        session: session.id.clone(),
+        archived: true,
+        reply,
+    })
+    .expect("archive session");
+    assert!(archived.archived);
+    assert_eq!(archived.created_at, session.created_at);
+    assert!(archived.updated_at >= renamed.updated_at);
+    assert!(
+        handle(&mut case.actor, |reply| Command::SetPreference {
+            key: "selectedSession".into(),
+            value: session.id.clone(),
+            reply,
+        })
+        .expect("select session")
+    );
+    assert!(
+        handle(&mut case.actor, |reply| Command::SetPreference {
+            key: "sidebarWidth".into(),
+            value: "280".into(),
+            reply,
+        })
+        .expect("persist panel width")
+    );
+    let preferences = handle(&mut case.actor, Command::Preferences).expect("read preferences");
+    assert_eq!(preferences.len(), 2);
+    assert_eq!(preferences[0].key, "selectedSession");
+    assert_eq!(preferences[0].value, session.id);
+    assert_eq!(preferences[1].key, "sidebarWidth");
+    assert_eq!(preferences[1].value, "280");
+    let saved = case.actor.overview().expect("updated overview");
+    assert_eq!(saved.sequence, initial.sequence + 8);
+    assert_eq!(saved.revision, initial.revision + 8);
+    assert!(
+        saved
+            .sessions
+            .iter()
+            .any(|value| value.id == session.id && value.archived)
+    );
+    assert!(
+        case.actor
+            .start(&session.id, "archived-command", "blocked", false, false)
+            .is_err()
+    );
+    assert!(
+        case.actor.connections.is_empty(),
+        "archived start must not spawn a fixture"
+    );
+    assert_eq!(case.actor.overview().unwrap().sequence, saved.sequence);
+    let home = case.temp.path.join("home");
+    let FixtureCase { actor, temp, .. } = case;
+    drop(actor);
+    let mut reopened = make_actor(Workbench::open(home).expect("reopen store"), fixture_path());
+    let view = reopened.overview().expect("reopened overview");
+    assert_eq!(view.revision, saved.revision);
+    assert_eq!(view.projects[0].name, "Project name");
+    assert_eq!(view.projects[0].icon, "terminal");
+    let reopened_session = view
+        .sessions
+        .iter()
+        .find(|value| value.id == session.id)
+        .expect("saved session");
+    assert_eq!(reopened_session.title, "Session name");
+    assert_eq!(reopened_session.created_at, archived.created_at);
+    assert_eq!(reopened_session.updated_at, archived.updated_at);
+    assert!(reopened_session.archived);
+    let preferences = handle(&mut reopened, Command::Preferences).expect("reopened preferences");
+    assert_eq!(preferences[0].value, session.id);
+    assert_eq!(preferences[1].value, "280");
+    let restored = handle(&mut reopened, |reply| Command::ArchiveSession {
+        session: session.id.clone(),
+        archived: false,
+        reply,
+    })
+    .expect("restore session");
+    assert!(!restored.archived);
+    assert_eq!(restored.created_at, session.created_at);
+    drop(reopened);
+    drop(temp);
+}
+
+#[test]
+fn deletion_commands_remove_local_records_and_reject_active_sessions() {
+    let mut case = setup();
+    let project = case.actor.overview().unwrap().projects[0].id.clone();
+    let session = case.session_id.clone();
+    let turn = case
+        .actor
+        .start(
+            &session,
+            "delete-active-session",
+            "fixture only",
+            true,
+            false,
+        )
+        .expect("start fixture");
+    let before = case.actor.overview().unwrap();
+    let error = handle(&mut case.actor, |reply| Command::DeleteSession {
+        session: session.clone(),
+        reply,
+    })
+    .expect_err("running session cannot be deleted");
+    assert!(error.contains("active session"));
+    assert_eq!(case.actor.overview().unwrap().sequence, before.sequence);
+    assert_eq!(
+        case.actor.connections[&session].turn.as_deref(),
+        Some(turn.id.as_str())
+    );
+
+    pump_until(&mut case.actor, |actor| {
+        actor
+            .connections
+            .get(&session)
+            .is_some_and(|connection| !connection.approvals.is_empty())
+    });
+    let before_approval_delete = case.actor.overview().unwrap();
+    let error = handle(&mut case.actor, |reply| Command::RemoveProject {
+        project: project.clone(),
+        reply,
+    })
+    .expect_err("project with awaiting approval cannot be removed");
+    assert!(error.contains("active session"));
+    let error = handle(&mut case.actor, |reply| Command::DeleteSession {
+        session: session.clone(),
+        reply,
+    })
+    .expect_err("awaiting-approval session cannot be deleted");
+    assert!(error.contains("active session"));
+    assert_eq!(
+        case.actor.overview().unwrap().sequence,
+        before_approval_delete.sequence
+    );
+    assert!(
+        !case
+            .actor
+            .page(&session, None)
+            .unwrap()
+            .approvals
+            .is_empty()
+    );
+
+    let approval = case.actor.page(&session, None).unwrap().approvals.remove(0);
+    assert!(
+        case.actor
+            .approve(&session, &approval.id, &turn.id, allow())
+            .unwrap()
+    );
+    pump_until(&mut case.actor, |actor| {
+        actor
+            .last
+            .get(&session)
+            .is_some_and(|status| status == "completed")
+    });
+    let before_delete = case.actor.overview().unwrap();
+    assert!(
+        handle(&mut case.actor, |reply| Command::DeleteSession {
+            session: session.clone(),
+            reply,
+        })
+        .expect("delete completed session")
+    );
+    assert_eq!(
+        case.actor.overview().unwrap().sequence,
+        before_delete.sequence + 1
+    );
+    assert!(case.actor.page(&session, None).is_err());
+    assert!(!case.actor.connections.contains_key(&session));
+
+    let project_path = PathBuf::from(&case.actor.overview().unwrap().projects[0].path);
+    let marker = project_path.join("preserved-on-project-removal");
+    fs::write(&marker, b"not a workbench database record").unwrap();
+    let session = case
+        .actor
+        .store
+        .create_session(&project, "fixture", "Remove with project")
+        .unwrap();
+    let before_project_delete = case.actor.overview().unwrap();
+    assert!(
+        handle(&mut case.actor, |reply| Command::RemoveProject {
+            project: project.clone(),
+            reply,
+        })
+        .expect("remove project from new store")
+    );
+    let after_project_delete = case.actor.overview().unwrap();
+    assert_eq!(
+        after_project_delete.sequence,
+        before_project_delete.sequence + 1
+    );
+    assert!(after_project_delete.projects.is_empty());
+    assert!(after_project_delete.sessions.is_empty());
+    assert!(
+        marker.is_file(),
+        "removing a workbench record must not touch project files"
+    );
+    assert!(!case.actor.connections.contains_key(&session.id));
+    case.actor
+        .shutdown()
+        .expect("release any owned fixture process");
+}
+
+#[test]
+fn active_archive_is_rejected_without_disrupting_turn_and_rename_is_allowed() {
+    let mut case = setup();
+    let session = case.session_id.clone();
+    let turn = case
+        .actor
+        .start(&session, "lifecycle-active", "hello", true, false)
+        .expect("start fixture");
+    let before = case.actor.overview().expect("running overview");
+    let failure = handle(&mut case.actor, |reply| Command::ArchiveSession {
+        session: session.clone(),
+        archived: true,
+        reply,
+    })
+    .expect_err("running session must not archive");
+    assert!(failure.contains("active session"));
+    assert_eq!(case.actor.overview().unwrap().sequence, before.sequence);
+    assert_eq!(case.actor.overview().unwrap().revision, before.revision);
+    let renamed = handle(&mut case.actor, |reply| Command::RenameSession {
+        session: session.clone(),
+        title: "Renamed while active".into(),
+        reply,
+    })
+    .expect("rename running session");
+    assert_eq!(renamed.status, "running");
+    assert_eq!(
+        case.actor.connections[&session].turn.as_deref(),
+        Some(turn.id.as_str())
+    );
+    pump_until(&mut case.actor, |actor| {
+        !actor.connections[&session].approvals.is_empty()
+    });
+    let before = case.actor.overview().unwrap();
+    handle(&mut case.actor, |reply| Command::ArchiveSession {
+        session: session.clone(),
+        archived: true,
+        reply,
+    })
+    .expect_err("approval session must not archive");
+    assert_eq!(case.actor.overview().unwrap().sequence, before.sequence);
+    let approval = case.actor.page(&session, None).unwrap().approvals.remove(0);
+    assert!(
+        case.actor
+            .approve(&session, &approval.id, &turn.id, allow())
+            .unwrap()
+    );
+    pump_until(&mut case.actor, |actor| {
+        actor
+            .last
+            .get(&session)
+            .is_some_and(|value| value == "completed")
+    });
+    let archived = handle(&mut case.actor, |reply| Command::ArchiveSession {
+        session: session.clone(),
+        archived: true,
+        reply,
+    })
+    .expect("completed session may archive");
+    assert!(archived.archived);
+    assert_eq!(archived.title, "Renamed while active");
+    assert_eq!(case.actor.page(&session, None).unwrap().items.len(), 2);
+    case.actor.shutdown().expect("release owned process");
+}
+
+#[test]
+fn start_streams_completion_and_replay_does_not_dispatch_again() {
+    let mut case = setup();
+    let session = case.session_id.clone();
+
+    let first = case
+        .actor
+        .start(&session, "command-1", "hello", false, false)
+        .expect("start fixture turn");
+    assert!(!first.replayed);
+    assert_eq!(first.status, "running");
+
+    pump_until(&mut case.actor, |actor| {
+        actor
+            .last
+            .get(&session)
+            .is_some_and(|status| status == "completed")
+            && actor
+                .connections
+                .get(&session)
+                .is_some_and(|connection| connection.turn.is_none())
+    });
+
+    let page = case
+        .actor
+        .page(&session, None)
+        .expect("read completed page");
+    assert_eq!(page.last_status.as_deref(), Some("completed"));
+    assert_eq!(page.active_turn_id, None);
+    assert_eq!(
+        page.items.len(),
+        2,
+        "one user and one streamed assistant message"
+    );
+    assert_eq!(page.items[0].role, "user");
+    assert_eq!(page.items[0].text, "hello");
+    assert_eq!(page.items[1].role, "assistant");
+    assert_eq!(page.items[1].text, "fixture: hello");
+
+    let replay = case
+        .actor
+        .start(&session, "command-1", "hello", false, false)
+        .expect("replay fixture turn");
+    assert!(replay.replayed);
+    assert_eq!(replay.id, first.id);
+    assert_eq!(replay.status, "completed");
+    assert_eq!(
+        case.actor
+            .page(&session, None)
+            .expect("read replay page")
+            .items
+            .len(),
+        2,
+        "idempotent replay must not create another fixture response"
+    );
+}
+
+#[test]
+fn approval_is_bound_to_turn_and_consumed_once() {
+    let mut case = setup();
+    let session = case.session_id.clone();
+    let turn = case
+        .actor
+        .start(&session, "approval-command", "needs approval", true, false)
+        .expect("start approval turn");
+
+    pump_until(&mut case.actor, |actor| {
+        actor
+            .connections
+            .get(&session)
+            .is_some_and(|connection| !connection.approvals.is_empty())
+    });
+    let page = case
+        .actor
+        .page(&session, None)
+        .expect("read pending approval");
+    assert_eq!(page.approvals.len(), 1);
+    let approval = page.approvals[0].id.clone();
+    assert_eq!(page.approvals[0].turn_id, turn.id);
+
+    let wrong_turn = case
+        .actor
+        .approve(&session, &approval, "wrong-turn", allow())
+        .expect_err("approval must reject a different turn");
+    assert!(
+        wrong_turn.contains("当前轮次"),
+        "unexpected error: {wrong_turn}"
+    );
+
+    assert!(
+        case.actor
+            .approve(&session, &approval, &turn.id, allow())
+            .expect("allow approval")
+    );
+    let second_answer = case
+        .actor
+        .approve(&session, &approval, &turn.id, allow())
+        .expect_err("approval must be one-shot");
+    assert!(
+        second_answer.contains("失效") || second_answer.contains("回答"),
+        "unexpected second approval error: {second_answer}"
+    );
+
+    pump_until(&mut case.actor, |actor| {
+        actor
+            .last
+            .get(&session)
+            .is_some_and(|status| status == "completed")
+            && actor
+                .connections
+                .get(&session)
+                .is_some_and(|connection| connection.turn.is_none())
+    });
+    let page = case.actor.page(&session, None).expect("read approved page");
+    assert!(page.approvals.is_empty());
+    assert_eq!(
+        page.items.last().expect("assistant message").text,
+        "fixture: approved"
+    );
+}
+
+#[test]
+fn delayed_cancel_reaches_terminal_state_without_late_output() {
+    let mut case = setup();
+    let session = case.session_id.clone();
+    let turn = case
+        .actor
+        .start(&session, "cancel-command", "late output", false, true)
+        .expect("start delayed fixture turn");
+
+    assert!(
+        case.actor
+            .cancel(&session, &turn.id)
+            .expect("cancel delayed fixture turn")
+    );
+    pump_until(&mut case.actor, |actor| {
+        actor
+            .last
+            .get(&session)
+            .is_some_and(|status| status == "cancelled")
+            && actor
+                .connections
+                .get(&session)
+                .is_some_and(|connection| connection.turn.is_none())
+    });
+    let page = case
+        .actor
+        .page(&session, None)
+        .expect("read cancelled page");
+    assert!(page.approvals.is_empty());
+    assert_eq!(
+        page.items.len(),
+        1,
+        "cancelled fixture must not stream output"
+    );
+    assert_eq!(page.items[0].role, "user");
+    assert!(
+        case.actor.cancel(&session, &turn.id).is_err(),
+        "a completed cancellation cannot be replayed as a new control message"
+    );
+}
+
+#[test]
+fn reopen_recovers_unfinished_turn_as_interrupted_without_fixture_resend() {
+    let mut case = setup();
+    let session = case.session_id.clone();
+    let home = case.temp.path.join("home");
+    let turn = case
+        .actor
+        .start(&session, "reopen-command", "unfinished", false, true)
+        .expect("start unfinished fixture turn");
+    let FixtureCase { actor, temp, .. } = case;
+    drop(actor);
+
+    let store = Workbench::open(&home).expect("reopen workbench after actor teardown");
+    let session_after_reopen = store
+        .overview()
+        .expect("read reopened overview")
+        .sessions
+        .into_iter()
+        .find(|value| value.id == session)
+        .expect("reopened fixture session");
+    assert_eq!(session_after_reopen.status.as_str(), "interrupted");
+
+    let mut actor = make_actor(store, fixture_path());
+    let replay = actor
+        .start(&session, "reopen-command", "unfinished", false, false)
+        .expect("replay interrupted turn");
+    assert!(replay.replayed);
+    assert_eq!(replay.id, turn.id);
+    assert_eq!(replay.status, "interrupted");
+    assert!(
+        actor.connections.is_empty(),
+        "interrupted replay must not spawn fixture"
+    );
+    drop(actor);
+    drop(temp);
+}

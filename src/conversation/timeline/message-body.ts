@@ -1,0 +1,57 @@
+import { effect, signal } from "nsh";
+import { messageText, toolInput, type Message } from "../../workbench";
+
+export function useMessageBody(message: () => Message, input = false, automatic: () => boolean = () => false) {
+  const body = signal<string | null>(null);
+  const loaded = signal(0);
+  const reading = signal(false);
+  const error = signal("");
+  let identity = "";
+  let version = -1;
+  let generation = 0;
+  const preview = () => input ? message().toolInput : message().text;
+  const total = () => input ? message().toolInputBytes : message().textBytes;
+  const text = () => body() ?? preview();
+  const offset = () => loaded() || new TextEncoder().encode(preview()).length;
+  const remaining = () => offset() < total();
+
+  effect(() => {
+    const current = message();
+    if (identity === current.id && version === current.contentVersion) return;
+    identity = current.id;
+    version = current.contentVersion;
+    generation += 1;
+    body.set(null);
+    loaded.set(0);
+    reading.set(false);
+    error.set("");
+  });
+
+  const loadMore = async () => {
+    if (reading() || !remaining()) return;
+    const id = message().id;
+    const current = text();
+    const start = offset();
+    const request = generation;
+    const valid = () => request === generation && id === message().id;
+    reading.set(true);
+    error.set("");
+    try {
+      const chunk = await (input ? toolInput(id, start) : messageText(id, start));
+      if (!valid()) return;
+      if (!chunk) throw new Error(input ? "未能读取工具输入" : "未能读取剩余正文");
+      body.set(current + chunk);
+      loaded.set(start + new TextEncoder().encode(chunk).length);
+    } catch (reason) {
+      if (valid()) error.set(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (valid()) reading.set(false);
+    }
+  };
+
+  effect(() => {
+    if (automatic() && remaining() && !error() && total() <= 256 * 1024) void loadMore();
+  });
+
+  return { text, remaining, reading, error, loadMore };
+}

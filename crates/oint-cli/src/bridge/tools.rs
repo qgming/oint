@@ -1,0 +1,63 @@
+use serde_json::{Value, json};
+
+pub fn definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name":"oint_delegate",
+            "description":"Orchestrate local agents (claude, codex, pi, antigravity, opencode). action=delegate creates an independent child conversation, including nested delegation. Default mode=async returns IDs immediately; completion is durably delivered as an internal notification after the parent's current turn. Use results without quoting receipt payloads or repeating an already delivered answer. mode=wait waits at most timeoutMs (default 30000, max 45000) then returns live status without cancelling. action=send continues childSessionId. action=list/read/status/wait/cancel inspect owned descendants; capabilities reports installed providers. Use taskId for one attempt and childSessionId for the conversation. Child agents inherit the root permission policy; omit permissionMode. Coordinate disjoint files in a shared workspace; workspace=worktree uses an isolated Git worktree from HEAD. Return concise results with verification evidence. Never poll in a tight loop.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "action":{"type":"string","enum":["delegate","send","list","read","status","wait","cancel","capabilities"]},
+                    "backend":{"type":"string","enum":["claude","codex","pi","antigravity","opencode"]},
+                    "task":{"type":"string","maxLength":65536},
+                    "context":{"type":"string"},
+                    "files":{"type":"array","items":{"type":"string"}},
+                    "expectedResult":{"type":"string"},
+                    "childSessionId":{"type":"string"},
+                    "taskId":{"type":"string"},
+                    "mode":{"type":"string","enum":["async","wait"]},
+                    "sendMode":{"type":"string","enum":["auto","queue","restart"]},
+                    "timeoutMs":{"type":"integer","minimum":0,"maximum":45000},
+                    "freshContext":{"type":"boolean"},
+                    "workspace":{"type":"string","enum":["shared","worktree"]},
+                    "model":{"type":"string"},
+                    "reasoningEffort":{"type":"string"},
+                    "agent":{"type":"string"}
+                },
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"oint_team",
+            "description":"Coordinate a team of independent agent sessions. The calling root conversation is the lead. action=spawn creates a named teammate using any installed CLI (up to 10); members inherit the lead's permission policy. Members share a task board (task_create/task_update/task_list/task_get), owners and blockedBy dependencies. action=send addresses lead or members by name. Every member can create or claim tasks and send messages. Only the lead can spawn, pause, resume, respawn, shutdown or close. action=status reports members, tasks and messages. close produces draft minutes. Keep the shared task board current and send concise messages.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "action":{"type":"string","enum":["spawn","send","task_create","task_update","task_list","task_get","shutdown","pause","resume","respawn","close","status"]},
+                    "teamId":{"type":"string"},
+                    "leadSessionId":{"type":"string"},
+                    "name":{"type":"string","maxLength":64},
+                    "cli":{"type":"string","enum":["claude","codex","pi","antigravity","opencode"]},
+                    "model":{"type":"string"},
+                    "reasoningEffort":{"type":"string"},
+                    "workspace":{"type":"string","enum":["shared","worktree"]},
+                    "prompt":{"type":"string","maxLength":65536},
+                    "to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
+                    "message":{"type":"string","maxLength":65536},
+                    "summary":{"type":"string"},
+                    "taskId":{"type":"string"},
+                    "subject":{"type":"string","maxLength":500},
+                    "description":{"type":"string","maxLength":65536},
+                    "result":{"type":"string","maxLength":65536},
+                    "owner":{"type":"string"},
+                    "blockedBy":{"type":"array","items":{"type":"string"}},
+                    "addBlockedBy":{"type":"array","items":{"type":"string"}},
+                    "status":{"type":"string","enum":["pending","in_progress","completed"]}
+                },
+                "required":["action"],
+                "additionalProperties":false
+            }
+        }),
+    ]
+}

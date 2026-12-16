@@ -1,0 +1,333 @@
+import { open } from "nsh/test";
+import type { GitOverview, AgentCatalog, Backend, Message, ModelCatalog, Overview, Project, Session, SessionPage } from "../src/workbench";
+import { sessionDefaults } from "../src/configuration";
+import type { CollaborationState } from "../src/collaboration/types";
+
+export function fakeWorkbench() {
+  const listeners = new Set<(stamp: { runtimeId: string; sequence: number }) => void>();
+  let sequence = 1;
+  let nextId = 1;
+  const savedPreferences = new Map<string, string>();
+  const defaultBackends: Backend[] = [
+    { id: "claude", label: "Claude", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
+    { id: "codex", label: "Codex", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
+    { id: "pi", label: "Pi", enabled: true, available: true, configuredPath: "", executablePath: "C:/fixture/pi.exe", status: "available", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
+    { id: "antigravity", label: "Antigravity", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
+    { id: "opencode", label: "OpenCode", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
+  ];
+  const model = {
+    pickerPath: "C:/fixture/project",
+    overview: {
+      runtimeId: "test-runtime",
+      sequence,
+      revision: 0,
+      projects: [] as Project[],
+      sessions: [] as Session[],
+      collaboration: [] as Overview["collaboration"],
+    } satisfies Overview,
+    messages: new Map<string, Message[]>(),
+    messageRequests: [] as { sessionId: string; before?: number }[],
+    collaborations: new Map<string, CollaborationState>(),
+    collaborationRequests: [] as { sessionId: string; tool: string; input: Record<string, unknown> }[],
+    collaborationReads: [] as string[],
+    collaborationError: "",
+    approvals: new Map<string, SessionPage["approvals"]>(),
+    turns: new Map<string, { activeTurnId: string | null; lastStatus: string | null }>(),
+    fileReads: 0,
+    imageReads: 0,
+    gitRequests: 0,
+    gitGate: undefined as Promise<void> | undefined,
+    gitError: "",
+    git: { files: [], branch: "main", upstream: "", ahead: 0, behind: 0, detached: false, unborn: false, truncated: false } as GitOverview,
+    patches: [] as string[],
+    stages: [] as [string, string, boolean][],
+    files: new Map<string, string>(),
+    preferences: savedPreferences,
+    catalog: { backends: defaultBackends, defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native" } satisfies AgentCatalog,
+    catalogGate: undefined as Promise<void> | undefined,
+    catalogError: "",
+    catalogRequests: 0,
+    modelCatalogs: new Map<string, ModelCatalog>(),
+    modelRequests: [] as { projectId: string; backend: string; model: string }[],
+    modelError: "",
+    turnBehavior: "complete",
+    failNextStarts: 0,
+    startRequests: [] as { sessionId: string; commandId: string; text: string }[],
+    catalogRefreshes: 0,
+    backendChanges: [] as { backend: string; enabled: boolean; path: string; model: string }[],
+    defaultChanges: [] as { backend: string; permissionMode: string }[],
+    sessionChanges: [] as { sessionId: string; backend: string; model: string; permissionMode: string; reasoningEffort: string }[],
+  };
+  const changed = () => {
+    sequence += 1;
+    model.overview.sequence = sequence;
+    model.overview.revision += 1;
+    for (const listener of listeners) listener({ runtimeId: model.overview.runtimeId, sequence });
+  };
+  const getPage = (sessionId: string, before?: number): SessionPage => {
+    model.messageRequests.push({ sessionId, before });
+    const all = model.messages.get(sessionId) ?? [];
+    const eligible = before == null ? all : all.filter((item) => item.sequence < before);
+    const items = eligible.slice(-40);
+    const hasOlder = eligible.length > items.length;
+    const turn = model.turns.get(sessionId) ?? { activeTurnId: null, lastStatus: null };
+    return {
+      runtimeId: model.overview.runtimeId,
+      sequence,
+      sessionId,
+      items,
+      nextBefore: hasOlder ? items[0]?.sequence ?? null : null,
+      approvals: model.approvals.get(sessionId) ?? [],
+      activeTurnId: turn.activeTurnId,
+      lastStatus: turn.lastStatus,
+      error: null,
+      collaborationState: null,
+    };
+  };
+  const append = (sessionId: string, role: string, text: string) => {
+    const items = model.messages.get(sessionId) ?? [];
+    const message: Message = {
+      id: `message-${nextId++}`,
+      sequence: (items.at(-1)?.sequence ?? 0) + 1,
+      role,
+      createdAt: Date.now(), turnId: "", turnStartedAt: null, turnFinishedAt: null, backend: "fixture", turnStatus: "completed",
+      toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0,
+      text,
+      textBytes: new TextEncoder().encode(text).length,
+      textTruncated: false,
+    };
+    items.push(message);
+    model.messages.set(sessionId, items);
+  };
+  const createFixtureSession = (projectId: string, title = "新会话"): Session => {
+    const now = Date.now() + nextId;
+    const defaults = sessionDefaults(model.catalog);
+    const session: Session = {
+      id: `session-${nextId++}`,
+      projectId,
+      title,
+      ...defaults,
+      executionMode: "native",
+      status: "idle",
+      createdAt: now,
+      updatedAt: now,
+      archived: false,
+      reasoningEffort: "",
+    };
+    model.overview.sessions.push(session);
+    model.messages.set(session.id, []);
+    model.approvals.set(session.id, []);
+    model.turns.set(session.id, { activeTurnId: null, lastStatus: null });
+    changed();
+    return session;
+  };
+  const modules = {
+    "oint-workbench": {
+      "Workbench.initialize": async () => model.overview,
+      "Workbench.changeStamp": () => ({ runtimeId: model.overview.runtimeId, sequence }),
+      "Workbench.watch": (callback: ((stamp: { runtimeId: string; sequence: number }) => void) | null) => {
+        if (typeof callback !== "function") return () => {};
+        listeners.add(callback);
+        return () => { listeners.delete(callback); };
+      },
+      "Workbench.overview": async () => model.overview,
+      "Workbench.agentCatalog": async () => {
+        model.catalogRequests += 1;
+        await model.catalogGate;
+        if (model.catalogError) throw new Error(model.catalogError);
+        return model.catalog;
+      },
+      "Workbench.backendVersion": async () => "v1.2.3",
+      "Workbench.refreshAgents": async () => {
+        model.catalogRefreshes += 1;
+        await model.catalogGate;
+        if (model.catalogError) throw new Error(model.catalogError);
+        return model.catalog;
+      },
+      "Workbench.backendModels": async (projectId: string, backend: string, selection: string) => {
+        model.modelRequests.push({ projectId, backend, model: selection });
+        if (model.modelError) throw new Error(model.modelError);
+        const agent = model.catalog.backends.find((item) => item.id === backend)!;
+        return model.modelCatalogs.get(backend) ?? { models: agent.models, defaultModel: agent.defaultModel, defaultReasoningEffort: agent.defaultReasoningEffort };
+      },
+      "Workbench.configureBackend": async (backendId: string, enabled: boolean, path: string, defaultModel: string, launchMode: string, magpieExecutable: string) => {
+        model.backendChanges.push({ backend: backendId, enabled, path, model: defaultModel });
+        const backend = model.catalog.backends.find((item) => item.id === backendId)!;
+        const found = path.startsWith("C:/fixture/");
+        Object.assign(backend, { enabled, configuredPath: path, defaultModel, launchMode, magpieExecutable, available: found, executablePath: found ? path : "", status: found ? "available" : path ? "invalid" : "unavailable", error: !found && path ? "configured executable was not found as a file" : "" });
+        return model.catalog;
+      },
+      "Workbench.setDefaults": async (backend: string, permissionMode: string) => {
+        model.defaultChanges.push({ backend, permissionMode });
+        model.catalog.defaultBackend = backend;
+        model.catalog.defaultPermissionMode = permissionMode;
+        return model.catalog;
+      },
+      "Workbench.configureSession": async (sessionId: string, backend: string, modelName: string, permissionMode: string, reasoningEffort: string) => {
+        const session = model.overview.sessions.find((item) => item.id === sessionId)!;
+        if (session.archived) throw new Error("archived sessions are read-only");
+        model.sessionChanges.push({ sessionId, backend, model: modelName, permissionMode, reasoningEffort });
+        Object.assign(session, { backend, model: modelName, permissionMode, reasoningEffort });
+        changed();
+        return session;
+      },
+      "Workbench.preferences": async () => [...savedPreferences].map(([key, value]) => ({ key, value })),
+
+      "Workbench.setPreference": async (key: string, value: string) => {
+        savedPreferences.set(key, value);
+        return true;
+      },
+      "Workbench.chooseDirectory": async () => model.pickerPath,
+      "Workbench.addProject": async (path: string) => {
+        const project: Project = {
+          id: `project-${nextId++}`,
+          name: path.split(/[\\/]/).filter(Boolean).at(-1) || path,
+          path,
+          icon: "folder",
+        };
+        model.overview.projects.push(project);
+        changed();
+        return project;
+      },
+      "Workbench.createSession": async (projectId: string) => createFixtureSession(projectId),
+      "Workbench.updateProject": async (projectId: string, name: string, icon: string) => {
+        const project = model.overview.projects.find((item) => item.id === projectId)!;
+        project.name = name;
+        project.icon = icon;
+        changed();
+        return project;
+      },
+      "Workbench.renameSession": async (sessionId: string, title: string) => {
+        const session = model.overview.sessions.find((item) => item.id === sessionId)!;
+        session.title = title;
+        changed();
+        return session;
+      },
+      "Workbench.removeProject": async (projectId: string) => {
+        model.overview.projects = model.overview.projects.filter((item) => item.id !== projectId);
+        model.overview.sessions = model.overview.sessions.filter((item) => item.projectId !== projectId);
+        changed();
+        return true;
+      },
+      "Workbench.deleteSession": async (sessionId: string) => {
+        model.overview.sessions = model.overview.sessions.filter((item) => item.id !== sessionId);
+        changed();
+        return true;
+      },
+      "Workbench.archiveSession": async (sessionId: string, archived: boolean) => {
+        const session = model.overview.sessions.find((item) => item.id === sessionId)!;
+        session.archived = archived;
+        changed();
+        return session;
+      },
+      "Workbench.listDirectory": async (projectId: string, path: string) => {
+        const entries = path === ""
+          ? [
+              { name: "README.md", path: "README.md", directory: false, link: false, bytes: 18 },
+              { name: "screenshot.png", path: "screenshot.png", directory: false, link: false, bytes: 24 },
+              { name: "src", path: "src", directory: true, link: false, bytes: 0 },
+            ]
+          : [{ name: "main.rs", path: `${path}/main.rs`, directory: false, link: false, bytes: 16 }];
+        return { path, entries, truncated: false };
+      },
+      "Workbench.gitOverview": async () => {
+        model.gitRequests++;
+        await model.gitGate;
+        if (model.gitError) throw new Error(model.gitError);
+        return model.git;
+      },
+      "Workbench.gitPatch": async (project: string, path: string, mode: string) => {
+        model.patches.push(mode);
+        return "--- a/" + path + "\n+++ b/" + path + "\n@@ -1 +1 @@\n-old\n+new\n";
+      },
+      "Workbench.gitStage": async (project: string, path: string, value: boolean) => {
+        model.stages.push([project, path, value]);
+        model.git = { ...model.git, files: model.git.files.map((file) => file.path === path ? {
+          ...file, index: value ? "M" : " ", worktree: value ? " " : "M",
+        } : file) };
+        return model.git;
+      },
+      "Workbench.readFile": async (projectId: string, path: string) => {
+        model.fileReads += 1;
+        return {
+          path,
+          text: model.files.get(`${projectId}:${path}`) ?? `fixture file: ${path}`,
+          bytes: 18,
+          kind: "text",
+          truncated: false,
+        };
+      },
+      "Workbench.readImage": async (projectId: string, path: string) => {
+        model.imageReads++;
+        return "data:image/png;base64,iVBORw0KGgo=";
+      },
+      "Workbench.openProjectFolder": async () => true,
+      "Workbench.messages": async (sessionId: string, before?: number) => getPage(sessionId, before),
+      "Workbench.collaborationState": async (sessionId: string) => {
+        model.collaborationReads.push(sessionId);
+        if (model.collaborationError) throw new Error(model.collaborationError);
+        return JSON.stringify(model.collaborations.get(sessionId) ?? { root: sessionId, agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [] });
+      },
+      "Workbench.collaborationAction": async (sessionId: string, tool: string, raw: string) => {
+        model.collaborationRequests.push({ sessionId, tool, input: JSON.parse(raw) });
+        if (model.collaborationError) throw new Error(model.collaborationError);
+        return JSON.stringify({ text: "操作已接收" });
+      },
+      "Workbench.startTurn": async (sessionId: string, commandId: string, text: string) => {
+        model.startRequests.push({ sessionId, commandId, text });
+        if (model.failNextStarts > 0) { model.failNextStarts--; throw new Error("fixture send failed"); }
+        const approval = model.turnBehavior === "approve";
+        const slow = model.turnBehavior === "wait";
+        const session = model.overview.sessions.find((item) => item.id === sessionId)!;
+        const turnId = `turn-${commandId}`;
+        append(sessionId, "user", text);
+        session.updatedAt += 1;
+        if (approval) {
+          model.approvals.set(sessionId, [{ id: `approval-${nextId++}`, sessionId, sourceName: "Fixture Agent", turnId, summary: "允许本地验证步骤继续？",
+            choices: [{ id: "allow", label: "允许" }, { id: "deny", label: "拒绝" }], questions: [], form: false, formErrors: [], url: "" }]);
+        }
+        const status = approval ? "awaitingApproval" : slow ? "running" : "completed";
+        session.status = status;
+        model.turns.set(sessionId, { activeTurnId: slow || approval ? turnId : null, lastStatus: status });
+        if (!slow && !approval) append(sessionId, "assistant", `fixture: ${text}`);
+        changed();
+        return { id: turnId, replayed: false, status };
+      },
+      "Workbench.answerApproval": async (sessionId: string, approvalId: string, turnId: string, answer: { choice: string }) => {
+        const allow = answer.choice === "allow";
+        model.approvals.set(sessionId, []);
+        model.overview.sessions.find((item) => item.id === sessionId)!.status = allow ? "completed" : "failed";
+        model.turns.set(sessionId, { activeTurnId: null, lastStatus: allow ? "completed" : "failed" });
+        if (allow) append(sessionId, "assistant", "fixture: approved");
+        changed();
+        return true;
+      },
+      "Workbench.cancelTurn": async (sessionId: string, turnId: string) => {
+        model.overview.sessions.find((item) => item.id === sessionId)!.status = "cancelled";
+        model.turns.set(sessionId, { activeTurnId: null, lastStatus: "cancelled" });
+        changed();
+        return true;
+      },
+    },
+  };
+  return { model, modules, changed };
+}
+
+export async function openApp(setup?: (model: ReturnType<typeof fakeWorkbench>["model"]) => void) {
+  const fake = fakeWorkbench();
+  setup?.(fake.model);
+  const app = await open("../App.tsx", {
+    width: 1180,
+    height: 780,
+    modules: fake.modules,
+  });
+  await app.waitFor("id:empty-state");
+  return { app, model: fake.model, changed: fake.changed };
+}
+
+export async function createProjectAndSession(app: Awaited<ReturnType<typeof openApp>>["app"]) {
+  await app.press("id:navigation-add-project");
+  await app.waitFor("label:新建会话：project");
+  await app.press("id:navigation-new-session-project-1");
+  await app.waitFor("id:message-input");
+}

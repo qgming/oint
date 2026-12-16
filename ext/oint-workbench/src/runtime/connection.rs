@@ -1,0 +1,395 @@
+use super::*;
+use oint_cli::{
+    ApprovalDecision, NativeEvent, Protocol, ProtocolOptions, ProtocolOutput, launcher::Launcher,
+};
+use oint_cli::{
+    bridge::{Bridge, BridgeRequest},
+    permissions::PermissionGate,
+};
+use oint_core::{BackendId, PermissionMode, TurnConfiguration};
+use std::sync::mpsc::Sender;
+
+#[path = "connection/bridge.rs"]
+mod bridge;
+
+#[derive(Default)]
+pub(super) struct Dispatch {
+    #[cfg(test)]
+    pub approval: bool,
+    #[cfg(test)]
+    pub slow: bool,
+}
+
+pub(super) enum Driver {
+    Native {
+        protocol: Box<Protocol>,
+        launcher: Launcher,
+    },
+    #[cfg(test)]
+    Fixture,
+}
+
+pub(super) struct Connection {
+    pub process: ManagedProcess,
+    pub driver: Driver,
+    pub configuration: TurnConfiguration,
+    pub cwd: String,
+    pub turn: Option<String>,
+    pub approvals: HashMap<String, super::approval::PendingApproval>,
+    pub deadline: Option<Instant>,
+    pub pending: Option<String>,
+    pub broken: bool,
+    pub cancelling: bool,
+    pub last_used: Instant,
+    pub bridge: Option<Bridge>,
+    pub bridge_approvals: HashMap<String, Sender<Result<Value, String>>>,
+    permission_gate: Option<PermissionGate>,
+}
+
+impl Connection {
+    pub fn open(
+        actor: &Actor,
+        session: &str,
+        configuration: &TurnConfiguration,
+        entry: Option<Launcher>,
+    ) -> Result<Self, String> {
+        let view = actor.store.overview().map_err(|error| error.to_string())?;
+        let target = view
+            .sessions
+            .iter()
+            .find(|item| item.id == session)
+            .ok_or("会话不存在")?;
+        let project = view
+            .projects
+            .iter()
+            .find(|item| item.id == target.project_id)
+            .ok_or("项目不存在")?;
+        let project_path = actor.groups.session_cwd(session).unwrap_or(&project.path);
+        let cwd = project_path
+            .strip_prefix(r"\\?\")
+            .filter(|path| Path::new(path).is_absolute())
+            .unwrap_or(project_path)
+            .to_owned();
+        let bridge = entry.as_ref().map(|_| Bridge::bind()).transpose()?;
+        let (process, driver, permission_gate) = match entry {
+            Some(launcher) => {
+                let context = actor
+                    .store
+                    .native_context(session, configuration.backend)
+                    .map_err(|error| error.to_string())?;
+                let options = ProtocolOptions {
+                    session_id: context,
+                    model: configuration.model.clone(),
+                    reasoning_effort: configuration.reasoning_effort.clone(),
+                    restricted: true,
+                    full_access: configuration.permission_mode == PermissionMode::FullAccess,
+                    bridge: bridge.as_ref().map(Bridge::config),
+                    ..ProtocolOptions::default()
+                };
+                if !session
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                {
+                    return Err("无效的工作台会话 ID".into());
+                }
+                let native_dir = actor
+                    .store
+                    .data_dir()
+                    .join("native")
+                    .join(launcher.backend.as_str())
+                    .join(session);
+                let (process, mut protocol) =
+                    launcher.launch(Path::new(&cwd), options, &native_dir)?;
+                let permission_gate = protocol.take_permission_gate();
+                let init = protocol.initialize().map_err(|error| error.to_string())?;
+                Self::send(&process, init, false)?;
+                (
+                    process,
+                    Driver::Native {
+                        protocol: Box::new(protocol),
+                        launcher,
+                    },
+                    permission_gate,
+                )
+            }
+            #[cfg(test)]
+            None if configuration.backend == BackendId::Fixture => {
+                (super::fixture::open(actor, &cwd)?, Driver::Fixture, None)
+            }
+            None => return Err("没有可用的 CLI 启动器".into()),
+        };
+        Ok(Self {
+            process,
+            driver,
+            configuration: configuration.clone(),
+            cwd,
+            turn: None,
+            approvals: HashMap::new(),
+            deadline: None,
+            pending: None,
+            broken: false,
+            cancelling: false,
+            last_used: Instant::now(),
+            bridge,
+            bridge_approvals: HashMap::new(),
+            permission_gate,
+        })
+    }
+
+    fn send(
+        process: &ManagedProcess,
+        output: ProtocolOutput,
+        control: bool,
+    ) -> Result<Vec<NativeEvent>, String> {
+        for frame in output.outbound {
+            let sent = if control {
+                process.send_control(frame)
+            } else {
+                process.send(frame)
+            };
+            sent.map_err(|error| format!("发送结果未知，未自动重试。{error}"))?;
+        }
+        Ok(output.events)
+    }
+
+    pub fn matches(&self, config: &TurnConfiguration, entry: Option<&Launcher>) -> bool {
+        !self.broken
+            && &self.configuration == config
+            && match &self.driver {
+                Driver::Native { launcher, protocol } => {
+                    Some(launcher) == entry && protocol.gateway_is_current()
+                }
+                #[cfg(test)]
+                Driver::Fixture => entry.is_none(),
+            }
+    }
+
+    pub fn begin(&mut self, turn: &str, text: &str, _options: Dispatch) -> Result<(), String> {
+        self.cancelling = false;
+        self.turn = Some(turn.to_owned());
+        self.last_used = Instant::now();
+        match &self.driver {
+            Driver::Native { .. } => {
+                self.pending = Some(text.to_owned());
+                self.deadline = Some(Instant::now() + Duration::from_secs(45));
+                self.dispatch_pending()
+            }
+            #[cfg(test)]
+            Driver::Fixture => self.process.send(json!({"type":"prompt", "id":turn, "text":text,"approval":_options.approval,"delay_ms":if _options.slow {5_000} else {100}})).map_err(|error| error.to_string()),
+        }
+    }
+
+    pub fn dispatch_pending(&mut self) -> Result<(), String> {
+        if self.cancelling || self.broken {
+            return Ok(());
+        }
+        match &mut self.driver {
+            Driver::Native { protocol, .. } if protocol.started() && protocol.gate_verified() => {
+                if let Some(text) = self.pending.take() {
+                    let output = protocol.prompt(&text).map_err(|error| error.to_string())?;
+                    Self::send(&self.process, output, false)?;
+                    self.deadline = None;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn frame(&mut self, value: Value) -> Result<Vec<NativeEvent>, String> {
+        match &mut self.driver {
+            Driver::Native { protocol, .. } => {
+                if let Some(gate) = &mut self.permission_gate
+                    && let Some(output) = gate.ingest(&value)?
+                {
+                    let events = Self::send(&self.process, output, true)?;
+                    if gate.verified() {
+                        protocol
+                            .confirm_permission_gate(gate)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    return Ok(events);
+                }
+                let output = protocol.ingest(value).map_err(|error| error.to_string())?;
+                let events = Self::send(&self.process, output, true)?;
+                if let Some(gate) = &mut self.permission_gate {
+                    for event in &events {
+                        if let NativeEvent::SessionStarted { session_id } = event {
+                            let output = gate.session_started(session_id)?;
+                            Self::send(&self.process, output, true)?;
+                        }
+                    }
+                    if gate.verified() {
+                        protocol
+                            .confirm_permission_gate(gate)
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+                if events
+                    .iter()
+                    .any(|event| matches!(event, NativeEvent::Ready { .. }))
+                {
+                    let start = protocol
+                        .start(&self.cwd)
+                        .map_err(|error| error.to_string())?;
+                    Self::send(&self.process, start, false)?;
+                }
+                Ok(events)
+            }
+            #[cfg(test)]
+            Driver::Fixture => super::fixture::frame(self.turn.as_deref(), value),
+        }
+    }
+
+    pub fn cancel(&mut self) -> Result<Vec<NativeEvent>, String> {
+        self.cancelling = true;
+        let mut events: Vec<_> = self
+            .bridge_approvals
+            .keys()
+            .cloned()
+            .map(|request_id| NativeEvent::PermissionRevoked { request_id })
+            .collect();
+        self.revoke_bridge_approvals();
+        self.deadline = Some(Instant::now() + Duration::from_secs(5));
+        match &mut self.driver {
+            Driver::Native { protocol, .. } => {
+                if self.pending.take().is_some() {
+                    self.broken = true;
+                    self.process.dispose().map_err(|error| error.to_string())?;
+                    events.push(NativeEvent::TurnCompleted {
+                        status: oint_cli::TurnStatus::Cancelled,
+                        detail: None,
+                    });
+                    return Ok(events);
+                }
+                let output = protocol.cancel().map_err(|error| error.to_string())?;
+                events.extend(Self::send(&self.process, output, true)?);
+                Ok(events)
+            }
+            #[cfg(test)]
+            Driver::Fixture => self
+                .process
+                .send_control(json!({"type":"cancel","id":self.turn}))
+                .map(|_| events)
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    pub fn approve(&mut self, request: &str, decision: ApprovalDecision) -> Result<(), String> {
+        let decision = if self.cancelling || self.broken || self.turn.is_none() {
+            ApprovalDecision::Cancel
+        } else {
+            decision
+        };
+        if let Some(reply) = self.bridge_approvals.remove(request) {
+            let allow = decision == ApprovalDecision::Allow;
+            return reply
+                .send(Ok(serde_json::json!({"allow":allow})))
+                .map_err(|_| "权限请求已经取消或超时。".into());
+        }
+        match &mut self.driver {
+            Driver::Native { protocol, .. } => {
+                let output = protocol
+                    .approve(request, decision)
+                    .map_err(|error| error.to_string())?;
+                Self::send(&self.process, output, true).map(|_| ())
+            }
+            #[cfg(test)]
+            Driver::Fixture => self
+                .process
+                .send_control(json!({"type":"approval","id":request,"allow":decision == ApprovalDecision::Allow}))
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    pub fn revoke_bridge_approvals(&mut self) {
+        for (_, reply) in self.bridge_approvals.drain() {
+            let _ = reply.send(Ok(serde_json::json!({"allow":false})));
+        }
+    }
+
+    pub fn accepting_requests(&self) -> bool {
+        self.turn.is_some()
+            && self.pending.is_none()
+            && !self.broken
+            && !self.cancelling
+            && match &self.driver {
+                Driver::Native { protocol, .. } => protocol.started() && protocol.gate_verified(),
+                #[cfg(test)]
+                Driver::Fixture => true,
+            }
+    }
+
+    fn permission_ready(&mut self, backend: &str, token: &str) -> Result<(), String> {
+        let gate = self
+            .permission_gate
+            .as_mut()
+            .ok_or("当前会话未安装统一权限门控。")?;
+        if !gate.ready(backend, token) {
+            return Err("CLI 权限门控验证失败。".into());
+        }
+        match &mut self.driver {
+            Driver::Native { protocol, .. } => protocol
+                .confirm_permission_gate(gate)
+                .map_err(|error| error.to_string())?,
+            #[cfg(test)]
+            Driver::Fixture => return Err("测试连接不接受原生权限门控。".into()),
+        }
+        self.dispatch_pending()
+    }
+}
+
+impl Actor {
+    pub(super) fn connection(
+        &mut self,
+        session: &str,
+        config: &TurnConfiguration,
+    ) -> Result<&mut Connection, String> {
+        let entry = if config.backend == BackendId::Fixture {
+            None
+        } else {
+            let catalog = self.agent_catalog()?;
+            let backend = catalog
+                .backends
+                .iter()
+                .find(|item| item.id == config.backend.as_str())
+                .ok_or("未知 Agent")?;
+            if !backend.enabled || !backend.available {
+                return Err(format!(
+                    "{} 未启用或路径无效，请检查 Agent CLI 设置。{}",
+                    backend.label, backend.error
+                ));
+            }
+            Some(resolve(backend)?)
+        };
+        if let Some(previous) = self.connections.get_mut(session)
+            && !previous.matches(config, entry.as_ref())
+        {
+            previous
+                .process
+                .dispose()
+                .map_err(|error| format!("无法回收旧连接。{error}"))?;
+            self.connections.remove(session);
+        }
+        if !self.connections.contains_key(session) {
+            if self.connections.len() >= MAX_CONNECTIONS {
+                let (key, idle) = self
+                    .connections
+                    .iter_mut()
+                    .filter(|(_, connection)| connection.turn.is_none())
+                    .min_by_key(|(_, connection)| connection.last_used)
+                    .ok_or("已有 8 个活跃会话")?;
+                let key = key.clone();
+                idle.process
+                    .dispose()
+                    .map_err(|error| format!("无法回收空闲连接。{error}"))?;
+                self.connections.remove(&key);
+            }
+            let connection = Connection::open(self, session, config, entry)?;
+            self.connections.insert(session.into(), connection);
+        }
+        self.connections
+            .get_mut(session)
+            .ok_or_else(|| "连接不存在".into())
+    }
+}

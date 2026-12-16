@@ -1,0 +1,162 @@
+import {
+  Workbench,
+  type ApprovalAnswer,
+  type ApprovalView,
+  type AgentCatalog as NativeAgentCatalog,
+  type BackendView as NativeBackendView,
+  type ChangeStamp as NativeChangeStamp,
+  type CollaborationMembershipView,
+  type DirectoryPage,
+  type FilePreview,
+  type PreferenceView,
+  type MessageView,
+  type OverviewView,
+  type ProjectView,
+  type SessionPage as NativeSessionPage,
+  type SessionView,
+  type ModelCatalogView,
+  type TurnView,
+} from "oint-workbench";
+import { parseCollaborationResult, parseCollaborationState, type CollaborationInput, type CollaborationTool } from "./collaboration/types";
+
+// Rust's generated DTOs are the only wire contract, including Option/null.
+export type AgentCatalog = NativeAgentCatalog;
+export type ModelCatalog = ModelCatalogView;
+export type Backend = NativeBackendView;
+export type Project = ProjectView;
+export type Session = SessionView;
+export type Message = MessageView;
+export type Approval = ApprovalView;
+export type Overview = OverviewView;
+export type SessionPage = NativeSessionPage;
+export type ChangeStamp = NativeChangeStamp;
+export type Preferences = PreferenceView[];
+export type { ApprovalAnswer, CollaborationMembershipView, DirectoryPage, FilePreview };
+export type Turn = TurnView;
+
+export function initialize(home?: string): Promise<Overview> {
+  return Workbench.initialize(home);
+}
+export function changeStamp(): ChangeStamp {
+  return Workbench.changeStamp();
+}
+export function overview(): Promise<Overview> {
+  return Workbench.overview();
+}
+export function agentCatalog(): Promise<AgentCatalog> {
+  return Workbench.agentCatalog();
+}
+export function backendVersion(backendId: string): Promise<string> {
+  return Workbench.backendVersion(backendId);
+}
+export function refreshAgents(): Promise<AgentCatalog> {
+  return Workbench.refreshAgents();
+}
+export function magpieModels(): Promise<string[]> {
+  return Workbench.magpieModels();
+}
+export function backendModels(projectId: string, backend: string, model = ""): Promise<ModelCatalog> {
+  return Workbench.backendModels(projectId, backend, model);
+}
+export function configureBackend(backend: string, enabled: boolean, path: string, model: string, launchMode: string, magpieExecutable: string): Promise<AgentCatalog> {
+  return Workbench.configureBackend(backend, enabled, path, model, launchMode, magpieExecutable);
+}
+export function setDefaults(backend: string, permissionMode: string): Promise<AgentCatalog> {
+  return Workbench.setDefaults(backend, permissionMode);
+}
+export function configureSession(sessionId: string, backend: string, model: string, permissionMode: string, reasoningEffort = ""): Promise<Session> {
+  return Workbench.configureSession(sessionId, backend, model, permissionMode, reasoningEffort);
+}
+export function addProject(path: string): Promise<Project> {
+  return Workbench.addProject(path);
+}
+export function removeProject(projectId: string): Promise<boolean> {
+  return Workbench.removeProject(projectId);
+}
+export function deleteSession(sessionId: string): Promise<boolean> {
+  return Workbench.deleteSession(sessionId);
+}
+export function chooseDirectory(): Promise<string | null> {
+  return Workbench.chooseDirectory();
+}
+export function openProjectFolder(projectId: string): Promise<boolean> {
+  return Workbench.openProjectFolder(projectId);
+}
+export function listDirectory(projectId: string, path = ""): Promise<DirectoryPage> {
+  return Workbench.listDirectory(projectId, path);
+}
+export function readFile(projectId: string, path: string): Promise<FilePreview> {
+  return Workbench.readFile(projectId, path);
+}
+export function readImage(projectId: string, path: string): Promise<string> {
+  return Workbench.readImage(projectId, path);
+}
+export type { GitOverview, ChangeFile, ChangeStats } from "oint-workbench";
+export type GitMode = "combined" | "changes" | "staged";
+export function gitOverview(project: string) {
+  return Workbench.gitOverview(project);
+}
+export function gitPatch(project: string, path: string, mode: GitMode) {
+  return Workbench.gitPatch(project, path, mode);
+}
+export function gitStage(project: string, path: string, value: boolean) {
+  return Workbench.gitStage(project, path, value);
+}
+export function updateProject(projectId: string, name: string, icon: string): Promise<Project> {
+  return Workbench.updateProject(projectId, name, icon);
+}
+export function renameSession(sessionId: string, title: string): Promise<Session> {
+  return Workbench.renameSession(sessionId, title);
+}
+export function archiveSession(sessionId: string, archived: boolean): Promise<Session> {
+  return Workbench.archiveSession(sessionId, archived);
+}
+export function preferences(): Promise<Preferences> {
+  return Workbench.preferences();
+}
+export function setPreference(key: string, value: string): Promise<boolean> {
+  return Workbench.setPreference(key, value);
+}
+export function createSession(projectId: string): Promise<Session> {
+  return Workbench.createSession(projectId);
+}
+export function messages(sessionId: string, before?: number): Promise<SessionPage> {
+  return Workbench.messages(sessionId, before);
+}
+export function messageText(id: string, offset: number): Promise<string> {
+  return Workbench.messageText(id, offset);
+}
+export function toolInput(id: string, offset: number): Promise<string> {
+  return Workbench.toolInput(id, offset);
+}
+export async function collaborationState(sessionId: string) {
+  return parseCollaborationState(await Workbench.collaborationState(sessionId));
+}
+export async function collaborationAction(sessionId: string, tool: CollaborationTool, input: CollaborationInput) {
+  return parseCollaborationResult(await Workbench.collaborationAction(sessionId, tool, JSON.stringify(input)));
+}
+export function startTurn(
+  sessionId: string,
+  commandId: string,
+  text: string,
+): Promise<Turn> {
+  return Workbench.startTurn(sessionId, commandId, text);
+}
+export function cancelTurn(sessionId: string, turnId: string): Promise<boolean> {
+  return Workbench.cancelTurn(sessionId, turnId);
+}
+export function answerApproval(
+  sessionId: string,
+  approvalId: string,
+  turnId: string,
+  answer: ApprovalAnswer,
+): Promise<boolean> {
+  return Workbench.answerApproval(sessionId, approvalId, turnId, answer);
+}
+export function shutdown(): Promise<boolean> {
+  return Workbench.shutdown();
+}
+
+export function watch(listener: (stamp: ChangeStamp) => void): () => void {
+  return Workbench.watch(listener);
+}

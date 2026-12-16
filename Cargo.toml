@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/oint-core", "crates/oint-cli", "ext/oint-workbench"]
+default-members = ["crates/oint-core", "crates/oint-cli"]
+resolver = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
