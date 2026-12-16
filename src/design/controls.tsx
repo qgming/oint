@@ -14,7 +14,7 @@ export const MENU_ITEM = "min-h-8 flex-row items-center gap-2.5 rounded-md px-2.
 export const ROW = "min-h-8 flex-row items-center gap-2 rounded-md px-2 text-left text-[13px] hover:bg-accent focus-visible:bg-accent disabled:opacity-50";
 
 interface IconButtonProps {
-  testID: string;
+  testID?: string;
   icon: IconName;
   label: string;
   onPress(): void;
@@ -26,7 +26,7 @@ interface IconButtonProps {
 }
 
 export function IconButton(props: IconButtonProps) {
-  return <Button testID={props.testID} class={ICON_BUTTON + " selected:bg-accent selected:text-foreground"}
+  return <Button testID={props.testID || undefined} class={ICON_BUTTON + " selected:bg-accent selected:text-foreground"}
     selected={props.selected} expanded={props.expanded} disabled={props.disabled}
     accessibilityLabel={props.label} tooltip={props.tooltip ?? props.label} onPress={props.onPress}>
     <Icon name={props.icon} size={props.size ?? 16} />

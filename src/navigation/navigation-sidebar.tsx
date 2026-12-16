@@ -1,6 +1,7 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { Button, Input, TitleBar } from "nsh/base";
+import { Button, Collapsible, Input, TitleBar } from "nsh/base";
 import { AgentIcon, Icon, ProjectIcon } from "../design/icons";
+import { COLLAPSIBLE_SPRING } from "../design/motion";
 import { groupHistory, isActive, sessionStatus, visibleSessions } from "./navigation";
 import type { Project, Session } from "../workbench";
 
@@ -19,6 +20,7 @@ interface SessionActions {
 }
 
 export interface NavigationSidebarProps extends SessionActions {
+  open?: boolean;
   projects: readonly Project[];
   sessions: readonly Session[];
   selectedProjectId?: string | null;
@@ -106,13 +108,15 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
     props.onExpandedProjectsChange?.(next);
   };
 
+  const visible = () => props.open ?? true;
+
   return (
-    <View testID="navigation-sidebar" role="navigation" accessibilityLabel="工作区" class="min-h-0 min-w-0 flex-1 bg-sidebar text-sidebar-foreground">
+    <View testID={visible() ? "navigation-sidebar" : undefined} role="navigation" accessibilityLabel="工作区" class="min-h-0 min-w-0 flex-1 bg-sidebar text-sidebar-foreground">
       <TitleBar class="relative h-11 shrink-0"><View class="min-w-0 flex-1 flex-row items-center gap-0.5 px-2 pl-10">
         <Text role="header" accessibilityLevel={1} class="min-w-0 flex-1 px-1 text-sm font-medium line-clamp-1">Oint</Text>
-        <IconButton testID="navigation-search-toggle" label="查找会话" icon="search" expanded={searchOpen()} onPress={toggleSearch} />
-        <IconButton testID="navigation-add-project" label="添加项目" icon="folderPlus" onPress={props.onAddProject} />
-      </View><View class="absolute left-2 top-2"><IconButton testID="navigation-collapse" label="收起项目栏" icon="panelLeft" onPress={props.onCollapse} /></View></TitleBar>
+        <IconButton testID={visible() ? "navigation-search-toggle" : ""} label="查找会话" icon="search" expanded={searchOpen()} onPress={toggleSearch} />
+        <IconButton testID={visible() ? "navigation-add-project" : ""} label="添加项目" icon="folderPlus" onPress={props.onAddProject} />
+      </View><View class="absolute left-2 top-2"><IconButton testID={visible() ? "navigation-collapse" : ""} label="收起项目栏" icon="panelLeftClose" onPress={props.onCollapse} /></View></TitleBar>
 
       {searchOpen() && (
         <View class="mx-2 mb-1 h-8 shrink-0 flex-row items-center gap-1 rounded-lg border border-border bg-background px-2 focus-within:border-ring">
@@ -134,7 +138,20 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
               const expanded = () => !!normalizedQuery() || expandedIds().has(project().id);
               const projectSessions = () => byProject().get(project().id) ?? [];
               return (
-                <View>
+                <Collapsible
+                  open={expanded()}
+                  reveal
+                  revealSpring={COLLAPSIBLE_SPRING}
+                  class="w-full"
+                  content={
+                    <View testID={`navigation-project-sessions-${project().id}`} class="ml-4 gap-0.5 pt-0.5 pb-1">
+                      <Each of={projectSessions()} key={(session) => session.id}>
+                        {(session) => <NavigationSessionRow session={session()} selected={props.selectedSessionId === session().id} location="project" onSelectSession={props.onSelectSession} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
+                      </Each>
+                      {projectSessions().length === 0 && <Text class={`${EMPTY_TEXT} ml-7 mt-1 mb-2`}>{normalizedQuery() ? "没有匹配的会话" : "还没有会话"}</Text>}
+                    </View>
+                  }
+                >
                   <View class="group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 hover:bg-accent focus-within:bg-accent">
                     <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium focus-visible:bg-accent ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={project().path} expanded={expanded()} onPress={() => toggleProject(project().id)}>
                       <View class="h-5 w-7 shrink-0 items-center justify-center">
@@ -156,15 +173,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                       { testID: "project-remove", label: "移除项目", icon: "trash", destructive: true, disabled: props.sessions.some((item) => item.projectId === project().id && isActive(item.status)), onSelect: () => props.onRemoveProject(project()) },
                     ]} />
                   </View>
-                  {expanded() && (
-                    <View testID={`navigation-project-sessions-${project().id}`} class="ml-4 gap-0.5 pt-0.5 pb-1">
-                      <Each of={projectSessions()} key={(session) => session.id}>
-                        {(session) => <NavigationSessionRow session={session()} selected={props.selectedSessionId === session().id} location="project" onSelectSession={props.onSelectSession} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
-                      </Each>
-                      {projectSessions().length === 0 && <Text class={`${EMPTY_TEXT} ml-7 mt-1 mb-2`}>{normalizedQuery() ? "没有匹配的会话" : "还没有会话"}</Text>}
-                    </View>
-                  )}
-                </View>
+                </Collapsible>
               );
             }}
           </Each>

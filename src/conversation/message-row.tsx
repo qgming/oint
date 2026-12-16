@@ -7,6 +7,22 @@ export function MessageRow(props: { message: Message; streaming: boolean }) {
   return <TraceRow row={{ key: props.message.id, message: props.message, process: [], timeline: [], active: props.streaming }} />;
 }
 
-export function ConversationMessageRow(props: { row: ConversationRow; projectId?: string; projectPath?: string; collaboration?: CollaborationState | null; onInspectAgent?(id: string): void }) {
-  return <TraceRow row={props.row} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />;
+export function ConversationMessageRow(props: {
+  row: ConversationRow;
+  embedded?: boolean;
+  projectId?: string;
+  projectPath?: string;
+  collaboration?: CollaborationState | null;
+  onInspectAgent?(id: string): void;
+}) {
+  return (
+    <TraceRow
+      row={props.row}
+      embedded={props.embedded}
+      projectId={props.projectId}
+      projectPath={props.projectPath}
+      collaboration={props.collaboration}
+      onInspectAgent={props.onInspectAgent}
+    />
+  );
 }

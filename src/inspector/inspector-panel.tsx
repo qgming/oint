@@ -105,8 +105,8 @@ export function InspectorPanel(props: InspectorPanelProps) {
 
   };
 
-  return <View testID="inspector-panel" role="region" accessibilityLabel={text().inspector} class="min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground" style={{ display: props.open() ? "flex" : "none" }}>
-    <TitleBar class="h-11 min-w-0 shrink-0"><View testID="inspector-header" class="min-w-0 flex-1 flex-row items-center gap-1 px-2">
+  return <View testID={props.open() ? "inspector-panel" : undefined} role="region" accessibilityLabel={text().inspector} class="min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
+    <TitleBar class="h-11 min-w-0 shrink-0"><View testID={props.open() ? "inspector-header" : undefined} class="min-w-0 flex-1 flex-row items-center gap-1 px-2">
       {opened().length > 0 && <Scroll horizontal scrollbar={false} class="min-w-0 shrink" contentClass="flex-row items-center">
         <Tabs testID="inspector-tabs" orientation="horizontal" accessibilityLabel={text().openSurfaces} class="flex-row items-center gap-1">
           <Each of={opened()} key={(surface) => surface}>
@@ -127,7 +127,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
         </Each>
       </Menu>
       <View class="min-w-0 flex-1" />
-      <IconButton testID="toggle-inspector" icon="panelRight" expanded label={props.language?.() === "en" ? "Collapse right sidebar" : "收起右侧栏"} onPress={() => props.onOpenChange(false)} />
+      <IconButton testID={props.open() ? "toggle-inspector" : ""} icon="panelRightClose" expanded label={props.language?.() === "en" ? "Collapse right sidebar" : "收起右侧栏"} onPress={() => props.onOpenChange(false)} />
     </View></TitleBar>
     {props.panel() === "menu" ? <Scroll testID="inspector-chooser" class="min-h-0 min-w-0 flex-1" contentClass="grow items-center justify-center p-6">
       <View class="w-full max-w-[260px]">

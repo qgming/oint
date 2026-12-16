@@ -57,7 +57,7 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 ### 准备工具链
 
 - Windows 10/11 x64
-- NSH CLI 0.9.0
+- NSH CLI 0.10.0
 - Rust / Cargo 与 Windows MSVC 工具链
 - 需要连接的本机 Agent CLI，以及其官方要求的认证或 runtime
 
@@ -66,7 +66,6 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 在仓库根目录执行：
 
 ```powershell
-nsh --version
 cargo fmt --all -- --check
 cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings

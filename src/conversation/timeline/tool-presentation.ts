@@ -9,16 +9,16 @@ export type ToolImage = { source: string; name: string };
 export type ToolSearchFile = { path: string; snippet: string };
 export type ToolStatus = "running" | "pending" | "error" | "stopped" | "completed";
 export interface ToolPresentation {
-  kind: ToolKind; icon: IconName; title: string; label: string; displayLabel: string; status: ToolStatus; statusLabel: string; subtitle?: string; input: unknown; output: unknown;
+  kind: ToolKind; icon: IconName; title: string; label: string; displayLabel: string; status: ToolStatus; statusLabel: string; subtitle?: string; additions?: number; deletions?: number; input: unknown; output: unknown;
   outputText: string; shell?: { command: string; cwd: string; output: string; exitCode?: number };
   diffs: ToolDiff[]; plan?: ToolPlan; planExplanation: string; queries: string[]; page?: string; results: ToolSearchResult[]; files: ToolSearchFile[];
   images: ToolImage[]; imagePath?: string; agent?: { task: string; taskId: string; requestId: string; childSessionId: string; status: string; result: string };
 }
 
 const icons: Record<ToolKind, IconName> = {
-  terminal: "terminal", read: "file", write: "plus", edit: "squarePen", delete: "trash",
-  search: "search", web: "external", fetch: "external", agent: "inspectorAgents",
-  image: "image", plan: "details", message: "usersRound", mcp: "wrench", tool: "wrench",
+  terminal: "terminal", read: "fileText", write: "write", edit: "edit", delete: "trash",
+  search: "search", web: "globe", fetch: "link", agent: "inspectorAgents",
+  image: "images", plan: "plan", message: "messageSquare", mcp: "plug", tool: "wrench",
 };
 const labels: Record<ToolKind, string> = {
   terminal: "运行命令", read: "读取文件", write: "新增文件", edit: "编辑文件", delete: "删除文件",
@@ -368,7 +368,7 @@ export function presentTool(message: Message): ToolPresentation {
   const planExplanation = planResult?.explanation ?? "";
   const completed = planResult?.steps.filter((step) => step.status === "completed").length ?? 0;
   const counts = additions + deletions ? "+" + additions + " / −" + deletions : planResult ? completed + "/" + planResult.steps.length : shell?.exitCode !== undefined ? "退出代码 " + shell.exitCode : "";
-  return { kind, icon: icons[kind], title, label: labels[kind], displayLabel: labels[kind], status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), input, output, outputText: outputBody(output), shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
+  return { kind, icon: icons[kind], title, label: labels[kind], displayLabel: labels[kind], status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText: outputBody(output), shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
 }
 
 export function relativeProjectPath(projectRoot: string, target: string): string | null {

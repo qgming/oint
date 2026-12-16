@@ -16,7 +16,7 @@ export function WorkbenchHeader(props: {
   showInspector(): void;
   statusActions?: Omit<SessionStatusProps, "session" | "status">;
 }) {
-  return <TitleBar class="relative h-11 min-w-0 shrink-0"><View class="min-w-0 flex-1 flex-row items-center gap-2 px-2 pr-2 pl-10">
+  return <TitleBar class="relative h-11 min-w-0 shrink-0"><View class={`min-w-0 flex-1 flex-row items-center gap-2 pr-2 ${props.sidebarOpen ? "pl-4" : "pl-10"}`}>
     <Text class="max-w-[38%] text-[13px] font-medium line-clamp-1">{props.projectName ?? "Oint"}</Text>
     {props.session && <>
       <Icon name="chevronRight" size={13} class="text-muted-foreground" />
@@ -25,8 +25,8 @@ export function WorkbenchHeader(props: {
       {props.statusActions && <SessionStatus {...props.statusActions} session={props.session} status={props.status} />}
     </>}
     {!props.session && <View class="flex-1" />}
-    {!props.inspectorOpen && <IconButton testID="toggle-inspector" label="展开右侧栏" expanded={false} icon="panelRight" onPress={props.showInspector} />}
-  </View>{!props.sidebarOpen && <View class="absolute left-2 top-2"><IconButton testID="toggle-sidebar" label="展开侧边栏" icon="panelLeft" onPress={props.showSidebar} /></View>}</TitleBar>;
+    {!props.inspectorOpen && <IconButton testID="toggle-inspector" label="展开右侧栏" expanded={false} icon="panelRightOpen" onPress={props.showInspector} />}
+  </View>{!props.sidebarOpen && <View class="absolute left-2 top-2"><IconButton testID="toggle-sidebar" label="展开侧边栏" icon="panelLeftOpen" onPress={props.showSidebar} /></View>}</TitleBar>;
 }
 
 export function Welcome(props: { catalog: AgentCatalog; onAdd(): void }) {

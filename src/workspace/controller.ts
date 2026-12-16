@@ -1,6 +1,7 @@
 import { effect, setColorScheme, signal, windowSize, type ListRef } from "nsh";
 import { createInspector } from "../inspector/controller";
 import type { ConfirmationTarget } from "../navigation/edit-dialogs";
+import { createDrawerAnimator, type DrawerAnimator } from "../design/animated-panels";
 import { DESKTOP_WIDTH, INSPECTOR, panelSizes, SIDEBAR } from "../design/layout";
 import { applyTheme, readTheme } from "../design/theme";
 import { isActive } from "../navigation/navigation";
@@ -82,8 +83,27 @@ export function createWorkspace() {
     // Keep preference writes ordered so an older resize cannot win a race.
     persistChain = persistChain.then(async () => { await setPreference(key, value); }).catch(showError);
   };
-  const inspector = createInspector(persist);
+  const sidebarAnimator = createDrawerAnimator(sidebarOpen);
+  let inspectorAnimator!: DrawerAnimator;
+  const inspector = createInspector(persist, (nextOpen) => inspectorAnimator.prepare(nextOpen));
   const { inspectorOpen, inspectorProject, selectFileProject } = inspector;
+  inspectorAnimator = createDrawerAnimator(inspectorOpen);
+  const setSidebarOpen = (open: boolean) => {
+    if (sidebarOpen() === open) return;
+    sidebarAnimator.prepare(open);
+    sidebarOpen.set(open);
+    persist("sidebarOpen", String(open));
+  };
+  const resetSidebarWidth = () => {
+    sidebarWidth.set(undefined);
+    const fallback = Math.round(panelSizes(windowSize().width, sidebarOpen(), inspectorOpen()).sidebar);
+    persist("sidebarWidth", String(fallback));
+  };
+  const resetInspectorWidth = () => {
+    inspectorWidth.set(undefined);
+    const fallback = Math.round(panelSizes(windowSize().width, sidebarOpen(), inspectorOpen()).inspector);
+    persist("inspectorWidth", String(fallback));
+  };
   const sizes = () => panelSizes(windowSize().width, sidebarOpen(), inspectorOpen(), sidebarWidth(), inspectorWidth());
   const confirmation = signal<ConfirmationTarget | null>(null);
   const confirmDelete = (session: Session) => confirmation.set({ kind: "delete", session });
@@ -449,7 +469,8 @@ export function createWorkspace() {
 
   return {
     state, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded,
-    inspector, fileProject, sizes, sidebarOpen, sidebarWidth, inspectorWidth, persist, search, searchOpen, archivedView,
+    inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
+    sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, search, searchOpen, archivedView,
     selectFileProject, saveExpanded, setArchivedView, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,

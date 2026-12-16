@@ -3,7 +3,7 @@ import { DESKTOP_WIDTH } from "../design/layout";
 import { listDirectory, readFile, type DirectoryPage, type FilePreview } from "../workbench";
 import type { InspectorPanelId, InspectorView } from "./inspector-panel";
 
-export function createInspector(persist: (key: string, value: string) => void) {
+export function createInspector(persist: (key: string, value: string) => void, onWillToggleOpen?: (open: boolean) => void) {
   const inspectorOpen = signal(windowSize().width >= DESKTOP_WIDTH);
   const inspectorProject = signal("");
   const panel = signal<InspectorPanelId>("menu");
@@ -66,6 +66,7 @@ export function createInspector(persist: (key: string, value: string) => void) {
   };
   const setInspectorOpen = (value: boolean) => {
     if (inspectorOpen() === value) { loadIfNeeded(); return; }
+    onWillToggleOpen?.(value);
     inspectorOpen.set(value);
     persist("inspectorOpen", String(value));
     loadIfNeeded();
