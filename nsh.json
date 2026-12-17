@@ -6,6 +6,28 @@
   "icon": "assets/branding/oint.png",
   "appearance": "system",
   "theme": "theme.json",
+  "updater": {
+    "github": "qgming/oint"
+  },
+  "capabilities": {
+    "application": true,
+    "clipboard": true,
+    "picker": true,
+    "network": {
+      "http": [{ "host": "*", "methods": ["GET"], "schemes": ["https", "http"] }]
+    },
+    "windows": {
+      "kinds": ["normal"],
+      "levels": ["normal"],
+      "max": 1
+    },
+    "fs": {
+      "read": ["${dataDir}/logs"]
+    },
+    "openUrl": {
+      "schemes": ["https", "http"]
+    }
+  },
   "dependencies": {
     "oint-workbench": {
       "path": "ext/oint-workbench"

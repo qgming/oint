@@ -1,4 +1,4 @@
-import { computed, keymap, List, mount, Text, View } from "nsh";
+import { appInfo, computed, keymap, List, mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { NavigationSidebar } from "./src/navigation/navigation-sidebar";
@@ -9,6 +9,7 @@ import { conversationRows } from "./src/conversation/conversation-rows";
 import { InspectorPanel } from "./src/inspector/inspector-panel";
 import { ConfirmationDialog, ProjectEditDialog, SessionRenameDialog } from "./src/navigation/edit-dialogs";
 import { SettingsDialog } from "./src/settings/settings-dialog";
+import { readApplicationLog } from "./src/settings/application-log";
 import { AnimatedWorkbenchPanels } from "./src/design/animated-panels";
 import { FOCUS, QUIET_BUTTON } from "./src/design/controls";
 import { Icon } from "./src/design/icons";
@@ -230,7 +231,7 @@ function App() {
       <SettingsDialog
         open={settingsOpen()}
         onOpenChange={settingsOpen.set}
-        actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference }}
+        actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference, readApplicationLog }}
         catalog={catalog()}
         onCatalogChange={acceptCatalog}
         sessions={state().sessions}
@@ -238,7 +239,7 @@ function App() {
         onDeleteSession={confirmDelete}
         onRestoreSession={async (id) => { await archiveSession(id, false); await refresh(); }}
         onOpenSession={(id) => { settingsOpen.set(false); chooseSession(id); }}
-        version="0.1.0"
+        version={appInfo().version ?? undefined}
       />
       <ConfirmationDialog confirmation={confirmation} onConfirm={remove} onClose={() => confirmation.set(null)} />
     </View>

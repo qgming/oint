@@ -21,6 +21,7 @@
   <a href="#核心能力">核心能力</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#架构">架构</a> ·
+  <a href="#发布与更新">发布与更新</a> ·
   <a href="#开发与验证">开发与验证</a>
 </p>
 
@@ -50,7 +51,7 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 | 文件与 Git | 浏览项目文件、查看 Git 状态与差异 |
 | Windows 工作台 | 原生可调整面板、主题、设置及 PTY 终端 |
 
-具体 CLI 能力受各 CLI 的当前协议、安装版本和本机认证状态限制。未接入的附件上传、用量统计和自动更新等能力不会被伪装成已完成。
+具体 CLI 能力受各 CLI 的当前协议、安装版本和本机认证状态限制。桌面端更新由 NSH 从 GitHub Releases 检查和安装；发布包通过 `v<major>.<minor>.<patch>` tag 构建并发布。
 
 ## 快速开始
 
@@ -99,6 +100,35 @@ ext/oint-workbench             Rust 工作台、状态、权限与执行编排
 ## 数据与恢复
 
 新版使用应用标识 `com.qgming.oint` 对应的 NSH 数据目录及当前 schema。开发或隔离测试时可以设置绝对路径环境变量 `OINT_NSH_DATA_HOME` 覆盖工作台数据根目录。项目、会话和 CLI 原生上下文按各自协议恢复；中断的工作不会被静默重发，过期审批必须重新确认。未知 schema、损坏数据库及写入失败会明确报错并保留诊断，不静默清空数据。
+
+在 **设置 → 关于 → 查看日志** 中可以查看、刷新和复制当前应用运行日志，并看到实际文件路径。打包后的桌面应用由 NSH 将日志写入 `<应用数据目录>/logs/app.log`，自动轮转；界面只显示末尾最多 512 KiB，并保留完整的 UTF-8 字符。开发环境没有日志文件时会明确提示。分享日志前请检查其中的本机路径和会话信息。
+
+## 发布与更新
+
+### 推送 Tag 自动发布
+
+将要发布的代码提交并推送到 GitHub 后，推送一个新的 SemVer Tag：
+
+```powershell
+git tag -a v0.1.1 -m "Oint v0.1.1"
+git push origin v0.1.1
+```
+
+`.github/workflows/release.yml` 在 Windows runner 上固定使用 NSH 0.10.0，检查和测试通过后构建 Windows x64 应用并创建 GitHub Release：
+
+- 应用版本取自 Tag（移除 `v`），构建号取自 GitHub Actions run number；只修改本次构建的 `nsh.json`，不会自动提交或改动仓库版本。
+- Release 正文包含 GitHub 自动生成的更新说明与提交记录；相同说明也写入更新清单，在关于页展示。
+- Release Assets 包含带版本号的 Windows x64 ZIP 与 `latest.json` 更新清单；如 NSH 生成了 Windows 安装程序，也一并上传。ZIP 包含可运行的 `Oint.exe` 及所需资源，解压到可写目录后运行。
+- 清单固定指向本次 Tag 的下载地址，并验证 ZIP 的 SHA-256、大小和版本；未配置签名密钥时不生成或上传不存在的 `.sig` 文件。
+- `v0.2.0-beta.1` 等预发布 Tag 标记为 prerelease，不作为最新稳定版；每次发布使用新 Tag，已有 Release 不会被静默覆盖。
+
+发布只使用 GitHub 自带的 `GITHUB_TOKEN`，需要启用 Actions 并允许 `contents: write`，不需要额外的发布 Token。版本准备和打包校验分别位于 `scripts/release/prepare.ps1` 与 `scripts/release/package.ps1`。
+
+### 在应用中更新
+
+打开 **设置 → 关于 → 检查更新**，应用从 `qgming/oint` 的最新稳定 GitHub Release 读取 `latest.json`。发现更新后显示版本及 Release 日志；在可写安装目录中可以下载并重启安装，不能自动安装的位置提供手动下载入口。安装前请先等待当前会话任务结束。
+
+`nsh run` 和无界面的开发测试不执行自动更新，关于页会提示前往 GitHub Releases 查看，而不会误报已是最新版本。首个 Release 尚未发布、网络不可达或下载失败时显示错误并支持重新检查。
 
 ## 开发与验证
 
