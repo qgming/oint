@@ -44,7 +44,10 @@ export function SessionStatus(props: SessionStatusProps) {
     untracked(() => { if (previous !== id) { previous = id; open.set(false); } });
   });
   const click = (action: () => void) => { open.set(false); action(); };
-  return <Popover open={open()} onOpenChange={({ open: value }) => open.set(value)} placement="bottom" align="end" offset={12} margin={12}
+  return <Popover open={open()} onOpenChange={({ open: value, reason }) => {
+    if (!value && reason === "focus") return;
+    open.set(value);
+  }} placement="bottom" align="end" offset={12} margin={12}
     popupClass="w-[280px] rounded-xl border border-border bg-sidebar p-1.5 text-foreground shadow-xl"
     trigger={<Button testID="session-status" class={ICON_BUTTON} accessibilityLabel="会话状态" tooltip="会话状态"><Icon name="squareMenu" size={16} /></Button>}>
     <Scroll testID="session-status-panel" accessibilityLabel="会话状态" class="max-h-[480px] min-w-0" contentClass="gap-0.5">

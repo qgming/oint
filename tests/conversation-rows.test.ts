@@ -42,7 +42,7 @@ test("keeps completed and failed status blocks visible as final output", () => {
   expect(failed[1].message.role).toBe("error");
 });
 
-test("projects only delivered messages for the selected session and avoids replaying represented turns", () => {
+test("projects delivered messages for the selected session and avoids replaying represented receipts", () => {
   const collaboration = {
     root: "root",
     agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "idle" }],
@@ -51,7 +51,7 @@ test("projects only delivered messages for the selected session and avoids repla
       { id: "incoming", from: "child", to: "root", text: "Finding", kind: "text", createdAt: 300, delivered: true, turn: "child-turn", error: "" },
       { id: "pending", from: "child", to: "root", text: "Not delivered", kind: "text", createdAt: 350, delivered: false, turn: "", error: "" },
       { id: "other-session", from: "child", to: "other", text: "Not for root", kind: "text", createdAt: 360, delivered: true, turn: "other-turn", error: "" },
-      { id: "already-in-timeline", from: "child", to: "root", text: "Already present", kind: "receipt", createdAt: 400, delivered: true, turn: "turn-1", error: "" },
+      { id: "already-in-timeline", from: "child", to: "root", text: "[Oint 子代理结果 / internal completion]\n这是内部回执", kind: "receipt", createdAt: 400, delivered: true, turn: "turn-1", error: "" },
     ],
   };
   const rows = conversationRows([message("user", "user", { createdAt: 100 }), message("answer", "assistant", { createdAt: 500 })], null, collaboration, "root");
@@ -106,7 +106,7 @@ test("keeps synthetic delegation activity outside assistant turns and duration t
   expect(rows[1]?.active).toBe(false);
 });
 
-test("keeps dispatch and delivered receipt inside the originating parent turn", () => {
+test("keeps delegation in its parent turn and displays delivered receipt as an independent tool", () => {
   const collaboration = {
     root: "root",
     agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "completed" }],
@@ -122,11 +122,11 @@ test("keeps dispatch and delivered receipt inside the originating parent turn", 
     message("followup-answer", "assistant", { createdAt: 900, turnId: "receipt-turn", turnStartedAt: 600, turnFinishedAt: 900 }),
   ];
   const rows = conversationRows(messages, null, collaboration, "root");
-  expect(rows).toHaveLength(2);
+  expect(rows).toHaveLength(3);
   expect(rows[0]?.message.id).toBe("user");
-  expect(rows[1]?.message.id).toBe("followup-answer");
+  expect(rows[1]?.message.id).toBe("initial-answer");
+  expect(rows[2]?.message).toMatchObject({ id: "collaboration-receipt-1", collaborationKind: "received", collaborationTitle: "消息来自@reviewer", toolName: "oint_delegate.received", turnId: "" });
   expect(rows.some((row) => row.message.id === "internal-user" || row.message.id === "internal-answer")).toBe(false);
-  expect(rows[1]?.process.map((item) => item.id)).toEqual(["delegation-task-1", "collaboration-receipt-1", "internal-tool"]);
-  expect(rows[1]?.timeline.every((item) => item.turnStartedAt == null && item.turnFinishedAt == null || item.id === "internal-tool")).toBe(true);
-  expect(rows.some((row) => row.message.id === "collaboration-receipt-1" || row.message.id === "delegation-task-1")).toBe(false);
+  expect(rows[1]?.process.map((item) => item.id)).toEqual(["delegation-task-1"]);
+  expect(rows[2]?.process.map((item) => item.id)).toEqual(["collaboration-receipt-1"]);
 });

@@ -1,9 +1,6 @@
 use crate::{Backend, ProtocolOutput, bridge::BridgeConfig};
 use serde_json::{Value, json};
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[path = "permissions/install.rs"]
 mod install;
@@ -15,9 +12,6 @@ pub(crate) use install::prepare;
 
 enum Stage {
     Waiting,
-    Listing(String),
-    Resuming(String),
-    Verifying(String),
     NativeMode(String),
     Verified,
 }
@@ -25,8 +19,6 @@ enum Stage {
 pub struct PermissionGate {
     backend: Backend,
     token: String,
-    command: String,
-    configuration: Value,
     stage: Stage,
     session: Option<String>,
     native_session: Option<Value>,
@@ -34,17 +26,10 @@ pub struct PermissionGate {
 }
 
 impl PermissionGate {
-    pub(crate) fn new(
-        backend: Backend,
-        bridge: &BridgeConfig,
-        command: String,
-        configuration: Value,
-    ) -> Self {
+    pub(crate) fn new(backend: Backend, bridge: &BridgeConfig) -> Self {
         Self {
             backend,
             token: bridge.token.clone(),
-            command,
-            configuration,
             stage: Stage::Waiting,
             session: None,
             native_session: None,
@@ -74,21 +59,6 @@ impl PermissionGate {
         format!("oint-policy-{}-{}", self.token, self.next_id)
     }
 
-    fn listing(&mut self, verify: bool) -> ProtocolOutput {
-        let request_id = self.request_id();
-        self.stage = if verify {
-            Stage::Verifying(request_id.clone())
-        } else {
-            Stage::Listing(request_id.clone())
-        };
-        ProtocolOutput {
-            outbound: vec![
-                json!({"id":request_id,"method":"hooks/list","params":{"threadId":self.session}}),
-            ],
-            events: vec![],
-        }
-    }
-
     pub fn session_started(&mut self, session: &str) -> Result<ProtocolOutput, String> {
         if self
             .session
@@ -100,9 +70,6 @@ impl PermissionGate {
         self.session = Some(session.to_owned());
         if !matches!(self.stage, Stage::Waiting) {
             return Ok(ProtocolOutput::default());
-        }
-        if self.backend == Backend::Codex {
-            return Ok(self.listing(false));
         }
         if self.backend != Backend::Antigravity {
             return Ok(ProtocolOutput::default());
@@ -171,10 +138,7 @@ impl PermissionGate {
             self.native_session = Some(value["result"].clone());
         }
         let expected = match &self.stage {
-            Stage::Listing(request)
-            | Stage::Resuming(request)
-            | Stage::Verifying(request)
-            | Stage::NativeMode(request) => request,
+            Stage::NativeMode(request) => request,
             _ => return Ok(None),
         };
         if value["id"].as_str() != Some(expected) {
@@ -186,34 +150,6 @@ impl PermissionGate {
         let stage = std::mem::replace(&mut self.stage, Stage::Waiting);
         let result = &value["result"];
         let output = match stage {
-            Stage::Listing(_) => {
-                let hooks = codex_hooks(result, &self.command, false)?;
-                let mut trusted = json!({});
-                for hook in hooks {
-                    trusted[hook["key"].as_str().ok_or("Codex 权限钩子缺少身份。")?] =
-                        json!({"enabled":true,"trusted_hash":hook["currentHash"]});
-                }
-                self.configuration["hooks.state"] = trusted;
-                let request_id = self.request_id();
-                self.stage = Stage::Resuming(request_id.clone());
-                ProtocolOutput {
-                    outbound: vec![
-                        json!({"id":request_id,"method":"thread/resume","params":{"threadId":self.session,"config":self.configuration}}),
-                    ],
-                    events: vec![],
-                }
-            }
-            Stage::Resuming(_) => {
-                if result.pointer("/thread/id").and_then(Value::as_str) != self.session.as_deref() {
-                    return Err("Codex 权限钩子确认返回了其他会话。".into());
-                }
-                self.listing(true)
-            }
-            Stage::Verifying(_) => {
-                codex_hooks(result, &self.command, true)?;
-                self.stage = Stage::Verified;
-                ProtocolOutput::default()
-            }
             Stage::NativeMode(_) => {
                 if let Some(current) = result["configOptions"]
                     .as_array()
@@ -248,42 +184,4 @@ fn contains_default(options: &Value) -> bool {
             }
         })
     })
-}
-
-fn codex_hooks<'value>(
-    result: &'value Value,
-    command: &str,
-    require_trusted: bool,
-) -> Result<Vec<&'value Value>, String> {
-    let hooks: Vec<_> = result["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten())
-        .filter(|hook| {
-            hook["command"] == command
-                && hook["source"] == "sessionFlags"
-                && hook["enabled"] == true
-        })
-        .collect();
-    if !["preToolUse", "permissionRequest"]
-        .into_iter()
-        .all(|event| hooks.iter().any(|hook| hook["eventName"] == event))
-    {
-        return Err("Codex 未加载统一权限钩子，请升级 CLI 后重试。".into());
-    }
-    let mut keys = HashSet::new();
-    for hook in &hooks {
-        let key = hook["key"]
-            .as_str()
-            .filter(|key| !key.is_empty())
-            .ok_or("Codex 权限钩子缺少身份。")?;
-        if !keys.insert(key)
-            || hook["currentHash"].as_str().is_none_or(str::is_empty)
-            || (require_trusted && hook["trustStatus"] != "trusted")
-        {
-            return Err("Codex 未启用可信的统一权限钩子。".into());
-        }
-    }
-    Ok(hooks)
 }

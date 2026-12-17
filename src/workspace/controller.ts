@@ -494,6 +494,58 @@ export function createWorkspace() {
       if (!disposed) busy.set(false);
     }
   };
+  const waitForTurnToStop = async (id: string) => {
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      await refresh();
+      const current = page();
+      if (current?.sessionId === id && !current.activeTurnId && !isActive(state().sessions.find((entry) => entry.id === id)?.status ?? "")) return;
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("当前回复仍在停止，请稍后再发送。");
+  };
+  const sendQueuedNow = async (messageId: string) => {
+    if (queueTask || disposed) return;
+    const id = selectedSession();
+    const item = queued()[id]?.find((entry) => entry.id === messageId);
+    const session = state().sessions.find((entry) => entry.id === id);
+    if (!id || !item || item.status === "sending" || !session || session.archived) return;
+    queueTask = true;
+    busy.set(true);
+    error.set(EMPTY);
+    const command = item.commandId ?? commandId("queue");
+    queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === messageId ? { ...entry, commandId: command, status: "sending", error: "" } : entry) }));
+    try {
+      const activeTurnId = page()?.sessionId === id ? page()?.activeTurnId : null;
+      if (activeTurnId) {
+        const cancelled = await cancelTurn(id, activeTurnId);
+        if (!cancelled) throw new Error("当前回复未能停止，请稍后重试。");
+        await waitForTurnToStop(id);
+      } else {
+        await refresh();
+      }
+      const currentSession = state().sessions.find((entry) => entry.id === id);
+      if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) {
+        throw new Error("会话仍在处理中，消息已保留在队列中。");
+      }
+      await startTurn(id, command, item.text);
+      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== messageId) }));
+      if (selectedSession() === id) {
+        scrollLatestOnRefresh = true;
+        followingLatest.set(true);
+        refreshVersion += 1;
+        olderLoading.set(false);
+        page.set(null);
+      }
+      await refresh();
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : String(reason);
+      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === messageId ? { ...entry, commandId: command, status: "failed", error: message } : entry) }));
+      if (selectedSession() === id) showError(reason);
+    } finally {
+      queueTask = false;
+      if (!disposed) busy.set(false);
+    }
+  };
   effect(() => {
     const id = selectedSession();
     const currentPage = page();
@@ -511,7 +563,7 @@ export function createWorkspace() {
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
     queued: () => queued()[selectedSession()] ?? [], queuePaused: () => pausedQueues()[selectedSession()] ?? false,
-    queueMessage, editQueued, removeQueued, retryQueued, resumeQueued, cancelActiveTurn,
+    queueMessage, editQueued, removeQueued, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
     busy, configurationBusy, error, act, refresh,
   };
 }

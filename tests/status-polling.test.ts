@@ -14,6 +14,8 @@ test("session status loads Git and collaboration only after opening the menu", a
   expect(model.gitRequests).toBe(1);
   expect(app.shows("id:session-status-branch")).toBe(true);
   changed();
+  await app.waitUntil(() => app.shows("id:session-status-panel"));
+  expect(app.shows("id:session-status-panel")).toBe(true);
 });
 
 test("session status formats real Git branch upstream counts and combined changes", async () => {

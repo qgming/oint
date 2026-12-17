@@ -81,8 +81,12 @@ impl Connection {
                     session_id: context,
                     model: configuration.model.clone(),
                     reasoning_effort: configuration.reasoning_effort.clone(),
+                    // Codex app-server exposes its permission boundary natively
+                    // (`approvalPolicy` + `sandbox`); other CLIs use the verified
+                    // host bridge gate below.
                     restricted: true,
                     full_access: configuration.permission_mode == PermissionMode::FullAccess,
+                    permission_mode: Some(configuration.permission_mode.as_str().into()),
                     bridge: bridge.as_ref().map(Bridge::config),
                     ..ProtocolOptions::default()
                 };

@@ -22,7 +22,10 @@ export function ModelPicker(props: ModelPickerProps) {
   return (
     <Popover
       open={picker.open()}
-      onOpenChange={({ open }) => picker.setOpen(open)}
+      onOpenChange={({ open, reason }) => {
+        if (!open && reason === "focus") return;
+        picker.setOpen(open);
+      }}
       placement="top"
       align="end"
       offset={10}

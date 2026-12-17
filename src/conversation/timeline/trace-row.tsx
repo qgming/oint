@@ -141,17 +141,19 @@ function ToolStep(props: {
     const kind = props.message.collaborationKind;
     const targetName = selected()?.name || props.message.collaborationAgentId || details().title || props.message.toolName || "子代理";
     const title = props.message.collaborationTitle
-      || (kind === "receipt" || kind === "message" ? `收到 @${targetName} 的回复` : targetName);
+      || (kind === "received" || kind === "message"
+        ? `消息来自@${targetName}`
+        : kind === "delegation" || details().kind === "agent" ? `派遣@${targetName}` : targetName);
     const backend = selected()?.backend || (details().kind === "agent" ? props.message.backend : "");
     const status = traceStatus();
     const defaultOpen = kind === "delegation" && status.status !== "completed";
     const open = () => expanded() ?? defaultOpen;
-    const bodyText = () => kind === "receipt" || kind === "message"
+    const bodyText = () => kind === "received" || kind === "message"
       ? props.message.text
       : (delegation()?.task || details().agent?.task || props.message.text);
     const icon = () => backend
       ? <AgentIcon backend={backend} size={16} />
-      : <Icon name={kind === "receipt" || kind === "message" ? "messageSquare" : "inspectorAgents"} size={16} />;
+      : <Icon name={kind === "received" || kind === "message" ? "messageSquare" : "inspectorAgents"} size={16} />;
 
     return (
       <SubagentTrace
@@ -165,7 +167,7 @@ function ToolStep(props: {
         inspectLabel={`查看执行: ${targetName}`}
         onInspect={agentId() && props.onInspectAgent ? () => props.onInspectAgent?.(agentId()!) : undefined}
       >
-        <View testID={kind === "message" || kind === "receipt" ? `collaboration-message-${props.message.id}` : undefined} class="min-w-0 gap-2">
+        <View testID={kind === "message" || kind === "received" ? `collaboration-message-${props.message.id}` : undefined} class="min-w-0 gap-2">
           {!!bodyText() && <MarkdownView markdown={bodyText()} muted />}
         </View>
       </SubagentTrace>

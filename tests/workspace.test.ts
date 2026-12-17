@@ -215,6 +215,24 @@ test("stopping an active turn pauses its queue until the user resumes it", async
   expect(model.startRequests.map((item) => item.text)).toEqual(["first task", "keep this queued"]);
 });
 
+test("immediate queued send cancels the active turn before dispatching the selected message", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  model.turnBehavior = "wait";
+  await app.type("id:message-input", "current turn");
+  await app.press("id:send-message");
+  await app.waitFor("id:cancel-turn");
+  await app.type("id:message-input", "send this immediately");
+  await app.press("id:queue-message");
+  await app.waitFor("label:立即发送待发送消息");
+
+  model.turnBehavior = "complete";
+  await app.press("label:立即发送待发送消息");
+  await app.waitFor("text:fixture: send this immediately");
+  expect(model.startRequests.map((item) => item.text)).toEqual(["current turn", "send this immediately"]);
+  expect(app.shows("id:queued-messages")).toBe(false);
+});
+
 test("renames and archives a session, then restores it from history", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
@@ -262,6 +280,7 @@ test("scrolling toward history loads an exclusive page without losing the latest
   expect(app.shows("text:fixture: bulk 22")).toBe(false);
   await app.press("id:latest-messages");
   await app.waitFor("text:fixture: bulk 22");
+  expect(app.shows("id:latest-messages")).toBe(false);
 });
 
 test("browses registered project files and shows a bounded text preview", async () => {
@@ -336,7 +355,7 @@ test("CLI settings save default selections and new sessions inherit backend with
   await app.press("id:settings-close");
   await createProjectAndSession(app);
   expect(model.overview.sessions[0]).toMatchObject({ backend: "codex", model: "", permissionMode: "ask-for-approval", executionMode: "native" });
-  expect(app.texts()).toContain("fixture-mo…");
+  expect(app.texts()).toContain("fixture-model");
   await app.press("id:session-model");
   expect(app.shows("id:session-permission")).toBe(true);
   await app.press("id:session-permission");
@@ -402,7 +421,7 @@ test("session composer configures backend model and permissions without running 
   await app.type("id:model-search", "test-model-next");
   await app.waitUntil(() => app.enabled("id:model-choice-test-model-next"));
   await app.press("id:model-choice-test-model-next");
-  await app.waitFor("text:test-model…");
+  await app.waitFor("text:test-model-next");
   expect(app.texts()).toContain("Low");
   expect(model.overview.sessions[0].executionMode).toBe("native");
   expect(model.sessionChanges.at(-1)).toMatchObject({ backend: "codex", model: "test-model-next", permissionMode: "ask-for-approval" });

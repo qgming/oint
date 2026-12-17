@@ -22,6 +22,7 @@ export interface ConversationComposerProps {
   onEditQueued(message: { id: string; text: string }): void;
   onRemoveQueued(id: string): void;
   onRetryQueued(id: string): void;
+  onSendQueuedNow(id: string): void;
   onResumeQueued(): void;
   onConfigure(backend: string, model: string, permission: string, reasoningEffort?: string): Promise<boolean>;
 }
@@ -77,6 +78,18 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       {message().text}
                     </Text>
                     <View class="shrink-0 flex-row items-center gap-0.5">
+                      {message().status === "queued" && (
+                        <Button
+                          testID={"send-queued-now-" + message().id}
+                          class={QUEUE_ACTION + " text-primary hover:bg-primary/10"}
+                          accessibilityLabel="立即发送待发送消息"
+                          tooltip="立即发送（暂停当前回复）"
+                          disabled={props.sending || props.session.archived}
+                          onPress={() => props.onSendQueuedNow(message().id)}
+                        >
+                          <Icon name="send" size={13} />
+                        </Button>
+                      )}
                       {message().status === "failed" && (
                         <Button
                           testID={"retry-queued-" + message().id}

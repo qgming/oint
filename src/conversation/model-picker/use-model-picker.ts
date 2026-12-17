@@ -18,8 +18,8 @@ export function reasoningEffortLabel(value: string) {
   return labels[value] ?? value;
 }
 
-/** Truncates a model label to at most `maxChars` code points with an ellipsis, matching user spec (<= 10 chars). */
-export function truncateModelLabel(value: string, maxChars = 10): string {
+/** Truncates a model label to at most `maxChars` code points with an ellipsis. */
+export function truncateModelLabel(value: string, maxChars = 20): string {
   const chars = Array.from(value.trim());
   if (chars.length <= maxChars) return chars.join("");
   return chars.slice(0, maxChars).join("") + "…";
@@ -88,7 +88,7 @@ export function useModelPicker(props: ModelPickerProps) {
     const id = selected || catalog?.defaultModel || "";
     return (catalog && findModel(catalog, id)?.label) || modelLabel(id) || backendLabel(props.session.backend);
   };
-  const triggerLabel = () => truncateModelLabel(triggerFullLabel(), 10);
+  const triggerLabel = () => truncateModelLabel(triggerFullLabel(), 20);
   const triggerEffort = () => {
     const backend = activeAgent();
     if (usesMagpie(backend)) return "";

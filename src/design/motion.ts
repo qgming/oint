@@ -1,15 +1,9 @@
-import { reduceMotion, type LayoutAnimationAnimation, type ViewRef, type ViewStyle } from "nsh";
+import { reduceMotion, type ViewStyle } from "nsh";
 
 /** Sidebar expand/collapse timing: 220ms smooth deceleration with zero overshoot. */
 export const SIDEBAR_DURATION_MS = 220;
 
 export const SIDEBAR_BEZIER = [0.22, 1, 0.36, 1] as const;
-
-export const SIDEBAR_LAYOUT_ANIMATION: LayoutAnimationAnimation = {
-  type: "bezier",
-  duration: SIDEBAR_DURATION_MS,
-  bezier: [0.22, 1, 0.36, 1],
-};
 
 /** Snappy critically-damped reveal spring (~160-180ms settle, zero overshoot) for Collapsible. */
 export const COLLAPSIBLE_SPRING = {
@@ -64,10 +58,4 @@ export function scrollerButtonStyle(visible: boolean): ViewStyle {
       ? "cubic-bezier(0.23, 1, 0.32, 1)"
       : "cubic-bezier(0.7, 0, 0.84, 0)",
   };
-}
-
-/** Triggers a targeted native layout animation unless the user prefers reduced motion. */
-export function animateFrame(node: ViewRef | null | undefined, animation: LayoutAnimationAnimation = SIDEBAR_LAYOUT_ANIMATION): void {
-  if (!node || reduceMotion()) return;
-  node.animateLayout(animation);
 }

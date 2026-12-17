@@ -1,8 +1,9 @@
-import { cleanup, Image, Scroll, signal, Text, View, windowSize } from "nsh";
+import { cleanup, effect, Image, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { CopyButton } from "../conversation/timeline/code-block";
 import { FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
+import { setImageLightboxOpen } from "./image-lightbox-state";
 
 export interface ImageLightboxProps {
   open: boolean;
@@ -14,6 +15,8 @@ export interface ImageLightboxProps {
 }
 
 export function ImageLightbox(props: ImageLightboxProps) {
+  const lightboxId = signal(Symbol("image-lightbox"));
+  cleanup(() => setImageLightboxOpen(lightboxId(), false));
   const scale = signal(1);
   const natural = signal<{ width: number; height: number } | null>(null);
   const zoomIn = () => scale.set(Math.min(8, Number((scale() * 1.25).toFixed(3))));
@@ -49,6 +52,10 @@ export function ImageLightbox(props: ImageLightboxProps) {
   };
 
   cleanup(() => { scale.set(1); });
+  effect(() => {
+    setImageLightboxOpen(lightboxId(), props.open);
+    return () => setImageLightboxOpen(lightboxId(), false);
+  });
 
   return (
     <Dialog

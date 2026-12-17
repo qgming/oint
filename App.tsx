@@ -1,4 +1,4 @@
-import { keymap, List, mount, Text, View } from "nsh";
+import { computed, keymap, List, mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { NavigationSidebar } from "./src/navigation/navigation-sidebar";
@@ -14,6 +14,7 @@ import { FOCUS, QUIET_BUTTON } from "./src/design/controls";
 import { Icon } from "./src/design/icons";
 import { SIDEBAR, INSPECTOR, TITLE_HEIGHT } from "./src/design/layout";
 import { scrollerButtonStyle } from "./src/design/motion";
+import { imageLightboxOpen } from "./src/design/image-lightbox-state";
 import { Welcome, WorkbenchHeader } from "./src/workspace/header";
 import { createWorkspace } from "./src/workspace/controller";
 import { parseCollaborationState } from "./src/collaboration/types";
@@ -31,7 +32,7 @@ function App() {
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
-    queued, queueMessage, editQueued, removeQueued, queuePaused, retryQueued, resumeQueued, cancelActiveTurn,
+    queued, queueMessage, editQueued, removeQueued, queuePaused, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
     busy, configurationBusy, error, act, refresh,
   } = createWorkspace();
   const {
@@ -49,10 +50,18 @@ function App() {
     setInspectorOpen(!inspectorOpen());
   }, { when: "notEditing" });
 
+  const collaboration = computed(() => {
+    const current = page();
+    return current?.collaborationState ? parseCollaborationState(current.collaborationState) : null;
+  });
+  const rows = computed(() => {
+    const current = page();
+    return conversationRows(current?.items ?? [], current?.activeTurnId, collaboration(), selectedSession());
+  });
   const showLatestButton = () => Boolean(page() && (!page()!.atLatest || !followingLatest()));
 
-  return <Window id="main" title="Oint" titleBar={{ style: "hidden", height: TITLE_HEIGHT, controlsOffset: { x: 8, y: 3 } }}>
-    <View class="flex-1 bg-background text-foreground">
+  return <Window id="main" title="Oint" titleBar={{ style: "hidden", height: TITLE_HEIGHT, controlsOffset: { x: 8, y: 3 }, controls: imageLightboxOpen() ? "app" : "system" }}>
+    <View class="min-w-0 flex-1 bg-background text-foreground">
       <AnimatedWorkbenchPanels
         sidebarOpen={sidebarOpen()}
         sidebarSize={sizes().sidebar}
@@ -133,7 +142,7 @@ function App() {
           />
         }
       >
-        <View class="relative min-h-0 flex-1">
+        <View class="relative min-h-0 min-w-0 flex-1">
           <WorkbenchHeader projectName={currentProject()?.name} session={selected()} status={page()?.lastStatus}
             sidebarOpen={sidebarOpen()} inspectorOpen={inspectorOpen()}
             showSidebar={() => setSidebarOpen(true)}
@@ -143,8 +152,8 @@ function App() {
               onOpenGit: () => { if (currentProject()) selectFileProject(currentProject()!.id); showSurface("git"); },
               onOpenAgents: inspector.inspectAgent, onOpenTeam: () => showSurface("team") }} />
           {!selected() ? <Welcome catalog={catalog()} onAdd={addProjectFromPicker} /> : <>
-            <View class="relative min-h-0 flex-1">
-              <List each={conversationRows(page()?.items ?? [], page()?.activeTurnId, page()?.collaborationState ? parseCollaborationState(page()!.collaborationState!) : null, selectedSession())} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} testID="message-list" class="min-h-0 flex-1" contentClass="gap-6 py-6" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 0 }} loadMoreAtStartThreshold={0.25}
+            <View class="relative min-h-0 min-w-0 flex-1">
+              <List each={rows()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} testID="message-list" class="min-h-0 min-w-0 flex-1" contentClass="gap-6 pt-6 pb-8" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 0 }} loadMoreAtStartThreshold={0.25}
                 onLoadMoreAtStart={() => { if (page()?.nextBefore != null && !olderLoading()) void loadOlderMessages(); }}
                 onScroll={({ offset, contentSize, size }) => { followingLatest.set(contentSize.height - size.height - offset.y <= 48); }}
                 header={() => <View class="items-center">{page()?.nextBefore != null && <Button testID="older-messages" class={`${QUIET_BUTTON} my-2 text-muted-foreground`} disabled={olderLoading()} onPress={() => { void loadOlderMessages(); }}>{olderLoading() ? "读取中…" : "加载更早的消息"}</Button>}</View>}
@@ -152,7 +161,7 @@ function App() {
                   <Text class="text-lg font-medium">准备好开始了</Text>
                   <Text class="max-w-sm text-center text-sm text-muted-foreground">描述你的任务，Agent 会在这个项目中工作。</Text>
                 </View>}>
-                {(row) => <ConversationMessageRow row={row()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={page()?.collaborationState ? parseCollaborationState(page()!.collaborationState!) : null} onInspectAgent={inspector.inspectAgent} />}
+                {(row) => <ConversationMessageRow row={row()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspector.inspectAgent} />}
               </List>
               <View
                 class="absolute bottom-4 left-1/2 z-10 -translate-x-1/2"
@@ -195,6 +204,7 @@ function App() {
               onEditQueued={editQueued}
               onRemoveQueued={removeQueued}
               onRetryQueued={retryQueued}
+              onSendQueuedNow={sendQueuedNow}
               onResumeQueued={resumeQueued}
               onCancel={cancelActiveTurn}
               onConfigure={configureSelectedSession}

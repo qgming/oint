@@ -32,7 +32,9 @@ pub(super) fn automatic(
     {
         return None;
     }
-    if mode != PermissionMode::FullAccess && !ordinary(mode, Path::new(cwd), title, input) {
+    if !matches!(mode, PermissionMode::FullAccess | PermissionMode::AutoEdit)
+        && !ordinary(mode, Path::new(cwd), title, input)
+    {
         return None;
     }
     if kind != "decision" {

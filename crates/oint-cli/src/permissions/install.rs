@@ -4,7 +4,6 @@ pub(crate) struct PreparedPermission {
     pub gate: PermissionGate,
     pub args: Vec<String>,
     pub environment: Vec<(String, String)>,
-    pub configuration: Value,
 }
 
 fn write(directory: &Path, name: &str, source: impl AsRef<[u8]>) -> Result<PathBuf, String> {
@@ -40,17 +39,16 @@ pub(crate) fn prepare(
     let prefix = format!("const configuration = {};", configuration);
     let mut args = Vec::new();
     let mut environment = Vec::new();
-    let mut native = json!({});
-    let mut command = String::new();
     match backend {
-        Backend::Claude | Backend::Codex => {
+        Backend::Codex => return Err("Codex 权限由 app-server 原生策略控制。".into()),
+        Backend::Claude => {
             let node = crate::bridge::node_executable()?;
             let entry = write(
                 &directory,
                 "hook.cjs",
                 format!("{}{}", prefix, include_str!("hook.cjs")),
             )?;
-            command = format!(
+            let command = format!(
                 "node -e \"require(Buffer.from('{}','base64').toString())\"",
                 base64(entry.to_str().ok_or("权限钩子路径无效。")?.as_bytes())
             );
@@ -67,25 +65,21 @@ pub(crate) fn prepare(
                 ("NoDefaultCurrentDirectoryInExePath".into(), "1".into()),
             ]);
             let hook = json!({"type":"command","command":command,"timeout":3600,"onFailure":"block","env":{"PATH":path,"NoDefaultCurrentDirectoryInExePath":"1"}});
-            if backend == Backend::Claude {
-                let settings = json!({"hooks":{"SessionStart":[{"hooks":[hook.clone()]}],"PreToolUse":[{"hooks":[hook.clone()],"onFailure":"block"}]}});
-                let entry = write(
-                    &directory,
-                    "settings.json",
-                    serde_json::to_vec(&settings).map_err(|error| error.to_string())?,
-                )?;
-                args.extend([
-                    "--settings".into(),
-                    entry
-                        .to_str()
-                        .ok_or("Claude 权限设置路径无效。")?
-                        .to_owned(),
-                    "--permission-mode".into(),
-                    "default".into(),
-                ]);
-            } else {
-                native = json!({"features.hooks":true,"hooks.PreToolUse":[{"hooks":[hook.clone()]}],"hooks.PermissionRequest":[{"hooks":[hook]}]});
-            }
+            let settings = json!({"hooks":{"SessionStart":[{"hooks":[hook.clone()]}],"PreToolUse":[{"hooks":[hook.clone()],"onFailure":"block"}]}});
+            let entry = write(
+                &directory,
+                "settings.json",
+                serde_json::to_vec(&settings).map_err(|error| error.to_string())?,
+            )?;
+            args.extend([
+                "--settings".into(),
+                entry
+                    .to_str()
+                    .ok_or("Claude 权限设置路径无效。")?
+                    .to_owned(),
+                "--permission-mode".into(),
+                "default".into(),
+            ]);
         }
         Backend::Pi => {
             write(
@@ -134,10 +128,9 @@ pub(crate) fn prepare(
         Backend::Antigravity => {}
     }
     Ok(PreparedPermission {
-        gate: PermissionGate::new(backend, bridge, command, native.clone()),
+        gate: PermissionGate::new(backend, bridge),
         args,
         environment,
-        configuration: native,
     })
 }
 

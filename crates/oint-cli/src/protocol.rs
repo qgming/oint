@@ -63,8 +63,9 @@ pub struct ProtocolOptions {
     pub restricted: bool,
     pub bridge: Option<crate::bridge::BridgeConfig>,
     pub mcp_servers: Vec<Value>,
-    pub permission_config: Value,
     pub full_access: bool,
+    /// The app-server sandbox for Codex. `None` follows the CLI's own config.
+    pub permission_mode: Option<String>,
 }
 impl Default for ProtocolOptions {
     fn default() -> Self {
@@ -79,8 +80,8 @@ impl Default for ProtocolOptions {
             restricted: true,
             bridge: None,
             mcp_servers: Vec::new(),
-            permission_config: Value::Null,
             full_access: false,
+            permission_mode: None,
         }
     }
 }
@@ -310,7 +311,7 @@ impl Protocol {
         self.permission_gate.take()
     }
     pub fn gate_verified(&self) -> bool {
-        !self.options.restricted || self.options.gate_verified
+        !self.options.restricted || self.options.gate_verified || self.backend == Backend::Codex
     }
     pub fn confirm_permission_gate(
         &mut self,
@@ -417,21 +418,14 @@ impl Protocol {
                             .collect(),
                     );
                 }
-                if self.options.restricted {
-                    params["approvalPolicy"] = json!(if self.options.full_access {
-                        "on-request"
-                    } else {
-                        "untrusted"
-                    });
-                    params["permissions"] = json!(if self.options.full_access {
-                        ":danger-full-access"
-                    } else {
-                        ":read-only"
-                    });
-                    params["approvalsReviewer"] = json!("user");
-                }
-                if self.options.permission_config.is_object() {
-                    params["config"] = self.options.permission_config.clone();
+                let (approval_policy, sandbox) = codex_permission_policy(
+                    self.options.permission_mode.as_deref(),
+                    self.options.restricted,
+                    self.options.full_access,
+                );
+                if let Some(approval_policy) = approval_policy {
+                    params["approvalPolicy"] = json!(approval_policy);
+                    params["sandbox"] = json!(sandbox);
                 }
                 if !self.options.model.is_empty() {
                     params["model"] = json!(self.options.model);
@@ -462,7 +456,7 @@ impl Protocol {
         if text.is_empty() {
             return Err(ProtocolError::InvalidInput("prompt must not be empty"));
         }
-        if self.options.restricted && !self.options.gate_verified {
+        if self.options.restricted && !self.gate_verified() {
             return Err(ProtocolError::RestrictedGateUnavailable);
         }
         if matches!(
@@ -540,7 +534,7 @@ impl Protocol {
             .clone();
         if !matches!(decision, ApprovalDecision::Cancel | ApprovalDecision::Deny)
             && self.options.restricted
-            && !self.options.gate_verified
+            && !self.gate_verified()
         {
             return Err(ProtocolError::RestrictedGateUnavailable);
         }
@@ -743,5 +737,115 @@ fn remote_error(value: &Value) -> ProtocolError {
             .or_else(|| value.as_str())
             .unwrap_or("native protocol error")
             .into(),
+    }
+}
+
+fn codex_permission_policy(
+    permission_mode: Option<&str>,
+    restricted: bool,
+    full_access: bool,
+) -> (Option<&'static str>, Option<&'static str>) {
+    if !restricted {
+        return (None, None);
+    }
+    if full_access || permission_mode == Some("full-access") {
+        (Some("never"), Some("danger-full-access"))
+    } else if permission_mode == Some("auto-edit") {
+        (Some("never"), Some("workspace-write"))
+    } else {
+        (Some("on-request"), Some("read-only"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codex_start(permission_mode: &str, session_id: Option<&str>) -> Value {
+        let mut protocol = Protocol::new(
+            Backend::Codex,
+            ProtocolOptions {
+                native_cli_version: Some("0.178.0".into()),
+                restricted: true,
+                session_id: session_id.map(str::to_owned),
+                permission_mode: Some(permission_mode.into()),
+                full_access: permission_mode == "full-access",
+                ..ProtocolOptions::default()
+            },
+        );
+        let init = protocol.initialize().unwrap().outbound.remove(0);
+        protocol
+            .ingest(json!({"id":init["id"],"result":{"userAgent":"codex"}}))
+            .unwrap();
+        protocol
+            .start(std::env::temp_dir().to_str().unwrap())
+            .unwrap()
+            .outbound
+            .remove(0)
+    }
+
+    #[test]
+    fn codex_start_uses_supported_native_permission_policy_without_legacy_hooks() {
+        let start = codex_start("ask-for-approval", None);
+        assert_eq!(start["params"]["approvalPolicy"], "on-request");
+        assert_eq!(start["params"]["sandbox"], "read-only");
+        assert!(start["params"]["permissions"].is_null());
+        assert!(start["params"]["approvalsReviewer"].is_null());
+
+        let start = codex_start("auto-edit", None);
+        assert_eq!(start["params"]["approvalPolicy"], "never");
+        assert_eq!(start["params"]["sandbox"], "workspace-write");
+        assert!(start["params"]["permissions"].is_null());
+        assert!(start["params"]["approvalsReviewer"].is_null());
+        let start = codex_start("full-access", None);
+        assert_eq!(start["params"]["approvalPolicy"], "never");
+        assert_eq!(start["params"]["sandbox"], "danger-full-access");
+        assert!(start["params"]["permissions"].is_null());
+    }
+
+    #[test]
+    fn codex_resume_preserves_native_permission_policy() {
+        let resume = codex_start("auto-edit", Some("existing-thread"));
+        assert_eq!(resume["method"], "thread/resume");
+        assert_eq!(resume["params"]["threadId"], "existing-thread");
+        assert_eq!(resume["params"]["approvalPolicy"], "never");
+        assert_eq!(resume["params"]["sandbox"], "workspace-write");
+    }
+
+    #[test]
+    fn codex_native_permissions_do_not_require_hook_gate_verification() {
+        let mut protocol = Protocol::new(
+            Backend::Codex,
+            ProtocolOptions {
+                native_cli_version: Some("0.178.0".into()),
+                restricted: true,
+                permission_mode: Some("ask-for-approval".into()),
+                ..ProtocolOptions::default()
+            },
+        );
+        let init = protocol.initialize().unwrap().outbound.remove(0);
+        protocol
+            .ingest(json!({"id":init["id"],"result":{}}))
+            .unwrap();
+        let start = protocol
+            .start(std::env::temp_dir().to_str().unwrap())
+            .unwrap()
+            .outbound
+            .remove(0);
+        let result = protocol
+            .ingest(json!({"id":start["id"],"result":{"thread":{"id":"native-thread"}}}))
+            .unwrap();
+        assert!(protocol.gate_verified());
+        assert!(protocol.started());
+        assert_eq!(
+            protocol.prompt("task").unwrap().outbound[0]["method"],
+            "turn/start"
+        );
+        assert!(
+            result
+                .events
+                .iter()
+                .any(|event| matches!(event, NativeEvent::SessionStarted { .. }))
+        );
     }
 }

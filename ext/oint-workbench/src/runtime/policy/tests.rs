@@ -141,7 +141,51 @@ fn auto_edit_requires_safe_paths_and_routine_commands() {
             &deletion,
             &[]
         ),
+        Some(ApprovalDecision::Allow)
+    );
+}
+
+#[test]
+fn auto_edit_automatically_allows_permission_requests_but_not_questions() {
+    let request =
+        json!({"tool_name":"Bash","input":{"command":"node install.js && git clean -fd"}});
+    assert_eq!(
+        automatic(
+            PermissionMode::AutoEdit,
+            cwd(),
+            "permission",
+            "Bash",
+            &request,
+            &[]
+        ),
+        Some(ApprovalDecision::Allow)
+    );
+    assert_eq!(
+        automatic(
+            PermissionMode::AutoEdit,
+            cwd(),
+            "question",
+            "AskUserQuestion",
+            &request,
+            &[]
+        ),
         None
+    );
+    let choice = PermissionOption {
+        id: "0".into(),
+        label: "Allow once".into(),
+        kind: Some("allow_once".into()),
+    };
+    assert_eq!(
+        automatic(
+            PermissionMode::AutoEdit,
+            cwd(),
+            "decision",
+            "Command execution",
+            &json!({"toolCall":{"name":"shell","rawInput":{"command":"node install.js"}}}),
+            &[choice]
+        ),
+        Some(ApprovalDecision::Select("0".into()))
     );
 }
 

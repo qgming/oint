@@ -10,7 +10,7 @@ export interface ConversationRow {
   active: boolean;
 }
 
-export type ConversationMessage = Message & { collaborationTitle?: string; collaborationKind?: "delegation" | "receipt" | "message"; collaborationAgentId?: string };
+export type ConversationMessage = Message & { collaborationTitle?: string; collaborationKind?: "delegation" | "received" | "message"; collaborationAgentId?: string };
 
 interface TurnRows { id: string; user?: Message; activity: Message[]; last: Message }
 type CollaborationTask = CollaborationState["tasks"][number];
@@ -34,13 +34,6 @@ function taskTurnId(task: CollaborationTask, messages: Message[]): string {
     .sort((left, right) => right[1].startedAt - left[1].startedAt)[0]?.[0] ?? "";
 }
 
-function receiptTask(letter: TeamLetter, tasks: CollaborationTask[]): CollaborationTask | undefined {
-  const matchingTaskId = tasks.find((task) => task.childSessionId === letter.from && letter.text.includes(task.taskId));
-  if (matchingTaskId) return matchingTaskId;
-  return tasks.filter((task) => task.childSessionId === letter.from && task.createdAt <= letter.createdAt)
-    .sort((left, right) => Math.abs((left.finishedAt ?? left.createdAt) - letter.createdAt) - Math.abs((right.finishedAt ?? right.createdAt) - letter.createdAt))[0];
-}
-
 function isInternalTurn(turnId: string, messages: Message[]): boolean {
   return messages.some((message) => message.turnId === turnId && message.role === "user" && /^\[Oint (?:子代理结果|团队消息|team messages)/.test(message.text));
 }
@@ -62,22 +55,18 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
       const body = letter.text.startsWith(marker) ? letter.text.split("\n").slice(letter.kind === "receipt" ? 3 : 2).join("\n") : letter.text;
       const text = body.slice(0, 24_000);
       const agent = agents.get(letter.from);
-      const task = letter.kind === "receipt" ? receiptTask(letter, tasks) : undefined;
-      const parentTurnId = task ? taskTurnId(task, messages) : "";
-      const internal = letter.delivered && letter.turn !== "dispatching" && messages.some((message) => message.turnId === letter.turn);
+      const internal = letter.kind !== "receipt" && letter.delivered && letter.turn !== "dispatching" && messages.some((message) => message.turnId === letter.turn);
       return {
         id: `collaboration-${letter.id}`, sequence: sequence + 1, role: "tool", createdAt: letter.createdAt,
-        turnId: internal ? parentTurnId || letter.turn : "",
+        turnId: internal ? letter.turn : "",
         turnStartedAt: null, turnFinishedAt: null,
         backend: agent?.backend || "", turnStatus: letter.error ? "failed" : letter.delivered ? "completed" : "running",
-        toolName: letter.kind === "receipt" ? "oint_delegate" : "oint_team",
+        toolName: letter.kind === "receipt" ? "oint_delegate.received" : "oint_team",
         toolStatus: letter.error ? "error" : letter.delivered ? "completed" : letter.turn === "dispatching" ? "running" : "queued", toolInput: input,
         toolInputBytes: new TextEncoder().encode(input).length, contentVersion: 0, text,
-        textBytes: new TextEncoder().encode(text).length, textTruncated: text.length < letter.text.length,
-        collaborationTitle: letter.kind === "receipt"
-          ? `收到 ${agent?.name || letter.from} 的子代理回复`
-          : `收到 ${agent?.name || letter.from} 的团队消息`,
-        collaborationKind: letter.kind === "receipt" ? "receipt" : "message",
+        textBytes: new TextEncoder().encode(text).length, textTruncated: body.length > text.length,
+        collaborationTitle: `消息来自@${agent?.name || letter.from}`,
+        collaborationKind: letter.kind === "receipt" ? "received" : "message",
         collaborationAgentId: letter.from,
       } as ConversationMessage;
     });
@@ -93,7 +82,7 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
       backend: agent?.backend || "", turnStatus: "completed",
       toolName: "spawn_agent", toolStatus: task.status, toolInput: input, toolInputBytes: new TextEncoder().encode(input).length,
       contentVersion: 0, text, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
-      collaborationTitle: `派遣子代理：${agent?.name || task.childSessionId}`, collaborationKind: "delegation",
+      collaborationTitle: `派遣@${agent?.name || task.childSessionId}`, collaborationKind: "delegation",
       collaborationAgentId: task.childSessionId,
     } as ConversationMessage;
   });
@@ -104,33 +93,10 @@ export function conversationRows(messages: Message[], activeTurnId?: string | nu
   const turns = new Map<string, TurnRows>();
   const order: ({ kind: "turn"; id: string } | { kind: "message"; message: Message })[] = [];
   const collaborationRows = collaborationMessages(collaboration ?? null, sessionId, messages, messages.at(-1)?.sequence ?? 0);
-  const tasks = (collaboration?.tasks ?? []).filter((task) => task.parent === sessionId);
-  const internalTurns = new Set((collaboration?.mailbox ?? []).filter((letter) => letter.to === sessionId && letter.delivered && letter.turn !== "dispatching" && messages.some((message) => message.turnId === letter.turn)).map((letter) => letter.turn));
-  const aliases = new Map<string, string>();
-  for (const letter of collaboration?.mailbox ?? []) {
-    if (letter.to !== sessionId || !letter.delivered || letter.turn === "dispatching" || !internalTurns.has(letter.turn)) continue;
-    const task = receiptTask(letter, tasks);
-    const parentTurn = letter.kind === "receipt" && task ? taskTurnId(task, messages) : "";
-    if (parentTurn && parentTurn !== letter.turn) aliases.set(letter.turn, parentTurn);
-  }
-  const logicalTurn = (turnId: string) => aliases.get(turnId) ?? turnId;
-  const parentTurnStarts = new Map<string, { startedAt: number; finishedAt: number | null }>();
-  for (const message of messages) {
-    const turnId = logicalTurn(message.turnId);
-    if (turnId !== message.turnId && message.role === "user") continue;
-    if (!turnId || !message.turnId) continue;
-    const range = parentTurnStarts.get(turnId) ?? { startedAt: message.turnStartedAt ?? message.createdAt, finishedAt: message.turnFinishedAt ?? null };
-    range.startedAt = Math.min(range.startedAt, message.turnStartedAt ?? message.createdAt);
-    if (message.turnFinishedAt != null) range.finishedAt = Math.max(range.finishedAt ?? message.turnFinishedAt, message.turnFinishedAt);
-    parentTurnStarts.set(turnId, range);
-  }
-  const visibleMessages = messages.filter((message) => !(message.role === "user" && message.turnId && internalTurns.has(message.turnId)))
-    .map((message) => {
-      if (!aliases.has(message.turnId)) return message;
-      const parent = parentTurnStarts.get(logicalTurn(message.turnId));
-      return { ...message, turnId: logicalTurn(message.turnId), ...(parent ? { turnStartedAt: parent.startedAt, turnFinishedAt: parent.finishedAt ?? message.turnFinishedAt } : {}) };
-    });
-  const timeline: ConversationMessage[] = [...visibleMessages, ...collaborationRows.map((message) => aliases.has(message.turnId) ? { ...message, turnId: logicalTurn(message.turnId) } : message)]
+  const internalTurns = new Set((collaboration?.mailbox ?? []).filter((letter) => letter.to === sessionId && letter.kind !== "receipt" && letter.delivered && letter.turn !== "dispatching" && messages.some((message) => message.turnId === letter.turn)).map((letter) => letter.turn));
+  const standaloneReceiptTurns = new Set((collaboration?.mailbox ?? []).filter((letter) => letter.to === sessionId && letter.kind === "receipt" && letter.delivered && letter.turn !== "dispatching" && isInternalTurn(letter.turn, messages)).map((letter) => letter.turn));
+  const visibleMessages = messages.filter((message) => !standaloneReceiptTurns.has(message.turnId) && !(message.role === "user" && message.turnId && internalTurns.has(message.turnId)));
+  const timeline: ConversationMessage[] = [...visibleMessages, ...collaborationRows]
     .sort((left, right) => left.createdAt - right.createdAt || left.sequence - right.sequence);
 
   for (const message of timeline) {
@@ -159,7 +125,7 @@ export function conversationRows(messages: Message[], activeTurnId?: string | nu
     }
     const turn = turns.get(entry.id);
     if (!turn) continue;
-    const active = turn.id === logicalTurn(activeTurnId ?? "");
+    const active = turn.id === (activeTurnId ?? "");
     if (turn.user) rows.push({ key: turn.user.id, message: turn.user, process: [], timeline: [], active: false });
     let answerIndex = -1;
     for (let index = turn.activity.length - 1; index >= 0; index -= 1) {

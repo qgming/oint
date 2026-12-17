@@ -1,15 +1,13 @@
-import { cleanup, PanResponder, reduceMotion, signal, View, type JSX, type ViewRef } from "nsh";
-import { animateFrame, drawerShellStyle, SIDEBAR_DURATION_MS, SIDEBAR_LAYOUT_ANIMATION } from "./motion";
+import { cleanup, PanResponder, reduceMotion, signal, View, type JSX } from "nsh";
+import { drawerShellStyle, SIDEBAR_DURATION_MS } from "./motion";
 
 export interface DrawerAnimator {
-  bind(node: ViewRef | null): void;
   mounted(): boolean;
   prepare(nextOpen: boolean): void;
 }
 
-/** Coordinates native layout animation + GPU-accelerated directional slide + exit retention for a collapsible side drawer. */
+/** Slides drawer content while releasing layout width immediately on close. */
 export function createDrawerAnimator(open: () => boolean): DrawerAnimator {
-  let frame: ViewRef | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const closing = signal(false);
 
@@ -23,7 +21,6 @@ export function createDrawerAnimator(open: () => boolean): DrawerAnimator {
       timer = undefined;
     }
     if (open() === nextOpen) return;
-    animateFrame(frame, SIDEBAR_LAYOUT_ANIMATION);
     if (nextOpen || reduceMotion()) {
       closing.set(false);
     } else {
@@ -36,7 +33,6 @@ export function createDrawerAnimator(open: () => boolean): DrawerAnimator {
   };
 
   return {
-    bind: (node) => { frame = node; },
     mounted: () => open() || closing(),
     prepare,
   };
@@ -153,18 +149,17 @@ export interface AnimatedWorkbenchPanelsProps {
 
 /**
  * Three-column workbench layout with directional GPU-accelerated edge slide:
- * - Outer clip frames animate width natively via `animateLayout` (220ms cubic-bezier(0.22, 1, 0.36, 1))
- * - Inner fixed-width drawer shells glide directly from/to their respective left/right window edges
- *   using native `transform` (`translateX`) + subtle opacity ramp on the same curve — no squishing or popping
+ * - Outer frames release layout width immediately; session content never participates in width animation
+ * - Inner fixed-width drawer shells glide from/to their respective edges using native `transform`
+ *   and opacity transitions without squishing or relaying out conversation content
  * - Instant drag resizing with double-click reset and keyboard support
  */
 export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
   return (
     <View testID="workbench-panels" class="min-h-0 flex-1 flex-row overflow-hidden">
       <View
-        ref={props.sidebarAnimator.bind}
         style={{ width: props.sidebarOpen ? props.sidebarSize : 0 }}
-        class="relative h-full shrink-0 overflow-hidden bg-sidebar"
+        class="relative z-20 h-full shrink-0 bg-sidebar"
         accessibilityElementsHidden={!props.sidebarOpen}
         importantForAccessibility={props.sidebarOpen ? "auto" : "no-hide-descendants"}
       >
@@ -205,9 +200,8 @@ export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
       </View>
 
       <View
-        ref={props.inspectorAnimator.bind}
         style={{ width: props.inspectorOpen ? props.inspectorSize : 0 }}
-        class="relative h-full shrink-0 overflow-hidden bg-background"
+        class="relative z-20 h-full shrink-0 bg-background"
         accessibilityElementsHidden={!props.inspectorOpen}
         importantForAccessibility={props.inspectorOpen ? "auto" : "no-hide-descendants"}
       >

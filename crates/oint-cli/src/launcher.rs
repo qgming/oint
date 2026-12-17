@@ -280,7 +280,8 @@ impl Launcher {
         }
         let permission = match (native_dir, options.bridge.as_ref()) {
             (Some(directory), Some(bridge))
-                if options.restricted || self.backend == Backend::Pi =>
+                if (options.restricted || self.backend == Backend::Pi)
+                    && !matches!(self.backend, Backend::Codex | Backend::Antigravity) =>
             {
                 let prepared = crate::permissions::prepare(
                     self.backend,
@@ -289,7 +290,6 @@ impl Launcher {
                     options.restricted,
                 )?;
                 args.extend(prepared.args.iter().cloned());
-                options.permission_config = prepared.configuration.clone();
                 Some(prepared)
             }
             _ => None,
