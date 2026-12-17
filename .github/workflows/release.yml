@@ -55,6 +55,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           nsh check
+          cargo build -p oint-cli --bin oint-fixture
           nsh test --jobs 2
 
       - name: Build Windows app and update manifest
