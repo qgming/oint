@@ -1,12 +1,14 @@
 import { reduceMotion, type LayoutAnimationAnimation, type ViewRef, type ViewStyle } from "nsh";
 
-/** Sidebar expand/collapse timing matching oint-old (`sidebarTransition`: 200ms easeInOutQuart). */
-export const SIDEBAR_DURATION_MS = 200;
+/** Sidebar expand/collapse timing: 220ms smooth deceleration with zero overshoot. */
+export const SIDEBAR_DURATION_MS = 220;
+
+export const SIDEBAR_BEZIER = [0.22, 1, 0.36, 1] as const;
 
 export const SIDEBAR_LAYOUT_ANIMATION: LayoutAnimationAnimation = {
   type: "bezier",
   duration: SIDEBAR_DURATION_MS,
-  bezier: [0.77, 0, 0.175, 1],
+  bezier: [0.22, 1, 0.36, 1],
 };
 
 /** Snappy critically-damped reveal spring (~160-180ms settle, zero overshoot) for Collapsible. */
@@ -15,6 +17,24 @@ export const COLLAPSIBLE_SPRING = {
   damping: 43,
   mass: 1,
 } as const;
+
+/** Directional slide + opacity style for a docked side drawer shell so it clearly slides from/to its window edge. */
+export function drawerShellStyle(side: "left" | "right", open: boolean, width: number): ViewStyle {
+  const offset = open ? 0 : side === "left" ? -width : width;
+  const base: ViewStyle = {
+    width,
+    opacity: open ? 1 : 0.72,
+    translate: [offset, 0],
+    pointerEvents: open ? "auto" : "none",
+  };
+  if (reduceMotion()) return base;
+  return {
+    ...base,
+    transitionProperty: "transform, opacity",
+    transitionDuration: SIDEBAR_DURATION_MS,
+    transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+  };
+}
 
 /** Rotating chevron style matching oint-old (`collapsibleTransition`: 160ms easeOutCubic). */
 export function chevronStyle(open: boolean): ViewStyle {

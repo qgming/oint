@@ -187,7 +187,9 @@ test("queued messages consume serially after a turn and stay scoped to their ses
   await app.type("id:message-input", "session one queue");
   await app.press("id:queue-message");
   await app.press("id:navigation-new-session-project-1");
-  await app.waitFor("id:navigation-project-session-session-3");
+  await app.waitUntil(() => model.overview.sessions.length === 2);
+  const secondSessionId = model.overview.sessions[1].id;
+  await app.waitFor(`id:navigation-project-session-${secondSessionId}`);
   expect(app.shows("id:queued-messages")).toBe(false);
   await app.press("id:navigation-project-session-session-2");
   await app.waitFor("text:session one queue");
@@ -334,13 +336,17 @@ test("CLI settings save default selections and new sessions inherit backend with
   await app.press("id:settings-close");
   await createProjectAndSession(app);
   expect(model.overview.sessions[0]).toMatchObject({ backend: "codex", model: "", permissionMode: "ask-for-approval", executionMode: "native" });
-  expect(app.texts()).toContain("fixture-model");
-  expect(app.shows("id:session-permission")).toBe(true);
+  expect(app.texts()).toContain("fixture-mo…");
   await app.press("id:session-model");
-  await app.press("id:model-dismiss");
+  expect(app.shows("id:session-permission")).toBe(true);
   await app.press("id:session-permission");
   expect(app.texts()).toContain("请求批准");
+  await app.press("text:自动编辑");
+  await app.waitUntil(() => model.overview.sessions[0].permissionMode === "auto-edit");
+  await app.press("id:session-model");
+  await app.press("id:session-permission");
   await app.press("text:请求批准");
+  await app.waitUntil(() => model.overview.sessions[0].permissionMode === "ask-for-approval");
   await openCliSettings(app);
   expect(app.texts()).toContain("Codex");
   expect(app.texts()).toContain("请求批准");
@@ -396,7 +402,8 @@ test("session composer configures backend model and permissions without running 
   await app.type("id:model-search", "test-model-next");
   await app.waitUntil(() => app.enabled("id:model-choice-test-model-next"));
   await app.press("id:model-choice-test-model-next");
-  await app.waitFor("text:test-model-next");
+  await app.waitFor("text:test-model…");
+  expect(app.texts()).toContain("Low");
   expect(model.overview.sessions[0].executionMode).toBe("native");
   expect(model.sessionChanges.at(-1)).toMatchObject({ backend: "codex", model: "test-model-next", permissionMode: "ask-for-approval" });
   await app.press("id:session-model");
@@ -404,7 +411,6 @@ test("session composer configures backend model and permissions without running 
   await app.press("id:reasoning-choice-high");
   await app.waitUntil(() => model.overview.sessions[0].reasoningEffort === "high");
   await app.press("id:session-model");
-  await app.press("id:model-dismiss");
   await app.press("id:session-permission");
   await app.press("text:完全访问");
   await app.waitUntil(() => model.overview.sessions[0].permissionMode === "full-access");
@@ -461,7 +467,6 @@ test("session permissions remain configurable when the real CLI model catalog fa
   await app.press("id:model-refresh");
   await app.waitUntil(() => app.texts().includes("无法读取 CLI 模型目录"));
   expect(app.texts()).not.toContain("默认（跟随 CLI）");
-  await app.press("id:model-dismiss");
   expect(app.enabled("id:session-permission")).toBe(true);
   await app.press("id:session-permission");
   await app.press("text:完全访问");

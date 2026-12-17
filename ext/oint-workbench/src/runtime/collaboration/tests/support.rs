@@ -87,6 +87,7 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         last: HashMap::new(),
         failures: HashMap::new(),
         catalog: Some(catalog),
+        model_cache: Arc::new(crate::model_catalog::CatalogCache::open(&directory)),
         error: None,
         changes,
         runtime_id,

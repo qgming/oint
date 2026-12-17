@@ -186,7 +186,8 @@ function ToolStep(props: {
   const defaultOpen = () =>
     (props.streaming && traceStatus().status === "running") ||
     traceStatus().status === "error" ||
-    (details().kind === "image" && !props.streaming);
+    details().kind === "image" ||
+    details().kind === "plan";
   const open = () => expanded() ?? defaultOpen();
   const status = () => traceStatus();
   const badge = () => statusBadgeIcon(status().status);

@@ -6,9 +6,10 @@ import { DESKTOP_WIDTH, INSPECTOR, panelSizes, SIDEBAR } from "../design/layout"
 import { applyTheme, readTheme } from "../design/theme";
 import { isActive } from "../navigation/navigation";
 import { latestWindow, olderWindow, type MessageWindow } from "../conversation/message-window";
+import { seedPrewarmedCatalogs } from "../agents/models";
 import { sessionDefaults } from "../configuration";
 import {
-  addProject, agentCatalog, archiveSession, chooseDirectory, configureSession, createSession,
+  addProject, agentCatalog, archiveSession, changeStamp, chooseDirectory, configureSession, createSession,
   cancelTurn, deleteSession, initialize, messages, openProjectFolder, overview, preferences, refreshAgents,
   removeProject, setPreference, startTurn, watch, type AgentCatalog,
   type Overview, type Project, type Session,
@@ -120,7 +121,10 @@ export function createWorkspace() {
     const id = selectedSession();
     if (id) drafts.update((current) => ({ ...current, [id]: draft() }));
   };
-  const acceptCatalog = (next: AgentCatalog) => catalog.set(next);
+  const acceptCatalog = (next: AgentCatalog) => {
+    seedPrewarmedCatalogs(next);
+    catalog.set(next);
+  };
   const loadCatalog = async (refresh = false) => {
     const request = ++catalogRequest;
     try {
@@ -224,8 +228,39 @@ export function createWorkspace() {
       applyTheme(readTheme(values));
       const appearance = values.get("appearance");
       if (appearance === "light" || appearance === "dark" || appearance === "system") setColorScheme(appearance);
-      const watcher = watch(() => { void refresh(); });
-      if (typeof watcher === "function") stop = watcher;
+      let lastStamp = await Promise.resolve(changeStamp()).catch(() => ({ runtimeId: "", sequence: 0 }));
+      const onChange = (stamp?: { runtimeId: string; sequence: number }) => {
+        if (stamp) lastStamp = stamp;
+        void refresh();
+        if (catalog().backends.some((backend) => backend.enabled && backend.available && backend.models.length === 0)) {
+          void loadCatalog();
+        }
+      };
+      let watchWorked = false;
+      try {
+        const watcher = watch((stamp) => {
+          watchWorked = true;
+          onChange(stamp);
+        });
+        if (typeof watcher === "function") stop = watcher;
+      } catch {}
+      // Fallback lightweight stamp poll when the test bridge strips JS callback args.
+      let polling = false;
+      const stampPoll = setInterval(() => {
+        if (disposed || watchWorked || polling) return;
+        polling = true;
+        void Promise.resolve().then(() => changeStamp()).then((next) => {
+          if (disposed || watchWorked) return;
+          if (next && (next.sequence !== lastStamp?.sequence || next.runtimeId !== lastStamp?.runtimeId)) {
+            onChange(next);
+          }
+        }).catch(() => {}).finally(() => { polling = false; });
+      }, 60);
+      const prevStop = stop;
+      stop = () => {
+        clearInterval(stampPoll);
+        prevStop?.();
+      };
       ready.set(true);
       await refresh();
     }).catch((reason) => { if (!disposed) showError(reason); });
@@ -464,7 +499,7 @@ export function createWorkspace() {
     const currentPage = page();
     const item = queued()[id]?.[0];
     if (!id || currentPage?.sessionId !== id || currentPage.activeTurnId || !item || item.status !== "queued" || selected()?.archived || pausedQueues()[id] || busy()) return;
-    void runQueued(id, item);
+    queueMicrotask(() => { void runQueued(id, item); });
   });
 
   return {

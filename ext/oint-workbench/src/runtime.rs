@@ -150,6 +150,10 @@ pub(crate) enum Command {
         input: Value,
         reply: Reply<String>,
     },
+    ApplyModelCatalog {
+        backend: String,
+        catalog: ModelCatalogView,
+    },
     Shutdown(Reply<bool>),
 }
 
@@ -160,6 +164,8 @@ pub(crate) struct Client {
     control: SyncSender<Command>,
     stopped: Arc<AtomicBool>,
     changes: watch::Receiver<ChangeStamp>,
+    model_cache: Arc<crate::model_catalog::CatalogCache>,
+    home: PathBuf,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
 }
 impl Drop for Client {
@@ -170,6 +176,7 @@ impl Drop for Client {
 impl Client {
     pub(crate) fn open(home: PathBuf) -> Result<Arc<Self>, String> {
         let store = Workbench::open(&home).map_err(|e| e.to_string())?;
+        let model_cache = Arc::new(crate::model_catalog::CatalogCache::open(&home));
         let (normal, rx) = mpsc::sync_channel(32);
         let (control, controls) = mpsc::sync_channel(16);
         let stopped = Arc::new(AtomicBool::new(false));
@@ -194,6 +201,7 @@ impl Client {
             last: HashMap::new(),
             failures: HashMap::new(),
             catalog: None,
+            model_cache: model_cache.clone(),
             error: None,
             changes,
             runtime_id: runtime_id.clone(),
@@ -201,19 +209,98 @@ impl Client {
             native_tools: Vec::new(),
         };
         // Client::open is called on a blocking worker, never from the UI thread.
-        actor.refresh_catalog()?;
+        let initial_catalog = actor.refresh_catalog()?;
+        let prewarm_root = actor
+            .store
+            .overview()
+            .ok()
+            .and_then(|view| view.projects.into_iter().next())
+            .map(|project| PathBuf::from(project.path))
+            .filter(|path| path.is_dir())
+            .unwrap_or_else(|| home.clone());
         let stop = stopped.clone();
         let worker = thread::Builder::new()
             .name("oint-workbench".into())
             .spawn(move || actor.run(rx, controls, stop))
             .map_err(|e| format!("cannot start workbench worker: {e}"))?;
-        Ok(Arc::new(Self {
+        let home_dir = home.clone();
+        let client = Arc::new(Self {
             normal,
             control,
             stopped,
             changes: subscription,
+            model_cache,
+            home: home_dir,
             worker: Mutex::new(Some(worker)),
-        }))
+        });
+        client.prewarm_models(initial_catalog, Some(prewarm_root));
+        Ok(client)
+    }
+
+    pub(crate) fn model_cache(&self) -> Arc<crate::model_catalog::CatalogCache> {
+        self.model_cache.clone()
+    }
+
+    pub(crate) fn notify_model_catalog(&self, backend: String, catalog: ModelCatalogView) {
+        if !self.stopped.load(Ordering::Acquire) {
+            let _ = self
+                .normal
+                .try_send(Command::ApplyModelCatalog { backend, catalog });
+        }
+    }
+
+    pub(crate) fn prewarm_models(&self, catalog: AgentCatalog, root: Option<PathBuf>) {
+        let root = root.unwrap_or_else(|| self.home.clone());
+        let backends: Vec<BackendView> = catalog
+            .backends
+            .into_iter()
+            .filter(|backend| backend.enabled && backend.available)
+            .collect();
+        if backends.is_empty() {
+            return;
+        }
+        let stopped = self.stopped.clone();
+        let cache = self.model_cache.clone();
+        let sender = self.normal.clone();
+        let _ = thread::Builder::new()
+            .name("oint-model-prewarm".into())
+            .spawn(move || {
+                let mut handles = Vec::new();
+                for entry in backends {
+                    if stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if cache.is_fresh(&entry) {
+                        continue;
+                    }
+                    let stopped = stopped.clone();
+                    let cache = cache.clone();
+                    let sender = sender.clone();
+                    let root = root.clone();
+                    if let Ok(handle) = thread::Builder::new()
+                        .name(format!("oint-prewarm-{}", entry.id))
+                        .spawn(move || {
+                            if stopped.load(Ordering::Acquire) {
+                                return;
+                            }
+                            if let Ok(models) = crate::model_catalog::read(&entry, &root, "")
+                                && !stopped.load(Ordering::Acquire)
+                            {
+                                cache.put(&entry, &models);
+                                let _ = sender.try_send(Command::ApplyModelCatalog {
+                                    backend: entry.id,
+                                    catalog: models,
+                                });
+                            }
+                        })
+                    {
+                        handles.push(handle);
+                    }
+                }
+                for handle in handles {
+                    let _ = handle.join();
+                }
+            });
     }
 
     pub(crate) fn stamp(&self) -> ChangeStamp {
@@ -267,6 +354,7 @@ struct Actor {
     last: HashMap<String, String>,
     failures: HashMap<String, String>,
     catalog: Option<AgentCatalog>,
+    model_cache: Arc<crate::model_catalog::CatalogCache>,
     error: Option<String>,
     changes: watch::Sender<ChangeStamp>,
     runtime_id: String,
@@ -547,6 +635,20 @@ impl Actor {
             } => {
                 self.handle_collaboration(session, tool, input, reply);
             }
+            Command::ApplyModelCatalog { backend, catalog } => {
+                if let Some(current) = &mut self.catalog
+                    && let Some(entry) = current.backends.iter_mut().find(|item| item.id == backend)
+                {
+                    entry.models = catalog.models;
+                    if entry.default_model.is_empty() {
+                        entry.default_model = catalog.default_model;
+                    }
+                    if entry.default_reasoning_effort.is_empty() {
+                        entry.default_reasoning_effort = catalog.default_reasoning_effort;
+                    }
+                    self.changed();
+                }
+            }
             Command::Shutdown(_) => unreachable!(),
         }
     }
@@ -566,10 +668,12 @@ impl Actor {
             .into();
         let search_path = std::env::var_os("PATH");
         for backend in &mut catalog.backends {
-            let discovery = passive_discover_in(
+            let extras = extra_search_directories(&backend.id);
+            let discovery = passive_discover_with_extras(
                 &backend.id,
                 &backend.configured_path,
                 search_path.as_deref(),
+                &extras,
                 metadata_is_file,
             );
             backend.available = discovery.path.is_some();
@@ -584,6 +688,7 @@ impl Actor {
                         }
                         let target = launcher.script.as_ref().unwrap_or(&launcher.executable);
                         backend.executable_path = target.to_string_lossy().into_owned();
+                        self.model_cache.populate(backend);
                     }
                     Err(error) => {
                         backend.available = false;

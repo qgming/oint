@@ -76,14 +76,16 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
   // Keep history headings correct over midnight, including local DST changes.
   effect(() => {
     let timer: ReturnType<typeof setTimeout>;
-    const refreshDay = () => {
+    const scheduleNext = () => {
       const now = new Date();
-      today.set(new Date(now).setHours(0, 0, 0, 0));
       const tomorrow = new Date(now);
       tomorrow.setHours(24, 0, 0, 0);
-      timer = setTimeout(refreshDay, Math.max(1, tomorrow.getTime() - now.getTime()));
+      timer = setTimeout(() => {
+        today.set(new Date().setHours(0, 0, 0, 0));
+        scheduleNext();
+      }, Math.max(1, tomorrow.getTime() - now.getTime()));
     };
-    refreshDay();
+    scheduleNext();
     return () => clearTimeout(timer);
   });
 

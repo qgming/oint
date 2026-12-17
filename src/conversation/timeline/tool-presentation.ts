@@ -355,8 +355,10 @@ export function presentTool(message: Message): ToolPresentation {
   const images = imageResults(output);
   const item = record(input);
   const resultFields = record(output);
-  const rawPath = field(item, "file_path", "filePath", "path", "file") || field(resultFields, "imagePath", "image_path", "path", "file_path");
-  const imagePath = /image|screenshot|read|view/i.test(message.toolName) && imageExtensions.test(rawPath) ? rawPath : undefined;
+  const rawPath = field(item, "file_path", "filePath", "path", "file", "image_path", "imagePath") || field(resultFields, "imagePath", "image_path", "path", "file_path");
+  const imagePath = imageExtensions.test(rawPath) && (/image|screenshot|read|view|photo|picture|capture|render|generate/i.test(message.toolName) || /^(?:view_image|read_image|imageview|imagegeneration)$/i.test(message.toolName.replace(/^functions\./, "")))
+    ? rawPath
+    : undefined;
   const kind = kindFor(message.toolName, input, output, shell, diffs, planResult, search, images, imagePath);
   const status = statusFor(message, output, shell);
   const agentValue = record(resultFields?.tool_use_result) ?? resultFields;

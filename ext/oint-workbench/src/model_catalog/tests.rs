@@ -91,3 +91,42 @@ fn magpie_uses_the_same_launcher_for_ui_and_collaboration_catalogs() {
     .unwrap();
     assert_eq!(actual.default_model, "magpie/native-default");
 }
+
+#[test]
+fn disk_catalog_cache_persists_and_populates_backends_immediately() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("oint-catalog-cache-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = backend();
+    let catalog = ModelCatalogView {
+        default_model: "gpt-5.3-codex".into(),
+        default_reasoning_effort: "high".into(),
+        models: vec![crate::dto::ModelView {
+            id: "gpt-5.3-codex".into(),
+            label: "GPT-5.3 Codex".into(),
+            description: "Fast".into(),
+            aliases: vec![],
+            reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+            default_reasoning_effort: "high".into(),
+        }],
+    };
+    let cache = CatalogCache::open(&dir);
+    cache.put(&entry, &catalog);
+    assert!(cache.is_fresh(&entry));
+
+    // Reopen from disk and confirm populate() hydrates BackendView instantly.
+    let reopened = CatalogCache::open(&dir);
+    let mut fresh = backend();
+    fresh.default_model.clear();
+    fresh.default_reasoning_effort.clear();
+    reopened.populate(&mut fresh);
+    assert_eq!(fresh.models.len(), 1);
+    assert_eq!(fresh.models[0].id, "gpt-5.3-codex");
+    assert_eq!(fresh.default_model, "gpt-5.3-codex");
+    assert_eq!(fresh.default_reasoning_effort, "high");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,5 +1,8 @@
 import { cleanup, effect, signal, untracked } from "nsh";
-import { gitOverview, gitPatch, gitStage, type GitOverview } from "../../workbench";
+import {
+  gitCommit, gitOverview, gitPatch, gitStage, gitStageAll,
+  type GitOverview,
+} from "../../workbench";
 import { changeRows, type ChangeRow } from "./changes";
 
 export function createGitView(project: () => string, grouped: () => boolean) {
@@ -8,6 +11,8 @@ export function createGitView(project: () => string, grouped: () => boolean) {
   const patch = signal("");
   const error = signal("");
   const busy = signal(false);
+  const commitMessage = signal("");
+  const amend = signal(false);
   const rows = () => changeRows(summary()?.files ?? [], grouped());
   let request = 0;
   cleanup(() => { request += 1; });
@@ -55,16 +60,46 @@ export function createGitView(project: () => string, grouped: () => boolean) {
     if (busy() || row.file.conflicted || !grouped()) return;
     void run(() => gitStage(project(), row.file.path, row.mode !== "staged"), summary.set);
   }
+  function stageAll(value: boolean) {
+    const id = project();
+    if (!id || busy() || !grouped()) return;
+    void run(() => gitStageAll(id, value), summary.set);
+  }
+  function commit() {
+    const id = project();
+    const msg = commitMessage().trim();
+    if (!id || busy() || !msg) return;
+    void run(() => gitCommit(id, msg, amend()), (next) => {
+      summary.set(next);
+      commitMessage.set("");
+      amend.set(false);
+    });
+  }
+  function applyOverview(next: GitOverview) {
+    summary.set(next);
+    error.set("");
+    const row = selected();
+    if (row) {
+      const current = rows().find((item) => item.file.path === row.file.path && item.mode === row.mode);
+      if (current) preview(current);
+      else back();
+    }
+  }
   let previous = "";
   effect(() => {
     const key = project() + (grouped() ? "/git" : "/diff");
     if (key === previous) return;
     previous = key;
-    untracked(() => {
+    queueMicrotask(() => {
       back();
       summary.set(null);
+      commitMessage.set("");
+      amend.set(false);
       refresh();
     });
   });
-  return { summary, rows, selected, patch, error, busy, back, preview, refresh, stage };
+  return {
+    summary, rows, selected, patch, error, busy, commitMessage, amend,
+    back, preview, refresh, stage, stageAll, commit, applyOverview, setError: error.set,
+  };
 }

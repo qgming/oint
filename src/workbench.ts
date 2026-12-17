@@ -7,7 +7,10 @@ import {
   type ChangeStamp as NativeChangeStamp,
   type CollaborationMembershipView,
   type DirectoryPage,
+  type FileEntryView,
   type FilePreview,
+  type GitBranchItem,
+  type GitBranchesView,
   type PreferenceView,
   type MessageView,
   type OverviewView,
@@ -15,6 +18,7 @@ import {
   type SessionPage as NativeSessionPage,
   type SessionView,
   type ModelCatalogView,
+  type TerminalChunk,
   type TurnView,
 } from "oint-workbench";
 import { parseCollaborationResult, parseCollaborationState, type CollaborationInput, type CollaborationTool } from "./collaboration/types";
@@ -31,7 +35,7 @@ export type Overview = OverviewView;
 export type SessionPage = NativeSessionPage;
 export type ChangeStamp = NativeChangeStamp;
 export type Preferences = PreferenceView[];
-export type { ApprovalAnswer, CollaborationMembershipView, DirectoryPage, FilePreview };
+export type { ApprovalAnswer, CollaborationMembershipView, DirectoryPage, FileEntryView, FilePreview, GitBranchItem, GitBranchesView, TerminalChunk };
 export type Turn = TurnView;
 
 export function initialize(home?: string): Promise<Overview> {
@@ -91,8 +95,15 @@ export function readFile(projectId: string, path: string): Promise<FilePreview> 
 export function readImage(projectId: string, path: string): Promise<string> {
   return Workbench.readImage(projectId, path);
 }
+export function readLocalImage(projectId: string, path: string): Promise<string> {
+  return Workbench.readLocalImage(projectId, path);
+}
+export function openLocalImage(projectId: string, path: string): Promise<boolean> {
+  return Workbench.openLocalImage(projectId, path);
+}
 export type { GitOverview, ChangeFile, ChangeStats } from "oint-workbench";
 export type GitMode = "combined" | "changes" | "staged";
+export type GitSyncAction = "fetch" | "pull" | "push";
 export function gitOverview(project: string) {
   return Workbench.gitOverview(project);
 }
@@ -101,6 +112,36 @@ export function gitPatch(project: string, path: string, mode: GitMode) {
 }
 export function gitStage(project: string, path: string, value: boolean) {
   return Workbench.gitStage(project, path, value);
+}
+export function gitStageAll(project: string, value: boolean) {
+  return Workbench.gitStageAll(project, value);
+}
+export function gitCommit(project: string, message: string, amend = false) {
+  return Workbench.gitCommit(project, message, amend);
+}
+export function gitBranches(project: string) {
+  return Workbench.gitBranches(project);
+}
+export function gitCheckout(project: string, name: string, kind: string) {
+  return Workbench.gitCheckout(project, name, kind);
+}
+export function gitCreateBranch(project: string, name: string) {
+  return Workbench.gitCreateBranch(project, name);
+}
+export function gitSync(project: string, action: GitSyncAction) {
+  return Workbench.gitSync(project, action);
+}
+export function terminalOpen(cwd: string, cols: number, rows: number, listener: (chunk: TerminalChunk) => void): string {
+  return Workbench.terminalOpen(cwd, cols, rows, listener);
+}
+export function terminalWrite(id: string, data: string): boolean {
+  return Workbench.terminalWrite(id, data);
+}
+export function terminalResize(id: string, cols: number, rows: number): boolean {
+  return Workbench.terminalResize(id, cols, rows);
+}
+export function terminalClose(id: string): boolean {
+  return Workbench.terminalClose(id);
 }
 export function updateProject(projectId: string, name: string, icon: string): Promise<Project> {
   return Workbench.updateProject(projectId, name, icon);

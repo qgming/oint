@@ -52,10 +52,77 @@ pub(super) fn candidate_paths(directory: &Path, id: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+pub(super) fn extra_search_directories(id: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join("AppData").join("Local")));
+    let roaming = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join("AppData").join("Roaming")));
+
+    if cfg!(windows) {
+        if let Some(roaming) = &roaming {
+            dirs.push(roaming.join("npm"));
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            dirs.push(PathBuf::from(pf).join("nodejs"));
+        }
+        if let Some(home) = &home {
+            dirs.push(home.join(".local").join("bin"));
+            dirs.push(home.join(".cargo").join("bin"));
+            dirs.push(home.join(".bun").join("bin"));
+            dirs.push(home.join(".opencode").join("bin"));
+            dirs.push(home.join("scoop").join("shims"));
+            dirs.push(home.join(".volta").join("bin"));
+        }
+        if let Some(local) = &local {
+            dirs.push(local.join("pnpm"));
+            if id == "antigravity" {
+                dirs.push(local.join("agy").join("bin"));
+                dirs.push(local.join("Programs").join("antigravity").join("bin"));
+            }
+            if id == "claude" {
+                dirs.push(local.join("Programs").join("claude").join("bin"));
+            }
+            if id == "opencode" {
+                dirs.push(local.join("Programs").join("opencode").join("bin"));
+            }
+        }
+        if let Some(home) = &home
+            && id == "antigravity"
+        {
+            dirs.push(home.join(".gemini").join("antigravity-cli").join("bin"));
+        }
+    } else if let Some(home) = &home {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+        dirs.push(home.join(".bun").join("bin"));
+        dirs.push(home.join(".npm-global").join("bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    }
+    dirs
+}
+
+#[cfg(test)]
 pub(super) fn passive_discover_in(
     id: &str,
     configured: &str,
     path: Option<&std::ffi::OsStr>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Discovery {
+    passive_discover_with_extras(id, configured, path, &[], is_file)
+}
+
+pub(super) fn passive_discover_with_extras(
+    id: &str,
+    configured: &str,
+    path: Option<&std::ffi::OsStr>,
+    extra_dirs: &[PathBuf],
     is_file: impl Fn(&Path) -> bool,
 ) -> Discovery {
     if !configured.is_empty() {
@@ -82,10 +149,19 @@ pub(super) fn passive_discover_in(
         };
     }
 
-    let Some(path) = path else {
-        return Discovery::unavailable("");
-    };
-    for directory in std::env::split_paths(path).filter(|entry| entry.is_absolute()) {
+    let path_dirs: Vec<PathBuf> = path
+        .map(|value| {
+            std::env::split_paths(value)
+                .filter(|entry| entry.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    for directory in path_dirs.into_iter().chain(extra_dirs.iter().cloned()) {
+        let key = directory.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
         for candidate in candidate_paths(&directory, id) {
             if is_file(&candidate) {
                 return Discovery {

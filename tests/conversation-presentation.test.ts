@@ -144,3 +144,65 @@ test("left and right animated sidebars toggle cleanly, resize conversation width
   const restoredList = app.layout("id:message-list");
   expect(Math.abs(restoredList!.width - initialList!.width) <= 2).toBe(true);
 });
+
+test("tool image renders compact thumbnail for outside-project paths and opens full-screen lightbox", async () => {
+  const imgInput = JSON.stringify({ file_path: "D:/external-folder/screenshot.png" });
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  model.messages.set("session-2", [
+    msg("u1", 1, "user", "查看这张外部截图"),
+    msg("t1", 2, "tool", "ok", {
+      toolName: "view_image",
+      toolStatus: "completed",
+      toolInput: imgInput,
+      toolInputBytes: imgInput.length,
+    }),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:tool-image-trigger");
+  expect(model.imageReads).toBeGreaterThanOrEqual(1);
+  const thumb = app.layout("id:tool-image-trigger");
+  expect(thumb).not.toBeNull();
+  expect(thumb!.width).toBeLessThanOrEqual(270);
+  await app.press("id:tool-image-trigger");
+  await app.waitFor("id:image-lightbox");
+  expect(app.shows("id:image-lightbox-copy-path")).toBe(true);
+  expect(app.shows("id:image-lightbox-open-external")).toBe(true);
+  await app.press("id:image-lightbox-zoom-in");
+  await app.press("id:image-lightbox-reset");
+  await app.press("id:image-lightbox-close");
+  await app.waitUntil(() => !app.shows("id:image-lightbox"));
+});
+
+test("model picker immediately renders prewarmed CLI models, truncates long names to 10 chars, and keeps permission inside popup", async () => {
+  const { app } = await openApp((model) => {
+    model.catalog.defaultBackend = "claude";
+    const claude = model.catalog.backends.find((item) => item.id === "claude")!;
+    Object.assign(claude, {
+      available: true,
+      status: "available",
+      executablePath: "C:/fixture/claude.exe",
+      defaultModel: "claude-opus-4-6-thinking-preview",
+      defaultReasoningEffort: "high",
+      models: [{
+        id: "claude-opus-4-6-thinking-preview",
+        label: "Claude Opus 4.6 Thinking",
+        description: "Prewarmed model",
+        aliases: [],
+        reasoningEfforts: ["low", "medium", "high"],
+        defaultReasoningEffort: "high",
+      }],
+    });
+  });
+  await createProjectAndSession(app);
+  // Prewarmed label is truncated to 10 characters + ellipsis, with reasoning effort right beside it.
+  expect(app.texts()).toContain("Claude Opu…");
+  expect(app.texts()).toContain("High");
+  // Permission picker is NOT on the main composer bar; it lives inside the model picker popup.
+  expect(app.shows("id:session-permission")).toBe(false);
+  await app.press("id:session-model");
+  await app.waitFor("id:model-picker-footer");
+  expect(app.shows("id:session-permission")).toBe(true);
+  expect(app.enabled("id:model-choice-claude-opus-4-6-thinking-preview")).toBe(true);
+  await app.press("id:model-dismiss");
+});

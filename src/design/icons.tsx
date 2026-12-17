@@ -1,11 +1,11 @@
 import { Image } from "nsh";
 import { Icon as NativeIcon } from "nsh-icon";
 import {
-  Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpRight, Bot, Brain, BriefcaseBusiness, Check, ChevronDown, ChevronLeft, ChevronRight,
-  Circle, CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, CircleStop, CircleX, Code, Copy, ExternalLink, File, FileDiff, FilePlus2, FilePenLine, FileText, Folder, FolderOpen, FolderPlus, FolderTree, GitBranch, Globe, History,
-  Image as ImageIcon, Images, Info, Link, LoaderCircle, MessageSquare, Monitor, Moon, MoreHorizontal, NotebookPen, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, PanelRightOpen,
-  Pencil, Plug, Plus, RefreshCw, Search, Send, Settings, Shield, ShieldCheck, ShieldOff, ShieldQuestion, SquareMenu, SquarePen, Clock, Clock3,
-  ListTodo, Mail, Route, Sparkles, Square, Sun, Terminal, Trash2, TriangleAlert, UsersRound, Wrench, X,
+  Archive, ArchiveRestore, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ArrowUpFromLine, ArrowUpRight, Bot, Brain, BriefcaseBusiness, Check, ChevronDown, ChevronLeft, ChevronRight,
+  Circle, CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, CircleStop, CircleX, Code, CodeXml, Copy, Download, ExternalLink, Eye, File, FileDiff, FilePlus2, FilePenLine, Files, FileText, Folder, FolderOpen, FolderPlus, FolderTree, GitBranch, Globe, History,
+  Image as ImageIcon, ImageOff, Images, Info, Link, LoaderCircle, Maximize2, MessageSquare, Minus, Monitor, Moon, MoreHorizontal, NotebookPen, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, PanelRightOpen,
+  Pencil, Plug, Plus, RefreshCw, RotateCcw, Search, Send, Settings, Shield, ShieldCheck, ShieldOff, ShieldQuestion, SquareMenu, SquarePen, SquareTerminal, Clock, Clock3,
+  ListTodo, Mail, Route, Sparkles, Square, Sun, Tag, Terminal, Trash2, TriangleAlert, UsersRound, Wrench, X, ZoomIn, ZoomOut,
 } from "nsh-icon-lucide";
 import claude from "../../assets/icons/agent/claude.svg";
 import codex from "../../assets/icons/agent/codex.svg";
@@ -25,11 +25,13 @@ const controls = {
   send: Send, arrowUp: ArrowUp, stop: Square, loader: LoaderCircle, warning: TriangleAlert, circleAlert: CircleAlert,
   monitor: Monitor, sun: Sun, moon: Moon,
   squareMenu: SquareMenu, gitBranch: GitBranch, fileDiff: FileDiff, usersRound: UsersRound, messageSquare: MessageSquare,
-  inspectorFiles: FolderTree, inspectorDiff: FileDiff, inspectorAgents: Bot, inspectorTeam: UsersRound,
-  brain: Brain, wrench: Wrench, image: ImageIcon, images: Images, notebook: NotebookPen, trash: Trash2, arrowDown: ArrowDown, copy: Copy,
+  inspectorFiles: Files, inspectorDiff: FileDiff, inspectorAgents: Bot, inspectorTeam: UsersRound, inspectorTerminal: SquareTerminal,
+  brain: Brain, wrench: Wrench, image: ImageIcon, imageOff: ImageOff, images: Images, notebook: NotebookPen, trash: Trash2, arrowDown: ArrowDown, arrowLeft: ArrowLeft, copy: Copy,
   pending: CircleMinus, interrupted: CircleStop, paused: CirclePause, circle: Circle, circleDot: CircleDot, clock: Clock, clock3: Clock3,
   write: FilePlus2, edit: FilePenLine, plan: ListTodo, mail: Mail, sparkles: Sparkles, route: Route,
   completed: CircleCheck, denied: CircleX,
+  codeXml: CodeXml, eye: Eye, download: Download, minus: Minus, zoomIn: ZoomIn, zoomOut: ZoomOut, maximize: Maximize2, rotateCcw: RotateCcw,
+  tag: Tag, pull: ArrowDownToLine, push: ArrowUpFromLine, folderTree: FolderTree,
 };
 const brands = { claude, codex, pi, antigravity, opencode };
 export type IconName = keyof typeof controls;

@@ -3,7 +3,6 @@ import { Button, Input } from "nsh/base";
 import { FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
 import { ModelPicker } from "./model-picker/model-picker";
-import { PermissionPicker } from "./permission-picker";
 import type { AgentCatalog, Session } from "../workbench";
 
 export interface ConversationComposerProps {
@@ -154,14 +153,6 @@ export function ConversationComposer(props: ConversationComposerProps) {
           >
             <Icon name="plus" size={16} />
           </Button>
-          <PermissionPicker
-            iconOnly
-            value={props.session.permissionMode}
-            disabled={configDisabled()}
-            onChange={(permission) => {
-              void props.onConfigure(props.session.backend, props.session.model, permission, props.session.reasoningEffort);
-            }}
-          />
           <View class="min-w-0 flex-1" />
           <ModelPicker
             session={props.session}

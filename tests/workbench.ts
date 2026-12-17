@@ -261,6 +261,44 @@ export function fakeWorkbench() {
         model.imageReads++;
         return "data:image/png;base64,iVBORw0KGgo=";
       },
+      "Workbench.readLocalImage": async (_projectId: string, _path: string) => {
+        model.imageReads++;
+        return "data:image/png;base64,iVBORw0KGgo=";
+      },
+      "Workbench.openLocalImage": async () => true,
+      "Workbench.gitStageAll": async (_project: string, value: boolean) => {
+        model.git = {
+          ...model.git,
+          files: model.git.files.map((file) => ({
+            ...file,
+            index: value ? "M" : " ",
+            worktree: value ? " " : "M",
+          })),
+        };
+        return model.git;
+      },
+      "Workbench.gitCommit": async (_project: string, _message: string, _amend: boolean) => {
+        model.git = { ...model.git, files: [] };
+        return model.git;
+      },
+      "Workbench.gitBranches": async () => ({
+        local: [{ name: model.git.branch || "main", kind: "local", current: true, upstream: model.git.upstream || "", updatedAt: Date.now() }],
+        remote: [],
+        tags: [],
+      }),
+      "Workbench.gitCheckout": async (_project: string, name: string) => {
+        model.git = { ...model.git, branch: name };
+        return model.git;
+      },
+      "Workbench.gitCreateBranch": async (_project: string, name: string) => {
+        model.git = { ...model.git, branch: name };
+        return model.git;
+      },
+      "Workbench.gitSync": async () => model.git,
+      "Workbench.terminalOpen": () => `term-${nextId++}`,
+      "Workbench.terminalWrite": () => true,
+      "Workbench.terminalResize": () => true,
+      "Workbench.terminalClose": () => true,
       "Workbench.openProjectFolder": async () => true,
       "Workbench.messages": async (sessionId: string, before?: number) => getPage(sessionId, before),
       "Workbench.collaborationState": async (sessionId: string) => {

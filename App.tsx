@@ -39,10 +39,14 @@ function App() {
     directory, preview, fileBusy, fileError, openFiles, selectFile,
   } = inspector;
 
-  // Ctrl+B / Cmd+B toggles the left navigation sidebar (matching oint-old ResizableSidebar).
+  // Ctrl+B / Cmd+B toggles the left navigation sidebar; Ctrl+Shift+B / Cmd+Shift+B toggles the right inspector.
   keymap.bind("mod+b", () => {
     if (settingsOpen() || confirmation() || editTarget()) return;
     setSidebarOpen(!sidebarOpen());
+  }, { when: "notEditing" });
+  keymap.bind("mod+shift+b", () => {
+    if (settingsOpen() || confirmation() || editTarget()) return;
+    setInspectorOpen(!inspectorOpen());
   }, { when: "notEditing" });
 
   const showLatestButton = () => Boolean(page() && (!page()!.atLatest || !followingLatest()));

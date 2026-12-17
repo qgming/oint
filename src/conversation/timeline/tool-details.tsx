@@ -1,13 +1,14 @@
-import { Image, effect, openUrl, signal, Text, View } from "nsh";
+import { cleanup, Image, effect, openUrl, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { FOCUS, QUIET_BUTTON } from "../../design/controls";
 import { Icon } from "../../design/icons";
+import { ImageLightbox } from "../../design/image-lightbox";
 import type { CollaborationState } from "../../collaboration/types";
-import { readImage, type Message } from "../../workbench";
+import { openLocalImage, readLocalImage, type Message } from "../../workbench";
 import { useMessageBody } from "./message-body";
 import { CodeBlock, DiffCodeBlock } from "./code-block";
 import { MarkdownView } from "./markdown-view";
-import { presentTool, relativeProjectPath, safeUrl, type ToolDiff, type ToolPlan, type ToolSearchFile, type ToolSearchResult } from "./tool-presentation";
+import { presentTool, safeUrl, type ToolDiff, type ToolPlan, type ToolSearchFile, type ToolSearchResult } from "./tool-presentation";
 import { Trace, TraceCollapsible, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "./trace";
 
 function outputLanguage(input: unknown): string {
@@ -28,32 +29,110 @@ function outputLanguage(input: unknown): string {
   }
 }
 
-function ProjectImage(props: { src?: string; path?: string; projectId: string; projectPath: string }) {
+/**
+ * Tool image thumbnail + full-screen lightbox matching oint-old's ToolImage:
+ * - Compact thumbnail (max 260×180, rounded-[10px], muted surface, zoom-in cursor)
+ * - Supports inline data URLs, project-relative paths, AND local absolute paths outside the project
+ * - Clicking opens the full-screen zoomable ImageLightbox
+ */
+function ToolImageCard(props: { src?: string; path?: string; projectId: string; projectPath: string }) {
   const image = signal("");
   const error = signal("");
+  const loading = signal(false);
+  const lightboxOpen = signal(false);
+  const natural = signal<{ width: number; height: number } | null>(null);
   let request = 0;
+
+  cleanup(() => { request += 1; });
+
   effect(() => {
     const current = props.src;
+    const targetPath = props.path;
+    const projectId = props.projectId;
     const id = ++request;
-    if (current) { image.set(current); error.set(""); return; }
-    if (!props.path || !props.projectId) return;
-    const path = relativeProjectPath(props.projectPath, props.path);
-    image.set(""); error.set("");
-    if (!path) { error.set("图片路径不在当前项目目录中"); return; }
-    readImage(props.projectId, path).then((preview) => {
+    queueMicrotask(() => {
       if (id !== request) return;
-      image.set(preview);
-    }).catch((reason) => { if (id === request) error.set(reason instanceof Error ? reason.message : "读取图片失败"); });
+      natural.set(null);
+      if (current) {
+        image.set(current);
+        error.set("");
+        loading.set(false);
+        return;
+      }
+      if (!targetPath) {
+        image.set("");
+        error.set("");
+        loading.set(false);
+        return;
+      }
+      image.set("");
+      error.set("");
+      loading.set(true);
+      readLocalImage(projectId, targetPath)
+        .then((preview) => {
+          if (id !== request) return;
+          image.set(preview);
+          loading.set(false);
+        })
+        .catch((reason) => {
+          if (id !== request) return;
+          error.set(reason instanceof Error ? reason.message : "读取图片失败");
+          loading.set(false);
+        });
+    });
   });
+
+  const label = () => props.path?.split(/[\\/]/).at(-1) || "工具结果图片";
+  const thumbSize = () => {
+    const size = natural();
+    if (!size || size.width <= 0 || size.height <= 0) {
+      return { width: 220, height: 148 };
+    }
+    const scale = Math.min(1, 260 / size.width, 180 / size.height);
+    return {
+      width: Math.max(44, Math.round(size.width * scale)),
+      height: Math.max(44, Math.round(size.height * scale)),
+    };
+  };
+
   return (
-    <View class="gap-1">
+    <View class="self-start">
       {image() ? (
-        <View class="overflow-hidden rounded-lg border border-border bg-muted/40">
-          <Image src={image()} accessibilityLabel={props.path?.split(/[\\/]/).at(-1) || "工具结果图片"} class="max-h-96 w-full object-contain" />
+        <>
+          <Button
+            testID="tool-image-trigger"
+            class={`overflow-hidden rounded-[10px] border border-border bg-muted hover:border-muted-foreground ${FOCUS}`}
+            style={{ cursor: "zoom-in" }}
+            accessibilityLabel={`查看原图：${label()}`}
+            tooltip={`点击全屏查看 · ${props.path || label()}`}
+            onPress={() => lightboxOpen.set(true)}
+          >
+            <Image
+              src={image()}
+              accessibilityLabel={label()}
+              style={{ width: thumbSize().width, height: thumbSize().height, objectFit: "contain" }}
+              onLoad={({ size }) => natural.set(size)}
+              onError={() => { error.set("无法解码此图片"); image.set(""); }}
+            />
+          </Button>
+          <ImageLightbox
+            open={lightboxOpen()}
+            src={image()}
+            label={label()}
+            filePath={props.path}
+            onOpenExternal={props.path ? () => { void openLocalImage(props.projectId, props.path!).catch(() => {}); } : undefined}
+            onClose={() => lightboxOpen.set(false)}
+          />
+        </>
+      ) : error() ? (
+        <View class="flex-row items-center gap-2 rounded-[10px] border border-border bg-muted/40 px-3 py-2.5" tooltip={props.path || label()}>
+          <Icon name="imageOff" size={16} class="shrink-0 text-muted-foreground" />
+          <Text class="text-xs text-muted-foreground">{error()}</Text>
         </View>
       ) : (
-        <View class="rounded-lg border border-border bg-muted/30 px-3 py-3">
-          <Text class="text-xs text-muted-foreground">{error() || "正在加载预览…"}</Text>
+        <View class="flex-row items-center gap-2 rounded-[10px] border border-border bg-muted/30 px-3 py-2.5">
+          {loading() && <Icon name="loader" size={14} class="animate-spin text-muted-foreground" />}
+          <Text class="text-xs text-muted-foreground">正在加载图片…</Text>
         </View>
       )}
     </View>
@@ -247,11 +326,15 @@ export function ToolDetails(props: {
         <DiffCodeBlock testID={`tool-diff-${props.message.id}-${index}`} diff={diff} />
       ))}
 
-      {imageItems().map((image, index) => (
-        <View testID={`tool-image-${props.message.id}-${index}`}>
-          <ProjectImage src={image.source || undefined} path={image.name || detail().imagePath} projectId={props.projectId ?? ""} projectPath={props.projectPath ?? ""} />
+      {imageItems().length > 0 && (
+        <View class="flex-row flex-wrap items-start gap-2">
+          {imageItems().map((image, index) => (
+            <View testID={`tool-image-${props.message.id}-${index}`}>
+              <ToolImageCard src={image.source || undefined} path={image.name || detail().imagePath} projectId={props.projectId ?? ""} projectPath={props.projectPath ?? ""} />
+            </View>
+          ))}
         </View>
-      ))}
+      )}
 
       {!!detail().agent && (
         <View class="min-w-0 gap-2.5">

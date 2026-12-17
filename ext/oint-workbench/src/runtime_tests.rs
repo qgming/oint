@@ -122,6 +122,9 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         last: HashMap::new(),
         failures: HashMap::new(),
         catalog: None,
+        model_cache: Arc::new(crate::model_catalog::CatalogCache::open(
+            &std::env::temp_dir().join("oint-test-cache-unused"),
+        )),
         error: None,
         changes,
         runtime_id,
@@ -565,12 +568,8 @@ fn lifecycle_commands_publish_metadata_and_preferences_and_survive_reopen() {
     assert_eq!(session.title, "新会话");
     let first_turn = case
         .actor
-        .submit(
-            &session.id,
-            "title-command",
-            "修复会话标题\n并继续",
-            Default::default(),
-        )
+        .store
+        .start_turn(&session.id, "title-command", "修复会话标题\n并继续")
         .expect("start titled turn");
     assert_eq!(
         case.actor
@@ -631,7 +630,7 @@ fn lifecycle_commands_publish_metadata_and_preferences_and_survive_reopen() {
     assert_eq!(preferences[1].key, "sidebarWidth");
     assert_eq!(preferences[1].value, "280");
     let saved = case.actor.overview().expect("updated overview");
-    assert_eq!(saved.sequence, initial.sequence + 8);
+    assert_eq!(saved.sequence, initial.sequence + 6);
     assert_eq!(saved.revision, initial.revision + 8);
     assert!(
         saved

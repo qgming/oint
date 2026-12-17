@@ -1,5 +1,5 @@
 import { cleanup, effect, signal, untracked } from "nsh";
-import { backendModels, preferences, setPreference, type ModelCatalog } from "../workbench";
+import { backendModels, preferences, setPreference, type AgentCatalog, type ModelCatalog } from "../workbench";
 
 export interface BackendModelSource {
   projectId: string;
@@ -16,7 +16,35 @@ const CACHE_BYTES_LIMIT = 15 * 1024;
 type CachedCatalog = { catalog: ModelCatalog; createdAt: number; projectId: string; backend: string; identity?: string };
 const cache = new Map<string, CachedCatalog>();
 const requests = new Map<string, Promise<ModelCatalog>>();
+const prewarmed = new Map<string, { catalog: ModelCatalog; identity: string }>();
 let cacheLoad: Promise<void> | undefined;
+
+export function backendCatalogIdentity(backend: { executablePath: string; configuredPath: string; defaultModel: string; launchMode: string; magpieExecutable: string }) {
+  return JSON.stringify([backend.executablePath, backend.configuredPath, backend.defaultModel, backend.launchMode, backend.magpieExecutable]);
+}
+
+/** Seeds instant in-memory model catalogs from Rust's prewarmed/disk-cached AgentCatalog. */
+export function seedPrewarmedCatalogs(agentCatalog: AgentCatalog) {
+  for (const backend of agentCatalog.backends) {
+    if (backend.enabled && backend.available && backend.models.length > 0) {
+      prewarmed.set(backend.id, {
+        identity: backendCatalogIdentity(backend),
+        catalog: {
+          models: backend.models,
+          defaultModel: backend.defaultModel,
+          defaultReasoningEffort: backend.defaultReasoningEffort,
+        },
+      });
+    }
+  }
+}
+
+export function prewarmedCatalogFor(backendId: string, identity?: string): ModelCatalog | undefined {
+  const entry = prewarmed.get(backendId);
+  if (!entry) return undefined;
+  if (identity && entry.identity !== identity) return undefined;
+  return entry.catalog;
+}
 
 function sourceKey(source: BackendModelSource) {
   return JSON.stringify([source.projectId, source.backend, source.model, source.identity]);
@@ -64,11 +92,23 @@ async function persistCache() {
   if (!saved) return;
 }
 
-function cachedFor(source: BackendModelSource) {
+function cachedFor(source: BackendModelSource): CachedCatalog | undefined {
   const matching = [...cache.entries()]
     .filter(([, entry]) => entry.projectId === source.projectId && entry.backend === source.backend && entry.identity === source.identity)
     .sort((left, right) => right[1].createdAt - left[1].createdAt)[0];
-  return cache.get(sourceKey(source)) ?? matching?.[1];
+  const direct = cache.get(sourceKey(source)) ?? matching?.[1];
+  if (direct) return direct;
+  const seeded = prewarmedCatalogFor(source.backend, source.identity);
+  if (seeded) {
+    return {
+      catalog: seeded,
+      createdAt: 0,
+      projectId: source.projectId,
+      backend: source.backend,
+      identity: source.identity,
+    };
+  }
+  return undefined;
 }
 
 function read(source: BackendModelSource, refresh: boolean): Promise<ModelCatalog> {
@@ -139,10 +179,12 @@ export function useBackendModels(source: () => BackendModelSource | undefined) {
   effect(() => {
     const current = source();
     const nextKey = current ? sourceKey(current) : "";
-    untracked(() => {
-      if (key === nextKey) return;
-      generation++;
-      key = nextKey;
+    if (key === nextKey) return;
+    generation++;
+    key = nextKey;
+    const reqGen = generation;
+    queueMicrotask(() => {
+      if (reqGen !== generation) return;
       pending.set(false);
       error.set("");
       if (current) {
@@ -164,6 +206,7 @@ export function useBackendModels(source: () => BackendModelSource | undefined) {
 
 export function clearBackendModelCacheForTests() {
   cache.clear();
+  prewarmed.clear();
   cacheLoad = undefined;
   void setPreference(STORAGE_KEY, "[]").catch(() => {});
 }

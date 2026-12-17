@@ -33,6 +33,8 @@ test("collaboration UI: isolated empty snapshots open Agents and Team without in
   expect(app.shows("id:agent-messages")).toBe(false);
   expect(app.enabled("id:agents-delegate")).toBe(true);
   await app.press("id:inspector-close-agents");
+  expect(app.shows("id:inspector-panel")).toBe(false);
+  await app.press("id:toggle-inspector");
   await app.press("id:inspector-choose-team");
   await app.waitFor("text:还没有团队。在对话中让 Agent 创建成员，这个会话会成为 Lead。");
   expect(app.shows("id:team-messages")).toBe(false);

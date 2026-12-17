@@ -90,13 +90,18 @@ test("Markdown switches without I/O and refreshes in place in the active inspect
   expect(app.shows("id:inspector-terminal")).toBe(false);
 });
 
-test("inspector surfaces never expose the removed terminal tab", async () => {
+test("inspector surfaces expose terminal tab and closing the last tab closes the right sidebar", async () => {
   const { app } = await openApp();
   await createProjectAndSession(app);
-  expect(app.shows("id:inspector-choose-terminal")).toBe(false);
-  expect(app.texts()).not.toContain("终端");
+  expect(app.shows("id:inspector-choose-terminal")).toBe(true);
+  expect(app.texts()).toContain("终端");
+  await app.press("id:inspector-choose-terminal");
+  await app.waitFor("id:inspector-tab-terminal-t-1");
+  await app.press("id:inspector-close-terminal-t-1");
+  expect(app.shows("id:inspector-panel")).toBe(false);
+  await app.press("id:toggle-inspector");
   await app.press("id:inspector-add-surface");
-  expect(app.shows("id:inspector-add-terminal")).toBe(false);
+  expect(app.shows("id:inspector-add-terminal")).toBe(true);
 });
 
 test("panel widths respect desktop bounds and leave room for the conversation", () => {

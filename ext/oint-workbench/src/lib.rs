@@ -9,6 +9,8 @@ mod git;
 mod model_catalog;
 #[path = "runtime.rs"]
 mod runtime;
+#[path = "terminal.rs"]
+mod terminal;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -18,8 +20,9 @@ use nsh_core::{element::Local, prelude::*};
 
 use dto::*;
 use files::{DirectoryPage, FilePreview};
-use git::GitOverview;
+use git::{GitBranchesView, GitOverview};
 use runtime::{Client, Command};
+use terminal::{TerminalChunk, TerminalManager};
 
 #[derive(Default)]
 struct Slot {
@@ -33,9 +36,11 @@ struct Slot {
 #[derive(Default)]
 struct RuntimeLocal {
     slot: Arc<Mutex<Slot>>,
+    terminals: TerminalManager,
 }
 impl Local for RuntimeLocal {
     fn close(&self) {
+        self.terminals.close_all();
         let client = {
             let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             slot.closed = true;
@@ -153,7 +158,7 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
             }
             16 * 1024
         }
-        "modelCatalogCache" => 16 * 1024,
+        "modelCatalogCache" | "oint:model-catalogs:v1" => 16 * 1024,
         _ => return Err("不支持的界面偏好设置".into()),
     };
     if value.len() > max {
@@ -162,11 +167,13 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Native Rust workbench bridge exposed to TSX.
 #[module]
 pub struct Workbench;
 
 #[module]
 impl Workbench {
+    /// Returns the native bridge API version.
     pub fn api_version() -> u32 {
         7
     }
@@ -233,10 +240,12 @@ impl Workbench {
         }))
     }
 
+    /// Returns projects, sessions, and collaboration memberships overview.
     pub async fn overview(sys: System) -> Result<OverviewView, String> {
         current(&sys)?.call(false, Command::Overview).await
     }
 
+    /// Registers an existing local directory as a workbench project.
     pub async fn add_project(sys: System, path: String) -> Result<ProjectView, String> {
         bounded(&path, 32 * 1024, "项目路径")?;
         current(&sys)?
@@ -273,10 +282,12 @@ impl Workbench {
         files::choose_directory().await
     }
 
+    /// Opens a registered project's folder in the system file manager.
     pub async fn open_project_folder(sys: System, project_id: String) -> Result<bool, String> {
         files::open_folder(project_root(&sys, &project_id).await?).await
     }
 
+    /// Lists entries inside a project-relative directory.
     pub async fn list_directory(
         sys: System,
         project_id: String,
@@ -288,6 +299,7 @@ impl Workbench {
             .map_err(|e| format!("目录读取任务失败: {e}"))?
     }
 
+    /// Reads a bounded preview of a project-relative file.
     pub async fn read_file(
         sys: System,
         project_id: String,
@@ -299,6 +311,7 @@ impl Workbench {
             .map_err(|e| format!("文件读取任务失败: {e}"))?
     }
 
+    /// Reads an image within a registered project directory.
     pub async fn read_image(
         sys: System,
         project_id: String,
@@ -310,6 +323,150 @@ impl Workbench {
             .map_err(|e| format!("图片读取任务失败: {e}"))?
     }
 
+    /// Reads an image from a project-relative or any verified local absolute path.
+    pub async fn read_local_image(
+        sys: System,
+        project_id: String,
+        path: String,
+    ) -> Result<String, String> {
+        let root = if project_id.is_empty() {
+            None
+        } else {
+            project_root(&sys, &project_id).await.ok()
+        };
+        blocking(move || files::read_local_image(root, path))
+            .await
+            .map_err(|e| format!("图片读取任务失败: {e}"))?
+    }
+
+    /// Opens a verified local image (inside or outside a project) in the OS default viewer.
+    pub async fn open_local_image(
+        sys: System,
+        project_id: String,
+        path: String,
+    ) -> Result<bool, String> {
+        let root = if project_id.is_empty() {
+            None
+        } else {
+            project_root(&sys, &project_id).await.ok()
+        };
+        files::open_local_image(root, path).await
+    }
+
+    /// Stages or unstages all changed files in the project repository.
+    pub async fn git_stage_all(
+        sys: System,
+        project_id: String,
+        value: bool,
+    ) -> Result<GitOverview, String> {
+        let root = project_root(&sys, &project_id).await?;
+        blocking(move || git::stage_all(root, value))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Commits staged changes (or amends the latest commit) in the project repository.
+    pub async fn git_commit(
+        sys: System,
+        project_id: String,
+        message: String,
+        amend: bool,
+    ) -> Result<GitOverview, String> {
+        let root = project_root(&sys, &project_id).await?;
+        blocking(move || git::commit(root, message, amend))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Lists local branches, remote branches, and tags for the project repository.
+    pub async fn git_branches(sys: System, project_id: String) -> Result<GitBranchesView, String> {
+        let root = project_root(&sys, &project_id).await?;
+        blocking(move || git::branches(root))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Checks out a local branch, remote tracking branch, or tag.
+    pub async fn git_checkout(
+        sys: System,
+        project_id: String,
+        name: String,
+        kind: String,
+    ) -> Result<GitOverview, String> {
+        let root = project_root(&sys, &project_id).await?;
+        blocking(move || git::checkout(root, name, kind))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Creates and checks out a new local branch.
+    pub async fn git_create_branch(
+        sys: System,
+        project_id: String,
+        name: String,
+    ) -> Result<GitOverview, String> {
+        let root = project_root(&sys, &project_id).await?;
+        blocking(move || git::create_branch(root, name))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Runs a bounded Git sync operation (`fetch`, `pull`, or `push`).
+    pub async fn git_sync(
+        sys: System,
+        project_id: String,
+        action: String,
+    ) -> Result<GitOverview, String> {
+        let root = project_root(&sys, &project_id).await?;
+        blocking(move || git::sync(root, action))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Opens an interactive ConPTY shell rooted in `cwd` (empty defaults to user home).
+    pub fn terminal_open(
+        sys: System,
+        cwd: String,
+        cols: u32,
+        rows: u32,
+        listener: Callback<TerminalChunk>,
+        cx: CallCx<'_>,
+    ) -> Result<String, String> {
+        let dir = if cwd.trim().is_empty() {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(PathBuf::from)
+                .ok_or("未找到默认终端工作目录")?
+        } else {
+            let path = PathBuf::from(cwd.trim());
+            if !path.is_absolute() || !path.is_dir() {
+                return Err("终端工作目录必须是已存在的绝对目录路径".into());
+            }
+            path
+        };
+        let local = sys.locals.get::<RuntimeLocal>();
+        local.terminals.open(dir, cols, rows, listener, cx)
+    }
+
+    /// Writes UTF-8 keystrokes or pasted text to an open terminal session.
+    pub fn terminal_write(sys: System, id: String, data: String) -> Result<bool, String> {
+        let local = sys.locals.get::<RuntimeLocal>();
+        local.terminals.write(&id, data)
+    }
+
+    /// Resizes an open ConPTY terminal session.
+    pub fn terminal_resize(sys: System, id: String, cols: u32, rows: u32) -> Result<bool, String> {
+        let local = sys.locals.get::<RuntimeLocal>();
+        local.terminals.resize(&id, cols, rows)
+    }
+
+    /// Closes an open terminal session and disposes its Windows Job tree.
+    pub fn terminal_close(sys: System, id: String) -> bool {
+        let local = sys.locals.get::<RuntimeLocal>();
+        local.terminals.close(&id)
+    }
+
+    /// Returns the Git status overview for a project repository.
     pub async fn git_overview(sys: System, project_id: String) -> Result<GitOverview, String> {
         let root = project_root(&sys, &project_id).await?;
         blocking(move || git::overview(root))
@@ -317,6 +474,7 @@ impl Workbench {
             .map_err(|error| error.to_string())?
     }
 
+    /// Returns a unified diff patch for a changed path in a project repository.
     pub async fn git_patch(
         sys: System,
         project_id: String,
@@ -329,6 +487,7 @@ impl Workbench {
             .map_err(|error| error.to_string())?
     }
 
+    /// Stages or unstages a single file path in a project repository.
     pub async fn git_stage(
         sys: System,
         project_id: String,
@@ -341,6 +500,7 @@ impl Workbench {
             .map_err(|error| error.to_string())?
     }
 
+    /// Creates a new conversation session for a registered project.
     pub async fn create_session(sys: System, project_id: String) -> Result<SessionView, String> {
         bounded(&project_id, 256, "项目 ID")?;
         current(&sys)?
@@ -351,6 +511,7 @@ impl Workbench {
             .await
     }
 
+    /// Returns the discovered Agent CLI catalog with cached/prewarmed models.
     pub async fn agent_catalog(sys: System) -> Result<AgentCatalog, String> {
         current(&sys)?
             .call(false, |reply| Command::AgentCatalog {
@@ -360,6 +521,7 @@ impl Workbench {
             .await
     }
 
+    /// Queries a discovered CLI binary for its version string.
     pub async fn backend_version(sys: System, backend_id: String) -> Result<String, String> {
         validate_backend(&backend_id)?;
         let catalog = current(&sys)?
@@ -385,14 +547,18 @@ impl Workbench {
     /// Discovery runs inside the actor's worker; no process or filesystem probe
     /// is performed on the JavaScript/UI thread.
     pub async fn refresh_agents(sys: System) -> Result<AgentCatalog, String> {
-        current(&sys)?
+        let client = current(&sys)?;
+        let catalog = client
             .call(false, |reply| Command::AgentCatalog {
                 refresh: true,
                 reply,
             })
-            .await
+            .await?;
+        client.prewarm_models(catalog.clone(), None);
+        Ok(catalog)
     }
 
+    /// Reads model IDs exposed by the configured Magpie gateway.
     pub async fn magpie_models(sys: System) -> Result<Vec<String>, String> {
         let catalog = Self::agent_catalog(sys).await?;
         let agent = catalog
@@ -408,6 +574,7 @@ impl Workbench {
             .map_err(|_| "读取 Magpie 模型失败。")?
     }
 
+    /// Reads the live model catalog from an available Agent CLI and refreshes cache.
     pub async fn backend_models(
         sys: System,
         project_id: String,
@@ -418,6 +585,7 @@ impl Workbench {
         if model.len() > 512 || model.chars().any(char::is_control) {
             return Err("模型 ID 无效。".into());
         }
+        let client = current(&sys)?;
         let root = project_root(&sys, &project_id).await?;
         let catalog = Self::agent_catalog(sys).await?;
         let entry = catalog
@@ -425,11 +593,17 @@ impl Workbench {
             .into_iter()
             .find(|entry| entry.id == backend && entry.enabled && entry.available)
             .ok_or("请先在设置中启用 CLI 并检查路径。")?;
-        blocking(move || model_catalog::read(&entry, &root, &model))
+        let cache = client.model_cache();
+        let entry_for_read = entry.clone();
+        let result = blocking(move || model_catalog::read(&entry_for_read, &root, &model))
             .await
-            .map_err(|_| "读取 CLI 选项失败，请重试。")?
+            .map_err(|_| "读取 CLI 选项失败，请重试。")??;
+        cache.put(&entry, &result);
+        client.notify_model_catalog(entry.id, result.clone());
+        Ok(result)
     }
 
+    /// Saves a backend's CLI configuration and prewarms its model catalog if needed.
     pub async fn configure_backend(
         sys: System,
         backend: String,
@@ -443,7 +617,8 @@ impl Workbench {
         if path.len() > 4096 || model.len() > 512 || magpie_executable.len() > 4096 {
             return Err("configured path or model exceeds its length limit".into());
         }
-        current(&sys)?
+        let client = current(&sys)?;
+        let catalog = client
             .call(false, |reply| Command::ConfigureBackend {
                 backend,
                 enabled,
@@ -453,9 +628,12 @@ impl Workbench {
                 magpie_executable,
                 reply,
             })
-            .await
+            .await?;
+        client.prewarm_models(catalog.clone(), None);
+        Ok(catalog)
     }
 
+    /// Updates the default backend and default permission mode.
     pub async fn set_defaults(
         sys: System,
         backend: String,
@@ -472,6 +650,7 @@ impl Workbench {
             .await
     }
 
+    /// Updates a session's backend, model, permission mode, and reasoning effort.
     pub async fn configure_session(
         sys: System,
         session_id: String,
@@ -501,6 +680,7 @@ impl Workbench {
             .await
     }
 
+    /// Updates a registered project's display name and icon.
     pub async fn update_project(
         sys: System,
         project_id: String,
@@ -522,6 +702,7 @@ impl Workbench {
             .await
     }
 
+    /// Renames a conversation session.
     pub async fn rename_session(
         sys: System,
         session_id: String,
@@ -540,6 +721,7 @@ impl Workbench {
             .await
     }
 
+    /// Archives or restores a conversation session.
     pub async fn archive_session(
         sys: System,
         session_id: String,
@@ -555,10 +737,12 @@ impl Workbench {
             .await
     }
 
+    /// Lists saved UI preferences.
     pub async fn preferences(sys: System) -> Result<Vec<PreferenceView>, String> {
         current(&sys)?.call(false, Command::Preferences).await
     }
 
+    /// Persists a single UI preference key-value pair.
     pub async fn set_preference(sys: System, key: String, value: String) -> Result<bool, String> {
         validate_preference(&key, &value)?;
         current(&sys)?
@@ -566,6 +750,7 @@ impl Workbench {
             .await
     }
 
+    /// Reads a paginated slice of messages and pending approvals for a session.
     pub async fn messages(
         sys: System,
         session_id: String,
@@ -581,6 +766,7 @@ impl Workbench {
             .await
     }
 
+    /// Reads a chunk of message text starting at `offset` bytes.
     pub async fn message_text(sys: System, id: String, offset: u64) -> Result<String, String> {
         bounded(&id, 256, "消息 ID")?;
         current(&sys)?
@@ -593,6 +779,7 @@ impl Workbench {
             .await
     }
 
+    /// Reads a chunk of tool input JSON starting at `offset` bytes.
     pub async fn tool_input(sys: System, id: String, offset: u64) -> Result<String, String> {
         bounded(&id, 256, "消息 ID")?;
         current(&sys)?
@@ -605,6 +792,7 @@ impl Workbench {
             .await
     }
 
+    /// Starts a new agent turn with an idempotent client command ID.
     pub async fn start_turn(
         sys: System,
         session_id: String,
@@ -624,6 +812,7 @@ impl Workbench {
             .await
     }
 
+    /// Requests cancellation of an active agent turn.
     pub async fn cancel_turn(
         sys: System,
         session_id: String,
@@ -640,6 +829,7 @@ impl Workbench {
             .await
     }
 
+    /// Submits a user response for a pending permission or elicitation approval.
     pub async fn answer_approval(
         sys: System,
         session_id: String,
@@ -667,6 +857,7 @@ impl Workbench {
             .await
     }
 
+    /// Returns the serialized collaboration state (subagents and team) for a session.
     pub async fn collaboration_state(sys: System, session_id: String) -> Result<String, String> {
         bounded(&session_id, 256, "会话 ID")?;
         current(&sys)?
@@ -677,6 +868,7 @@ impl Workbench {
             .await
     }
 
+    /// Executes a user-initiated collaboration action (`oint_delegate` or `oint_team`).
     pub async fn collaboration_action(
         sys: System,
         session_id: String,

@@ -56,6 +56,37 @@ pub async fn open_folder(root: PathBuf) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Opens a verified local image file in the system default image viewer.
+pub async fn open_local_image(root: Option<PathBuf>, path: String) -> Result<bool, String> {
+    let resolved = resolve_local_image_path(root, &path)?;
+    // Verify it is indeed a supported image file before delegating to the OS shell.
+    let _ = read_verified_image(&resolved)?;
+    let answer = open_path(resolved);
+    answer.await?;
+    Ok(true)
+}
+
+fn resolve_local_image_path(root: Option<PathBuf>, path: &str) -> Result<PathBuf, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.len() > 32_768 || trimmed.chars().any(char::is_control) {
+        return Err("图片路径无效".into());
+    }
+    let normalized = trimmed
+        .strip_prefix("file:///")
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
+    let candidate = PathBuf::from(normalized);
+    if candidate.is_absolute() {
+        candidate
+            .canonicalize()
+            .map_err(|e| format!("无法找到图片文件: {e}"))
+    } else if let Some(root) = root {
+        resolve(&root, normalized)
+    } else {
+        Err("需要绝对路径或已关联项目才能读取图片".into())
+    }
+}
+
 fn resolve(root: &Path, relative: &str) -> Result<PathBuf, String> {
     if relative.len() > 4096 || relative.contains('\0') {
         return Err("文件路径超过限制或包含无效字符".into());
@@ -161,30 +192,40 @@ pub fn read_file(root: PathBuf, relative: String) -> Result<FilePreview, String>
 }
 
 pub fn read_image(root: PathBuf, relative: String) -> Result<String, String> {
-    const MAX_IMAGE_BYTES: u64 = 15 * 1024 * 1024;
-    const MAX_IMAGE_PIXELS: usize = 100_000_000;
     let target = resolve(&root, &relative)?;
+    read_verified_image(&target)
+}
+
+/// Reads an image from either a relative project path or any verified local absolute path.
+/// Magic bytes, dimensions, and byte size are validated before encoding.
+pub fn read_local_image(root: Option<PathBuf>, path: String) -> Result<String, String> {
+    let resolved = resolve_local_image_path(root, &path)?;
+    read_verified_image(&resolved)
+}
+
+fn read_verified_image(target: &Path) -> Result<String, String> {
+    const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+    const MAX_IMAGE_PIXELS: usize = 100_000_000;
     let file = File::open(target).map_err(|e| format!("无法打开图片: {e}"))?;
     let metadata = file
         .metadata()
         .map_err(|e| format!("无法读取图片信息: {e}"))?;
     if !metadata.is_file() || metadata.len() > MAX_IMAGE_BYTES {
-        return Err("图片不是普通文件或超过 15 MiB 预览限制".into());
+        return Err("图片不是普通文件或超过 20 MiB 预览限制".into());
     }
     let mut data = Vec::with_capacity(metadata.len() as usize);
     file.take(MAX_IMAGE_BYTES + 1)
         .read_to_end(&mut data)
         .map_err(|e| format!("无法读取图片: {e}"))?;
     if data.len() as u64 > MAX_IMAGE_BYTES {
-        return Err("图片超过 15 MiB 预览限制".into());
+        return Err("图片超过 20 MiB 预览限制".into());
     }
-    let mime = match relative
-        .rsplit('.')
-        .next()
+    let ext = target
+        .extension()
+        .and_then(|value| value.to_str())
         .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
         "png" if data.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) => "image/png",
         "jpg" | "jpeg" if data.starts_with(&[255, 216, 255]) => "image/jpeg",
         "gif" if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") => "image/gif",
@@ -200,7 +241,21 @@ pub fn read_image(root: PathBuf, relative: String) -> Result<String, String> {
         {
             "image/avif"
         }
-        _ => return Err("不支持此图片格式，或文件内容与扩展名不匹配".into()),
+        _ => {
+            if data.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
+                "image/png"
+            } else if data.starts_with(&[255, 216, 255]) {
+                "image/jpeg"
+            } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+                "image/gif"
+            } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+                "image/webp"
+            } else if data.starts_with(b"BM") {
+                "image/bmp"
+            } else {
+                return Err("不支持此图片格式，或文件内容与扩展名不匹配".into());
+            }
+        }
     };
     let dimensions = imagesize::blob_size(&data).map_err(|_| "图片格式无效或数据不完整")?;
     if dimensions.width == 0
@@ -338,9 +393,41 @@ mod tests {
     }
 
     #[test]
+    fn local_images_outside_project_are_verified_and_readable() {
+        let project = Temp::new();
+        let outside = Temp::new();
+        let outside_png = outside.0.join("capture.png");
+        fs::write(
+            &outside_png,
+            [
+                137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0,
+                1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248,
+                207, 192, 240, 31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68,
+                174, 66, 96, 130,
+            ],
+        )
+        .unwrap();
+        let result = read_local_image(
+            Some(project.0.clone()),
+            outside_png.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(result.starts_with("data:image/png;base64,"));
+        let fake_outside = outside.0.join("bad.png");
+        fs::write(&fake_outside, b"plain text").unwrap();
+        assert!(
+            read_local_image(
+                Some(project.0.clone()),
+                fake_outside.to_string_lossy().into_owned(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn images_over_the_byte_limit_are_rejected() {
         let temp = Temp::new();
-        let mut image = vec![0; 15 * 1024 * 1024 + 1];
+        let mut image = vec![0; 20 * 1024 * 1024 + 1];
         image[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
         fs::write(temp.0.join("large.png"), image).unwrap();
         assert!(read_image(temp.0.clone(), "large.png".into()).is_err());

@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Button, Menu, Tab, Tabs, TitleBar } from "nsh/base";
 import { Icon, type IconName } from "../design/icons";
 import { IconButton, ICON_BUTTON, MENU as MENU_POPUP } from "../design/controls";
@@ -8,6 +8,7 @@ import { GitSurface } from "./git/git-surface";
 import { FilesSurface } from "./files-surface";
 import { AgentsSurface } from "./agents-surface";
 import { TeamSurface } from "./team/team-surface";
+import { TerminalSurface } from "./terminal-surface";
 
 export const INSPECTOR_SURFACES = ["files", "diff", "git", "agents", "team"] as const;
 export type InspectorSurface = typeof INSPECTOR_SURFACES[number];
@@ -15,6 +16,12 @@ export type InspectorPanelSurface = InspectorSurface;
 export type InspectorView = InspectorSurface;
 export type InspectorPanelId = InspectorView | "menu";
 export type InspectorLanguage = "zh" | "en";
+
+interface TerminalTab {
+  id: string;
+  index: number;
+  cwd: string;
+}
 
 export interface InspectorPanelProps {
   open: () => boolean;
@@ -43,7 +50,6 @@ export interface InspectorPanelProps {
   onOpenDirectory: (projectId: string, relativePath: string) => void;
   onOpenFile: (projectId: string, relativePath: string) => void;
   onClearPreview: () => void;
-
 }
 
 export default InspectorPanel;
@@ -51,7 +57,7 @@ export default InspectorPanel;
 const COPY = {
   zh: {
     openSurface: "打开侧栏内容", addSurface: "选择侧栏内容", openSurfaces: "已打开的内容",
-    files: "文件", diff: "差异", git: "Git", agents: "子代理", team: "Agent 团队",
+    files: "文件", diff: "差异", git: "Git", agents: "子代理", team: "Agent 团队", terminal: "终端",
     close: "关闭", inspector: "右侧栏", unavailable: "当前版本尚未接入此功能",
     selectProject: "选择文件项目", noProject: "添加项目后可浏览文件。", openFiles: "打开项目文件",
     parent: "返回上一级", refresh: "刷新文件", reading: "读取中…", retry: "重试",
@@ -61,7 +67,7 @@ const COPY = {
   },
   en: {
     openSurface: "Open a surface", addSurface: "Choose sidebar content", openSurfaces: "Open surfaces",
-    files: "Files", diff: "Changes", git: "Git", agents: "Subagents", team: "Agent team",
+    files: "Files", diff: "Changes", git: "Git", agents: "Subagents", team: "Agent team", terminal: "Terminal",
     close: "Close", inspector: "Right sidebar", unavailable: "This feature is not connected in the current version.",
     selectProject: "Choose file project", noProject: "Add a project to browse its files.", openFiles: "Open project files",
     parent: "Go to parent directory", refresh: "Refresh files", reading: "Loading…", retry: "Retry",
@@ -81,71 +87,279 @@ function SurfaceIcon(props: { surface: InspectorView; size: number }) {
   return <Icon name={SURFACE_ICON_NAMES[props.surface]} size={props.size} />;
 }
 
+/**
+ * Electron-matched right-sidebar tab item:
+ * - On hover or focus-within, the leading surface icon fades out and a close (X) button overlays the exact left icon slot.
+ * - Keeps tab width completely stable with zero layout shift.
+ */
+function InspectorTabItem(props: {
+  id: string;
+  label: string;
+  closeLabel: string;
+  icon: IconName;
+  active: boolean;
+  onSelect(): void;
+  onClose(): void;
+}) {
+  return (
+    <View
+      class={`group relative h-7 max-w-[168px] min-w-0 shrink-0 flex-row items-center rounded-[7px] transition-colors ${props.active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+    >
+      <Tab
+        testID={`inspector-tab-${props.id}`}
+        selected={props.active}
+        accessibilityLabel={props.label}
+        tooltip={props.label}
+        class="h-7 min-w-0 flex-row items-center gap-1.5 rounded-[7px] px-2 text-xs focus-visible:bg-accent"
+        onPress={props.onSelect}
+      >
+        <View class="h-4 w-4 shrink-0 items-center justify-center opacity-100 group-hover:opacity-0 group-focus-within:opacity-0">
+          <Icon name={props.icon} size={14} />
+        </View>
+        <Text class="min-w-0 truncate text-xs">{props.label}</Text>
+      </Tab>
+      <Button
+        testID={`inspector-close-${props.id}`}
+        class="absolute top-1 left-1.5 h-5 w-5 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-border/80 hover:text-foreground focus-visible:bg-border/80 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+        accessibilityLabel={props.closeLabel}
+        tooltip={props.closeLabel}
+        onPress={props.onClose}
+      >
+        <Icon name="close" size={12} />
+      </Button>
+    </View>
+  );
+}
+
 export function InspectorPanel(props: InspectorPanelProps) {
   const text = () => COPY[props.language?.() ?? "zh"];
+  const terminals = signal<TerminalTab[]>([]);
+  const activeTerminal = signal<string | null>(null);
+  let terminalSequence = 0;
+
   const opened = (): InspectorView[] => {
     const result = [...new Set(props.surfaces())];
     const active = props.panel();
     if (active !== "menu" && !result.includes(active)) result.push(active);
     return result;
   };
+  const totalTabCount = () => opened().length + terminals().length;
   const supported = (surface: InspectorView) => INSPECTOR_SURFACES.includes(surface);
+
   const choose = (surface: InspectorView) => {
     if (!supported(surface)) return;
+    activeTerminal.set(null);
     const next = opened();
     if (!next.includes(surface)) next.push(surface);
     props.onSurfacesChange(next);
     props.onPanelChange(surface);
     props.onOpenChange(true);
   };
-  const close = (surface: InspectorView) => {
-    const next = opened().filter((item) => item !== surface);
-    props.onSurfacesChange(next);
-    if (props.panel() === surface) props.onPanelChange(next[next.length - 1] ?? "menu");
 
+  const openTerminal = () => {
+    terminalSequence += 1;
+    const id = `t-${terminalSequence}`;
+    const cwd = props.project()?.path ?? "";
+    terminals.update((items) => [...items, { id, index: terminalSequence, cwd }]);
+    activeTerminal.set(id);
+    props.onOpenChange(true);
   };
 
-  return <View testID={props.open() ? "inspector-panel" : undefined} role="region" accessibilityLabel={text().inspector} class="min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
-    <TitleBar class="h-11 min-w-0 shrink-0"><View testID={props.open() ? "inspector-header" : undefined} class="min-w-0 flex-1 flex-row items-center gap-1 px-2">
-      {opened().length > 0 && <Scroll horizontal scrollbar={false} class="min-w-0 shrink" contentClass="flex-row items-center">
-        <Tabs testID="inspector-tabs" orientation="horizontal" accessibilityLabel={text().openSurfaces} class="flex-row items-center gap-1">
-          <Each of={opened()} key={(surface) => surface}>
-            {(surface) => <View class={`h-7 min-w-0 flex-row items-center rounded-[7px] ${props.panel() === surface() ? "bg-muted text-foreground" : "text-muted-foreground"}`}>
-              <Tab testID={`inspector-tab-${surface()}`} selected={props.panel() === surface()} accessibilityLabel={text()[surface()]} class="h-7 min-w-0 max-w-[148px] flex-row items-center gap-1.5 rounded-md px-2 text-xs hover:text-foreground focus-visible:bg-accent" onPress={() => choose(surface())}>
-                <SurfaceIcon surface={surface()} size={14} />
-                <Text class="min-w-0 line-clamp-1 text-xs">{text()[surface()]}</Text>
-              </Tab>
-              <Button testID={`inspector-close-${surface()}`} class="mr-0.5 h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent" accessibilityLabel={`${text().close}: ${text()[surface()]}`} onPress={() => close(surface())}><Icon name="close" size={12} /></Button>
-            </View>}
-          </Each>
-        </Tabs>
-      </Scroll>}
-      <Menu presentation="popover" placement="bottom" align="start" offset={8} defaultOpen={false} popupClass={MENU_POPUP} trigger={<Button testID="inspector-add-surface" class={ICON_BUTTON} accessibilityLabel={text().addSurface} tooltip={<Text class="text-xs">{text().addSurface}</Text>}><Icon name="plus" size={16} /></Button>}>
-        <Each of={INSPECTOR_SURFACES} key={(surface) => surface}>
-          {(surface) => <ActionMenuItem testID={`inspector-add-${surface()}`} disabled={!supported(surface())}
-            presentation={{ label: text()[surface()], icon: SURFACE_ICON_NAMES[surface()] }} onSelect={() => choose(surface())} />}
-        </Each>
-      </Menu>
-      <View class="min-w-0 flex-1" />
-      <IconButton testID={props.open() ? "toggle-inspector" : ""} icon="panelRightClose" expanded label={props.language?.() === "en" ? "Collapse right sidebar" : "收起右侧栏"} onPress={() => props.onOpenChange(false)} />
-    </View></TitleBar>
-    {props.panel() === "menu" ? <Scroll testID="inspector-chooser" class="min-h-0 min-w-0 flex-1" contentClass="grow items-center justify-center p-6">
-      <View class="w-full max-w-[260px]">
-        <Text role="header" accessibilityLevel={2} class="mb-4 text-center text-sm font-medium">{text().openSurface}</Text>
-        <Each of={INSPECTOR_SURFACES} key={(surface) => surface}>
-          {(surface) => <Button testID={`inspector-choose-${surface()}`} disabled={!supported(surface())} tooltip={supported(surface()) ? undefined : text().unavailable} class="disabled:opacity-50 min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-muted focus-visible:bg-muted" onPress={() => choose(surface())}>
-            <SurfaceIcon surface={surface()} size={18} /><Text class="flex-1 text-[13px]">{text()[surface()]}</Text><Icon name="chevronRight" size={14} class="text-muted-foreground" />
-          </Button>}
-        </Each>
-      </View>
-    </Scroll> : <View role="tabpanel" accessibilityLabel={text()[props.panel() as InspectorView]} class="min-h-0 min-w-0 flex-1">
-      {props.panel() === "files" ? <FilesSurface inspector={props} text={text} />
-        : props.panel() === "git" || props.panel() === "diff" ? <GitSurface project={props.project()} grouped={props.panel() === "git"} />
-        : props.panel() === "agents" ? <AgentsSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} projects={props.projects?.()} selectedAgentId={props.selectedAgentId?.()} selectionVersion={props.agentSelectionVersion?.()} language={props.language?.()} onSelectSession={props.onSelectSession} />
-        : props.panel() === "team" ? <TeamSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} language={props.language?.()} onSelectSession={props.onSelectSession} />
-        : <Scroll class="min-h-0 flex-1" contentClass="p-4"><Text testID="inspector-unavailable" accessibilityLiveRegion="polite" class="text-xs leading-5 text-muted-foreground">{text().unavailable}</Text></Scroll>}
-    </View>}
-  </View>;
+  const closeSurface = (surface: InspectorView) => {
+    const remainingCount = totalTabCount() - 1;
+    const next = opened().filter((item) => item !== surface);
+    props.onSurfacesChange(next);
+    if (activeTerminal() === null && props.panel() === surface) {
+      if (next.length > 0) {
+        props.onPanelChange(next[next.length - 1]);
+      } else if (terminals().length > 0) {
+        props.onPanelChange("menu");
+        activeTerminal.set(terminals()[terminals().length - 1].id);
+      } else {
+        props.onPanelChange("menu");
+      }
+    }
+    if (remainingCount <= 0) {
+      props.onOpenChange(false);
+    }
+  };
+
+  const closeTerminal = (id: string) => {
+    const list = terminals();
+    const index = list.findIndex((item) => item.id === id);
+    const nextTerminals = list.filter((item) => item.id !== id);
+    terminals.set(nextTerminals);
+    if (activeTerminal() === id) {
+      const replacement = nextTerminals[Math.min(Math.max(index, 0), Math.max(nextTerminals.length - 1, 0))];
+      if (replacement) {
+        activeTerminal.set(replacement.id);
+      } else {
+        activeTerminal.set(null);
+        const surfaces = opened();
+        if (props.panel() === "menu" && surfaces.length > 0) {
+          props.onPanelChange(surfaces[surfaces.length - 1]);
+        }
+      }
+    }
+    if (opened().length + nextTerminals.length <= 0) {
+      props.onOpenChange(false);
+    }
+  };
+
+  const viewingTerminal = () => activeTerminal() !== null && terminals().some((item) => item.id === activeTerminal());
+
+  return (
+    <View
+      testID={props.open() ? "inspector-panel" : undefined}
+      role="region"
+      accessibilityLabel={text().inspector}
+      class="min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !viewingTerminal()) {
+          props.onOpenChange(false);
+        }
+      }}
+    >
+      <TitleBar class="h-11 min-w-0 shrink-0">
+        <View testID={props.open() ? "inspector-header" : undefined} class="min-w-0 flex-1 flex-row items-center gap-1 px-2">
+          {totalTabCount() > 0 && (
+            <Scroll horizontal scrollbar={false} class="min-w-0 shrink" contentClass="flex-row items-center">
+              <Tabs testID="inspector-tabs" orientation="horizontal" accessibilityLabel={text().openSurfaces} class="flex-row items-center gap-1">
+                <Each of={opened()} key={(surface) => surface}>
+                  {(surface) => (
+                    <InspectorTabItem
+                      id={surface()}
+                      label={text()[surface()]}
+                      closeLabel={`${text().close}: ${text()[surface()]}`}
+                      icon={SURFACE_ICON_NAMES[surface()]}
+                      active={!viewingTerminal() && props.panel() === surface()}
+                      onSelect={() => choose(surface())}
+                      onClose={() => closeSurface(surface())}
+                    />
+                  )}
+                </Each>
+                <Each of={terminals()} key={(item) => item.id}>
+                  {(item) => {
+                    const label = `${text().terminal} ${item().index}`;
+                    return (
+                      <InspectorTabItem
+                        id={`terminal-${item().id}`}
+                        label={label}
+                        closeLabel={`${text().close}: ${label}`}
+                        icon="inspectorTerminal"
+                        active={activeTerminal() === item().id}
+                        onSelect={() => { activeTerminal.set(item().id); }}
+                        onClose={() => closeTerminal(item().id)}
+                      />
+                    );
+                  }}
+                </Each>
+              </Tabs>
+            </Scroll>
+          )}
+          <Menu
+            presentation="popover"
+            placement="bottom"
+            align="start"
+            offset={8}
+            defaultOpen={false}
+            popupClass={MENU_POPUP}
+            trigger={
+              <Button testID="inspector-add-surface" class={ICON_BUTTON} accessibilityLabel={text().addSurface} tooltip={text().addSurface}>
+                <Icon name="plus" size={16} />
+              </Button>
+            }
+          >
+            <Each of={INSPECTOR_SURFACES} key={(surface) => surface}>
+              {(surface) => (
+                <ActionMenuItem
+                  testID={`inspector-add-${surface()}`}
+                  disabled={!supported(surface())}
+                  presentation={{ label: text()[surface()], icon: SURFACE_ICON_NAMES[surface()] }}
+                  onSelect={() => choose(surface())}
+                />
+              )}
+            </Each>
+            <ActionMenuItem
+              testID="inspector-add-terminal"
+              presentation={{ label: text().terminal, icon: "inspectorTerminal" }}
+              onSelect={openTerminal}
+            />
+          </Menu>
+          <View class="min-w-0 flex-1" />
+          <IconButton
+            testID={props.open() ? "toggle-inspector" : ""}
+            icon="panelRightClose"
+            expanded
+            label={props.language?.() === "en" ? "Collapse right sidebar" : "收起右侧栏"}
+            onPress={() => props.onOpenChange(false)}
+          />
+        </View>
+      </TitleBar>
+
+      {!viewingTerminal() && props.panel() === "menu" ? (
+        <Scroll testID="inspector-chooser" class="min-h-0 min-w-0 flex-1" contentClass="grow items-center justify-center p-6">
+          <View class="w-full max-w-[260px]">
+            <Text role="header" accessibilityLevel={2} class="mb-4 text-center text-sm font-medium">{text().openSurface}</Text>
+            <Each of={INSPECTOR_SURFACES} key={(surface) => surface}>
+              {(surface) => (
+                <Button
+                  testID={`inspector-choose-${surface()}`}
+                  disabled={!supported(surface())}
+                  tooltip={supported(surface()) ? undefined : text().unavailable}
+                  class="min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
+                  onPress={() => choose(surface())}
+                >
+                  <SurfaceIcon surface={surface()} size={18} />
+                  <Text class="flex-1 text-[13px]">{text()[surface()]}</Text>
+                  <Icon name="chevronRight" size={14} class="text-muted-foreground" />
+                </Button>
+              )}
+            </Each>
+            <Button
+              testID="inspector-choose-terminal"
+              class="min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-muted focus-visible:bg-muted"
+              onPress={openTerminal}
+            >
+              <Icon name="inspectorTerminal" size={18} />
+              <Text class="flex-1 text-[13px]">{text().terminal}</Text>
+              <Icon name="chevronRight" size={14} class="text-muted-foreground" />
+            </Button>
+          </View>
+        </Scroll>
+      ) : null}
+
+      {!viewingTerminal() && props.panel() !== "menu" ? (
+        <View role="tabpanel" accessibilityLabel={text()[props.panel() as InspectorView]} class="min-h-0 min-w-0 flex-1">
+          {props.panel() === "files" ? <FilesSurface inspector={props} text={text} />
+            : props.panel() === "git" ? <GitSurface project={props.project()} grouped />
+            : props.panel() === "diff" ? <GitSurface project={props.project()} grouped={false} />
+            : props.panel() === "agents" ? <AgentsSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} projects={props.projects?.()} language={props.language?.()} selectedAgentId={props.selectedAgentId?.()} selectionVersion={props.agentSelectionVersion?.()} onSelectSession={props.onSelectSession} />
+            : props.panel() === "team" ? <TeamSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} projects={props.projects?.()} language={props.language?.()} onSelectSession={props.onSelectSession} />
+            : <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center p-6"><Text class="text-xs text-muted-foreground">{text().unavailable}</Text></Scroll>}
+        </View>
+      ) : null}
+
+      <Each of={terminals()} key={(item) => item.id}>
+        {(item) => (
+          <View
+            role="tabpanel"
+            accessibilityLabel={`${text().terminal} ${item().index}`}
+            class={activeTerminal() === item().id ? "min-h-0 min-w-0 flex-1" : "hidden"}
+          >
+            <TerminalSurface
+              id={item().id}
+              cwd={item().cwd}
+              visible={props.open() && activeTerminal() === item().id}
+            />
+          </View>
+        )}
+      </Each>
+    </View>
+  );
 }
 
-export type SurfaceProps = { inspector: InspectorPanelProps; text: () => InspectorText };
+export interface SurfaceProps {
+  inspector: InspectorPanelProps;
+  text: () => InspectorText;
+}

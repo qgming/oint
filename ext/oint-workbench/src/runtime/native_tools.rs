@@ -199,26 +199,6 @@ impl Actor {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::tool_enabled;
-
-    #[test]
-    fn builtin_tools_default_on_and_independently_respect_saved_preferences() {
-        assert!(tool_enabled(&[], "oint_delegate"));
-        assert!(tool_enabled(&[], "oint_team"));
-        let preferences = vec![("builtinTool.oint_delegate".into(), "false".into())];
-        assert!(!tool_enabled(&preferences, "oint_delegate"));
-        assert!(tool_enabled(&preferences, "oint_team"));
-        let preferences = vec![
-            ("builtinTool.oint_delegate".into(), "true".into()),
-            ("builtinTool.oint_team".into(), "false".into()),
-        ];
-        assert!(tool_enabled(&preferences, "oint_delegate"));
-        assert!(!tool_enabled(&preferences, "oint_team"));
-    }
-}
-
 fn tool_enabled(preferences: &[(String, String)], tool: &str) -> bool {
     preferences
         .iter()
@@ -242,4 +222,24 @@ pub(super) fn take_host_tools(
         }
     }
     (native, tools)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tool_enabled;
+
+    #[test]
+    fn builtin_tools_default_on_and_independently_respect_saved_preferences() {
+        assert!(tool_enabled(&[], "oint_delegate"));
+        assert!(tool_enabled(&[], "oint_team"));
+        let preferences = vec![("builtinTool.oint_delegate".into(), "false".into())];
+        assert!(!tool_enabled(&preferences, "oint_delegate"));
+        assert!(tool_enabled(&preferences, "oint_team"));
+        let preferences = vec![
+            ("builtinTool.oint_delegate".into(), "true".into()),
+            ("builtinTool.oint_team".into(), "false".into()),
+        ];
+        assert!(tool_enabled(&preferences, "oint_delegate"));
+        assert!(!tool_enabled(&preferences, "oint_team"));
+    }
 }

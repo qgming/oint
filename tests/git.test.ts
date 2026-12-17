@@ -44,3 +44,26 @@ test("Git reloads after error and stages only the explicitly selected path", asy
   await app.waitFor("id:git-toggle-changes-src/a.ts");
   expect(model.stages).toEqual([["project-1", "src/a.ts", true], ["project-1", "src/a.ts", false]]);
 });
+
+test("Git supports branch switching/creation, stage all, and commit form", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  model.git.files = [{ ...changed, index: " " }];
+  await app.press("id:inspector-choose-git");
+  await app.waitFor("id:git-stage-all");
+  // Stage all changes and verify commit button activates once message is entered
+  await app.press("id:git-stage-all");
+  await app.waitFor("id:git-unstage-all");
+  expect(app.enabled("id:git-commit-submit")).toBe(false);
+  await app.type("id:git-commit-message", "feat: polish git inspector");
+  await app.waitUntil(() => app.enabled("id:git-commit-submit"));
+  await app.press("id:git-commit-submit");
+  await app.waitUntil(() => model.git.files.length === 0);
+  // Open branch menu and create a new branch
+  await app.press("id:git-branch-trigger");
+  await app.waitFor("id:git-branch-search");
+  await app.type("id:git-branch-search", "feat/nsh-polish");
+  await app.waitFor("id:git-branch-create");
+  await app.press("id:git-branch-create");
+  await app.waitUntil(() => model.git.branch === "feat/nsh-polish");
+});

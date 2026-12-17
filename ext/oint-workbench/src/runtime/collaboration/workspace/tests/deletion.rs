@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime::{ChangeStamp, collaboration::GroupStore};
 use oint_core::{BackendId, Participant, PermissionMode, Workbench};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::watch;
 
 fn make_actor(data: &Path) -> Actor {
@@ -19,6 +19,7 @@ fn make_actor(data: &Path) -> Actor {
         last: HashMap::new(),
         failures: HashMap::new(),
         catalog: None,
+        model_cache: Arc::new(crate::model_catalog::CatalogCache::open(data)),
         error: None,
         changes,
         runtime_id,

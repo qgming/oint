@@ -1,5 +1,5 @@
 import { cleanup, PanResponder, reduceMotion, signal, View, type JSX, type ViewRef } from "nsh";
-import { animateFrame, SIDEBAR_DURATION_MS, SIDEBAR_LAYOUT_ANIMATION } from "./motion";
+import { animateFrame, drawerShellStyle, SIDEBAR_DURATION_MS, SIDEBAR_LAYOUT_ANIMATION } from "./motion";
 
 export interface DrawerAnimator {
   bind(node: ViewRef | null): void;
@@ -7,7 +7,7 @@ export interface DrawerAnimator {
   prepare(nextOpen: boolean): void;
 }
 
-/** Coordinates native layout animation + 200ms exit retention for a collapsible side drawer. */
+/** Coordinates native layout animation + GPU-accelerated directional slide + exit retention for a collapsible side drawer. */
 export function createDrawerAnimator(open: () => boolean): DrawerAnimator {
   let frame: ViewRef | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -31,7 +31,7 @@ export function createDrawerAnimator(open: () => boolean): DrawerAnimator {
       timer = setTimeout(() => {
         timer = undefined;
         closing.set(false);
-      }, SIDEBAR_DURATION_MS + 20);
+      }, SIDEBAR_DURATION_MS + 30);
     }
   };
 
@@ -152,9 +152,10 @@ export interface AnimatedWorkbenchPanelsProps {
 }
 
 /**
- * Three-column workbench layout replicating oint-old's ResizableSidebar + ResizableInspector:
- * - Persistent 0-width clip frames animate smoothly via native `animateLayout` (200ms cubic-bezier(0.77, 0, 0.175, 1))
- * - Fixed-width inner shells slide cleanly without squishing or re-wrapping content
+ * Three-column workbench layout with directional GPU-accelerated edge slide:
+ * - Outer clip frames animate width natively via `animateLayout` (220ms cubic-bezier(0.22, 1, 0.36, 1))
+ * - Inner fixed-width drawer shells glide directly from/to their respective left/right window edges
+ *   using native `transform` (`translateX`) + subtle opacity ramp on the same curve — no squishing or popping
  * - Instant drag resizing with double-click reset and keyboard support
  */
 export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
@@ -163,13 +164,13 @@ export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
       <View
         ref={props.sidebarAnimator.bind}
         style={{ width: props.sidebarOpen ? props.sidebarSize : 0 }}
-        class="relative h-full shrink-0 flex-row justify-end overflow-hidden bg-sidebar"
+        class="relative h-full shrink-0 overflow-hidden bg-sidebar"
         accessibilityElementsHidden={!props.sidebarOpen}
         importantForAccessibility={props.sidebarOpen ? "auto" : "no-hide-descendants"}
       >
         <View
-          style={{ width: props.sidebarSize, pointerEvents: props.sidebarOpen ? "auto" : "none" }}
-          class="h-full shrink-0 border-r border-border"
+          style={drawerShellStyle("left", props.sidebarOpen, props.sidebarSize)}
+          class="absolute top-0 bottom-0 left-0 shrink-0 border-r border-border bg-sidebar"
         >
           <View class="min-h-0 flex-1">
             {props.sidebarAnimator.mounted() && props.sidebar}
@@ -206,13 +207,13 @@ export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
       <View
         ref={props.inspectorAnimator.bind}
         style={{ width: props.inspectorOpen ? props.inspectorSize : 0 }}
-        class="relative h-full shrink-0 flex-row justify-start overflow-hidden bg-background"
+        class="relative h-full shrink-0 overflow-hidden bg-background"
         accessibilityElementsHidden={!props.inspectorOpen}
         importantForAccessibility={props.inspectorOpen ? "auto" : "no-hide-descendants"}
       >
         <View
-          style={{ width: props.inspectorSize, pointerEvents: props.inspectorOpen ? "auto" : "none" }}
-          class="h-full shrink-0 border-l border-border"
+          style={drawerShellStyle("right", props.inspectorOpen, props.inspectorSize)}
+          class="absolute top-0 right-0 bottom-0 shrink-0 border-l border-border bg-background"
         >
           <View class="min-h-0 flex-1">
             {props.inspectorAnimator.mounted() && props.inspector}

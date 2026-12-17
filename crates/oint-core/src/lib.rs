@@ -1819,7 +1819,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn configuration_rejects_unknown_values_relative_paths_and_oversized_input() {
         let (_directory, workbench, _project, session) = setup();
         let before = workbench.overview().unwrap();

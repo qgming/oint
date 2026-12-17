@@ -1,5 +1,6 @@
 //! UI wire types belong to this bridge, not to the storage or transport crates.
 use nsh_core::prelude::*;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, JsObject)]
 pub struct BackendView {
@@ -19,7 +20,7 @@ pub struct BackendView {
     pub detected_magpie_path: String,
 }
 
-#[derive(Clone, Debug, JsObject)]
+#[derive(Clone, Debug, JsObject, Serialize, Deserialize)]
 pub struct ModelView {
     pub id: String,
     pub label: String,
@@ -29,7 +30,7 @@ pub struct ModelView {
     pub default_reasoning_effort: String,
 }
 
-#[derive(Clone, Debug, JsObject)]
+#[derive(Clone, Debug, JsObject, Serialize, Deserialize)]
 pub struct ModelCatalogView {
     pub models: Vec<ModelView>,
     pub default_model: String,

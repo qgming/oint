@@ -11,7 +11,86 @@ pub struct Launcher {
     magpie_executable: Option<PathBuf>,
 }
 
-fn npm_entry(backend: Backend, bin: &Path) -> Option<PathBuf> {
+fn parse_shim_entry(shim_path: &Path) -> Option<PathBuf> {
+    let dir = shim_path.parent()?;
+    let content = std::fs::read_to_string(shim_path).ok()?;
+    let mut fallback_js = None;
+    for line in content.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("node_modules") {
+            continue;
+        }
+        // Extract quoted or space-delimited tokens referencing %dp0% or $basedir
+        for raw in line.split('"') {
+            let trimmed = raw.trim();
+            let rest = trimmed
+                .strip_prefix("%dp0%\\")
+                .or_else(|| trimmed.strip_prefix("%dp0%/"))
+                .or_else(|| trimmed.strip_prefix("$basedir/"))
+                .or_else(|| trimmed.strip_prefix("$basedir\\"))
+                .or_else(|| trimmed.strip_prefix("%~dp0"));
+            let Some(rel) = rest else {
+                continue;
+            };
+            let rel = rel.trim_start_matches(['\\', '/']);
+            if !rel.to_ascii_lowercase().starts_with("node_modules") {
+                continue;
+            }
+            let candidate = dir.join(rel.replace('/', "\\"));
+            if !candidate.is_file() {
+                continue;
+            }
+            if candidate
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                return Some(candidate);
+            }
+            if candidate.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("js")
+                    || ext.eq_ignore_ascii_case("mjs")
+                    || ext.eq_ignore_ascii_case("cjs")
+            }) && fallback_js.is_none()
+            {
+                fallback_js = Some(candidate);
+            }
+        }
+    }
+    fallback_js
+}
+
+fn find_node_executable(near: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = near {
+        let sibling = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    let binary = if cfg!(windows) { "node.exe" } else { "node" };
+    if let Some(found) = std::env::split_paths(&search)
+        .filter(|entry| entry.is_absolute())
+        .map(|dir| dir.join(binary))
+        .find(|file| file.is_file())
+    {
+        return Some(found);
+    }
+    if cfg!(windows) {
+        let mut extras = Vec::new();
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            extras.push(PathBuf::from(pf).join("nodejs").join("node.exe"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            extras.push(PathBuf::from(local).join("Programs/nodejs/node.exe"));
+        }
+        if let Some(found) = extras.into_iter().find(|file| file.is_file()) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn npm_entry(backend: Backend, bin: &Path, shim_path: Option<&Path>) -> Option<PathBuf> {
     let modules = bin.join("node_modules");
     let platform = if cfg!(target_arch = "aarch64") {
         "arm64"
@@ -24,9 +103,13 @@ fn npm_entry(backend: Backend, bin: &Path) -> Option<PathBuf> {
         "x86_64"
     };
     let candidates = match backend {
-        Backend::Claude => vec!["@anthropic-ai/claude-code/bin/claude.exe".to_owned()],
+        Backend::Claude => vec![
+            "@anthropic-ai/claude-code/bin/claude.exe".to_owned(),
+            "@anthropic-ai/claude-code/cli.js".to_owned(),
+        ],
         Backend::OpenCode => vec![
             "@opencode/cli/bin/opencode.exe".to_owned(),
+            format!("@opencode/cli/node_modules/@opencode/cli-windows-{platform}/bin/opencode.exe"),
             format!("opencode-ai/node_modules/opencode-windows-{platform}/bin/opencode.exe"),
         ],
         Backend::Codex => {
@@ -39,6 +122,7 @@ fn npm_entry(backend: Backend, bin: &Path) -> Option<PathBuf> {
                         format!("{prefix}{package}/codex/codex.exe"),
                     ]
                 })
+                .chain(std::iter::once("@openai/codex/bin/codex.js".to_owned()))
                 .collect()
         }
         Backend::Pi => vec![
@@ -51,6 +135,7 @@ fn npm_entry(backend: Backend, bin: &Path) -> Option<PathBuf> {
         .into_iter()
         .map(|file| modules.join(file))
         .find(|file| file.is_file())
+        .or_else(|| shim_path.and_then(parse_shim_entry))
 }
 
 impl Launcher {
@@ -64,24 +149,22 @@ impl Launcher {
             .unwrap_or("")
             .to_ascii_lowercase();
         let entry = match extension.as_str() {
-            "exe" => path.to_owned(),
-            "js" | "mjs" if backend == Backend::Pi => path.to_owned(),
-            "cmd" | "ps1" | "" => npm_entry(backend, path.parent().ok_or("缺少安装目录")?)
-                .ok_or("未找到对应的 npm 平台包，请指定真实的 .exe 或 Pi cli.js")?,
+            "exe" | "com" => path.to_owned(),
+            "js" | "mjs" | "cjs" => path.to_owned(),
+            "cmd" | "bat" | "ps1" | "" => {
+                npm_entry(backend, path.parent().ok_or("缺少安装目录")?, Some(path))
+                    .ok_or("未找到对应的 npm 平台包，请指定真实的 .exe 或 CLI 入口脚本")?
+            }
             _ => return Err("不支持该入口，请指定 CLI 可执行文件".into()),
         };
         let (executable, script) = if entry
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"))
         {
             (entry, None)
         } else {
-            let search = std::env::var_os("PATH").unwrap_or_default();
-            let node = std::env::split_paths(&search)
-                .filter(|entry| entry.is_absolute())
-                .map(|dir| dir.join("node.exe"))
-                .find(|file| file.is_file())
-                .ok_or("Pi 需要 PATH 中的 node.exe")?;
+            let node = find_node_executable(path.parent())
+                .ok_or("此 CLI 需要 Node.js，请确保 node.exe 在 PATH 或默认安装目录中")?;
             (node, Some(entry))
         };
         Ok(Self {
