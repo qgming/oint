@@ -50,13 +50,6 @@ export function AgentsSurface(props: CollaborationSurfaceProps) {
   const nativeAgent = () => nativeAgents().find((item) => nativeSelection(item) === selected());
   const tasks = () => view.state()?.tasks.filter((item) => item.childSessionId === selected()).sort((first, second) => second.createdAt - first.createdAt) ?? [];
   const taskStatus = (task: Delegation) => task.status === "completed" ? "completed" : ["failed", "error", "errored"].includes(task.status) ? "failed" : activeDelegation(task.status) ? "running" : task.status;
-  const task = () => tasks()[0];
-  const detailLabel = () => {
-    const current = agent();
-    if (current) return [backendLabel(current.backend), current.model, collaborationStatus(task()?.status ?? current.status, text()), current.cwd, current.workspace?.branch].filter(Boolean).join(" · ");
-    const native = nativeAgent();
-    return native ? [backendLabel(native.backend), native.model, collaborationStatus(native.status, text()), native.instruction].filter(Boolean).join(" · ") : "";
-  };
   const project = () => props.projects?.find((item) => item.id === props.session?.projectId);
   const timeline = createAgentTimeline(() => agent()?.id ?? "");
   const disabled = () => view.busy() || !props.session || props.session.archived;
@@ -85,29 +78,26 @@ export function AgentsSurface(props: CollaborationSurfaceProps) {
   };
 
   return <View testID="agents-surface" class="min-h-0 min-w-0 flex-1">
-    <View class="min-h-10 min-w-0 shrink-0 flex-row items-center gap-1.5 border-b border-border px-2">
-      {(agent() || nativeAgent()) && <IconButton testID="agents-back" icon="chevronLeft" label={text().back} onPress={() => { selected.set(""); }} />}
-      {(agent() || nativeAgent()) ? <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium">{agent()?.name ?? nativeAgent()?.name}</Text> : <View class="min-w-0 flex-1" />}
-      {(agent() || nativeAgent()) && <View class="h-7 w-7 items-center justify-center rounded-md" accessibilityLabel={detailLabel()} tooltip={detailLabel()}><View class="relative"><AgentIcon backend={agent()?.backend ?? nativeAgent()?.backend ?? ""} size={16} /><View class="absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-background"><StatusDot status={task()?.status ?? agent()?.status ?? nativeAgent()?.status ?? "idle"} size={7} /></View></View></View>}
-      {agent() && task() && activeDelegation(task()!.status) && <IconButton testID="agent-cancel-task" icon="stop" label={text().cancelTask} disabled={disabled()} onPress={() => { const active = task(); if (active) void view.run("oint_delegate", { action: "cancel", taskId: active.taskId }); }} />}
-      {!agent() && !nativeAgent() && <Button testID="agents-delegate" class={QUIET_BUTTON} disabled={disabled()} onPress={() => creating.set(!creating())}><Icon name="plus" size={13} /><Text>{text().delegate}</Text></Button>}
-      {agent() && props.onSelectSession && <IconButton testID="agent-open-session" icon="external" label={text().viewConversation} onPress={() => { const target = agent(); if (target) props.onSelectSession?.(target.id); }} />}
-      <IconButton testID="agents-refresh" icon="refresh" label={text().refresh} disabled={view.loading() || !props.session} onPress={() => { void view.refresh(); void timeline.refresh(); }} />
-    </View>
     <CollaborationNotice view={view} text={text()} />
     {creating() && props.session && <SpawnForm session={props.session} catalog={props.catalog} team={false} text={text()} disabled={disabled()} onCancel={() => creating.set(false)} onSubmit={async (input) => !!await view.run("oint_delegate", { action: "delegate", backend: input.backend, model: input.model, reasoningEffort: input.reasoningEffort, task: input.task, workspace: input.workspace })} />}
-    {!props.session ? <Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text> : nativeAgent() ? <NativeTranscript agent={nativeAgent()!} text={text()} english={props.language === "en"} /> : !agent() ? <View testID="agent-list" class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" contentClass="p-2"><Each of={agents()} key={(item) => item.id}>{(item) => <AgentRow agent={item()} task={view.state()?.tasks.filter((entry) => entry.childSessionId === item().id).at(-1)} parent={view.state() ? participantName(view.state()!, item().parent) : item().parent} text={text()} onSelect={() => selected.set(item().id)} />}</Each>
-      {!!nativeAgents().length && <View class="mt-2 border-t border-border pt-2"><Each of={nativeAgents()} key={(item) => nativeSelection(item)}>{(item) => <NativeAgentRow agent={item()} onSelect={() => selected.set(nativeSelection(item()))} />}</Each></View>}
-      {!agents().length && !nativeAgents().length && !view.loading() && <Text class="px-2 py-3 text-xs leading-5 text-muted-foreground">{text().noAgents}</Text>}
-    </Scroll></View> : <>
+    {!props.session ? <Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text> : nativeAgent() ? <View class="min-h-0 min-w-0 flex-1">
+      <Button testID="agents-back" class={`${QUIET_BUTTON} mx-2 mt-1.5 self-start`} onPress={() => selected.set("")}><Icon name="chevronLeft" size={14} /><Text>{text().back}</Text></Button>
+      <NativeTranscript agent={nativeAgent()!} text={text()} english={props.language === "en"} />
+    </View> : !agent() ? <View testID="agent-list" class="min-h-0 flex-1">
+      <Scroll class="min-h-0 flex-1" contentClass="p-2">
+        <Each of={agents()} key={(item) => item.id}>{(item) => <AgentRow agent={item()} task={view.state()?.tasks.filter((entry) => entry.childSessionId === item().id).at(-1)} parent={view.state() ? participantName(view.state()!, item().parent) : item().parent} text={text()} onSelect={() => selected.set(item().id)} />}</Each>
+        {!!nativeAgents().length && <View class="mt-2 border-t border-border pt-2"><Each of={nativeAgents()} key={(item) => nativeSelection(item)}>{(item) => <NativeAgentRow agent={item()} onSelect={() => selected.set(nativeSelection(item()))} />}</Each></View>}
+        {!agents().length && !nativeAgents().length && !view.loading() && <Text class="px-2 py-3 text-xs leading-5 text-muted-foreground">{text().noAgents}</Text>}
+        <View class="mt-2 flex-row items-center justify-end gap-1 border-t border-border pt-2"><IconButton testID="agents-list-refresh" icon="refresh" label={text().refresh} disabled={view.loading() || !props.session} onPress={() => { void view.refresh(); void timeline.refresh(); }} /><Button testID="agents-delegate" class={QUIET_BUTTON} disabled={disabled()} onPress={() => creating.set(!creating())}><Icon name="plus" size={13} /><Text>{text().delegate}</Text></Button></View>
+      </Scroll></View> : <>
+      <Button testID="agents-back" class={`${QUIET_BUTTON} mx-2 mt-1.5 self-start`} onPress={() => selected.set("")}><Icon name="chevronLeft" size={14} /><Text>{text().back}</Text></Button>
       <Scroll class="max-h-48 shrink-0 border-b border-border" contentClass="gap-1 px-3 py-2">
         <Each of={tasks()} key={(entry) => entry.taskId}>{(entry) => <Collapsible
           open={expanded().has(entry().taskId)}
           reveal
           revealSpring={COLLAPSIBLE_SPRING}
           class="w-full"
-          content={<View class="gap-2 py-2"><Text class="text-xs leading-5">{entry().task}</Text><TextView testID={`agent-result-${entry().taskId}`} markdown={entry().result || text().resultEmpty} selectable class="text-xs leading-5 text-muted-foreground" /><Button testID={`agent-read-${entry().taskId}`} class={`${OUTLINE_BUTTON} self-start`} disabled={disabled()} onPress={() => { void view.run("oint_delegate", { action: "read", taskId: entry().taskId }); }}>{text().readResult}</Button></View>}
+          content={<View class="gap-2 py-2"><Text class="text-xs leading-5">{entry().task}</Text><TextView testID={`agent-result-${entry().taskId}`} markdown={entry().result || text().resultEmpty} selectable class="text-xs leading-5 text-muted-foreground" /><View class="flex-row items-center gap-2"><Button testID={`agent-read-${entry().taskId}`} class={`${OUTLINE_BUTTON}`} disabled={disabled()} onPress={() => { void view.run("oint_delegate", { action: "read", taskId: entry().taskId }); }}>{text().readResult}</Button>{activeDelegation(entry().status) && <Button testID="agent-cancel-task" class={`${QUIET_BUTTON}`} disabled={disabled()} onPress={() => { void view.run("oint_delegate", { action: "cancel", taskId: entry().taskId }); }}><Icon name="stop" size={13} /><Text>{text().cancelTask}</Text></Button>}{props.onSelectSession && agent() && <Button testID="agent-open-session" class={`${QUIET_BUTTON}`} onPress={() => props.onSelectSession?.(agent()!.id)}><Icon name="external" size={13} /><Text>{text().viewConversation}</Text></Button>}</View></View>}
         >
           <Button testID={`agent-task-${entry().taskId}`} class="min-w-0 flex-row items-center gap-1.5 py-1 text-left text-muted-foreground hover:text-foreground" tooltip={collaborationStatus(entry().status, text())} expanded={expanded().has(entry().taskId)} onPress={() => toggleTask(entry().taskId)}>
             <View class="h-3.5 w-3.5 shrink-0 items-center justify-center" style={chevronStyle(expanded().has(entry().taskId))}><Icon name="chevronRight" size={12} /></View>
@@ -117,8 +107,8 @@ export function AgentsSurface(props: CollaborationSurfaceProps) {
         </Collapsible>}</Each>
       </Scroll>
       {!!timeline.error() && <Text role="alert" class="px-3 py-2 text-xs text-destructive">{timeline.error()}</Text>}
-      <List testID="agent-messages" class="min-h-0 flex-1" contentClass="gap-5 py-4" each={conversation()} keyExtractor={(row) => row.key} initialScrollAtEnd
-        header={() => <View class="items-center">{timeline.page()?.nextBefore != null && <Button testID="agent-older-messages" class={QUIET_BUTTON} disabled={timeline.loading()} onPress={() => { void timeline.loadOlder(); }}>{text().older}</Button>}</View>}
+      <List testID="agent-messages" class="min-h-0 min-w-0 flex-1" contentClass="gap-5 py-4" each={conversation()} keyExtractor={(row) => row.key} initialScrollAtEnd
+        header={() => <View class="items-center gap-1">{props.onSelectSession && agent() && <Button testID="agent-open-session" class={QUIET_BUTTON} onPress={() => props.onSelectSession?.(agent()!.id)}><Icon name="external" size={13} /><Text>{text().viewConversation}</Text></Button>}{timeline.page()?.nextBefore != null && <Button testID="agent-older-messages" class={QUIET_BUTTON} disabled={timeline.loading()} onPress={() => { void timeline.loadOlder(); }}>{text().older}</Button>}</View>}
         empty={() => <Text class="px-4 py-3 text-xs text-muted-foreground">{timeline.loading() ? text().loading : text().noHistory}</Text>}>
         {(row) => <ConversationMessageRow row={row()} embedded projectId={props.session?.projectId} projectPath={project()?.path} collaboration={timeline.page()?.collaborationState ? parseCollaborationState(timeline.page()!.collaborationState!) : null} onInspectAgent={(id) => selected.set(id)} />}
       </List>

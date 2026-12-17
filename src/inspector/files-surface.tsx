@@ -1,8 +1,7 @@
 import { cleanup, effect, Image, Scroll, signal, Text, View } from "nsh";
-import { Button, Collapsible, Editor, Menu, TextView } from "nsh/base";
+import { Button, Collapsible, Editor, TextView } from "nsh/base";
 import { Icon } from "../design/icons";
-import { ICON_BUTTON, IconButton, MENU as MENU_POPUP, ROW } from "../design/controls";
-import { ActionMenuItem } from "../design/action-menu";
+import { ICON_BUTTON, IconButton, ROW } from "../design/controls";
 import { ImageLightbox } from "../design/image-lightbox";
 import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
 import { CopyButton } from "../conversation/timeline/code-block";
@@ -230,33 +229,11 @@ export function FilesSurface(props: SurfaceProps) {
         >
           <Icon name="arrowLeft" size={15} />
         </Button>
-      ) : (
-        <Button
-          testID="inspector-files-parent"
-          class={ICON_BUTTON}
-          accessibilityLabel={t().parent}
-          tooltip={t().parent}
-          disabled={!p.project() || !directoryPath() || p.fileBusy() || imageBusy()}
-          onPress={goParent}
-        >
-          <Icon name="chevronLeft" size={16} />
-        </Button>
-      )}
+      ) : null}
       {activeFilePath() ? (
         <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-foreground" tooltip={activeFilePath()}>
           {fileBasename(activeFilePath())}
         </Text>
-      ) : (p.projects?.().length ?? 0) > 1 || (!p.project() && (p.projects?.().length ?? 0) > 0) ? (
-        <Menu presentation="popover" popupClass={MENU_POPUP} class="min-w-0 flex-1" trigger={
-          <Button testID="inspector-file-project" class="min-h-8 min-w-0 flex-row items-center gap-1 rounded-md px-2 text-left hover:bg-accent focus-visible:bg-accent" accessibilityLabel={t().selectProject}>
-            <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">{p.project()?.name ?? t().selectProject}</Text>
-            <Icon name="chevronDown" size={14} />
-          </Button>
-        }>
-          <Each of={p.projects?.() ?? []} key={(project) => project.id}>
-            {(project) => <ActionMenuItem testID={`inspector-project-${project().id}`} presentation={{ label: project().name, icon: "folder", trailing: project().id === p.project()?.id ? <Icon name="check" size={14} /> : undefined }} onSelect={() => openDirectory(project().id, "")} />}
-          </Each>
-        </Menu>
       ) : (
         <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">{p.project()?.name ?? t().files}</Text>
       )}
@@ -271,7 +248,12 @@ export function FilesSurface(props: SurfaceProps) {
         <Icon name="refresh" size={15} />
       </Button>
     </View>
-    {!!directoryPath() && !activeFilePath() && <Text class="shrink-0 px-3 py-1 text-xs text-muted-foreground line-clamp-1">{directoryPath()}</Text>}
+    {!!directoryPath() && !activeFilePath() && <View class="shrink-0 flex-row items-center gap-1 border-b border-border px-2 py-1">
+      <Button testID="inspector-files-parent" class={ICON_BUTTON} accessibilityLabel={t().parent} tooltip={t().parent} disabled={p.fileBusy() || imageBusy()} onPress={goParent}>
+        <Icon name="chevronLeft" size={16} />
+      </Button>
+      <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">{directoryPath()}</Text>
+    </View>}
     {!p.project() ? (
       <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center p-4">
         <Text class="text-xs leading-5 text-muted-foreground">{t().noProject}</Text>

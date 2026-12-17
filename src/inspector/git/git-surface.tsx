@@ -1,6 +1,6 @@
 import { List, signal, Text, View } from "nsh";
 import { Button, Checkbox, DiffView, Input } from "nsh/base";
-import { FOCUS, IconButton, PRIMARY_BUTTON, ROW } from "../../design/controls";
+import { IconButton, PRIMARY_BUTTON, ROW } from "../../design/controls";
 import { Icon } from "../../design/icons";
 import type { ChangeStats, Project } from "../../workbench";
 import { GitBranchMenu } from "./branch-menu";
@@ -35,7 +35,6 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
   const split = signal(false);
   const caption = () => selected()?.file.path ?? summary()?.branch ?? props.project?.name ?? "Git";
   const stagedCount = () => (summary()?.files ?? []).filter((file) => !file.conflicted && ![" ", "?"].includes(file.index)).length;
-  const unstagedCount = () => (summary()?.files ?? []).filter((file) => !file.conflicted && (![" ", "?"].includes(file.worktree) || file.index === "?")).length;
   const totals = () => {
     const files = summary()?.files ?? [];
     let added = 0;
@@ -83,28 +82,6 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
             onError={view.setError}
           />
           <View class="min-w-0 flex-1" />
-          {unstagedCount() > 0 && (
-            <Button
-              testID="git-stage-all"
-              class={`h-6 rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS}`}
-              tooltip="全部暂存"
-              disabled={busy()}
-              onPress={() => view.stageAll(true)}
-            >
-              全部暂存
-            </Button>
-          )}
-          {stagedCount() > 0 && (
-            <Button
-              testID="git-unstage-all"
-              class={`h-6 rounded px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS}`}
-              tooltip="取消暂存"
-              disabled={busy()}
-              onPress={() => view.stageAll(false)}
-            >
-              取消暂存
-            </Button>
-          )}
         </>
       ) : (
         <>
@@ -121,45 +98,6 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
       <IconButton testID="git-refresh" label="刷新更改" icon="refresh" disabled={!props.project || busy()} onPress={view.refresh} />
     </View>
 
-    {props.grouped && !selected() && props.project && summary() && (
-      <View class="shrink-0 gap-2 border-b border-border px-2.5 py-2.5">
-        <Input
-          testID="git-commit-message"
-          multiline
-          class="min-h-14 max-h-28 rounded-lg border border-input bg-card px-2.5 py-2 text-xs leading-4"
-          placeholder="输入提交信息…"
-          accessibilityLabel="提交信息"
-          value={commitMessage()}
-          onChange={({ value }) => commitMessage.set(value)}
-          disabled={busy()}
-        />
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-row items-center gap-1.5">
-            <Checkbox
-              testID="git-commit-amend"
-              checked={amend()}
-              disabled={busy()}
-              class="flex-row items-center gap-1.5"
-              indicatorClass="h-4 w-4 items-center justify-center rounded border border-input bg-background checked:border-primary checked:bg-primary"
-              indicator={amend() ? <Icon name="check" size={11} class="text-primary-foreground" /> : undefined}
-              accessibilityLabel="修补上次提交 (Amend)"
-              onChange={({ checked }) => amend.set(checked)}
-            >
-              <Text class="text-[11px] text-muted-foreground">修补上次提交</Text>
-            </Checkbox>
-          </View>
-          <Button
-            testID="git-commit-submit"
-            class={`${PRIMARY_BUTTON} min-h-7 px-2.5`}
-            disabled={!canCommit()}
-            onPress={view.commit}
-          >
-            {stagedCount() > 0 ? `提交 (${stagedCount()})` : "提交"}
-          </Button>
-        </View>
-      </View>
-    )}
-
     {!!notice() && <Text testID="git-notice" accessibilityLiveRegion="polite" class={"px-3 py-3 text-xs " + (error() ? "text-destructive" : "text-muted-foreground")}>{notice()}</Text>}
     {selected() ? !notice() && <DiffView testID="git-patch" class="min-h-0 flex-1" patch={patch()} language={selected()!.file.path} layout={split() ? "split" : "unified"} fontSize={12} lineHeight={19} softWrap />
       : <List testID="git-files" class="min-h-0 flex-1" contentClass="px-2 pb-4" each={rows()} keyExtractor={(item) => item.mode + ":" + item.file.path}>
@@ -168,9 +106,13 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
           return <View class="min-w-0">
             {!!item().group && <Text class="px-1.5 pb-1 pt-3 text-[11px] font-medium text-muted-foreground">{item().group}</Text>}
             <View class="min-w-0 flex-row items-center">
-              {props.grouped && !item().file.conflicted && <IconButton testID={"git-toggle-" + item().mode + "-" + item().file.path}
-                icon={item().mode === "staged" ? "check" : "plus"} label={(item().mode === "staged" ? "取消暂存：" : "暂存：") + item().file.path}
-                disabled={busy()} onPress={() => view.stage(item())} />}
+              {props.grouped && !item().file.conflicted && <Button testID={"git-toggle-" + item().mode + "-" + item().file.path}
+                class="h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-accent" accessibilityLabel={(item().mode === "staged" ? "取消暂存：" : "暂存：") + item().file.path}
+                disabled={busy()} onPress={() => view.stage(item())}>
+                <View class={`h-4 w-4 items-center justify-center rounded border ${item().mode === "staged" ? "border-primary bg-primary text-primary-foreground" : "border-input bg-background text-muted-foreground"}`}>
+                  {item().mode === "staged" ? <Icon name="check" size={11} /> : <Icon name="plus" size={10} />}
+                </View>
+              </Button>}
               <Button testID={"git-file-" + item().mode + "-" + item().file.path} class={ROW + " min-w-0 flex-1 gap-1.5"}
                 tooltip={item().file.oldPath ? `${item().file.oldPath} → ${item().file.path}` : item().file.path}
                 onPress={() => view.preview(item())}>
@@ -185,5 +127,41 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
           </View>;
         }}
       </List>}
+    {props.grouped && !selected() && props.project && summary() && (
+      <View class="shrink-0 gap-2 border-t border-border bg-background px-2.5 py-2.5">
+        <Input
+          testID="git-commit-message"
+          multiline
+          class="min-h-14 max-h-28 rounded-lg border border-input bg-card px-2.5 py-2 text-xs leading-4"
+          placeholder="输入提交信息…"
+          accessibilityLabel="提交信息"
+          value={commitMessage()}
+          onChange={({ value }) => commitMessage.set(value)}
+          disabled={busy()}
+        />
+        <View class="flex-row items-center justify-between gap-2">
+          <Checkbox
+            testID="git-commit-amend"
+            checked={amend()}
+            disabled={busy()}
+            class="flex-row items-center gap-1.5"
+            indicatorClass="h-4 w-4 items-center justify-center rounded border border-input bg-background checked:border-primary checked:bg-primary"
+            indicator={amend() ? <Icon name="check" size={11} class="text-primary-foreground" /> : undefined}
+            accessibilityLabel="修补上次提交 (Amend)"
+            onChange={({ checked }) => amend.set(checked)}
+          >
+            <Text class="text-[11px] text-muted-foreground">修补上次提交</Text>
+          </Checkbox>
+          <Button
+            testID="git-commit-submit"
+            class={`${PRIMARY_BUTTON} min-h-7 px-2.5`}
+            disabled={!canCommit()}
+            onPress={view.commit}
+          >
+            {stagedCount() > 0 ? `提交 (${stagedCount()})` : "提交"}
+          </Button>
+        </View>
+      </View>
+    )}
   </View>;
 }

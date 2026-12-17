@@ -31,6 +31,8 @@ test("collaboration UI: isolated empty snapshots open Agents and Team without in
   await app.press("id:inspector-choose-agents");
   await app.waitFor("text:当前会话还没有子代理。");
   expect(app.shows("id:agent-messages")).toBe(false);
+  expect(app.shows("id:agents-list-refresh")).toBe(true);
+  expect(app.shows("id:agents-refresh")).toBe(false);
   expect(app.enabled("id:agents-delegate")).toBe(true);
   await app.press("id:inspector-close-agents");
   expect(app.shows("id:inspector-panel")).toBe(false);
@@ -98,30 +100,31 @@ test("collaboration UI: isolated Team creation submits member name task and shar
   expect(model.collaborationRequests[0].input.permissionMode).toBeUndefined();
 });
 
-test("collaboration UI: isolated Team state renders members tasks and dispatches mailbox messages", async () => {
+test("collaboration UI: Team shows its graph, minutes and messages without extra panels", async () => {
   const { app, model } = await openApp((model) => {
     model.collaborations.set("session-2", isolatedState({
       agents: [isolatedAgent({ id: "isolated-member", name: "reviewer", member: true, status: "running" })],
       team: { id: "isolated-team", name: "隔离测试团队", status: "active", minutes: "核对会话和审批链路。" },
       board: [{ id: "isolated-card", subject: "核对权限控制", description: "检查完全访问模式。", owner: "isolated-member", status: "pending", result: "", blockedBy: [] }],
+      mailbox: Array.from({ length: 8 }, (_, index) => ({ id: `isolated-letter-${index}`, from: "session-2", to: "isolated-member", text: index === 0 ? "请核对 CLI 权限映射。" : `团队消息 ${index}。`.repeat(30), kind: "message", createdAt: index + 1, delivered: true, turn: "isolated-turn", error: "" })),
     }));
   });
   await createProjectAndSession(app);
   await app.press("id:inspector-choose-team");
-  await app.waitFor("id:team-message-input");
-  await app.type("id:team-message-input", "请检查审批选择是否来自真实 CLI。");
-  await app.press("id:team-message-send");
-  await app.waitUntil(() => model.collaborationRequests.length === 1);
-  expect(model.collaborationRequests[0]).toMatchObject({ sessionId: "session-2", tool: "oint_team", input: { action: "send", to: "isolated-member", message: "请检查审批选择是否来自真实 CLI。" } });
-  await app.press("id:team-tab-tasks");
-  await app.waitFor("id:team-task-isolated-card");
-  expect(app.texts()).toContain("核对权限控制");
-  await app.press("id:team-tab-members");
-  await app.waitFor("id:team-member-isolated-member");
-  expect(app.texts()).toContain("reviewer");
-  await app.press("id:team-tab-minutes");
+  await app.waitFor("id:team-graph");
   await app.waitFor("id:team-minutes");
+  await app.waitFor("id:team-message-isolated-letter-0");
+  expect(app.shows("id:team-refresh")).toBe(true);
+  expect(app.shows("id:team-replay")).toBe(true);
+  await app.scroll("id:team-messages", 500);
+  expect(app.layout("id:team-graph")!.y).toBeLessThan(0);
+  expect(app.shows("id:team-message-composer")).toBe(false);
+  expect(app.shows("id:team-board")).toBe(false);
+  expect(app.shows("id:team-member-list")).toBe(false);
+  expect(app.shows("id:team-tab-messages")).toBe(false);
   expect(app.texts()).toContain("核对会话和审批链路。");
+  expect(app.texts()).toContain("请核对 CLI 权限映射。");
+  expect(model.collaborationRequests).toHaveLength(0);
 });
 
 test("collaboration UI: isolated session status selects the same child again after returning to the list", async () => {
@@ -140,6 +143,7 @@ test("collaboration UI: isolated session status selects the same child again aft
   await app.press("id:session-status-agent-isolated-child");
   await app.waitFor("id:agent-messages");
   expect(app.shows("id:session-status-panel")).toBe(false);
+  expect(app.shows("id:agents-refresh")).toBe(false);
   expect(app.shows("id:agent-open-session")).toBe(true);
   await app.press("id:agents-back");
   await app.waitFor("id:agent-row-isolated-child");
