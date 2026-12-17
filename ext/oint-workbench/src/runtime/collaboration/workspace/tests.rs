@@ -112,7 +112,9 @@ fn worktree_starts_at_head_uses_scoped_cwd_and_removes_untouched_branch() {
     assert!(!agent.cwd.starts_with(&workspace.git_root));
     assert!(Path::new(&agent.cwd).join("module.rs").is_file());
     let worktree = Path::new(&agent.cwd).ancestors().nth(1).unwrap();
-    assert!(worktree.starts_with(data.join("worktrees")));
+    let worktree = worktree.canonicalize().unwrap();
+    let worktree_root = data.join("worktrees").canonicalize().unwrap();
+    assert!(worktree.starts_with(worktree_root));
     assert_eq!(
         fs::read_to_string(worktree.join("README.md"))
             .unwrap()

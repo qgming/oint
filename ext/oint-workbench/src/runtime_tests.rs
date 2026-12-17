@@ -542,6 +542,11 @@ fn invalid_native_executable_never_falls_back_to_fixture() {
 #[test]
 fn lifecycle_commands_publish_metadata_and_preferences_and_survive_reopen() {
     let mut case = setup();
+    let mut catalog: AgentCatalog = case.actor.store.agent_settings().unwrap().into();
+    let available_backend = catalog.backends.first_mut().unwrap();
+    available_backend.available = true;
+    catalog.default_backend = available_backend.id.clone();
+    case.actor.catalog = Some(catalog);
     let initial = case.actor.overview().expect("initial overview");
     let project = &initial.projects[0];
     let project_id = project.id.clone();
