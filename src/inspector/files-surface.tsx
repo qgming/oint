@@ -217,26 +217,20 @@ export function FilesSurface(props: SurfaceProps) {
   const activeFilePath = () => imagePath() || p.preview()?.path || "";
 
   return <View testID="inspector-files" class="min-h-0 min-w-0 flex-1">
-    <View class="min-h-10 min-w-0 flex-row items-center gap-1 border-b border-border px-2">
-      {activeFilePath() ? (
-        <Button
-          testID="inspector-preview-back"
-          class={ICON_BUTTON}
-          accessibilityLabel={t().backToFiles}
-          tooltip={t().backToFiles}
-          disabled={p.fileBusy() || imageBusy()}
-          onPress={() => { clearImage(); p.onClearPreview(); }}
-        >
-          <Icon name="arrowLeft" size={15} />
-        </Button>
-      ) : null}
-      {activeFilePath() ? (
-        <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-foreground" tooltip={activeFilePath()}>
-          {fileBasename(activeFilePath())}
-        </Text>
-      ) : (
-        <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">{p.project()?.name ?? t().files}</Text>
-      )}
+    {!!activeFilePath() && <View class="min-h-10 min-w-0 flex-row items-center gap-1 border-b border-border px-2">
+      <Button
+        testID="inspector-preview-back"
+        class={ICON_BUTTON}
+        accessibilityLabel={t().backToFiles}
+        tooltip={t().backToFiles}
+        disabled={p.fileBusy() || imageBusy()}
+        onPress={() => { clearImage(); p.onClearPreview(); }}
+      >
+        <Icon name="arrowLeft" size={15} />
+      </Button>
+      <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-foreground" tooltip={activeFilePath()}>
+        {fileBasename(activeFilePath())}
+      </Text>
       {markdown() && <>
         <IconButton testID="file-raw" label={t().raw} icon="codeXml" selected={!rendered()} onPress={() => rendered.set(false)} />
         <IconButton testID="file-rendered" label={t().rendered} icon="eye" selected={rendered()} onPress={() => rendered.set(true)} />
@@ -247,7 +241,7 @@ export function FilesSurface(props: SurfaceProps) {
       <Button testID="inspector-files-refresh" class={ICON_BUTTON} accessibilityLabel={t().refresh} tooltip={t().refresh} disabled={!p.project() || p.fileBusy() || imageBusy()} onPress={refresh}>
         <Icon name="refresh" size={15} />
       </Button>
-    </View>
+    </View>}
     {!!directoryPath() && !activeFilePath() && <View class="shrink-0 flex-row items-center gap-1 border-b border-border px-2 py-1">
       <Button testID="inspector-files-parent" class={ICON_BUTTON} accessibilityLabel={t().parent} tooltip={t().parent} disabled={p.fileBusy() || imageBusy()} onPress={goParent}>
         <Icon name="chevronLeft" size={16} />

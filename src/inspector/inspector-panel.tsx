@@ -334,7 +334,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
           {props.panel() === "files" ? <FilesSurface inspector={props} text={text} />
             : props.panel() === "git" ? <GitSurface project={props.project()} grouped />
             : props.panel() === "diff" ? <GitSurface project={props.project()} grouped={false} />
-            : props.panel() === "agents" ? <AgentsSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} projects={props.projects?.()} language={props.language?.()} selectedAgentId={props.selectedAgentId?.()} selectionVersion={props.agentSelectionVersion?.()} onSelectSession={props.onSelectSession} />
+            : props.panel() === "agents" ? <AgentsSurface session={props.session()} projects={props.projects?.()} language={props.language?.()} selectedAgentId={props.selectedAgentId?.()} selectionVersion={props.agentSelectionVersion?.()} />
             : props.panel() === "team" ? <TeamSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} projects={props.projects?.()} language={props.language?.()} onSelectSession={props.onSelectSession} />
             : <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center p-6"><Text class="text-xs text-muted-foreground">{text().unavailable}</Text></Scroll>}
         </View>

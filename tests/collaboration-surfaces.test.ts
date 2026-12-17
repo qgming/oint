@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { CollaborationAgent, CollaborationState } from "../src/collaboration/types";
-import type { Message, ModelCatalog } from "../src/workbench";
+import type { Message } from "../src/workbench";
 import { createProjectAndSession, openApp } from "./workbench";
 
 function isolatedState(overrides: Partial<CollaborationState> = {}): CollaborationState {
@@ -15,15 +15,7 @@ function isolatedMessage(id: string, sequence: number, role: string, text: strin
   return { id, sequence, role, text, createdAt: sequence, turnId: "isolated-turn", turnStartedAt: null, turnFinishedAt: null, backend: "pi", turnStatus: "completed", toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0, textBytes: new TextEncoder().encode(text).length, textTruncated: false, ...overrides };
 }
 
-const isolatedModels: ModelCatalog = {
-  models: [
-    { id: "isolated-model", label: "隔离测试模型", description: "Isolated UI test catalog", aliases: [], reasoningEfforts: ["low", "high"], defaultReasoningEffort: "low" },
-    { id: "isolated-explicit-model", label: "显式选择模型", description: "Isolated UI test catalog", aliases: [], reasoningEfforts: ["low", "high"], defaultReasoningEffort: "low" },
-  ],
-  defaultModel: "isolated-model", defaultReasoningEffort: "low",
-};
-
-test("collaboration UI: isolated empty snapshots open Agents and Team without invented participants", async () => {
+test("collaboration UI: Agents is read-only while Team retains management actions", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
   expect(app.enabled("id:inspector-choose-agents")).toBe(true);
@@ -31,9 +23,11 @@ test("collaboration UI: isolated empty snapshots open Agents and Team without in
   await app.press("id:inspector-choose-agents");
   await app.waitFor("text:当前会话还没有子代理。");
   expect(app.shows("id:agent-messages")).toBe(false);
-  expect(app.shows("id:agents-list-refresh")).toBe(true);
+  expect(app.shows("id:agents-list-refresh")).toBe(false);
   expect(app.shows("id:agents-refresh")).toBe(false);
-  expect(app.enabled("id:agents-delegate")).toBe(true);
+  expect(app.shows("id:agents-delegate")).toBe(false);
+  expect(app.shows("id:delegate-form")).toBe(false);
+  expect(app.shows("id:collaboration-retry")).toBe(false);
   await app.press("id:inspector-close-agents");
   expect(app.shows("id:inspector-panel")).toBe(false);
   await app.press("id:toggle-inspector");
@@ -42,46 +36,6 @@ test("collaboration UI: isolated empty snapshots open Agents and Team without in
   expect(app.shows("id:team-messages")).toBe(false);
   expect(app.enabled("id:team-empty-create")).toBe(true);
   expect(model.collaborationRequests).toHaveLength(0);
-});
-
-test("collaboration UI: isolated delegation submits discovered model effort and worktree to the native action", async () => {
-  const { app, model } = await openApp((model) => { model.modelCatalogs.set("pi", isolatedModels); });
-  await createProjectAndSession(app);
-  await app.press("id:inspector-choose-agents");
-  await app.press("id:agents-delegate");
-  await app.waitFor("id:delegate-form");
-  expect(app.enabled("id:collaboration-spawn-submit")).toBe(false);
-  await app.waitUntil(() => app.enabled("id:collaboration-model"));
-  await app.press("id:collaboration-model");
-  await app.press("text:显式选择模型");
-  await app.press("id:collaboration-effort");
-  await app.press("text:high");
-  await app.press("id:collaboration-workspace");
-  await app.press("text:隔离 Git worktree");
-  await app.type("id:collaboration-task", "  核对模型配置和权限审批的实现。  ");
-  await app.press("id:collaboration-spawn-submit");
-  await app.waitUntil(() => model.collaborationRequests.length === 1);
-  await app.waitUntil(() => !app.shows("id:delegate-form"));
-  expect(model.modelRequests.some((request) => request.projectId === "project-1" && request.backend === "pi")).toBe(true);
-  const request = model.collaborationRequests[0];
-  expect(request).toMatchObject({ sessionId: "session-2", tool: "oint_delegate", input: { action: "delegate", backend: "pi", model: "isolated-explicit-model", reasoningEffort: "high", task: "核对模型配置和权限审批的实现。", workspace: "worktree" } });
-  expect(String(request.input.requestId).startsWith("ui-")).toBe(true);
-  expect(request.input.permissionMode).toBeUndefined();
-  expect(model.overview.sessions).toHaveLength(1);
-});
-
-test("collaboration UI: isolated unavailable CLI cannot dispatch a child", async () => {
-  const { app, model } = await openApp((model) => {
-    for (const backend of model.catalog.backends) Object.assign(backend, { available: false, executablePath: "", status: "unavailable" });
-  });
-  await createProjectAndSession(app);
-  await app.press("id:inspector-choose-agents");
-  await app.press("id:agents-delegate");
-  await app.waitFor("text:没有可用的 CLI，请先在设置中检测 Agent CLI。");
-  await app.type("id:collaboration-task", "审查当前改动。");
-  expect(app.enabled("id:collaboration-spawn-submit")).toBe(false);
-  expect(model.collaborationRequests).toHaveLength(0);
-  expect(model.modelRequests).toHaveLength(0);
 });
 
 test("collaboration UI: isolated Team creation submits member name task and shared workspace", async () => {
@@ -144,7 +98,9 @@ test("collaboration UI: isolated session status selects the same child again aft
   await app.waitFor("id:agent-messages");
   expect(app.shows("id:session-status-panel")).toBe(false);
   expect(app.shows("id:agents-refresh")).toBe(false);
-  expect(app.shows("id:agent-open-session")).toBe(true);
+  expect(app.shows("id:agent-open-session")).toBe(false);
+  expect(app.shows("id:agent-read-isolated-task")).toBe(false);
+  expect(app.shows("id:agent-cancel-task")).toBe(false);
   await app.press("id:agents-back");
   await app.waitFor("id:agent-row-isolated-child");
   expect(app.shows("id:agent-messages")).toBe(false);

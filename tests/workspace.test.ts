@@ -303,7 +303,7 @@ test("previews supported project images without treating them as text files", as
   await createProjectAndSession(app);
   await app.press("id:inspector-choose-files");
   expect(app.shows("id:inspector-file-project")).toBe(false);
-  expect(app.texts()).toContain("project");
+  expect(app.shows("id:inspector-files-refresh")).toBe(false);
   await app.press("id:inspector-file-screenshot.png");
   await app.waitFor("id:inspector-file-image");
   expect(model.imageReads).toBe(1);

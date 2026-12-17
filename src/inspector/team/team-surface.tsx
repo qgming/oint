@@ -6,11 +6,11 @@ import { CollaborationNotice } from "../../collaboration/controls";
 import { SpawnForm } from "../../collaboration/spawn-form";
 import { OUTLINE_BUTTON } from "../../design/controls";
 import { Icon } from "../../design/icons";
-import type { CollaborationSurfaceProps } from "../agents-surface";
+import type { TeamSurfaceProps } from "./team-types";
 import { TeamMessage } from "./team-messages";
 import { TeamGraphView } from "./team-graph";
 
-export function TeamSurface(props: CollaborationSurfaceProps) {
+export function TeamSurface(props: TeamSurfaceProps) {
   const text = () => collaborationCopy(props.language);
   const view = createCollaborationView(() => props.session);
   const snapshot = view.state;
