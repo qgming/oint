@@ -7,6 +7,8 @@ mod observed;
 pub struct ChildUpdate {
     pub title: String,
     pub instruction: String,
+    #[serde(default)]
+    pub instruction_source_id: String,
     pub parent_tool_id: String,
     pub parent_id: String,
     pub model: String,
@@ -26,6 +28,11 @@ impl Protocol {
             || self.children.len() >= MAX_PENDING && !self.children.contains_key(id)
         {
             return;
+        }
+        if !update.instruction.is_empty() && !update.parent_tool_id.is_empty() {
+            update
+                .instruction_source_id
+                .clone_from(&update.parent_tool_id);
         }
         let backend = self.backend;
         let child = self.children.entry(id.into()).or_insert_with(|| {

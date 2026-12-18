@@ -1,17 +1,17 @@
-import { appInfo, cleanup, Clipboard, Scroll, openUrl, signal, Text, View } from "nsh";
-import { Button, TextView } from "nsh/base";
+import { appInfo, cleanup, Image, openUrl, Scroll, signal, Text, View } from "nsh";
+import { Button, Dialog, TextView } from "nsh/base";
 import { checkForUpdate, downloadUpdate, installAndRestart, type AppUpdate, type UpdateProgress } from "nsh/updater";
+import logo from "../../assets/branding/oint.png";
 import { Icon } from "../design/icons";
-import { OUTLINE_BUTTON, QUIET_BUTTON } from "../design/controls";
-import type { ApplicationLog } from "./application-log";
+import { ICON_BUTTON, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from "../design/controls";
 
 interface AboutSectionProps {
   version?: string;
-  readLog: () => Promise<ApplicationLog>;
 }
 
 type UpdateStatus = "idle" | "checking" | "current" | "available" | "downloading" | "installing" | "error";
-const RELEASES_URL = "https://github.com/qgming/oint/releases/latest";
+const AUTHOR_URL = "https://github.com/qgming";
+const REPOSITORY_URL = "https://github.com/qgming/oint";
 
 export function AboutSection(props: AboutSectionProps) {
   const application = appInfo();
@@ -19,40 +19,24 @@ export function AboutSection(props: AboutSectionProps) {
   const update = signal<AppUpdate | null>(null);
   const updateError = signal("");
   const downloadProgress = signal<UpdateProgress | null>(null);
-  const logOpen = signal(false);
-  const logLoading = signal(false);
-  const logContent = signal("");
-  const logPath = signal("");
-  const logTruncated = signal(false);
-  const logError = signal("");
-  const logCopied = signal(false);
+  const notesOpen = signal(false);
   let disposed = false;
   let downloadController: AbortController | undefined;
-  let copyTimer: number | undefined;
+  let startupCheck: number | undefined;
 
   cleanup(() => {
     disposed = true;
     downloadController?.abort();
-    clearTimeout(copyTimer);
+    clearTimeout(startupCheck);
   });
 
   const updateBusy = () => updateStatus() === "checking" || updateStatus() === "downloading" || updateStatus() === "installing";
-  const openRelease = async (url: string) => {
-    if (disposed) return;
-    updateError.set("");
-    try {
-      const result = await openUrl(url);
-      if (!result.opened) throw new Error("无法打开浏览器，请手动前往 GitHub Releases 下载更新。");
-    } catch (reason) {
-      if (!disposed) updateError.set(errorMessage(reason));
-    }
-  };
-
   const checkUpdates = async () => {
     if (disposed || updateBusy()) return;
     updateStatus.set("checking");
     updateError.set("");
     update.set(null);
+    downloadProgress.set(null);
     try {
       const available = await checkForUpdate({ locale: "zh-CN" });
       if (disposed) return;
@@ -65,11 +49,22 @@ export function AboutSection(props: AboutSectionProps) {
     }
   };
 
-  const applyUpdate = async () => {
+  const openUrlSafely = async (url: string) => {
+    if (disposed) return;
+    updateError.set("");
+    try {
+      const result = await openUrl(url);
+      if (!result.opened) throw new Error("无法打开浏览器，请手动访问 GitHub。");
+    } catch (reason) {
+      if (!disposed) updateError.set(errorMessage(reason));
+    }
+  };
+
+  const downloadAvailableUpdate = async () => {
     const available = update();
-    if (disposed || !available || updateStatus() !== "available") return;
+    if (disposed || !available || (updateStatus() !== "available" && updateStatus() !== "error")) return;
     if (!available.canInstall) {
-      await openRelease(available.url);
+      await openUrlSafely(available.url);
       return;
     }
     updateStatus.set("downloading");
@@ -90,101 +85,84 @@ export function AboutSection(props: AboutSectionProps) {
     }
   };
 
-  const loadLog = async () => {
-    if (disposed || logLoading()) return;
-    logLoading.set(true);
-    logError.set("");
-    logCopied.set(false);
-    try {
-      const log = await props.readLog();
-      if (disposed) return;
-      logPath.set(log.path);
-      logContent.set(log.content);
-      logTruncated.set(log.truncated);
-      logOpen.set(true);
-    } catch (reason) {
-      if (!disposed) logError.set(errorMessage(reason));
-    } finally {
-      if (!disposed) logLoading.set(false);
-    }
-  };
-  const toggleLog = () => {
-    if (logOpen()) logOpen.set(false);
-    else void loadLog();
-  };
-  const copyLog = async () => {
-    if (disposed || !logContent()) return;
-    logError.set("");
-    logCopied.set(false);
-    try {
-      const result = await Clipboard.writeText(logContent());
-      if (result === "failed") throw new Error("复制日志失败，请重试或手动选择日志内容复制。");
-      if (disposed) return;
-      logCopied.set(true);
-      clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => logCopied.set(false), 2000);
-    } catch (reason) {
-      if (!disposed) logError.set(errorMessage(reason));
-    }
-  };
+  startupCheck = setTimeout(() => { void checkUpdates(); }, 0);
 
+  const currentVersion = () => {
+    const version = application.version ?? props.version;
+    return (version ? `版本 ${version}` : "版本信息不可用")
+      + (application.build != null ? ` (${application.build})` : "")
+      + (application.development ? " · 开发版本" : "");
+  };
+  const versionText = () => (updateStatus() === "available" || updateStatus() === "error") && update()
+    ? `发现新版本！${update()!.version}`
+    : updateStatus() === "downloading" ? "正在下载更新"
+      : updateStatus() === "installing" ? "下载完成，正在准备重启安装…"
+        : currentVersion();
+  const actionText = () => updateStatus() === "checking" ? "检查中…"
+    : updateStatus() === "downloading" ? "下载中…"
+      : updateStatus() === "installing" ? "安装中…"
+        : update() ? "下载更新" : "检查更新";
   const statusText = () => {
     switch (updateStatus()) {
-      case "checking": return "正在检查 GitHub Releases…";
-      case "current": return application.development ? "当前为开发运行，NSH 不执行自动更新检查；请前往 GitHub Releases 查看最新版本。" : "检查完成，当前已是最新版本。";
+      case "checking": return "正在后台检查更新…";
+      case "current": return application.development ? "开发运行不执行自动更新检查，请前往 GitHub 查看。" : "当前已是最新版本。";
       case "downloading": {
         const progress = downloadProgress();
         if (!progress) return "正在下载更新…";
         const received = formatBytes(progress.received);
-        return progress.total ? "正在下载更新… " + received + " / " + formatBytes(progress.total) : "正在下载更新… " + received;
+        return progress.total ? `正在下载更新… ${received} / ${formatBytes(progress.total)}` : `正在下载更新… ${received}`;
       }
       case "installing": return "更新已下载，正在重启并安装…";
       default: return "";
     }
   };
+  const progressValue = () => {
+    const progress = downloadProgress();
+    return progress?.total ? Math.min(100, Math.round(progress.received / progress.total * 100)) : 0;
+  };
 
-  return <View class="gap-5">
-    <View class="items-center rounded-xl bg-muted/30 px-5 py-7">
-      <Text class="text-[22px] font-semibold">Oint</Text>
-      <Text testID="settings-app-version" class="mt-2 text-xs text-muted-foreground">Oint 原生工作台{application.version ? " · " + application.version : props.version ? " · " + props.version : ""}{application.build != null ? " (" + application.build + ")" : ""}{application.development ? " · 开发版本" : ""}</Text>
-    </View>
-    <View class="gap-3 rounded-xl border border-border p-4">
-      <View class="flex-row items-center gap-2">
-        <Icon name="refresh" size={15} class="text-muted-foreground" />
-        <Text class="flex-1 text-[13px] font-medium">软件更新</Text>
-        <Button testID="settings-check-updates" class={OUTLINE_BUTTON} disabled={updateBusy()} onPress={() => { void checkUpdates(); }}>
-          <Icon name={updateStatus() === "checking" ? "loader" : "refresh"} size={14} />
-          <Text>{updateStatus() === "checking" ? "检查中…" : "检查更新"}</Text>
-        </Button>
+  return <View class="gap-3">
+    <View testID="settings-update-card" class="flex-row items-center gap-4 rounded-xl bg-muted/30 p-4">
+      <Image src={logo} accessibilityLabel="Oint 图标" class="h-14 w-14 shrink-0 rounded-xl" />
+      <View class="min-w-0 flex-1 gap-1">
+        <Text class="text-base font-semibold">Oint</Text>
+        {update() && updateStatus() !== "downloading" && updateStatus() !== "installing" ? <View testID="settings-app-version" class="self-start"><Button testID="settings-update-version" class="text-left text-xs text-primary hover:underline" accessibilityHint="查看此版本的更新说明" onPress={() => notesOpen.set(true)}>{versionText()}</Button></View>
+          : updateStatus() === "downloading" ? <View testID="settings-update-progress" role="progressbar" accessibilityLabel="更新下载进度" accessibilityValue={{ min: 0, max: 100, now: progressValue(), text: progressValue() ? `${progressValue()}%` : "下载中" }} class="h-2 w-full max-w-64 overflow-hidden rounded-full bg-muted">
+            <View class="h-full rounded-full bg-primary" style={progressValue() ? { width: `${progressValue()}%` } : { width: "35%" }} />
+          </View>
+            : <Text testID="settings-app-version" class="text-xs text-muted-foreground">{versionText()}</Text>}
+        {!!statusText() && <Text testID="settings-update-status" accessibilityLiveRegion="polite" class="text-[11px] leading-4 text-muted-foreground">{statusText()}</Text>}
+        {!!updateError() && <Text role="alert" testID="settings-update-error" class="text-[11px] leading-4 text-destructive">{updateError()}</Text>}
       </View>
-      {!!statusText() && <Text testID="settings-update-status" accessibilityLiveRegion="polite" class="text-xs leading-5 text-muted-foreground">{statusText()}</Text>}
-      {updateStatus() === "available" && update() && <View class="gap-2 rounded-lg bg-muted/40 p-3">
-        <Text class="text-[13px] font-medium">发现新版本 {update()!.version}</Text>
-        {update()!.notes && <TextView markdown={update()!.notes!} selectable class="text-xs leading-5 text-muted-foreground" />}
-        <Text class="text-[11px] leading-5 text-muted-foreground">{update()!.canInstall ? "安装会重启应用，请先等待当前会话任务结束。" : "此安装位置不支持自动安装，请下载 Windows ZIP 并关闭应用后手动替换。"}</Text>
-        <Button testID="settings-install-update" class={QUIET_BUTTON + " self-start"} onPress={() => { void applyUpdate(); }}><Icon name="download" size={14} /><Text>{update()!.canInstall ? "下载并重启安装" : "下载更新包"}</Text></Button>
-      </View>}
-      {!!updateError() && <Text role="alert" testID="settings-update-error" class="text-xs leading-5 text-destructive">{updateError()}</Text>}
-      <Button testID="settings-open-releases" class={QUIET_BUTTON + " self-start"} onPress={() => { void openRelease(RELEASES_URL); }}><Icon name="external" size={14} /><Text>查看 GitHub Releases</Text></Button>
+      <Button testID="settings-update-action" class={update() ? PRIMARY_BUTTON + " shrink-0" : OUTLINE_BUTTON + " shrink-0"} disabled={updateBusy()} busy={updateStatus() === "checking" || updateStatus() === "downloading" || updateStatus() === "installing"} onPress={() => { if (update()) void downloadAvailableUpdate(); else void checkUpdates(); }}>
+        <Icon name={update() ? "download" : updateStatus() === "checking" ? "loader" : "refresh"} size={14} />
+        <Text>{actionText()}</Text>
+      </Button>
     </View>
-    <View class="gap-3 rounded-xl border border-border p-4">
-      <View class="flex-row items-center gap-2">
-        <Icon name="fileText" size={15} class="text-muted-foreground" />
-        <Text class="flex-1 text-[13px] font-medium">运行日志</Text>
-        <Button testID="settings-toggle-log" class={QUIET_BUTTON} disabled={logLoading()} onPress={toggleLog}><Icon name={logOpen() ? "close" : "fileText"} size={14} /><Text>{logLoading() ? "读取中…" : logOpen() ? "收起日志" : "查看日志"}</Text></Button>
+
+    <Button testID="settings-author-link" class="min-h-12 flex-row items-center gap-3 rounded-xl bg-muted/30 px-4 text-left hover:bg-muted/50" onPress={() => { void openUrlSafely(AUTHOR_URL); }}>
+        <Text class="flex-1 text-[13px] text-muted-foreground">作者</Text>
+        <Text class="text-[13px] font-medium">qgming</Text>
+        <Icon name="external" size={14} class="text-muted-foreground" />
+    </Button>
+    <Button testID="settings-repository-link" class="min-h-12 flex-row items-center gap-3 rounded-xl bg-muted/30 px-4 text-left hover:bg-muted/50" onPress={() => { void openUrlSafely(REPOSITORY_URL); }}>
+        <Text class="flex-1 text-[13px] text-muted-foreground">开源地址</Text>
+        <Text class="text-[13px] font-medium">qgming/oint</Text>
+        <Icon name="external" size={14} class="text-muted-foreground" />
+    </Button>
+
+    {update() && <Dialog testID="settings-update-notes-modal" open={notesOpen()} accessibilityLabel={`Oint ${update()!.version} 更新日志`} onOpenChange={({ open }) => notesOpen.set(open)} class="m-auto w-[92%] max-w-[560px] gap-4 rounded-xl border border-border bg-background p-5 text-foreground shadow-xl" backdropClass="bg-black/30">
+      <View class="flex-row items-center gap-3">
+        <View class="min-w-0 flex-1 gap-1"><Text role="header" class="text-sm font-semibold">发现新版本 {update()!.version}</Text><Text class="text-[11px] text-muted-foreground">GitHub Release 更新日志</Text></View>
+        <Button testID="settings-update-notes-close" class={ICON_BUTTON} accessibilityLabel="关闭更新日志" onPress={() => notesOpen.set(false)}><Icon name="close" size={16} /></Button>
       </View>
-      <Text class="text-xs leading-5 text-muted-foreground">查看最近的应用运行日志；分享前请检查其中的本机路径和会话信息。</Text>
-      {!!logError() && <Text role="alert" testID="settings-log-error" class="text-xs leading-5 text-destructive">{logError()}</Text>}
-      {logOpen() && <View class="min-w-0 gap-2">
-        <View class="flex-row gap-2">
-          <Button testID="settings-refresh-log" class={QUIET_BUTTON} disabled={logLoading()} onPress={() => { void loadLog(); }}><Icon name="refresh" size={14} /><Text>{logLoading() ? "读取中…" : "刷新日志"}</Text></Button>
-          <Button testID="settings-copy-log" class={QUIET_BUTTON} disabled={logLoading() || !logContent()} onPress={() => { void copyLog(); }}><Icon name="copy" size={14} /><Text>{logCopied() ? "已复制" : "复制日志"}</Text></Button>
-        </View>
-        <Text class="text-[10px] text-muted-foreground">{logPath()}</Text>
-        {logTruncated() && <Text class="text-[11px] text-muted-foreground">日志较长，以下仅显示末尾 512 KiB。</Text>}
-        <Scroll testID="settings-log-content" class="h-[320px] min-h-0 rounded-lg bg-muted/40" contentClass="p-3"><TextView document={{ blocks: [{ type: "codeBlock", code: logContent() || "日志文件为空。", wrap: true }] }} selectable codeBlockActions={[]} classes={{ root: "gap-0 font-mono text-[10px] leading-4 text-muted-foreground" }} /></Scroll>
-      </View>}
-    </View>
+      {update()!.notes ? <Scroll testID="settings-update-notes-content" class="h-[320px] min-h-0 rounded-lg bg-muted/20" contentClass="p-3"><TextView markdown={update()!.notes!} links="open" selectable class="text-xs leading-5 text-muted-foreground" classes={{ root: "gap-2", heading1: "text-base font-semibold text-foreground", heading2: "text-sm font-semibold text-foreground", heading3: "text-[13px] font-semibold text-foreground", code: "rounded bg-muted px-1 font-mono", codeBlock: "rounded-md bg-muted p-2 font-mono text-[11px]", link: "text-primary underline" }} /></Scroll> : <Text class="text-xs leading-5 text-muted-foreground">此版本没有提供更新日志。</Text>}
+      <View class="flex-row items-center justify-end gap-2">
+        <Button class={QUIET_BUTTON} onPress={() => notesOpen.set(false)}>关闭</Button>
+        {update()!.canInstall && <Button testID="settings-install-update" class={PRIMARY_BUTTON} onPress={() => { notesOpen.set(false); void downloadAvailableUpdate(); }}><Icon name="download" size={14} /><Text>下载更新</Text></Button>}
+        {!update()!.canInstall && <Button testID="settings-install-update" class={PRIMARY_BUTTON} onPress={() => { notesOpen.set(false); void downloadAvailableUpdate(); }}><Icon name="external" size={14} /><Text>前往下载</Text></Button>}
+      </View>
+    </Dialog>}
   </View>;
 }
 

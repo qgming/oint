@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { clearBackendModelCacheForTests } from "../src/agents/models";
-import type { Project, Session, SessionPage } from "../src/workbench";
+import type { Message, Project, Session, SessionPage } from "../src/workbench";
 import { groupHistory, isActive, sessionStatus, visibleSessions } from "../src/navigation/navigation";
 import { latestWindow, olderWindow, type MessageWindow } from "../src/conversation/message-window";
 import { backendChoices, sessionDefaults } from "../src/configuration";
@@ -80,6 +80,41 @@ test("sends a prompt, requests approval and settles the turn", async () => {
   await app.press("text:允许");
   await app.waitFor("text:fixture: approved");
   expect(app.texts()).not.toContain("需要确认");
+});
+
+test("renders streamed output instead of thinking and clears active status on completion", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  model.turnBehavior = "wait";
+  await app.type("id:message-input", "stream response");
+  await app.press("id:send-message");
+  await app.waitFor("id:cancel-turn");
+  expect(app.texts()).toContain("思考中…");
+
+  const turnId = model.turns.get("session-2")!.activeTurnId!;
+  const startedAt = Date.now();
+  const answer: Message = {
+    id: "streamed-answer", sequence: 2, role: "assistant", createdAt: startedAt, turnId,
+    turnStartedAt: startedAt, turnFinishedAt: null, backend: "fixture", turnStatus: "running",
+    toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1,
+    text: "Partial streamed answer", textBytes: 22, textTruncated: false,
+  };
+  model.messages.get("session-2")!.push(answer);
+  changed();
+  await app.waitFor("text:Partial streamed answer");
+  expect(app.texts()).not.toContain("思考中…");
+
+  const messages = model.messages.get("session-2")!;
+  messages[messages.length - 1] = { ...answer, text: "Final streamed answer", textBytes: 21, contentVersion: 2 };
+  changed();
+  await app.waitFor("text:Final streamed answer");
+  messages[messages.length - 1] = { ...messages[messages.length - 1]!, turnStatus: "completed", turnFinishedAt: Date.now(), contentVersion: 3 };
+  model.overview.sessions[0]!.status = "completed";
+  model.turns.set("session-2", { activeTurnId: null, lastStatus: "completed" });
+  changed();
+  await app.waitUntil(() => !app.shows("id:cancel-turn"));
+  expect(app.texts()).toContain("Final streamed answer");
+  expect(app.texts()).not.toContain("思考中…");
 });
 
 test("a failed direct send keeps the draft and retries with its original command id", async () => {
@@ -260,15 +295,21 @@ test("renames and archives a session, then restores it from history", async () =
 });
 
 test("scrolling toward history loads an exclusive page without losing the latest reading anchor", async () => {
-  const { app, model } = await openApp();
+  const { app, model, changed } = await openApp();
   await createProjectAndSession(app);
   const initialRequests = model.messageRequests.length;
-  for (let index = 1; index <= 22; index++) {
-    await app.type("id:message-input", `bulk ${index}`);
-    await app.press("id:send-message");
-    await app.waitUntil(() => model.messages.get("session-2")?.filter((message) => message.role === "user").length === index);
-    await app.waitFor("id:message-input");
-  }
+  model.messages.set("session-2", Array.from({ length: 44 }, (_, index) => {
+    const number = Math.floor(index / 2) + 1;
+    const role = index % 2 === 0 ? "user" : "assistant";
+    const text = role === "user" ? `bulk ${number}` : `fixture: bulk ${number}`;
+    return {
+      id: `history-message-${index + 1}`, sequence: index + 1, role, text, createdAt: index + 1,
+      turnId: "", turnStartedAt: null, turnFinishedAt: null, backend: "fixture", turnStatus: "completed",
+      toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0,
+      textBytes: new TextEncoder().encode(text).length, textTruncated: false,
+    };
+  }));
+  changed();
   await app.waitUntil(() => model.messageRequests.length > initialRequests);
   await app.waitFor("text:fixture: bulk 22");
   expect(model.messageRequests.at(-1)?.before).toBeNull();
@@ -278,8 +319,108 @@ test("scrolling toward history loads an exclusive page without losing the latest
   expect(model.messageRequests.at(-1)?.before).toBe(5);
   await app.waitFor("text:bulk 1");
   expect(app.shows("text:fixture: bulk 22")).toBe(false);
-  await app.press("id:latest-messages");
+  await app.scroll("id:message-list", 50000);
   await app.waitFor("text:fixture: bulk 22");
+  await app.waitUntil(() => !app.shows("id:latest-messages"));
+  await app.scroll("id:message-list", -50000);
+  await app.waitFor("id:latest-messages");
+  await app.press("id:latest-messages");
+  expect(app.texts().some((text) => text.includes("bulk "))).toBe(true);
+  await app.waitFor("text:fixture: bulk 22");
+  expect(app.shows("id:latest-messages")).toBe(false);
+});
+
+test("sending while reading history retains the page and fills multi-page streamed output", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  const history: Message[] = Array.from({ length: 44 }, (_, index) => ({
+    id: `reading-history-${index + 1}`, sequence: index + 1, role: index % 2 ? "assistant" : "user",
+    text: `History entry ${index + 1}`, textBytes: new TextEncoder().encode(`History entry ${index + 1}`).length, textTruncated: false, createdAt: index + 1,
+    turnId: "", turnStartedAt: null, turnFinishedAt: null, backend: "fixture", turnStatus: "completed",
+    toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0,
+  }));
+  model.messages.set("session-2", history);
+  changed();
+  await app.waitFor("text:History entry 44");
+  await app.scroll("id:message-list", -50000);
+  await app.waitFor("text:History entry 1");
+  await app.waitFor("id:latest-messages");
+  model.turnBehavior = "wait";
+  await app.type("id:message-input", "Continue while I read history");
+  expect(app.texts()).toContain("History entry 1");
+  expect(app.shows("id:latest-messages")).toBe(true);
+  await app.press("id:send-message");
+  await app.waitFor("id:cancel-turn");
+  expect(app.texts()).toContain("History entry 1");
+  expect(app.shows("id:latest-messages")).toBe(true);
+  const turnId = model.turns.get("session-2")!.activeTurnId!;
+  const createdAt = Date.now();
+  const outputs: Message[] = Array.from({ length: 60 }, (_, index) => {
+    const text = `Burst response ${index + 1}`;
+    return {
+      id: `burst-response-${index + 1}`, sequence: index + 46, role: "assistant", createdAt: createdAt + index, turnId,
+      turnStartedAt: createdAt, turnFinishedAt: null, backend: "fixture", turnStatus: "running",
+      toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1,
+      text, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
+    };
+  });
+  model.messages.get("session-2")!.push(...outputs);
+  changed();
+  await app.waitUntil(() => model.messageRequests.some((request) => request.sessionId === "session-2" && request.before === 66));
+  expect(app.texts()).toContain("History entry 1");
+  expect(app.shows("id:latest-messages")).toBe(true);
+  await app.press("id:latest-messages");
+  await app.waitFor("text:Burst response 60");
+  expect(app.texts()).not.toContain("思考中…");
+  expect(app.shows("id:latest-messages")).toBe(false);
+  const visibleOutputs = new Set(app.texts().filter((text) => /^Burst response \d+$/.test(text)));
+  for (let step = 0; step < 24 && visibleOutputs.size < outputs.length; step++) {
+    await app.wheel("id:message-list", { y: -400 });
+    for (const text of app.texts()) {
+      if (/^Burst response \d+$/.test(text)) visibleOutputs.add(text);
+    }
+    if (app.shows("text:History entry 1")) break;
+  }
+  expect(visibleOutputs.size).toBe(outputs.length);
+  expect(visibleOutputs.has("Burst response 1")).toBe(true);
+  expect(app.shows("id:latest-messages")).toBe(false);
+});
+
+test("streaming replies preserve the reader position until returning to latest", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  await app.type("id:message-input", "stream a long response");
+  await app.press("id:send-message");
+  await app.waitFor("text:fixture: stream a long response");
+  const messages = model.messages.get("session-2")!;
+  const answer = messages.at(-1)!;
+  const paragraphs = Array.from({ length: 30 }, (_, index) => `Streaming response paragraph ${index + 1}. This reply has enough content to scroll while retaining the latest message window.`);
+  messages[messages.length - 1] = { ...answer, text: paragraphs.join("\n\n"), contentVersion: answer.contentVersion + 1 };
+  changed();
+  await app.waitFor("text:Streaming response paragraph 30. This reply has enough content to scroll while retaining the latest message window.");
+  await app.scroll("id:message-list", -350);
+  await app.waitFor("id:latest-messages");
+  expect(model.messageRequests.every((request) => request.before == null)).toBe(true);
+  const requestsBeforeIncoming = model.messageRequests.length;
+  const latest = messages.at(-1)!;
+  const backgroundTail = "Background streamed tail stays below the reading position.";
+  messages[messages.length - 1] = { ...latest, text: latest.text + "\n\n" + backgroundTail, contentVersion: latest.contentVersion + 1 };
+  changed();
+  await app.waitUntil(() => model.messageRequests.length > requestsBeforeIncoming);
+  await app.wait(100);
+  expect(app.shows("id:latest-messages")).toBe(true);
+  expect(app.shows("text:" + backgroundTail)).toBe(true);
+  expect(model.messageRequests.every((request) => request.before == null)).toBe(true);
+
+  await app.press("id:latest-messages");
+  await app.waitFor("text:" + backgroundTail);
+  expect(app.shows("id:latest-messages")).toBe(false);
+  expect(app.shows("id:message-list")).toBe(true);
+  const newest = messages.at(-1)!;
+  const followingTail = "Streamed tail while following the latest reply.";
+  messages[messages.length - 1] = { ...newest, text: newest.text + "\n\n" + followingTail, contentVersion: newest.contentVersion + 1 };
+  changed();
+  await app.waitFor("text:" + followingTail);
   expect(app.shows("id:latest-messages")).toBe(false);
 });
 
@@ -598,6 +739,7 @@ test("message windows prepend exclusive older pages and keep update location", (
   expect(full.atLatest).toBe(false);
   const refreshedWhileReading = latestWindow(page(121, 40, 121), full);
   expect(refreshedWhileReading.items[0].sequence).toBe(1);
-  expect(refreshedWhileReading.items.at(-1)?.sequence).toBe(120);
+  expect(refreshedWhileReading.items.at(-1)?.sequence).toBe(160);
+  expect(refreshedWhileReading.nextBefore).toBeNull();
   expect(refreshedWhileReading.lastStatus).toBe("idle");
 });

@@ -38,16 +38,22 @@ export function TeamSurface(props: TeamSurfaceProps) {
   const teamHeader = () => <View>
     <TeamGraphView state={snapshot()!} lead={lead()} selected={selected()} text={text()} refreshing={view.loading()} onRefresh={() => { void view.refresh(); }} onSelectMessage={selectMessage} onSelectSession={props.onSelectSession} />
     <CollaborationNotice view={view} text={text()} />
-    {creating() && props.session && <Scroll class="max-h-[440px] shrink-0"><SpawnForm session={props.session} catalog={props.catalog} team text={text()} disabled={disabled()} onCancel={() => creating.set(false)} onSubmit={async (input) => !!await view.run("oint_team", { action: "spawn", cli: input.backend, model: input.model, reasoningEffort: input.reasoningEffort, name: input.name, prompt: input.task, workspace: input.workspace })} /></Scroll>}
-    {!!snapshot()?.team?.minutes.trim() && <View testID="team-minutes"><Text class="border-y border-border px-3 py-2 text-xs font-medium">{text().minutes}</Text><TextView markdown={snapshot()!.team!.minutes} selectable class="px-3 py-2 text-xs leading-5" /></View>}
+    <If when={creating() && !!props.session}><Scroll class="max-h-[440px] shrink-0"><SpawnForm session={props.session!} catalog={props.catalog} team text={text()} disabled={disabled()} onCancel={() => creating.set(false)} onSubmit={async (input) => !!await view.run("oint_team", { action: "spawn", cli: input.backend, model: input.model, reasoningEffort: input.reasoningEffort, name: input.name, prompt: input.task, workspace: input.workspace })} /></Scroll></If>
+    <If when={!!snapshot()?.team?.minutes.trim()}><View testID="team-minutes"><Text class="border-y border-border px-3 py-2 text-xs font-medium">{text().minutes}</Text><TextView markdown={snapshot()!.team!.minutes} selectable class="px-3 py-2 text-xs leading-5" /></View></If>
     <Text class="border-y border-border px-3 py-2 text-xs font-medium">{text().messages}</Text>
   </View>;
   return <View testID="team-surface" class="min-h-0 min-w-0 flex-1">
-    {!props.session ? <Scroll testID="team-content" class="min-h-0 flex-1" contentClass="grow"><CollaborationNotice view={view} text={text()} /><Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text></Scroll>
-      : !snapshot()?.team ? <Scroll testID="team-content" class="min-h-0 flex-1" contentClass="grow"><CollaborationNotice view={view} text={text()} />{creating() && <Scroll class="max-h-[440px] shrink-0"><SpawnForm session={props.session} catalog={props.catalog} team text={text()} disabled={disabled()} onCancel={() => creating.set(false)} onSubmit={async (input) => !!await view.run("oint_team", { action: "spawn", cli: input.backend, model: input.model, reasoningEffort: input.reasoningEffort, name: input.name, prompt: input.task, workspace: input.workspace })} /></Scroll>}<View class="min-h-full items-center justify-center p-5"><View class="max-w-[300px] items-center gap-3"><Icon name="briefcase" size={24} class="text-muted-foreground" /><Text class="text-center text-xs leading-5 text-muted-foreground">{view.loading() ? text().loading : text().noTeam}</Text>{canManage() && <Button testID="team-empty-create" class={OUTLINE_BUTTON} disabled={disabled()} onPress={createMember}><Icon name="plus" size={13} /><Text>{text().createMember}</Text></Button>}</View></View></Scroll>
-      : <List testID="team-messages" class="min-h-0 flex-1" contentClass="pb-4" each={letters()} keyExtractor={(letter) => letter.id} ref={(value) => mailbox.set(value)} header={teamHeader}
+    <If when={!!props.session} else={<Scroll testID="team-content" class="min-h-0 flex-1" contentClass="grow"><CollaborationNotice view={view} text={text()} /><Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text></Scroll>}>
+      <If when={!!snapshot()?.team} else={<Scroll testID="team-content" class="min-h-0 flex-1" contentClass="grow">
+        <CollaborationNotice view={view} text={text()} />
+        <If when={creating()}><Scroll class="max-h-[440px] shrink-0"><SpawnForm session={props.session!} catalog={props.catalog} team text={text()} disabled={disabled()} onCancel={() => creating.set(false)} onSubmit={async (input) => !!await view.run("oint_team", { action: "spawn", cli: input.backend, model: input.model, reasoningEffort: input.reasoningEffort, name: input.name, prompt: input.task, workspace: input.workspace })} /></Scroll></If>
+        <View class="min-h-full items-center justify-center p-5"><View class="max-w-[300px] items-center gap-3"><Icon name="briefcase" size={24} class="text-muted-foreground" /><Text class="text-center text-xs leading-5 text-muted-foreground">{view.loading() ? text().loading : text().noTeam}</Text><If when={canManage()}><Button testID="team-empty-create" class={OUTLINE_BUTTON} disabled={disabled()} onPress={createMember}><Icon name="plus" size={13} /><Text>{text().createMember}</Text></Button></If></View></View>
+      </Scroll>}>
+        <List testID="team-messages" class="min-h-0 flex-1" contentClass="pb-4" each={letters()} keyExtractor={(letter) => letter.id} ref={(value) => mailbox.set(value)} header={teamHeader}
           empty={() => <Text testID="team-message-empty" class="p-4 text-xs text-muted-foreground">{text().noMessages}</Text>}>
           {(letter) => <TeamMessage message={letter()} state={snapshot()!} selected={selected() === letter().id} text={text()} language={props.language ?? "zh"} onSelect={(id) => selected.set(id)} />}
-        </List>}
+        </List>
+      </If>
+    </If>
   </View>;
 }

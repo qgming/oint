@@ -175,3 +175,80 @@ fn claude_native_background_shell_is_not_an_agent_and_notification_is_not_a_pare
         matches!(&child_events(done.events)[0], NativeEvent::TextDelta { text, .. } if text == "Verified result")
     );
 }
+
+#[test]
+fn child_instruction_identity_is_explicit_and_not_replayed_with_cached_metadata() {
+    let mut native = protocol(Backend::Codex);
+    for request_id in ["first-request", "first-request", "second-request"] {
+        let invocation = native
+            .ingest(json!({
+                "method": "item/started",
+                "params": {
+                    "threadId": "root",
+                    "item": {
+                        "id": request_id,
+                        "type": "collabAgentToolCall",
+                        "receiverThreadIds": ["child"],
+                        "prompt": "Repeat the inspection"
+                    }
+                }
+            }))
+            .unwrap();
+        let updates = invocation
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                NativeEvent::ChildSessionUpdate { update, .. } => Some(update),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(!updates.is_empty());
+        assert!(updates.iter().all(|update| {
+            update.instruction == "Repeat the inspection"
+                && update.instruction_source_id == request_id
+        }));
+        let stream = native
+            .ingest(json!({
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "threadId": "child",
+                    "itemId": "answer",
+                    "delta": "Verified result"
+                }
+            }))
+            .unwrap();
+        let updates = stream
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                NativeEvent::ChildSessionUpdate { update, .. } => Some(update),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(!updates.is_empty());
+        assert!(updates.iter().all(|update| {
+            update.instruction == "Repeat the inspection"
+                && update.parent_tool_id == request_id
+                && update.instruction_source_id.is_empty()
+        }));
+        assert!(child_events(stream.events).iter().any(|event| {
+            matches!(event, NativeEvent::TextDelta { text, .. } if text == "Verified result")
+        }));
+    }
+}
+
+#[test]
+fn legacy_child_updates_deserialize_without_an_instruction_identity() {
+    let update: oint_cli::protocol::ChildUpdate = serde_json::from_value(json!({
+        "title": "Reviewer",
+        "instruction": "Inspect the parser",
+        "parentToolId": "request",
+        "parentId": "root",
+        "model": "",
+        "status": null,
+        "events": []
+    }))
+    .unwrap();
+    assert!(update.instruction_source_id.is_empty());
+    assert_eq!(update.instruction, "Inspect the parser");
+}

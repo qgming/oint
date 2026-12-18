@@ -90,6 +90,18 @@ test("Markdown switches without I/O and refreshes in place in the active inspect
   expect(app.shows("id:inspector-terminal")).toBe(false);
 });
 
+test("inspector terminal tabs persist when the right sidebar is collapsed", async () => {
+  const { app } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-terminal");
+  await app.waitFor("id:inspector-tab-terminal-t-1");
+  await app.press("id:toggle-inspector");
+  await app.wait(250);
+  expect(app.shows("id:inspector-tab-terminal-t-1")).toBe(false);
+  await app.press("id:toggle-inspector");
+  await app.waitFor("id:inspector-tab-terminal-t-1");
+});
+
 test("inspector surfaces expose terminal tab and closing the last tab closes the right sidebar", async () => {
   const { app } = await openApp();
   await createProjectAndSession(app);

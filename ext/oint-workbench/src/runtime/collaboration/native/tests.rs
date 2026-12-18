@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::collaboration::state::uid;
 use oint_core::{BackendId, PermissionMode};
 
 struct Directory(std::path::PathBuf);
@@ -68,7 +69,7 @@ fn native_transcripts_are_durable_independent_and_restore_without_false_completi
     let group = groups.snapshot(&root.id).unwrap();
     assert!(group.agents.is_empty());
     assert!(group.tasks.is_empty());
-    assert_eq!(group.native_agents[0].messages.len(), 2);
+    assert!(group.native_agents[0].messages.is_empty());
     assert!(
         store
             .read_messages(&root.id, None, 40)
@@ -81,11 +82,14 @@ fn native_transcripts_are_durable_independent_and_restore_without_false_completi
         .snapshot(&root.id)
         .unwrap();
     assert_eq!(restored.native_agents[0].status, "interrupted");
-    assert_eq!(
-        restored.native_agents[0].messages[0].text,
-        "Read the wire protocol"
-    );
-    assert_eq!(restored.native_agents[0].messages[1].text, "Actual answer");
+    let transcript = store
+        .read_native_transcript(&root.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(transcript.items.len(), 3);
+    assert_eq!(transcript.items[0].role, "user");
+    assert_eq!(transcript.items[0].text, "Review parser");
+    assert_eq!(transcript.items[1].text, "Read the wire protocol");
+    assert_eq!(transcript.items[2].text, "Actual answer");
     groups
         .record_native(
             &store,
@@ -106,7 +110,104 @@ fn native_transcripts_are_durable_independent_and_restore_without_false_completi
 }
 
 #[test]
-fn native_tools_retain_inputs_outputs_errors_and_explicit_bounded_history() {
+fn legacy_native_transcripts_import_on_load_and_keep_truncation_warning() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let root = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let legacy_agent = NativeAgent {
+        id: "legacy-child".into(),
+        owner: root.id.clone(),
+        backend: "claude".into(),
+        name: "Legacy child".into(),
+        status: "completed".into(),
+        truncated: true,
+        messages: vec![LegacyNativeMessage {
+            id: "legacy-message".into(),
+            source: "answer".into(),
+            role: "assistant".into(),
+            created_at: 1234,
+            text: "Legacy response body".into(),
+            tool_name: String::new(),
+            tool_status: String::new(),
+            tool_input: String::new(),
+            version: 7,
+        }],
+        ..NativeAgent::default()
+    };
+    let legacy_group = Group {
+        root: root.id.clone(),
+        native_agents: vec![legacy_agent],
+        ..Group::default()
+    };
+    let mut legacy_state = serde_json::to_value(&legacy_group).unwrap();
+    legacy_state["nativeAgents"][0]["messages"] =
+        serde_json::to_value(&legacy_group.native_agents[0].messages).unwrap();
+    let legacy_json = serde_json::to_string(&legacy_state).unwrap();
+    store
+        .save_collaboration(&root.id, &legacy_json, None)
+        .unwrap();
+
+    let loaded = GroupStore::load(&store).unwrap();
+    let migrated_agent = &loaded.snapshot(&root.id).unwrap().native_agents[0];
+    assert!(migrated_agent.messages.is_empty());
+    assert!(migrated_agent.truncated);
+
+    let page = store
+        .read_native_transcript(&root.id, "claude", "legacy-child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "legacy-message");
+    assert_eq!(page.items[0].role, "assistant");
+    assert_eq!(page.items[0].text, "Legacy response body");
+    assert_eq!(page.items[0].created_at, 1234);
+    assert_eq!(
+        store
+            .read_native_transcript_text(
+                &root.id,
+                "claude",
+                "legacy-child",
+                "legacy-message",
+                0,
+                1024,
+                false,
+            )
+            .unwrap(),
+        b"Legacy response body"
+    );
+
+    let persisted = store.collaborations().unwrap().remove(0).1;
+    let persisted: serde_json::Value = serde_json::from_str(&persisted).unwrap();
+    assert!(persisted["nativeAgents"][0].get("messages").is_none());
+    assert_eq!(persisted["nativeAgents"][0]["truncated"], true);
+
+    drop(loaded);
+    drop(store);
+    let reopened = Workbench::open(&directory.0).unwrap();
+    let reloaded = GroupStore::load(&reopened).unwrap();
+    assert!(reloaded.snapshot(&root.id).unwrap().native_agents[0].truncated);
+    assert_eq!(
+        reopened
+            .read_native_transcript(&root.id, "claude", "legacy-child", None, 40)
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn native_tools_retain_inputs_outputs_errors_without_truncating_long_history() {
     let mut agent = NativeAgent::default();
     let update =
         |input: Option<String>, output: Option<String>, status: &str| NativeEvent::ToolUpdate {
@@ -128,15 +229,515 @@ fn native_tools_retain_inputs_outputs_errors_and_explicit_bounded_history() {
         ],
         ..ChildUpdate::default()
     });
-    assert_eq!(agent.messages.len(), 2);
-    assert_eq!(agent.messages[0].tool_input, r#"{"path":"main.rs"}"#);
-    assert_eq!(agent.messages[0].tool_status, "error");
-    assert_eq!(agent.messages[0].text, "Read failed");
-    assert_eq!(agent.messages[1].role, "error");
-    agent.append("assistant", "字".repeat(MAX_FIELD_BYTES), None);
-    assert!(agent.truncated);
-    assert!(agent.messages.last().unwrap().text.len() <= MAX_FIELD_BYTES);
-    assert!(!agent.messages.last().unwrap().text.is_empty());
+    assert!(agent.messages.is_empty());
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let groups = GroupStore::load(&store).unwrap();
+    let mut groups = groups;
+    groups
+        .record_native(
+            &store,
+            &owner.id,
+            "claude",
+            "child",
+            ChildUpdate {
+                events: vec![
+                    update(Some(r#"{"path":"main.rs"}"#.into()), None, "running"),
+                    update(None, Some("Read failed".into()), "error"),
+                    NativeEvent::TurnCompleted {
+                        status: oint_cli::TurnStatus::Error,
+                        detail: Some("Native failure".into()),
+                    },
+                ],
+                ..ChildUpdate::default()
+            },
+        )
+        .unwrap();
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].tool_input, r#"{"path":"main.rs"}"#);
+    assert_eq!(page.items[0].tool_status, "error");
+    assert_eq!(page.items[0].text, "Read failed");
+    assert_eq!(page.items[1].role, "error");
+    assert_eq!(
+        groups.snapshot(&owner.id).unwrap().native_agents[0].status,
+        "failed"
+    );
+}
+
+#[test]
+fn native_transcript_persists_more_than_512_messages_and_large_bodies_across_restart() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let large = "字".repeat(70_000);
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "answer",
+            "assistant",
+            &large,
+            true,
+            false,
+        )
+        .unwrap();
+    for index in 0..520 {
+        store
+            .append_native_transcript(
+                &owner.id,
+                "claude",
+                "child",
+                &format!("source-{index}"),
+                "reasoning",
+                "event",
+                true,
+                false,
+            )
+            .unwrap();
+    }
+    let first = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(first.items.len(), 40);
+    assert_eq!(first.items[0].sequence, 482);
+    assert_eq!(first.items[39].sequence, 521);
+    let second = store
+        .read_native_transcript(&owner.id, "claude", "child", first.next_before, 40)
+        .unwrap();
+    assert_eq!(second.items[0].sequence, 442);
+    let large_message = store
+        .read_native_transcript(&owner.id, "claude", "child", Some(2), 40)
+        .unwrap()
+        .items
+        .remove(0);
+    let body = store
+        .read_native_transcript_text(
+            &owner.id,
+            "claude",
+            "child",
+            &large_message.id,
+            0,
+            1024 * 1024,
+            false,
+        )
+        .unwrap();
+    assert_eq!(body, large.as_bytes());
+    drop(store);
+    let reopened = Workbench::open(&directory.0).unwrap();
+    let first_after_restart = reopened
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(first_after_restart.items[0].sequence, 482);
+    assert_eq!(
+        reopened
+            .read_native_transcript_text(
+                &owner.id,
+                "claude",
+                "child",
+                &large_message.id,
+                0,
+                1024 * 1024,
+                false
+            )
+            .unwrap(),
+        large.as_bytes()
+    );
+}
+
+#[test]
+fn native_transcript_deduplicates_reports_without_sources_and_preserves_preview_prefix() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "stream",
+            "assistant",
+            "同一段结果",
+            false,
+            false,
+        )
+        .unwrap();
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "tool-a:result",
+            "assistant",
+            "同一段结果",
+            false,
+            true,
+        )
+        .unwrap();
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "tool-b:notification",
+            "assistant",
+            "同一段结果",
+            false,
+            true,
+        )
+        .unwrap();
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+
+    let prefix = "a".repeat(16 * 1024 - 1);
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "large",
+            "reasoning",
+            &prefix,
+            false,
+            false,
+        )
+        .unwrap();
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "large",
+            "reasoning",
+            "字",
+            true,
+            false,
+        )
+        .unwrap();
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "large",
+            "reasoning",
+            "x",
+            true,
+            false,
+        )
+        .unwrap();
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    let message = page.items.last().unwrap();
+    assert_eq!(message.text, prefix);
+    let bytes = store
+        .read_native_transcript_text(
+            &owner.id,
+            "claude",
+            "child",
+            &message.id,
+            0,
+            32 * 1024,
+            false,
+        )
+        .unwrap();
+    assert_eq!(&bytes[prefix.len()..], "字x".as_bytes());
+
+    store
+        .update_native_tool(
+            &owner.id,
+            "claude",
+            "child",
+            "clear",
+            Some("Read"),
+            None,
+            Some("old"),
+            "running",
+            false,
+        )
+        .unwrap();
+    store
+        .update_native_tool(
+            &owner.id,
+            "claude",
+            "child",
+            "clear",
+            None,
+            None,
+            Some(""),
+            "completed",
+            false,
+        )
+        .unwrap();
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    let tool = page
+        .items
+        .iter()
+        .find(|message| message.source == "clear")
+        .unwrap();
+    assert!(tool.text.is_empty());
+    assert_eq!(tool.text_bytes, 0);
+    assert!(tool.content_version >= 2);
+}
+
+#[test]
+fn native_instructions_and_large_reports_preserve_content_without_duplicate_notifications() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    let instruction = "任务".repeat(20_000);
+    for prompt in [
+        &instruction,
+        &instruction,
+        &"后续任务".to_string(),
+        &instruction,
+    ] {
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "claude",
+                "child",
+                ChildUpdate {
+                    instruction: prompt.into(),
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+    }
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 3);
+    assert!(page.items.iter().all(|message| message.role == "user"));
+    assert_eq!(page.items[0].text_bytes, instruction.len() as u64);
+    assert_eq!(
+        store
+            .read_native_transcript_text(
+                &owner.id,
+                "claude",
+                "child",
+                &page.items[0].id,
+                0,
+                1024 * 1024,
+                false
+            )
+            .unwrap(),
+        instruction.as_bytes()
+    );
+
+    let answer = "完整结果".repeat(20_000);
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "stream",
+            "assistant",
+            &answer,
+            false,
+            false,
+        )
+        .unwrap();
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "tool-a:result",
+            "assistant",
+            &answer,
+            false,
+            true,
+        )
+        .unwrap();
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "tool-b:notification",
+            "assistant",
+            &answer,
+            false,
+            true,
+        )
+        .unwrap();
+    let report = "独立结果".repeat(20_000);
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "report-a:result",
+            "assistant",
+            &report,
+            false,
+            true,
+        )
+        .unwrap();
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "report-b:result",
+            "assistant",
+            &report,
+            false,
+            true,
+        )
+        .unwrap();
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 5);
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "instruction",
+            "user",
+            "另一个任务",
+            false,
+            false,
+        )
+        .unwrap();
+    store
+        .append_native_transcript(
+            &owner.id,
+            "claude",
+            "child",
+            "new-report:result",
+            "assistant",
+            &answer,
+            false,
+            true,
+        )
+        .unwrap();
+    let next = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(next.items.len(), 7);
+}
+
+#[test]
+fn native_unicode_chunk_reader_preserves_complete_bodies_and_tool_inputs() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let content = "字".repeat(70_000);
+    store
+        .update_native_tool(
+            &owner.id,
+            "claude",
+            "child",
+            "unicode",
+            Some("Read"),
+            Some(&content),
+            Some(&content),
+            "completed",
+            false,
+        )
+        .unwrap();
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    let message = &page.items[0];
+    for input in [false, true] {
+        let mut actual = if input {
+            message.tool_input.clone()
+        } else {
+            message.text.clone()
+        };
+        let mut reads = 0;
+        while actual.len() < content.len() {
+            let bytes = store
+                .read_native_transcript_text(
+                    &owner.id,
+                    "claude",
+                    "child",
+                    &message.id,
+                    actual.len() as u64,
+                    128 * 1024,
+                    input,
+                )
+                .unwrap();
+            let chunk = crate::runtime::decode_message_text(bytes).unwrap();
+            assert!(!chunk.is_empty());
+            actual.push_str(&chunk);
+            reads += 1;
+        }
+        assert_eq!(actual, content);
+        assert_eq!(reads, 2);
+    }
 }
 
 #[test]
@@ -172,4 +773,217 @@ fn native_owner_and_backend_isolate_identical_cli_ids_and_error_interrupts_only_
             .iter()
             .all(|agent| agent.status == "interrupted")
     );
+}
+
+#[test]
+fn native_explicit_requests_keep_identical_prompts_and_results_in_separate_turns() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Codex,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    let second_request = "request".repeat(73) + "!";
+    assert_eq!(second_request.len(), 512);
+    for request_id in ["first-request", second_request.as_str()] {
+        for _ in 0..3 {
+            groups
+                .record_native(
+                    &store,
+                    &owner.id,
+                    "codex",
+                    "child",
+                    ChildUpdate {
+                        instruction: "重复检查".into(),
+                        instruction_source_id: request_id.into(),
+                        parent_tool_id: request_id.into(),
+                        status: Some("running".into()),
+                        ..ChildUpdate::default()
+                    },
+                )
+                .unwrap();
+            groups
+                .record_native(
+                    &store,
+                    &owner.id,
+                    "codex",
+                    "child",
+                    ChildUpdate {
+                        instruction: "重复检查".into(),
+                        parent_tool_id: request_id.into(),
+                        events: vec![NativeEvent::TextDelta {
+                            text: "验证完成".into(),
+                            source_id: Some("shared:result".into()),
+                        }],
+                        ..ChildUpdate::default()
+                    },
+                )
+                .unwrap();
+        }
+        groups = GroupStore::load(&store).unwrap();
+    }
+    let page = store
+        .read_native_transcript(&owner.id, "codex", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 4);
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|message| (message.role.as_str(), message.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("user", "重复检查"),
+            ("assistant", "验证完成"),
+            ("user", "重复检查"),
+            ("assistant", "验证完成"),
+        ]
+    );
+    assert_eq!(page.items[0].source, "first-request");
+    assert_eq!(page.items[2].source, second_request);
+}
+
+#[test]
+fn native_cached_instructions_do_not_fabricate_turns_after_output() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    groups
+        .record_native(
+            &store,
+            &owner.id,
+            "claude",
+            "child",
+            ChildUpdate {
+                instruction: "检查解析器".into(),
+                events: vec![text("assistant", "检查结果")],
+                ..ChildUpdate::default()
+            },
+        )
+        .unwrap();
+    for prompt in ["检查解析器", "检查解析器", "检查工具输入"] {
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "claude",
+                "child",
+                ChildUpdate {
+                    instruction: prompt.into(),
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+    }
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 3);
+    assert_eq!(page.items[0].role, "user");
+    assert_eq!(page.items[1].role, "assistant");
+    assert_eq!(page.items[2].text, "检查工具输入");
+}
+
+#[test]
+fn native_tool_call_ids_are_scoped_to_the_current_instruction() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Codex,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    for (request_id, input, output) in [
+        ("first-request", "旧输入", "旧输出"),
+        ("second-request", "新输入", "新输出"),
+    ] {
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "codex",
+                "child",
+                ChildUpdate {
+                    instruction: "执行检查".into(),
+                    instruction_source_id: request_id.into(),
+                    events: vec![NativeEvent::ToolUpdate {
+                        call_id: "same-call".into(),
+                        name: Some("Read".into()),
+                        input: Some(input.into()),
+                        output: Some(output.into()),
+                        status: "running".into(),
+                        append_output: false,
+                    }],
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "codex",
+                "child",
+                ChildUpdate {
+                    instruction: "执行检查".into(),
+                    events: vec![NativeEvent::ToolUpdate {
+                        call_id: "same-call".into(),
+                        name: None,
+                        input: None,
+                        output: Some("完成".into()),
+                        status: "completed".into(),
+                        append_output: true,
+                    }],
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+    }
+    let page = store
+        .read_native_transcript(&owner.id, "codex", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 4);
+    let old_tool = &page.items[1];
+    let new_tool = &page.items[3];
+    assert_ne!(old_tool.id, new_tool.id);
+    for (tool, input, output) in [
+        (old_tool, "旧输入", "旧输出完成"),
+        (new_tool, "新输入", "新输出完成"),
+    ] {
+        assert_eq!(tool.role, "tool");
+        assert_eq!(tool.source, "same-call");
+        assert_eq!(tool.tool_name, "Read");
+        assert_eq!(tool.tool_status, "completed");
+        assert_eq!(tool.tool_input, input);
+        assert_eq!(tool.text, output);
+        assert_eq!(tool.content_version, 2);
+    }
 }

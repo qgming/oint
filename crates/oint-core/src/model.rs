@@ -211,6 +211,45 @@ pub struct MessagePage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NativeTranscriptMessage {
+    pub id: String,
+    pub sequence: i64,
+    pub source: String,
+    pub role: String,
+    pub created_at: i64,
+    pub text: String,
+    pub text_bytes: u64,
+    pub text_truncated: bool,
+    pub tool_name: String,
+    pub tool_status: String,
+    pub tool_input: String,
+    pub tool_input_bytes: u64,
+    pub content_version: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTranscriptPage {
+    pub items: Vec<NativeTranscriptMessage>,
+    pub next_before: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTranscriptImportMessage {
+    pub id: String,
+    pub source: String,
+    pub role: String,
+    pub created_at: i64,
+    pub text: String,
+    pub tool_name: String,
+    pub tool_status: String,
+    pub tool_input: String,
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Turn {
     pub id: String,
     pub session_id: String,

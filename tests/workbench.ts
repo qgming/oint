@@ -28,6 +28,8 @@ export function fakeWorkbench() {
     messages: new Map<string, Message[]>(),
     messageRequests: [] as { sessionId: string; before?: number }[],
     collaborations: new Map<string, CollaborationState>(),
+    nativeTranscriptRequests: [] as { owner: string; backend: string; agent: string; before?: number }[],
+    nativeTranscriptReads: [] as { message: string; offset: number; toolInput: boolean }[],
     collaborationRequests: [] as { sessionId: string; tool: string; input: Record<string, unknown> }[],
     collaborationReads: [] as string[],
     collaborationError: "",
@@ -301,6 +303,27 @@ export function fakeWorkbench() {
       "Workbench.terminalClose": () => true,
       "Workbench.openProjectFolder": async () => true,
       "Workbench.messages": async (sessionId: string, before?: number) => getPage(sessionId, before),
+      "Workbench.nativeTranscriptPage": async (owner: string, backend: string, agent: string, before?: number) => {
+        model.nativeTranscriptRequests.push({ owner, backend, agent, before });
+        const native = [...model.collaborations.values()].flatMap((state) => state.nativeAgents ?? []).find((item) => item.owner === owner && item.backend === backend && item.id === agent);
+        const all = (native?.messages ?? []).map((message, index) => ({
+          ...message, sequence: index + 1, contentVersion: message.version,
+          textBytes: new TextEncoder().encode(message.text).length, textTruncated: new TextEncoder().encode(message.text).length > 16 * 1024,
+          text: new TextDecoder().decode(new TextEncoder().encode(message.text).slice(0, 16 * 1024), { stream: true }),
+          toolInputBytes: new TextEncoder().encode(message.toolInput).length,
+          toolInput: new TextDecoder().decode(new TextEncoder().encode(message.toolInput).slice(0, 16 * 1024), { stream: true }),
+        }));
+        const eligible = before == null ? all : all.filter((message) => message.sequence < before);
+        const items = eligible.slice(-40);
+        return { items, nextBefore: eligible.length > items.length ? items[0]?.sequence ?? null : null };
+      },
+      "Workbench.nativeTranscriptText": async (owner: string, backend: string, agent: string, message: string, offset: number, toolInput: boolean) => {
+        model.nativeTranscriptReads.push({ message, offset, toolInput });
+        const native = [...model.collaborations.values()].flatMap((state) => state.nativeAgents ?? []).find((item) => item.owner === owner && item.backend === backend && item.id === agent);
+        const item = native?.messages?.find((item) => item.id === message);
+        const bytes = new TextEncoder().encode(item ? toolInput ? item.toolInput : item.text : "");
+        return new TextDecoder().decode(bytes.slice(offset, offset + 128 * 1024), { stream: true });
+      },
       "Workbench.collaborationState": async (sessionId: string) => {
         model.collaborationReads.push(sessionId);
         if (model.collaborationError) throw new Error(model.collaborationError);
@@ -318,16 +341,22 @@ export function fakeWorkbench() {
         const slow = model.turnBehavior === "wait";
         const session = model.overview.sessions.find((item) => item.id === sessionId)!;
         const turnId = `turn-${commandId}`;
+        const status = approval ? "awaitingApproval" : slow ? "running" : "completed";
+        const startedAt = Date.now();
         append(sessionId, "user", text);
+        const turnMessages = model.messages.get(sessionId)!;
+        turnMessages[turnMessages.length - 1] = { ...turnMessages[turnMessages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: status === "completed" ? startedAt : null, turnStatus: status };
         session.updatedAt += 1;
         if (approval) {
           model.approvals.set(sessionId, [{ id: `approval-${nextId++}`, sessionId, sourceName: "Fixture Agent", turnId, summary: "允许本地验证步骤继续？",
             choices: [{ id: "allow", label: "允许" }, { id: "deny", label: "拒绝" }], questions: [], form: false, formErrors: [], url: "" }]);
         }
-        const status = approval ? "awaitingApproval" : slow ? "running" : "completed";
         session.status = status;
         model.turns.set(sessionId, { activeTurnId: slow || approval ? turnId : null, lastStatus: status });
-        if (!slow && !approval) append(sessionId, "assistant", `fixture: ${text}`);
+        if (!slow && !approval) {
+          append(sessionId, "assistant", `fixture: ${text}`);
+          turnMessages[turnMessages.length - 1] = { ...turnMessages[turnMessages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: startedAt, turnStatus: status };
+        }
         changed();
         return { id: turnId, replayed: false, status };
       },

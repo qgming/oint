@@ -3,12 +3,14 @@ import { drawerShellStyle, SIDEBAR_DURATION_MS } from "./motion";
 
 export interface DrawerAnimator {
   mounted(): boolean;
+  visible(): boolean;
   prepare(nextOpen: boolean): void;
 }
 
 /** Slides drawer content while releasing layout width immediately on close. */
 export function createDrawerAnimator(open: () => boolean): DrawerAnimator {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const retained = signal(open());
   const closing = signal(false);
 
   cleanup(() => {
@@ -16,11 +18,12 @@ export function createDrawerAnimator(open: () => boolean): DrawerAnimator {
   });
 
   const prepare = (nextOpen: boolean) => {
+    if (nextOpen || open()) retained.set(true);
+    if (open() === nextOpen) return;
     if (timer) {
       clearTimeout(timer);
       timer = undefined;
     }
-    if (open() === nextOpen) return;
     if (nextOpen || reduceMotion()) {
       closing.set(false);
     } else {
@@ -33,7 +36,8 @@ export function createDrawerAnimator(open: () => boolean): DrawerAnimator {
   };
 
   return {
-    mounted: () => open() || closing(),
+    mounted: () => retained(),
+    visible: () => open() || closing(),
     prepare,
   };
 }
@@ -167,7 +171,7 @@ export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
           style={drawerShellStyle("left", props.sidebarOpen, props.sidebarSize)}
           class="absolute top-0 bottom-0 left-0 shrink-0 border-r border-border bg-sidebar"
         >
-          <View class="min-h-0 flex-1">
+          <View style={{ display: props.sidebarAnimator.visible() ? undefined : "none" }} class="min-h-0 flex-1">
             {props.sidebarAnimator.mounted() && props.sidebar}
           </View>
         </View>
@@ -209,7 +213,7 @@ export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
           style={drawerShellStyle("right", props.inspectorOpen, props.inspectorSize)}
           class="absolute top-0 right-0 bottom-0 shrink-0 border-l border-border bg-background"
         >
-          <View class="min-h-0 flex-1">
+          <View style={{ display: props.inspectorAnimator.visible() ? undefined : "none" }} class="min-h-0 flex-1">
             {props.inspectorAnimator.mounted() && props.inspector}
           </View>
         </View>

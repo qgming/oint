@@ -122,6 +122,22 @@ pub(crate) enum Command {
         tool_input: bool,
         reply: Reply<String>,
     },
+    NativeTranscriptPage {
+        owner: String,
+        backend: String,
+        agent: String,
+        before: Option<i64>,
+        reply: Reply<NativeTranscriptPageView>,
+    },
+    NativeTranscriptText {
+        owner: String,
+        backend: String,
+        agent: String,
+        message: String,
+        offset: u64,
+        tool_input: bool,
+        reply: Reply<String>,
+    },
     Start {
         session: String,
         command: String,
@@ -411,6 +427,47 @@ impl Actor {
                 reply,
             } => {
                 let _ = reply.send(self.message_text(&id, offset, tool_input));
+            }
+            Command::NativeTranscriptPage {
+                owner,
+                backend,
+                agent,
+                before,
+                reply,
+            } => {
+                let result = self
+                    .store
+                    .read_native_transcript(&owner, &backend, &agent, before, 40)
+                    .map(|page| NativeTranscriptPageView {
+                        items: page.items.into_iter().map(Into::into).collect(),
+                        next_before: page.next_before,
+                    })
+                    .map_err(|error| error.to_string());
+                let _ = reply.send(result);
+            }
+            Command::NativeTranscriptText {
+                owner,
+                backend,
+                agent,
+                message,
+                offset,
+                tool_input,
+                reply,
+            } => {
+                let result = self
+                    .store
+                    .read_native_transcript_text(
+                        &owner,
+                        &backend,
+                        &agent,
+                        &message,
+                        offset,
+                        128 * 1024,
+                        tool_input,
+                    )
+                    .map_err(|error| error.to_string())
+                    .and_then(decode_message_text);
+                let _ = reply.send(result);
             }
             Command::Overview(reply) => {
                 let _ = reply.send(self.overview());
@@ -844,19 +901,13 @@ impl Actor {
     }
 
     fn message_text(&self, id: &str, offset: u64, tool_input: bool) -> Result<String, String> {
-        let mut bytes = if tool_input {
+        let bytes = if tool_input {
             self.store.read_tool_input(id, offset, 128 * 1024)
         } else {
             self.store.read_message_text(id, offset, 128 * 1024)
         }
         .map_err(|error| error.to_string())?;
-        if let Err(error) = std::str::from_utf8(&bytes) {
-            if error.error_len().is_some() || error.valid_up_to() == 0 {
-                return Err("消息正文的 UTF-8 字节偏移无效".into());
-            }
-            bytes.truncate(error.valid_up_to());
-        }
-        String::from_utf8(bytes).map_err(|error| error.to_string())
+        decode_message_text(bytes)
     }
 
     fn page(&self, session: &str, before: Option<i64>) -> Result<SessionPage, String> {
@@ -928,6 +979,16 @@ impl Actor {
             .map(Some)
             .map_err(|error| error.to_string())
     }
+}
+
+fn decode_message_text(mut bytes: Vec<u8>) -> Result<String, String> {
+    if let Err(error) = std::str::from_utf8(&bytes) {
+        if error.error_len().is_some() || error.valid_up_to() == 0 {
+            return Err("消息正文的 UTF-8 字节偏移无效".into());
+        }
+        bytes.truncate(error.valid_up_to());
+    }
+    String::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
 fn project_collaboration_state(mut value: Value, session: &str) -> Value {

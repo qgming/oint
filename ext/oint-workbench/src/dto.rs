@@ -316,6 +316,49 @@ pub struct SessionPage {
 }
 
 #[derive(Clone, Debug, JsObject)]
+pub struct NativeTranscriptMessageView {
+    pub id: String,
+    pub sequence: i64,
+    pub source: String,
+    pub role: String,
+    pub created_at: i64,
+    pub text: String,
+    pub text_bytes: u64,
+    pub text_truncated: bool,
+    pub tool_name: String,
+    pub tool_status: String,
+    pub tool_input: String,
+    pub tool_input_bytes: u64,
+    pub content_version: i64,
+}
+
+impl From<oint_core::NativeTranscriptMessage> for NativeTranscriptMessageView {
+    fn from(value: oint_core::NativeTranscriptMessage) -> Self {
+        Self {
+            id: value.id,
+            sequence: value.sequence,
+            source: value.source,
+            role: value.role,
+            created_at: value.created_at,
+            text: value.text,
+            text_bytes: value.text_bytes,
+            text_truncated: value.text_truncated,
+            tool_name: value.tool_name,
+            tool_status: value.tool_status,
+            tool_input: value.tool_input,
+            tool_input_bytes: value.tool_input_bytes,
+            content_version: value.content_version,
+        }
+    }
+}
+
+#[derive(Clone, Debug, JsObject)]
+pub struct NativeTranscriptPageView {
+    pub items: Vec<NativeTranscriptMessageView>,
+    pub next_before: Option<i64>,
+}
+
+#[derive(Clone, Debug, JsObject)]
 pub struct TurnView {
     pub id: String,
     pub replayed: bool,

@@ -132,7 +132,7 @@ export function conversationRows(messages: Message[], activeTurnId?: string | nu
       if (["assistant", "error"].includes(turn.activity[index]!.role)) { answerIndex = index; break; }
     }
     const answer = answerIndex >= 0 ? turn.activity[answerIndex] : undefined;
-    const process = turn.activity.filter((message, index) => index !== answerIndex && !["assistant", "error"].includes(message.role));
+    const process = turn.activity.filter((message, index) => index !== answerIndex);
     if (answer || active || process.length) {
       const source = answer ?? turn.last;
       const message: ConversationMessage = answer ?? { ...source, id: `activity-${turn.id}`, role: "assistant", text: "", textBytes: 0, textTruncated: false };

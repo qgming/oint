@@ -1,4 +1,4 @@
-import { effect, List, Scroll, signal, Text, untracked, View } from "nsh";
+import { effect, List, Scroll, signal, Text, untracked, View, type ListRef } from "nsh";
 import { Button, Collapsible, TextView } from "nsh/base";
 import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
 import { createAgentTimeline } from "../collaboration/agent-timeline";
@@ -46,6 +46,24 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   const taskStatus = (task: Delegation) => task.status === "completed" ? "completed" : ["failed", "error", "errored"].includes(task.status) ? "failed" : activeDelegation(task.status) ? "running" : task.status;
   const project = () => props.projects?.find((item) => item.id === props.session?.projectId);
   const timeline = createAgentTimeline(() => agent()?.id ?? "");
+  const messageList = signal<ListRef | undefined>(undefined);
+  let resetScrollFor = "";
+  let initialScrollPending = false;
+  effect(() => {
+    const id = agent()?.id ?? "";
+    if (id === resetScrollFor) return;
+    resetScrollFor = id;
+    initialScrollPending = !!id;
+  });
+  effect(() => {
+    const id = agent()?.id ?? "";
+    const page = timeline.page();
+    if (!id || id !== resetScrollFor || !initialScrollPending || timeline.loading() || !page?.items.length || page.nextBefore != null) return;
+    initialScrollPending = false;
+    setTimeout(() => {
+      if (agent()?.id === id && resetScrollFor === id) messageList()?.scrollToEnd({ animated: false });
+    }, 0);
+  });
   let current = "";
   effect(() => {
     const id = props.session?.id ?? "";
@@ -73,37 +91,48 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   return <View testID="agents-surface" class="min-h-0 min-w-0 flex-1">
     {!!view.error() && <Text role="alert" accessibilityLiveRegion="polite" class="shrink-0 border-b border-border px-3 py-2 text-xs leading-5 text-destructive">{view.error()}</Text>}
     {view.loading() && !view.state() && <Text class="shrink-0 px-3 py-2 text-xs text-muted-foreground" accessibilityLiveRegion="polite">{text().loading}</Text>}
-    {!props.session ? <Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text> : nativeAgent() ? <View class="min-h-0 min-w-0 flex-1">
-      <Button testID="agents-back" class={`${QUIET_BUTTON} mx-2 mt-1.5 self-start`} onPress={() => selected.set("")}><Icon name="chevronLeft" size={14} /><Text>{text().back}</Text></Button>
-      <NativeTranscript agent={nativeAgent()!} text={text()} english={props.language === "en"} />
-    </View> : !agent() ? <View testID="agent-list" class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" contentClass="p-2">
-        <Each of={agents()} key={(item) => item.id}>{(item) => <AgentRow agent={item()} task={view.state()?.tasks.filter((entry) => entry.childSessionId === item().id).at(-1)} parent={view.state() ? participantName(view.state()!, item().parent) : item().parent} text={text()} onSelect={() => selected.set(item().id)} />}</Each>
-        {!!nativeAgents().length && <View class="mt-2 border-t border-border pt-2"><Each of={nativeAgents()} key={(item) => nativeSelection(item)}>{(item) => <NativeAgentRow agent={item()} onSelect={() => selected.set(nativeSelection(item()))} />}</Each></View>}
-        {!agents().length && !nativeAgents().length && !view.loading() && <Text class="px-2 py-3 text-xs leading-5 text-muted-foreground">{text().noAgents}</Text>}
-      </Scroll></View> : <>
-      <Button testID="agents-back" class={`${QUIET_BUTTON} mx-2 mt-1.5 self-start`} onPress={() => selected.set("")}><Icon name="chevronLeft" size={14} /><Text>{text().back}</Text></Button>
-      <Scroll class="max-h-48 shrink-0 border-b border-border" contentClass="gap-1 px-3 py-2">
-        <Each of={tasks()} key={(entry) => entry.taskId}>{(entry) => <Collapsible
-          open={expanded().has(entry().taskId)}
-          reveal
-          revealSpring={COLLAPSIBLE_SPRING}
-          class="w-full"
-          content={<View class="gap-2 py-2"><Text class="text-xs leading-5">{entry().task}</Text><TextView testID={`agent-result-${entry().taskId}`} markdown={entry().result || text().resultEmpty} selectable class="text-xs leading-5 text-muted-foreground" /></View>}
-        >
-          <Button testID={`agent-task-${entry().taskId}`} class="min-w-0 flex-row items-center gap-1.5 py-1 text-left text-muted-foreground hover:text-foreground" tooltip={collaborationStatus(entry().status, text())} expanded={expanded().has(entry().taskId)} onPress={() => toggleTask(entry().taskId)}>
-            <View class="h-3.5 w-3.5 shrink-0 items-center justify-center" style={chevronStyle(expanded().has(entry().taskId))}><Icon name="chevronRight" size={12} /></View>
-            <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{entry().task}</Text>
-            <StatusDot status={taskStatus(entry())} size={7} />
-          </Button>
-        </Collapsible>}</Each>
-      </Scroll>
-      {!!timeline.error() && <Text role="alert" class="px-3 py-2 text-xs text-destructive">{timeline.error()}</Text>}
-      <List testID="agent-messages" class="min-h-0 min-w-0 flex-1" contentClass="gap-5 py-4" each={conversation()} keyExtractor={(row) => row.key} initialScrollAtEnd
-        header={() => <View class="items-center">{timeline.page()?.nextBefore != null && <Button testID="agent-older-messages" class={QUIET_BUTTON} disabled={timeline.loading()} onPress={() => { void timeline.loadOlder(); }}>{text().older}</Button>}</View>}
-        empty={() => <Text class="px-4 py-3 text-xs text-muted-foreground">{timeline.loading() ? text().loading : text().noHistory}</Text>}>
-        {(row) => <ConversationMessageRow row={row()} embedded projectId={props.session?.projectId} projectPath={project()?.path} collaboration={timeline.page()?.collaborationState ? parseCollaborationState(timeline.page()!.collaborationState!) : null} onInspectAgent={(id) => selected.set(id)} />}
-      </List>
-    </>}
+    <If when={!!props.session} else={<Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text>}>
+      <If when={!!nativeAgent()}>
+        <Each of={nativeAgent() ? [nativeAgent()!] : []} key={(item) => nativeSelection(item)}>{(item) => <View class="min-h-0 min-w-0 flex-1">
+          <Button testID="agents-back" class={`${QUIET_BUTTON} mx-2 mt-1.5 self-start`} onPress={() => selected.set("")}><Icon name="chevronLeft" size={14} /><Text>{text().back}</Text></Button>
+          <NativeTranscript agent={item()} text={text()} english={props.language === "en"} />
+        </View>}</Each>
+      </If>
+      <If when={!nativeAgent() && !agent()}>
+        <View testID="agent-list" class="min-h-0 flex-1">
+          <Scroll class="min-h-0 flex-1" contentClass="p-2">
+            <Each of={agents()} key={(item) => item.id}>{(item) => <AgentRow agent={item()} task={view.state()?.tasks.filter((entry) => entry.childSessionId === item().id).at(-1)} parent={view.state() ? participantName(view.state()!, item().parent) : item().parent} text={text()} onSelect={() => selected.set(item().id)} />}</Each>
+            <If when={nativeAgents().length > 0}><View class="mt-2 border-t border-border pt-2"><Each of={nativeAgents()} key={(item) => nativeSelection(item)}>{(item) => <NativeAgentRow agent={item()} onSelect={() => selected.set(nativeSelection(item()))} />}</Each></View></If>
+            {!agents().length && !nativeAgents().length && !view.loading() && <Text class="px-2 py-3 text-xs leading-5 text-muted-foreground">{text().noAgents}</Text>}
+          </Scroll>
+        </View>
+      </If>
+      <If when={!nativeAgent() && !!agent()}>
+        <Each of={agent() ? [agent()!] : []} key={(item) => item.id}>{() => <>
+          <Button testID="agents-back" class={`${QUIET_BUTTON} mx-2 mt-1.5 self-start`} onPress={() => selected.set("")}><Icon name="chevronLeft" size={14} /><Text>{text().back}</Text></Button>
+          <Scroll class="max-h-48 shrink-0 border-b border-border" contentClass="gap-1 px-3 py-2">
+            <Each of={tasks()} key={(entry) => entry.taskId}>{(entry) => <Collapsible
+              open={expanded().has(entry().taskId)}
+              reveal
+              revealSpring={COLLAPSIBLE_SPRING}
+              class="w-full"
+              content={<View class="gap-2 py-2"><Text class="text-xs leading-5">{entry().task}</Text><TextView testID={`agent-result-${entry().taskId}`} markdown={entry().result || text().resultEmpty} selectable class="text-xs leading-5 text-muted-foreground" /></View>}
+            >
+              <Button testID={`agent-task-${entry().taskId}`} class="min-w-0 flex-row items-center gap-1.5 py-1 text-left text-muted-foreground hover:text-foreground" tooltip={collaborationStatus(entry().status, text())} expanded={expanded().has(entry().taskId)} onPress={() => toggleTask(entry().taskId)}>
+                <View class="h-3.5 w-3.5 shrink-0 items-center justify-center" style={chevronStyle(expanded().has(entry().taskId))}><Icon name="chevronRight" size={12} /></View>
+                <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{entry().task}</Text>
+                <StatusDot status={taskStatus(entry())} size={7} />
+              </Button>
+            </Collapsible>}</Each>
+          </Scroll>
+          {!!timeline.error() && <Text role="alert" class="px-3 py-2 text-xs text-destructive">{timeline.error()}</Text>}
+          <List testID="agent-messages" class="min-h-0 min-w-0 flex-1" contentClass="gap-5 py-4" each={conversation()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }}
+            header={() => <View class="items-center">{timeline.page()?.nextBefore != null && <Button testID="agent-older-messages" class={QUIET_BUTTON} disabled={timeline.loading()} onPress={() => { void timeline.loadOlder(); }}>{text().older}</Button>}</View>}
+            empty={() => <Text class="px-4 py-3 text-xs text-muted-foreground">{timeline.loading() ? text().loading : text().noHistory}</Text>}>
+            {(row) => <ConversationMessageRow row={row()} embedded projectId={props.session?.projectId} projectPath={project()?.path} collaboration={timeline.page()?.collaborationState ? parseCollaborationState(timeline.page()!.collaborationState!) : null} onInspectAgent={(id) => selected.set(id)} />}
+          </List>
+        </>}</Each>
+      </If>
+    </If>
   </View>;
 }

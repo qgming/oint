@@ -779,6 +779,55 @@ impl Workbench {
             .await
     }
 
+    /// Reads a chronological page of persisted native sub-agent messages.
+    pub async fn native_transcript_page(
+        sys: System,
+        owner: String,
+        backend: String,
+        agent: String,
+        before: Option<i64>,
+    ) -> Result<NativeTranscriptPageView, String> {
+        bounded(&owner, 256, "主会话 ID")?;
+        bounded(&backend, 64, "后端 ID")?;
+        bounded(&agent, 512, "原生子代理 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::NativeTranscriptPage {
+                owner,
+                backend,
+                agent,
+                before,
+                reply,
+            })
+            .await
+    }
+
+    /// Reads a bounded UTF-8 chunk of a native message body or tool input.
+    pub async fn native_transcript_text(
+        sys: System,
+        owner: String,
+        backend: String,
+        agent: String,
+        message: String,
+        offset: u64,
+        tool_input: bool,
+    ) -> Result<String, String> {
+        bounded(&owner, 256, "主会话 ID")?;
+        bounded(&backend, 64, "后端 ID")?;
+        bounded(&agent, 512, "原生子代理 ID")?;
+        bounded(&message, 256, "消息 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::NativeTranscriptText {
+                owner,
+                backend,
+                agent,
+                message,
+                offset,
+                tool_input,
+                reply,
+            })
+            .await
+    }
+
     /// Reads a chunk of tool input JSON starting at `offset` bytes.
     pub async fn tool_input(sys: System, id: String, offset: u64) -> Result<String, String> {
         bounded(&id, 256, "消息 ID")?;

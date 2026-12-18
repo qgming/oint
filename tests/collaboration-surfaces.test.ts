@@ -54,6 +54,30 @@ test("collaboration UI: isolated Team creation submits member name task and shar
   expect(model.collaborationRequests[0].input.permissionMode).toBeUndefined();
 });
 
+test("collaboration UI: Team creation keeps its draft during snapshot refreshes", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-team");
+  await app.waitFor("id:team-empty-create");
+  await app.press("id:team-empty-create");
+  await app.waitFor("id:team-spawn-form");
+  await app.type("id:team-member-name", "snapshot reviewer");
+  await app.type("id:collaboration-task", "协作状态刷新时保留成员名称与任务草稿。");
+  const snapshotsBeforeRefresh = model.collaborationReads.length;
+  model.collaborations.set("session-2", isolatedState());
+  changed();
+  await app.waitUntil(() => model.collaborationReads.length > snapshotsBeforeRefresh);
+  expect(app.shows("id:team-spawn-form")).toBe(true);
+  expect(app.enabled("id:collaboration-spawn-submit")).toBe(true);
+  await app.press("id:collaboration-spawn-submit");
+  await app.waitUntil(() => model.collaborationRequests.length === 1);
+  await app.waitUntil(() => !app.shows("id:team-spawn-form"));
+  expect(model.collaborationRequests[0]).toMatchObject({
+    sessionId: "session-2", tool: "oint_team",
+    input: { action: "spawn", cli: "pi", name: "snapshot reviewer", prompt: "协作状态刷新时保留成员名称与任务草稿。", workspace: "shared" },
+  });
+});
+
 test("collaboration UI: Team shows its graph, minutes and messages without extra panels", async () => {
   const { app, model } = await openApp((model) => {
     model.collaborations.set("session-2", isolatedState({
@@ -157,4 +181,105 @@ test("collaboration UI: isolated child timeline expands supplied reasoning and c
   await app.waitFor("text:工作区检查通过。");
   expect(app.accessibility("label:git diff --check")?.expanded).toBe(true);
   expect(app.texts()).not.toContain("执行中…");
+});
+
+test("collaboration UI: selected child timeline automatically loads the complete paged transcript", async () => {
+  const { app, model } = await openApp((model) => {
+    model.collaborations.set("session-2", isolatedState({ agents: [isolatedAgent({ status: "completed" })] }));
+    model.messages.set("isolated-child", Array.from({ length: 45 }, (_, index) => isolatedMessage(
+      "isolated-message-" + (index + 1), index + 1, "assistant", "完整子代理记录 " + (index + 1) + "。",
+      { turnId: "isolated-turn-" + (index + 1) },
+    )));
+  });
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-agents");
+  await app.waitFor("id:agent-row-isolated-child");
+  await app.press("id:agent-row-isolated-child");
+  await app.waitFor("id:message-isolated-message-45");
+  expect(model.messageRequests.some((request) => request.sessionId === "isolated-child" && request.before != null)).toBe(true);
+  await app.scroll("id:agent-messages", -5000);
+  await app.waitFor("id:message-isolated-message-1");
+});
+
+test("collaboration UI: child history retains its viewport across snapshots and parent sends", async () => {
+  const task: CollaborationState["tasks"][number] = {
+    taskId: "stable-agent-task", parent: "session-2", childSessionId: "isolated-child", requestId: "stable-agent-request",
+    task: "检查子代理阅读位置", status: "completed", result: "协作快照更新前。", turn: "isolated-turn", createdAt: 1,
+    finishedAt: 2, notify: false, prompt: "检查子代理阅读位置", fingerprint: "stable-agent-fingerprint", freshContext: false, restart: false,
+  };
+  const { app, model, changed } = await openApp((model) => {
+    model.collaborations.set("session-2", isolatedState({ agents: [isolatedAgent({ status: "completed" })], tasks: [task] }));
+    model.messages.set("isolated-child", Array.from({ length: 45 }, (_, index) => isolatedMessage(
+      "stable-agent-message-" + (index + 1), index + 1, "assistant", "普通子代理历史记录 " + (index + 1) + "。",
+      { turnId: "stable-agent-turn-" + (index + 1) },
+    )));
+  });
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-agents");
+  await app.waitFor("id:agent-row-isolated-child");
+  await app.press("id:agent-row-isolated-child");
+  await app.waitFor("id:message-stable-agent-message-45");
+  await app.press("id:agent-task-stable-agent-task");
+  await app.waitFor("text:协作快照更新前。");
+  await app.scroll("id:agent-messages", -50000);
+  await app.waitFor("id:message-stable-agent-message-1");
+  const readingPosition = () => app.layout("id:message-stable-agent-message-1")!.y - app.layout("id:agent-messages")!.y;
+  const readingAnchor = readingPosition();
+  const olderRequests = model.messageRequests.filter((request) => request.sessionId === "isolated-child" && request.before != null).length;
+  const messagesBeforeRefresh = model.messageRequests.filter((request) => request.sessionId === "isolated-child").length;
+  model.collaborations.set("session-2", isolatedState({ agents: [isolatedAgent({ status: "running" })], tasks: [{ ...task, status: "running", result: "协作快照更新后。" }] }));
+  model.messages.get("isolated-child")!.push(isolatedMessage("stable-agent-message-46", 46, "assistant", "子代理新增回复不会打断历史阅读。", { turnId: "stable-agent-turn-46" }));
+  changed();
+  await app.waitFor("text:协作快照更新后。");
+  await app.waitUntil(() => model.messageRequests.filter((request) => request.sessionId === "isolated-child").length > messagesBeforeRefresh);
+  expect(app.shows("id:message-stable-agent-message-1")).toBe(true);
+  expect(Math.abs(readingPosition() - readingAnchor)).toBeLessThan(1);
+  expect(app.accessibility("id:agent-task-stable-agent-task")?.expanded).toBe(true);
+  const messagesBeforeSend = model.messageRequests.filter((request) => request.sessionId === "isolated-child").length;
+  model.collaborations.set("session-2", isolatedState({ agents: [isolatedAgent({ status: "running" })], tasks: [{ ...task, status: "running", result: "主会话发送后快照。" }] }));
+  await app.type("id:message-input", "继续主会话，不移动子代理阅读位置。");
+  expect(app.shows("id:message-stable-agent-message-1")).toBe(true);
+  await app.press("id:send-message");
+  await app.waitFor("text:fixture: 继续主会话，不移动子代理阅读位置。");
+  await app.waitFor("text:主会话发送后快照。");
+  await app.waitUntil(() => model.messageRequests.filter((request) => request.sessionId === "isolated-child").length > messagesBeforeSend);
+  expect(app.shows("id:message-stable-agent-message-1")).toBe(true);
+  expect(Math.abs(readingPosition() - readingAnchor)).toBeLessThan(1);
+  expect(app.accessibility("id:agent-task-stable-agent-task")?.expanded).toBe(true);
+  expect(model.messageRequests.filter((request) => request.sessionId === "isolated-child" && request.before != null)).toHaveLength(olderRequests);
+  expect(app.shows("id:agent-older-messages")).toBe(false);
+});
+
+test("collaboration UI: switching selected children resets the transcript and initial viewport", async () => {
+  const { app } = await openApp((model) => {
+    model.collaborations.set("session-2", isolatedState({ agents: [
+      isolatedAgent({ status: "completed" }),
+      isolatedAgent({ id: "isolated-second-child", name: "second verifier", status: "completed" }),
+    ] }));
+    model.messages.set("isolated-child", Array.from({ length: 45 }, (_, index) => isolatedMessage(
+      "first-child-message-" + (index + 1), index + 1, "assistant", "第一个子代理的消息 " + (index + 1) + "。",
+      { turnId: "first-child-turn-" + (index + 1) },
+    )));
+    model.messages.set("isolated-second-child", [isolatedMessage("second-child-message", 1, "assistant", "第二个子代理独立的会话内容。")]);
+  });
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-agents");
+  await app.waitFor("id:agent-row-isolated-child");
+  await app.press("id:agent-row-isolated-child");
+  await app.waitFor("id:message-first-child-message-45");
+  await app.scroll("id:agent-messages", -50000);
+  await app.waitFor("id:message-first-child-message-1");
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-agent-isolated-second-child");
+  await app.press("id:session-status-agent-isolated-second-child");
+  await app.waitFor("id:message-second-child-message");
+  expect(app.texts()).toContain("第二个子代理独立的会话内容。");
+  expect(app.shows("id:message-first-child-message-1")).toBe(false);
+  expect(app.shows("id:message-first-child-message-45")).toBe(false);
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-agent-isolated-child");
+  await app.press("id:session-status-agent-isolated-child");
+  await app.waitFor("id:message-first-child-message-45");
+  expect(app.shows("id:message-second-child-message")).toBe(false);
+  expect(app.shows("id:message-first-child-message-1")).toBe(false);
 });

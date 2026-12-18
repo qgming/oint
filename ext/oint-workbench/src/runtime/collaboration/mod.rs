@@ -45,6 +45,9 @@ impl GroupStore {
                 return Err(format!("协作状态根会话不匹配：{root}"));
             }
             group.validate()?;
+            for agent in &mut group.native_agents {
+                agent.import_messages(workbench)?;
+            }
             group.restore();
             let state = serde_json::to_string(&group).map_err(|error| error.to_string())?;
             workbench

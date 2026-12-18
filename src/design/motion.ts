@@ -1,14 +1,14 @@
 import { reduceMotion, type ViewStyle } from "nsh";
 
-/** Sidebar expand/collapse timing: 220ms smooth deceleration with zero overshoot. */
-export const SIDEBAR_DURATION_MS = 220;
+/** Sidebar expand/collapse timing: 160ms smooth deceleration with zero overshoot. */
+export const SIDEBAR_DURATION_MS = 160;
 
 export const SIDEBAR_BEZIER = [0.22, 1, 0.36, 1] as const;
 
-/** Snappy critically-damped reveal spring (~160-180ms settle, zero overshoot) for Collapsible. */
+/** Snappy critically-damped reveal spring (~140-160ms settle, zero overshoot) for Collapsible. */
 export const COLLAPSIBLE_SPRING = {
-  stiffness: 460,
-  damping: 43,
+  stiffness: 560,
+  damping: 47,
   mass: 1,
 } as const;
 

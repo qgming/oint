@@ -1,7 +1,7 @@
 {
   "name": "Oint",
   "id": "com.qgming.oint",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "build": 1,
   "icon": "assets/branding/oint.png",
   "appearance": "system",
@@ -20,9 +20,6 @@
       "kinds": ["normal"],
       "levels": ["normal"],
       "max": 1
-    },
-    "fs": {
-      "read": ["${dataDir}/logs"]
     },
     "openUrl": {
       "schemes": ["https", "http"]

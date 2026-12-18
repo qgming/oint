@@ -37,6 +37,18 @@ export type ChangeStamp = NativeChangeStamp;
 export type Preferences = PreferenceView[];
 export type { ApprovalAnswer, CollaborationMembershipView, DirectoryPage, FileEntryView, FilePreview, GitBranchItem, GitBranchesView, TerminalChunk };
 export type Turn = TurnView;
+export const NATIVE_TRANSCRIPT_MESSAGE_PREFIX = "nsh-native:";
+
+function nativeMessageParts(id: string): string[] | null {
+  if (!id.startsWith(NATIVE_TRANSCRIPT_MESSAGE_PREFIX)) return null;
+  const parts: unknown = JSON.parse(decodeURIComponent(id.slice(NATIVE_TRANSCRIPT_MESSAGE_PREFIX.length)));
+  if (!Array.isArray(parts) || parts.length !== 4 || !parts.every((part) => typeof part === "string")) throw new Error("原生消息标识无效");
+  return parts;
+}
+
+export function nativeTranscriptPage(owner: string, backend: string, agent: string, before?: number) {
+  return Workbench.nativeTranscriptPage(owner, backend, agent, before);
+}
 
 export function initialize(home?: string): Promise<Overview> {
   return Workbench.initialize(home);
@@ -165,9 +177,13 @@ export function messages(sessionId: string, before?: number): Promise<SessionPag
   return Workbench.messages(sessionId, before);
 }
 export function messageText(id: string, offset: number): Promise<string> {
+  const native = nativeMessageParts(id);
+  if (native) return Workbench.nativeTranscriptText(native[0], native[1], native[2], native[3], offset, false);
   return Workbench.messageText(id, offset);
 }
 export function toolInput(id: string, offset: number): Promise<string> {
+  const native = nativeMessageParts(id);
+  if (native) return Workbench.nativeTranscriptText(native[0], native[1], native[2], native[3], offset, true);
   return Workbench.toolInput(id, offset);
 }
 export async function collaborationState(sessionId: string) {

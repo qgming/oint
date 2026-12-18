@@ -34,6 +34,37 @@ test("keeps a streaming tool turn together and adds an activity row before the f
   expect(rows[1].process.map((entry) => entry.id)).toEqual(["tool"]);
 });
 
+test("renders active turns as live replies and switches to the completed response", () => {
+  const active = conversationRows([
+    message("user", "user", { turnStatus: "running", turnFinishedAt: null }),
+    message("answer", "assistant", { text: "Partial response", turnStatus: "running", turnFinishedAt: null }),
+  ], "turn-1");
+  expect(active).toHaveLength(2);
+  expect(active[1]?.active).toBe(true);
+  expect(active[1]?.message).toMatchObject({ id: "answer", role: "assistant", text: "Partial response", turnStatus: "running" });
+
+  const completed = conversationRows([
+    message("user", "user"),
+    message("answer", "assistant", { text: "Final response", turnStatus: "completed", turnFinishedAt: 900 }),
+  ], null);
+  expect(completed[1]?.active).toBe(false);
+  expect(completed[1]?.message).toMatchObject({ id: "answer", text: "Final response", turnStatus: "completed" });
+});
+
+test("preserves earlier assistant and error blocks alongside their tool activity", () => {
+  const rows = conversationRows([
+    message("user", "user", { turnStatus: "running", turnFinishedAt: null }),
+    message("progress", "assistant", { text: "First partial answer", turnStatus: "running", turnFinishedAt: null }),
+    message("read", "tool", { text: "Read completed", toolName: "Read", toolStatus: "completed", turnStatus: "running", turnFinishedAt: null }),
+    message("error", "error", { text: "A recoverable issue", turnStatus: "running", turnFinishedAt: null }),
+    message("answer", "assistant", { text: "Final answer", turnStatus: "running", turnFinishedAt: null }),
+  ], "turn-1");
+  expect(rows).toHaveLength(2);
+  expect(rows[1]?.message.id).toBe("answer");
+  expect(rows[1]?.process.map((item) => item.id)).toEqual(["progress", "read", "error"]);
+  expect(rows[1]?.process.map((item) => item.text)).toEqual(["First partial answer", "Read completed", "A recoverable issue"]);
+});
+
 test("keeps completed and failed status blocks visible as final output", () => {
   const completed = conversationRows([message("user", "user"), message("reason", "reasoning")]);
   const failed = conversationRows([message("user", "user"), message("failure", "error")]);

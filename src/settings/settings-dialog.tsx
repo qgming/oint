@@ -12,7 +12,6 @@ import { BackendEditor } from "./backend-editor";
 import { ThemePicker } from "./theme-picker";
 import { BuiltinTools } from "./builtin-tools";
 import { AboutSection } from "./about-section";
-import type { ApplicationLog } from "./application-log";
 
 export type SettingsPage = "general" | "cli" | "tools" | "archive" | "about";
 export type SettingsAppearance = "system" | "light" | "dark";
@@ -25,7 +24,6 @@ export interface SettingsDialogActions {
   setDefaults: (backend: string, permissionMode: string) => Promise<AgentCatalog>;
   preferences: () => Promise<Preferences>;
   setPreference: (key: string, value: string) => Promise<boolean>;
-  readApplicationLog: () => Promise<ApplicationLog>;
 }
 
 export interface SettingsDialogProps {
@@ -365,7 +363,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
             </>}
           </View>
           <View class="flex-col" role="tabpanel" accessibilityLabel="关于" testID="settings-page-about" style={{ display: page() === "about" ? "flex" : "none" }}>
-            <AboutSection version={props.version} readLog={props.actions.readApplicationLog} />
+            <AboutSection version={props.version} />
           </View>
         </Scroll>
         {(discardPrompt() || working() || dirty()) && <View class="min-h-11 shrink-0 justify-center px-5 py-2">

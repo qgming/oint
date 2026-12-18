@@ -1,0 +1,182 @@
+import { expect, test } from "nsh/test";
+import type { SessionPage } from "../src/workbench";
+import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "../src/conversation/message-window";
+
+function page(items: SessionPage["items"], nextBefore: number | null): SessionPage {
+  return {
+    runtimeId: "runtime", sequence: 1, sessionId: "session", items, nextBefore, approvals: [],
+    activeTurnId: null, lastStatus: "idle", error: null,
+  };
+}
+
+function message(sequence: number, text: string): SessionPage["items"][number] {
+  return {
+    id: "m" + sequence, sequence, role: "assistant", createdAt: sequence, turnId: "turn-1",
+    turnStartedAt: 1, turnFinishedAt: null, backend: "fixture", turnStatus: "running",
+    toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1,
+    text, textBytes: text.length, textTruncated: false,
+  };
+}
+
+test("merges newly streamed messages without following them to the bottom", () => {
+  const current: MessageWindow = {
+    ...page([message(1, "first"), message(2, "partial")], 1), atLatest: false,
+  };
+  const next = latestWindow({
+    ...page([message(2, "updated"), message(3, "new output")], 1),
+    activeTurnId: "turn-1", lastStatus: "running",
+  }, current);
+  expect(next.atLatest).toBe(false);
+  expect(next.items.map((item) => item.text)).toEqual(["first", "updated", "new output"]);
+  expect(next.activeTurnId).toBe("turn-1");
+  expect(next.nextBefore).toBe(1);
+});
+
+test("keeps refreshed history in place when loading older pages", () => {
+  const latest = Array.from({ length: 40 }, (_, index) => message(index + 81, "row"));
+  const current = olderWindow({ ...page(latest, 81), atLatest: true }, page(Array.from({ length: 40 }, (_, index) => message(index + 41, "older")), 41));
+  const refreshed = latestWindow(page(Array.from({ length: 40 }, (_, index) => message(index + 121, "new")), 121), current);
+  expect(refreshed.items[0]?.sequence).toBe(41);
+  expect(refreshed.items.at(-1)?.sequence).toBe(160);
+  expect(refreshed.items).toHaveLength(120);
+  expect(refreshed.atLatest).toBe(false);
+});
+
+test("fills multiple skipped message pages without replacing latest turn metadata", async () => {
+  const range = (first: number, count: number) => Array.from({ length: count }, (_, index) => message(first + index, "row"));
+  const current: MessageWindow = { ...page(range(1, 40), null), atLatest: false };
+  const latest: SessionPage = { ...page(range(161, 40), 161), sequence: 4, activeTurnId: "active-turn", lastStatus: "running" };
+  const cursors: number[] = [];
+  const filled = await fillLatestGap(latest, current, async (before) => {
+    cursors.push(before);
+    return { ...page(range(before - 40, 40), before - 40), sequence: 1, activeTurnId: null, lastStatus: "completed" };
+  });
+  expect(cursors).toEqual([161, 121, 81]);
+  expect(filled.activeTurnId).toBe("active-turn");
+  expect(filled.lastStatus).toBe("running");
+  expect(filled.sequence).toBe(4);
+  const merged = latestWindow(filled, current);
+  expect(merged.items.map((item) => item.sequence)).toEqual(Array.from({ length: 200 }, (_, index) => index + 1));
+  expect(merged.nextBefore).toBeNull();
+  expect(merged.atLatest).toBe(false);
+});
+
+test("overlapping and adjacent windows never fetch an older gap page", async () => {
+  let reads = 0;
+  const current = page([message(1, "first"), message(2, "second")], null);
+  const readOlder = async () => { reads++; return page([], null); };
+  const overlapping = page([message(2, "updated"), message(3, "new")], 2);
+  const adjacent = page([message(3, "new"), message(4, "newer")], 3);
+  expect(await fillLatestGap(overlapping, current, readOlder)).toBe(overlapping);
+  expect(await fillLatestGap(adjacent, current, readOlder)).toBe(adjacent);
+  expect(reads).toBe(0);
+});
+
+test("gap pages that extend loaded history update its exclusive older cursor", async () => {
+  const range = (first: number, count: number) => Array.from({ length: count }, (_, index) => message(first + index, "row"));
+  const current: MessageWindow = { ...page(range(70, 11), 70), atLatest: false };
+  const filled = await fillLatestGap(page(range(101, 20), 101), current, async () => page(range(61, 40), 61));
+  const merged = latestWindow(filled, current);
+  expect(merged.items.map((item) => item.sequence)).toEqual(Array.from({ length: 60 }, (_, index) => index + 61));
+  expect(merged.nextBefore).toBe(61);
+});
+
+test("an exhausted gap cursor stops reads even when old messages were removed", async () => {
+  let reads = 0;
+  const filled = await fillLatestGap(page([message(10, "new")], 10), page([message(1, "old")], null), async () => {
+    reads++;
+    return page([], null);
+  });
+  expect(reads).toBe(1);
+  expect(filled.nextBefore).toBeNull();
+  expect(filled.items.map((item) => item.sequence)).toEqual([10]);
+});
+
+test("a repeated gap cursor fails instead of looping forever", async () => {
+  let reads = 0;
+  let error = "";
+  try {
+    await fillLatestGap(page([message(10, "new")], 10), page([message(1, "old")], null), async (before) => {
+      reads++;
+      return page([message(9, "older")], before);
+    });
+  } catch (reason) { error = reason instanceof Error ? reason.message : String(reason); }
+  expect(reads).toBe(1);
+  expect(error).toBe("消息分页游标未向更早位置推进。");
+});
+
+test("refreshes earlier tools in shared pages while preserving latest metadata and middle rows", async () => {
+  const items = Array.from({ length: 120 }, (_, index) => ({ ...message(index + 1, "row"), turnStatus: "completed" }));
+  items[4] = { ...items[4]!, role: "tool", toolStatus: "running", turnStatus: "running", text: "" };
+  items[34] = { ...items[34]!, role: "tool", toolStatus: "queued", turnStatus: "running", text: "" };
+  items[36] = { ...items[36]!, role: "tool", toolStatus: "running", turnStatus: "running", text: "" };
+  const current: MessageWindow = { ...page(items, null), activeTurnId: "turn-1", atLatest: true };
+  const latest: SessionPage = { ...page(items.slice(80), 81), sequence: 9, activeTurnId: "turn-1", lastStatus: "running", collaborationState: "latest collaboration" };
+  const cursors: number[] = [];
+  const refreshed = await refreshCachedActivity(latest, current, async (before) => {
+    cursors.push(before);
+    const rows = items.filter((item) => item.sequence < before).slice(-40).map((item) => item.sequence === 5 ? { ...item, toolStatus: "completed", text: "Finished early tool output" } : item.sequence === 35 ? { ...item, toolStatus: "error", text: "Earlier tool failed" } : { ...item, toolStatus: "completed" });
+    return { ...page(rows, null), sequence: 10, activeTurnId: null, lastStatus: "completed", collaborationState: "older snapshot" };
+  });
+  expect(cursors).toEqual([38]);
+  expect(refreshed.sequence).toBe(9);
+  expect(refreshed.activeTurnId).toBe("turn-1");
+  expect(refreshed.lastStatus).toBe("running");
+  expect(refreshed.collaborationState).toBe("latest collaboration");
+  const merged = latestWindow(refreshed, current);
+  expect(merged.items).toHaveLength(120);
+  expect(merged.items[4]).toMatchObject({ toolStatus: "completed", text: "Finished early tool output" });
+  expect(merged.items[34]).toMatchObject({ toolStatus: "error", text: "Earlier tool failed" });
+  expect(merged.items[59]?.sequence).toBe(60);
+  expect(merged.atLatest).toBe(true);
+  expect(merged.nextBefore).toBeNull();
+});
+
+test("refreshes cached terminal turn state immediately even when running queries are throttled", async () => {
+  const previous = Array.from({ length: 100 }, (_, index) => ({ ...message(index + 1, "row"), turnStatus: "completed" }));
+  previous[1] = { ...previous[1]!, turnStatus: "awaitingApproval" };
+  previous[49] = { ...previous[49]!, role: "tool", turnStatus: "running", toolStatus: "running" };
+  const current: MessageWindow = { ...page(previous, null), activeTurnId: "turn-1", atLatest: false };
+  const latest: SessionPage = { ...page(previous.slice(60), 61), activeTurnId: null, lastStatus: "interrupted" };
+  const cursors: number[] = [];
+  const refreshed = await refreshCachedActivity(latest, current, async (before) => {
+    cursors.push(before);
+    const rows = previous.filter((item) => item.sequence < before).slice(-40).map((item) => ({ ...item, turnStatus: "interrupted", turnFinishedAt: 100, toolStatus: item.role === "tool" ? "interrupted" : item.toolStatus }));
+    return { ...page(rows, before > 40 ? rows[0]!.sequence : null), activeTurnId: null, lastStatus: "completed" };
+  }, false);
+  expect(cursors).toEqual([51, 3]);
+  const merged = latestWindow(refreshed, current);
+  expect(merged.items[1]).toMatchObject({ turnStatus: "interrupted", turnFinishedAt: 100 });
+  expect(merged.items[49]).toMatchObject({ turnStatus: "interrupted", toolStatus: "interrupted" });
+  expect(merged.lastStatus).toBe("interrupted");
+  expect(merged.atLatest).toBe(false);
+});
+
+test("cached activity without pending tools skips reads including standalone messages", async () => {
+  const current: MessageWindow = { ...page([{ ...message(1, "done"), role: "tool", toolStatus: "completed" }, { ...message(2, "standalone"), turnId: "", role: "tool", toolStatus: "running" }], null), activeTurnId: "turn-1", atLatest: true };
+  const latest = { ...page([message(3, "new")], 3), activeTurnId: "turn-1" };
+  let reads = 0;
+  const readOlder = async () => { reads++; return page([], null); };
+  expect(await refreshCachedActivity(latest, current, readOlder)).toBe(latest);
+  expect(await refreshCachedActivity(latest, { ...current, items: [{ ...message(1, "pending"), role: "tool", toolStatus: "running" }] }, readOlder, false)).toBe(latest);
+  expect(await refreshCachedActivity(latest, { ...current, runtimeId: "other runtime" }, readOlder)).toBe(latest);
+  expect(reads).toBe(0);
+});
+
+test("targeted activity refresh updates the older cursor only when it extends loaded history", async () => {
+  const current: MessageWindow = { ...page([{ ...message(70, "pending"), role: "tool", toolStatus: "running" }, message(80, "answer")], 70), activeTurnId: "turn-1", atLatest: false };
+  const latest = { ...page([message(80, "updated answer")], 80), activeTurnId: "turn-1" };
+  const refreshed = await refreshCachedActivity(latest, current, async () => page(Array.from({ length: 40 }, (_, index) => ({ ...message(index + 31, "older"), turnStatus: "completed" })), 31));
+  expect(latestWindow(refreshed, current).nextBefore).toBe(31);
+});
+
+test("targeted activity rejects changed sources and invalid page cursors", async () => {
+  const current: MessageWindow = { ...page([{ ...message(2, "pending"), role: "tool", toolStatus: "running" }], 2), activeTurnId: "turn-1", atLatest: false };
+  const latest = { ...page([message(50, "new")], 50), activeTurnId: "turn-1" };
+  const errors: string[] = [];
+  for (const response of [{ ...page([message(2, "done")], null), runtimeId: "restarted" }, page([message(2, "done")], 3), page([message(1, "wrong row")], null)]) {
+    try { await refreshCachedActivity(latest, current, async () => response); }
+    catch (reason) { errors.push(reason instanceof Error ? reason.message : String(reason)); }
+  }
+  expect(errors).toEqual(["会话记录来源已变化，请重新加载。", "缓存消息分页未覆盖目标位置。", "缓存消息分页未覆盖目标位置。"]);
+});

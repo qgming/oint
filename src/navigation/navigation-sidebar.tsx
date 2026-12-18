@@ -1,7 +1,7 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Collapsible, Input, TitleBar } from "nsh/base";
 import { AgentIcon, Icon, ProjectIcon } from "../design/icons";
-import { COLLAPSIBLE_SPRING } from "../design/motion";
+import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
 import { groupHistory, isActive, sessionStatus, visibleSessions } from "./navigation";
 import type { Project, Session } from "../workbench";
 
@@ -113,7 +113,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
   const visible = () => props.open ?? true;
 
   return (
-    <View testID={visible() ? "navigation-sidebar" : undefined} role="navigation" accessibilityLabel="工作区" class="min-h-0 min-w-0 flex-1 bg-sidebar text-sidebar-foreground">
+    <View testID={visible() ? "navigation-sidebar" : undefined} role="navigation" accessibilityLabel="项目" class="min-h-0 min-w-0 flex-1 bg-sidebar text-sidebar-foreground">
       <TitleBar class="relative h-11 shrink-0"><View class="min-w-0 flex-1 flex-row items-center gap-0.5 px-2 pl-10">
         <Text role="header" accessibilityLevel={1} class="min-w-0 flex-1 px-1 text-sm font-medium line-clamp-1">Oint</Text>
         <IconButton testID={visible() ? "navigation-search-toggle" : ""} label="查找会话" icon="search" expanded={searchOpen()} onPress={toggleSearch} />
@@ -134,7 +134,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
 
       <Scroll testID="navigation-scroll" class="min-h-0 flex-1" contentClass="px-2 pt-2 pb-6">
         <View class="shrink-0 gap-0.5">
-          <Text role="header" accessibilityLevel={2} class="px-1.5 pt-0.5 pb-1 text-[11px] leading-[18px] text-muted-foreground">工作区</Text>
+          <Text role="header" accessibilityLevel={2} class="px-1.5 pt-0.5 pb-1 text-[11px] leading-[18px] text-muted-foreground">项目</Text>
           <Each of={projects()} key={(project) => project.id}>
             {(project) => {
               const expanded = () => !!normalizedQuery() || expandedIds().has(project().id);
@@ -156,8 +156,11 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                 >
                   <View class="group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 hover:bg-accent focus-within:bg-accent">
                     <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium focus-visible:bg-accent ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={project().path} expanded={expanded()} onPress={() => toggleProject(project().id)}>
-                      <View class="h-5 w-7 shrink-0 items-center justify-center">
-                        <ProjectIcon icon={project().icon} expanded={expanded()} size={16} />
+                      <View class="h-5 w-7 shrink-0 flex-row items-center justify-center gap-0.5">
+                        <View class="h-3 w-3 shrink-0 items-center justify-center" style={chevronStyle(expanded())}>
+                          <Icon name="chevronRight" size={11} class="text-muted-foreground" />
+                        </View>
+                        <ProjectIcon icon={project().icon} expanded={expanded()} size={14} />
                       </View>
                       <Text class="min-w-0 flex-1 pr-1 line-clamp-1">{project().name}</Text>
                     </Button>

@@ -271,7 +271,7 @@ export function ToolDetails(props: {
 }) {
   const input = useMessageBody(() => props.message, true);
   const output = useMessageBody(() => props.message, false, () => props.streaming);
-  const presentation = () => presentTool({ ...props.message, text: output.text() });
+  const presentation = () => presentTool({ ...props.message, toolInput: input.text(), text: output.text() });
   const detail = () => presentation();
   const openReference = (url: string) => { const target = safeUrl(url); if (target) void openUrl(target); };
   const imageItems = () => detail().images.length ? detail().images : detail().imagePath ? [{ source: "", name: detail().imagePath! }] : [];
@@ -346,12 +346,6 @@ export function ToolDetails(props: {
       {showRawInput() && (
         <View class="min-w-0 gap-1.5">
           <CodeBlock code={formattedInput()} language="json" title="输入" />
-          {input.remaining() && (
-            <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={input.reading()} onPress={() => { void input.loadMore(); }}>
-              {input.reading() ? "读取中…" : "展开更多输入"}
-            </Button>
-          )}
-          {!!input.error() && <Text class="text-xs text-destructive">{input.error()}</Text>}
         </View>
       )}
 
@@ -362,14 +356,21 @@ export function ToolDetails(props: {
             language={outputLanguage(input.text())}
             title={showOutputHeader() ? "输出" : undefined}
           />
-          {output.remaining() && (
-            <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={output.reading()} onPress={() => { void output.loadMore(); }}>
-              {output.reading() ? "读取中…" : "展开更多输出"}
-            </Button>
-          )}
-          {!!output.error() && <Text class="text-xs text-destructive">{output.error()}</Text>}
         </View>
       )}
+
+      {input.remaining() && (!props.message.id.startsWith("nsh-native:") || !!input.error()) && (
+        <Button testID={`tool-input-more-${props.message.id}`} class={QUIET_BUTTON + " self-start text-primary"} disabled={input.reading()} onPress={() => { void input.loadMore(); }}>
+          {input.reading() ? "读取中…" : input.error() ? "重试读取输入" : "展开更多输入"}
+        </Button>
+      )}
+      {!!input.error() && <Text class="text-xs text-destructive">{input.error()}</Text>}
+      {output.remaining() && (!props.message.id.startsWith("nsh-native:") || !!output.error()) && (
+        <Button testID={`tool-output-more-${props.message.id}`} class={QUIET_BUTTON + " self-start text-primary"} disabled={output.reading()} onPress={() => { void output.loadMore(); }}>
+          {output.reading() ? "读取中…" : output.error() ? "重试读取输出" : "展开更多输出"}
+        </Button>
+      )}
+      {!!output.error() && <Text class="text-xs text-destructive">{output.error()}</Text>}
     </View>
   );
 }

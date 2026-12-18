@@ -1,7 +1,4 @@
-use super::{
-    Group, GroupStore, Workbench,
-    state::{now, uid},
-};
+use super::{Group, GroupStore, Workbench, state::now};
 use oint_cli::{NativeEvent, protocol::ChildUpdate};
 use serde::{Deserialize, Serialize};
 
@@ -9,9 +6,6 @@ use serde::{Deserialize, Serialize};
 mod tests;
 
 const MAX_AGENTS: usize = 128;
-const MAX_MESSAGES: usize = 512;
-const MAX_FIELD_BYTES: usize = 64 * 1024;
-const MAX_HISTORY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,12 +22,13 @@ pub(crate) struct NativeAgent {
     started_at: u64,
     updated_at: u64,
     truncated: bool,
-    messages: Vec<NativeMessage>,
+    #[serde(default, skip_serializing)]
+    messages: Vec<LegacyNativeMessage>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct NativeMessage {
+struct LegacyNativeMessage {
     id: String,
     source: String,
     role: String,
@@ -70,7 +65,6 @@ impl NativeAgent {
         self.updated_at = now();
         for (field, value, limit) in [
             (&mut self.name, update.title, 1_024),
-            (&mut self.instruction, update.instruction, 16_384),
             (&mut self.parent_tool_id, update.parent_tool_id, 512),
             (&mut self.parent_id, update.parent_id, 512),
             (&mut self.model, update.model, 512),
@@ -80,17 +74,92 @@ impl NativeAgent {
                 *field = bounded(&value, limit).into();
             }
         }
+        if !update.instruction.is_empty() {
+            self.instruction = bounded(&update.instruction, 16_384).into();
+        }
         if let Some(status) = update.status {
             self.status = status;
         }
-        for event in update.events {
+    }
+
+    pub(super) fn import_messages(&mut self, store: &Workbench) -> Result<(), String> {
+        if self.messages.is_empty() {
+            return Ok(());
+        }
+        let messages = self
+            .messages
+            .iter()
+            .map(|message| oint_core::NativeTranscriptImportMessage {
+                id: message.id.clone(),
+                source: message.source.clone(),
+                role: message.role.clone(),
+                created_at: message.created_at as i64,
+                text: message.text.clone(),
+                tool_name: message.tool_name.clone(),
+                tool_status: message.tool_status.clone(),
+                tool_input: message.tool_input.clone(),
+                version: message.version as i64,
+            })
+            .collect::<Vec<_>>();
+        store
+            .import_native_transcript(&self.owner, &self.backend, &self.id, &messages)
+            .map_err(|error| error.to_string())?;
+        self.messages.clear();
+        Ok(())
+    }
+
+    fn record_update(&self, store: &Workbench, update: &ChildUpdate) -> Result<(), String> {
+        if !update.instruction.is_empty() {
+            let explicit = !update.instruction_source_id.is_empty()
+                && update.instruction_source_id.len() <= 512;
+            store
+                .append_native_transcript(
+                    &self.owner,
+                    &self.backend,
+                    &self.id,
+                    if explicit {
+                        &update.instruction_source_id
+                    } else {
+                        "instruction"
+                    },
+                    "user",
+                    &update.instruction,
+                    false,
+                    explicit,
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        for event in &update.events {
             match event {
                 NativeEvent::TextDelta { text, source_id } => {
-                    self.append("assistant", text, source_id)
+                    let report = source_id.as_deref().is_some_and(|source| {
+                        source.ends_with(":result") || source.ends_with(":notification")
+                    });
+                    store
+                        .append_native_transcript(
+                            &self.owner,
+                            &self.backend,
+                            &self.id,
+                            source_id.as_deref().unwrap_or_default(),
+                            "assistant",
+                            text,
+                            !report,
+                            report,
+                        )
+                        .map_err(|error| error.to_string())?;
                 }
-                NativeEvent::ReasoningDelta { text, source_id } => {
-                    self.append("reasoning", text, source_id)
-                }
+                NativeEvent::ReasoningDelta { text, source_id } => store
+                    .append_native_transcript(
+                        &self.owner,
+                        &self.backend,
+                        &self.id,
+                        source_id.as_deref().unwrap_or_default(),
+                        "reasoning",
+                        text,
+                        true,
+                        false,
+                    )
+                    .map_err(|error| error.to_string())?,
                 NativeEvent::ToolUpdate {
                     call_id,
                     name,
@@ -98,98 +167,41 @@ impl NativeAgent {
                     output,
                     status,
                     append_output,
-                } => {
-                    let id = bounded(&call_id, 512);
-                    let position = self
-                        .messages
-                        .iter()
-                        .position(|message| message.role == "tool" && message.source == id);
-                    let message = match position {
-                        Some(position) => &mut self.messages[position],
-                        None => self.create("tool", id),
-                    };
-                    if let Some(name) = name.filter(|name| !name.is_empty()) {
-                        message.tool_name = bounded(&name, 512).into();
-                    }
-                    if let Some(input) = input {
-                        message.tool_input = input;
-                    }
-                    if let Some(output) = output {
-                        if append_output {
-                            message.text.push_str(&output);
-                        } else {
-                            message.text = output;
-                        }
-                    }
-                    message.tool_status = status;
-                    message.version += 1;
-                    let too_large = message.text.len() > MAX_FIELD_BYTES
-                        || message.tool_input.len() > MAX_FIELD_BYTES;
-                    message
-                        .text
-                        .truncate(message.text.floor_char_boundary(MAX_FIELD_BYTES));
-                    message
-                        .tool_input
-                        .truncate(message.tool_input.floor_char_boundary(MAX_FIELD_BYTES));
-                    self.truncated |= too_large;
-                }
+                } => store
+                    .update_native_tool(
+                        &self.owner,
+                        &self.backend,
+                        &self.id,
+                        call_id,
+                        name.as_deref(),
+                        input.as_deref(),
+                        output.as_deref(),
+                        status,
+                        *append_output,
+                    )
+                    .map_err(|error| error.to_string())?,
                 NativeEvent::TurnCompleted {
                     status:
                         oint_cli::TurnStatus::Error
                         | oint_cli::TurnStatus::Denied
                         | oint_cli::TurnStatus::Interrupted,
                     detail: Some(error),
-                } => self.append("error", error, None),
+                } => store
+                    .append_native_transcript(
+                        &self.owner,
+                        &self.backend,
+                        &self.id,
+                        "",
+                        "error",
+                        error,
+                        true,
+                        false,
+                    )
+                    .map_err(|error| error.to_string())?,
                 _ => {}
             }
         }
-    }
-
-    fn create(&mut self, role: &str, source: &str) -> &mut NativeMessage {
-        if self.messages.len() >= MAX_MESSAGES {
-            self.messages.remove(0);
-            self.truncated = true;
-        }
-        self.messages.push(NativeMessage {
-            id: uid(),
-            source: source.into(),
-            role: role.into(),
-            created_at: now(),
-            ..NativeMessage::default()
-        });
-        self.messages.last_mut().expect("message inserted")
-    }
-
-    fn append(&mut self, role: &str, text: String, source: Option<String>) {
-        if text.is_empty() {
-            return;
-        }
-        let source = bounded(source.as_deref().unwrap_or_default(), 512);
-        let report = source.ends_with(":result") || source.ends_with(":notification");
-        if report
-            && self
-                .messages
-                .iter()
-                .any(|message| message.role == role && message.text.trim() == text.trim())
-        {
-            return;
-        }
-        let compatible = self
-            .messages
-            .last()
-            .is_some_and(|message| message.role == role && message.source == source);
-        let message = if compatible {
-            self.messages.last_mut().expect("last message exists")
-        } else {
-            self.create(role, source)
-        };
-        if report {
-            message.text.clear();
-        }
-        let available = MAX_FIELD_BYTES.saturating_sub(message.text.len());
-        message.text.push_str(bounded(&text, available));
-        message.version += 1;
-        self.truncated |= text.len() > available;
+        Ok(())
     }
 }
 
@@ -231,25 +243,20 @@ impl GroupStore {
             });
             agents.len() - 1
         };
+        agents[position].import_messages(store)?;
+        agents[position].record_update(store, &update)?;
+        let terminal_status = update.events.iter().rev().find_map(|event| match event {
+            NativeEvent::TurnCompleted { status, .. } => Some(match status {
+                oint_cli::TurnStatus::Completed => "completed",
+                oint_cli::TurnStatus::Cancelled => "cancelled",
+                oint_cli::TurnStatus::Error | oint_cli::TurnStatus::Denied => "failed",
+                oint_cli::TurnStatus::Interrupted => "interrupted",
+            }),
+            _ => None,
+        });
         agents[position].update(update);
-        let mut size = serde_json::to_vec(&agents)
-            .map_err(|error| error.to_string())?
-            .len();
-        while size > MAX_HISTORY_BYTES {
-            let Some(agent) = agents
-                .iter_mut()
-                .filter(|agent| !agent.messages.is_empty())
-                .min_by_key(|agent| agent.messages[0].created_at)
-            else {
-                break;
-            };
-            let removed = agent.messages.remove(0);
-            agent.truncated = true;
-            size = size.saturating_sub(
-                serde_json::to_vec(&removed)
-                    .map_err(|error| error.to_string())?
-                    .len(),
-            );
+        if let Some(status) = terminal_status {
+            agents[position].status = status.into();
         }
         self.commit(store, group, None)
     }

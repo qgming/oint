@@ -1,4 +1,4 @@
-import type { Message } from "../../workbench";
+import { NATIVE_TRANSCRIPT_MESSAGE_PREFIX, type Message } from "../../workbench";
 
 export interface NativeMessage {
   id: string;
@@ -25,7 +25,7 @@ export interface NativeAgent {
   startedAt: number;
   updatedAt: number;
   truncated: boolean;
-  messages: NativeMessage[];
+  messages?: NativeMessage[];
 }
 
 export function nativeSelection(agent: NativeAgent): string {
@@ -34,7 +34,7 @@ export function nativeSelection(agent: NativeAgent): string {
 
 export function nativeMessages(agent: NativeAgent): Message[] {
   const size = (text: string) => new TextEncoder().encode(text).length;
-  const rows = agent.instruction ? [{ id: "instruction", role: "user", createdAt: agent.startedAt, text: agent.instruction, toolName: "", toolStatus: "", toolInput: "", version: 0 }, ...agent.messages] : agent.messages;
+  const rows = agent.instruction ? [{ id: "instruction", role: "user", createdAt: agent.startedAt, text: agent.instruction, toolName: "", toolStatus: "", toolInput: "", version: 0 }, ...(agent.messages ?? [])] : agent.messages ?? [];
   return rows.map((message, index) => ({
     id: "native-" + message.id, sequence: index + 1, role: message.role, createdAt: message.createdAt,
     turnId: nativeSelection(agent), turnStartedAt: null, turnFinishedAt: null,
@@ -45,15 +45,19 @@ export function nativeMessages(agent: NativeAgent): Message[] {
   }));
 }
 
+export function nativeTranscriptMessageId(agent: NativeAgent, messageId: string) {
+  return NATIVE_TRANSCRIPT_MESSAGE_PREFIX + encodeURIComponent(JSON.stringify([agent.owner, agent.backend, agent.id, messageId]));
+}
+
 export function isNativeAgent(value: unknown): value is NativeAgent {
   if (typeof value !== "object" || value === null) return false;
   const agent = value as Record<string, unknown>;
   return ["id", "owner", "backend", "model", "parentId", "parentToolId", "name", "instruction", "status"].every((field) => typeof agent[field] === "string")
     && ["startedAt", "updatedAt"].every((field) => typeof agent[field] === "number" && Number.isFinite(agent[field]))
-    && typeof agent.truncated === "boolean" && Array.isArray(agent.messages) && agent.messages.every((value) => {
+    && typeof agent.truncated === "boolean" && (agent.messages == null || Array.isArray(agent.messages) && agent.messages.every((value) => {
       if (typeof value !== "object" || value === null) return false;
       const message = value as Record<string, unknown>;
       return ["id", "source", "role", "text", "toolName", "toolStatus", "toolInput"].every((field) => typeof message[field] === "string")
         && ["createdAt", "version"].every((field) => typeof message[field] === "number" && Number.isFinite(message[field]));
-    });
+    }));
 }

@@ -1,7 +1,169 @@
-import { expect, test } from "nsh/test";
+import { expect, open, test } from "nsh/test";
 import type { Message } from "../src/workbench";
-import { createProjectAndSession, openApp } from "./workbench";
+import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
 import { truncateModelLabel } from "../src/conversation/model-picker/use-model-picker";
+import { longToolContents, longToolIds, longToolMarkers, type LongToolSample } from "./fixtures/long-tool-data";
+
+async function openLongTool(sample: LongToolSample, failNative = false) {
+  const workbench = fakeWorkbench();
+  const reads: { id: string; offset: number; input: boolean }[] = [];
+  let nativeFailures = failNative ? 1 : 0;
+  const read = (id: string, offset: number, input: boolean) => {
+    reads.push({ id, offset, input });
+    const content = longToolContents[sample];
+    const bytes = new TextEncoder().encode(input ? content.input : content.text);
+    return new TextDecoder().decode(bytes.slice(offset, offset + 64 * 1024), { stream: true });
+  };
+  const app = await open("./fixtures/long-tool.tsx", {
+    width: 1000, height: 720, platform: "windows", modules: {
+      ...workbench.modules,
+      "oint-workbench": {
+        ...workbench.modules["oint-workbench"],
+        "Workbench.messageText": (id: string, offset: number) => read(id, offset, false),
+        "Workbench.toolInput": (id: string, offset: number) => read(id, offset, true),
+        "Workbench.nativeTranscriptText": (_owner: string, _backend: string, _agent: string, id: string, offset: number, input: boolean) => {
+          if (nativeFailures > 0) {
+            nativeFailures--;
+            reads.push({ id, offset, input });
+            throw new Error("Native output read failed once.");
+          }
+          return read(id, offset, input);
+        },
+      },
+    },
+  });
+  await app.waitFor("id:long-tool-select-shell");
+  if (sample !== "shell") await app.press("id:long-tool-select-" + sample);
+  return { app, reads };
+}
+
+test("completed structured shell output above 256KiB remains expandable beyond its preview", async () => {
+  const { app, reads } = await openLongTool("shell");
+  const button = "id:tool-output-more-" + longToolIds.shell;
+  await app.waitFor(button);
+  expect(reads).toHaveLength(0);
+  expect(app.texts().some((text) => text.includes(longToolMarkers.shell))).toBe(false);
+  for (let chunk = 0; chunk < 5; chunk++) {
+    await app.press(button);
+    await app.waitUntil(() => reads.length === chunk + 1);
+    await app.waitUntil(() => !app.shows(button) || app.enabled(button));
+  }
+  await app.waitUntil(() => app.texts().some((text) => text.includes(longToolMarkers.shell)));
+  expect(app.shows(button)).toBe(false);
+  expect(reads.every((request) => request.id === longToolIds.shell && !request.input)).toBe(true);
+  expect(reads.map((request) => request.offset)).toEqual([16_384, 81_920, 147_456, 212_992, 278_528]);
+});
+
+test("structured plan input above 256KiB remains expandable while a plan preview is visible", async () => {
+  const { app, reads } = await openLongTool("plan");
+  const button = "id:tool-input-more-" + longToolIds.plan;
+  await app.waitFor("id:tool-plan-long-plan");
+  await app.waitFor(button);
+  expect(reads).toHaveLength(0);
+  expect(app.texts().some((text) => text.includes(longToolMarkers.plan))).toBe(false);
+  for (let chunk = 0; chunk < 5; chunk++) {
+    await app.press(button);
+    await app.waitUntil(() => reads.length === chunk + 1);
+    await app.waitUntil(() => !app.shows(button) || app.enabled(button));
+  }
+  await app.waitUntil(() => app.texts().some((text) => text.includes(longToolMarkers.plan)));
+  expect(app.shows(button)).toBe(false);
+  expect(reads.every((request) => request.id === longToolIds.plan && request.input)).toBe(true);
+});
+
+test("native structured shell output can retry a failed automatic read and load the complete UTF8 body", async () => {
+  const { app, reads } = await openLongTool("native", true);
+  const button = "id:tool-output-more-" + longToolIds.native;
+  await app.waitFor("text:Native output read failed once.");
+  expect(app.texts()).toContain("重试读取输出");
+  expect(reads).toHaveLength(1);
+  await app.press(button);
+  await app.waitUntil(() => app.texts().some((text) => text.includes(longToolMarkers.native)));
+  expect(app.shows(button)).toBe(false);
+  expect(app.texts()).not.toContain("Native output read failed once.");
+  expect(reads.length).toBeGreaterThan(2);
+  expect(reads.every((request) => request.id === "native-long-shell" && !request.input)).toBe(true);
+  expect(reads[0]!.offset).toBe(reads[1]!.offset);
+});
+
+async function openTraceRow(sample: "collaboration" | "classification" | "process" | "recycled") {
+  const workbench = fakeWorkbench();
+  const reads: number[] = [];
+  let failures = 1;
+  const app = await open("./fixtures/trace-row.tsx", {
+    width: 1000, height: 720, platform: "windows", modules: {
+      ...workbench.modules,
+      "oint-workbench": {
+        ...workbench.modules["oint-workbench"],
+        "Workbench.nativeTranscriptText": (_owner: string, _backend: string, _agent: string, _id: string, offset: number, input: boolean) => {
+          reads.push(offset);
+          if (failures > 0) { failures--; throw new Error("Trace detail read failed once."); }
+          const bytes = new TextEncoder().encode(input ? longToolContents.native.input : longToolContents.native.text);
+          return new TextDecoder().decode(bytes.slice(offset, offset + 64 * 1024), { stream: true });
+        },
+      },
+    },
+  });
+  await app.waitFor("id:trace-select-collaboration");
+  if (sample !== "collaboration") await app.press("id:trace-select-" + sample);
+  return { app, reads };
+}
+
+test("collaboration trace updates status and agent metadata without losing explicit expansion", async () => {
+  const { app } = await openTraceRow("collaboration");
+  const step = "id:trace-step-reactive-delegation";
+  await app.waitFor(step);
+  expect(app.accessibility(step)?.label).toBe("派遣@pending reviewer");
+  expect(app.accessibility(step)?.description).toBe("执行中…");
+  expect(app.accessibility(step)?.expanded).toBe(true);
+  await app.press(step);
+  expect(app.accessibility(step)?.expanded).toBe(false);
+  await app.press("id:trace-advance");
+  await app.waitUntil(() => app.accessibility(step)?.description === "已完成");
+  expect(app.accessibility(step)?.label).toBe("派遣@verified reviewer");
+  expect(app.accessibility(step)?.expanded).toBe(false);
+  expect(app.shows("label:查看执行: verified reviewer")).toBe(true);
+});
+
+test("tool trace changes presentation when collaboration metadata arrives for the same message", async () => {
+  const { app } = await openTraceRow("classification");
+  const step = "id:trace-step-classified-tool";
+  await app.waitFor(step);
+  expect(app.accessibility(step)?.label).toBe("lookup_metadata");
+  await app.press("id:trace-advance");
+  await app.waitUntil(() => app.accessibility(step)?.label === "派遣@pending reviewer");
+  expect(app.accessibility(step)?.description).toBe("执行中…");
+  expect(app.accessibility(step)?.expanded).toBe(true);
+});
+
+test("new assistant output preserves a failed native tool read until the user retries", async () => {
+  const { app, reads } = await openTraceRow("process");
+  await app.waitFor("text:Trace detail read failed once.");
+  expect(reads).toHaveLength(1);
+  await app.press("id:trace-advance");
+  await app.waitFor("text:Another streamed block.");
+  expect(app.texts()).toContain("Trace detail read failed once.");
+  expect(reads).toHaveLength(1);
+  expect(app.accessibility("id:trace-step-" + longToolIds.native)?.expanded).toBe(true);
+  await app.press("id:tool-output-more-" + longToolIds.native);
+  await app.waitUntil(() => app.texts().some((text) => text.includes(longToolMarkers.native)));
+  expect(app.texts()).not.toContain("Trace detail read failed once.");
+});
+
+test("a recycled response uses its own process expansion and restores the previous turn", async () => {
+  const { app } = await openTraceRow("recycled");
+  await app.waitFor("id:process-recycled-first");
+  await app.press("id:process-recycled-first");
+  await app.waitFor("id:process-content-recycled-first");
+  expect(app.accessibility("id:process-recycled-first")?.expanded).toBe(true);
+  await app.press("id:trace-advance");
+  await app.waitFor("id:process-recycled-second");
+  expect(app.accessibility("id:process-recycled-second")?.expanded).toBe(false);
+  expect(app.shows("id:process-content-recycled-second")).toBe(false);
+  await app.press("id:trace-advance");
+  await app.waitFor("id:process-recycled-first");
+  expect(app.accessibility("id:process-recycled-first")?.expanded).toBe(true);
+});
 
 test("model labels truncate after twenty Unicode code points", () => {
   expect(truncateModelLabel("Claude Opus 4.6 Thinking")).toBe("Claude Opus 4.6 Thin…");
@@ -91,6 +253,21 @@ test("FinalProcess renders clean duration trigger without a left vertical border
   // Expanding the edit tool shows the diff block.
   await app.press("id:trace-step-t2");
   await app.waitFor("id:tool-diff-t2-0");
+});
+
+test("conversation keeps earlier assistant and error blocks visible with the final response", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  model.messages.set("session-2", [
+    msg("u1", 1, "user", "请执行检查。", { turnStatus: "failed", turnFinishedAt: 5_000 }),
+    msg("a1", 2, "assistant", "第一段阶段性回复。", { turnFinishedAt: 5_000 }),
+    msg("e1", 3, "error", "中间遇到一个可恢复错误。", { turnStatus: "failed", turnFinishedAt: 5_000 }),
+    msg("a2", 4, "assistant", "最终检查结果完整。", { turnStatus: "failed", turnFinishedAt: 5_000 }),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("text:第一段阶段性回复。");
+  await app.waitFor("text:中间遇到一个可恢复错误。");
+  await app.waitFor("text:最终检查结果完整。");
 });
 
 test("failed turns keep process steps directly visible and render clean destructive error banners", async () => {

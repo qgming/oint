@@ -58,18 +58,25 @@ function statusBadgeIcon(status: TraceStatus): IconName | undefined {
   return undefined;
 }
 
+function ReasoningBody(props: { message: Message; streaming: boolean }) {
+  const body = useMessageBody(() => props.message, false, () => props.streaming);
+  return (
+    <View class="min-w-0 gap-2">
+      <If when={!!body.text()}><MarkdownView markdown={body.text()} streaming={props.streaming || body.remaining()} muted /></If>
+      {body.remaining() && (!props.message.id.startsWith("nsh-native:") || !!body.error()) && (
+        <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
+          {body.reading() ? "读取中…" : body.error() ? "重试读取正文" : "展开更多"}
+        </Button>
+      )}
+      {!!body.error() && <Text class="text-xs text-destructive">{body.error()}</Text>}
+    </View>
+  );
+}
+
 function ReasoningStep(props: { messages: Message[]; streaming: boolean }) {
   const first = () => props.messages[0]!;
-  const last = () => props.messages.at(-1)!;
-  const body = useMessageBody(last, false, () => props.streaming);
   const expanded = rowExpansion(`trace-step-${first().id}`);
   const open = () => expanded() ?? props.streaming;
-  const combinedText = () => {
-    if (props.messages.length === 1) return body.text();
-    const head = props.messages.slice(0, -1).map((item) => item.text).filter((value) => value.trim());
-    const tail = body.text();
-    return [...head, ...(tail.trim() ? [tail] : [])].join("\n\n");
-  };
   const title = () => props.streaming ? "思考中…" : "思考过程";
 
   return (
@@ -88,13 +95,7 @@ function ReasoningStep(props: { messages: Message[]; streaming: boolean }) {
       }
     >
       <View class="gap-2">
-        {!!combinedText() && <MarkdownView markdown={combinedText()} streaming={props.streaming || body.remaining()} muted />}
-        {body.remaining() && (
-          <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
-            {body.reading() ? "读取中…" : "展开更多"}
-          </Button>
-        )}
-        {!!body.error() && <Text class="text-xs text-destructive">{body.error()}</Text>}
+        <Each of={props.messages} key={(message) => message.id}>{(message, index) => <ReasoningBody message={message()} streaming={props.streaming && index() === props.messages.length - 1} />}</Each>
       </View>
     </TraceCollapsible>
   );
@@ -137,42 +138,20 @@ function ToolStep(props: {
   const expanded = rowExpansion(`trace-step-${props.message.id}`);
   const isCollaboration = () => Boolean(props.message.collaborationKind || details().kind === "agent");
 
-  if (isCollaboration()) {
-    const kind = props.message.collaborationKind;
-    const targetName = selected()?.name || props.message.collaborationAgentId || details().title || props.message.toolName || "子代理";
-    const title = props.message.collaborationTitle
-      || (kind === "received" || kind === "message"
-        ? `消息来自@${targetName}`
-        : kind === "delegation" || details().kind === "agent" ? `派遣@${targetName}` : targetName);
-    const backend = selected()?.backend || (details().kind === "agent" ? props.message.backend : "");
-    const status = traceStatus();
-    const defaultOpen = kind === "delegation" && status.status !== "completed";
-    const open = () => expanded() ?? defaultOpen;
-    const bodyText = () => kind === "received" || kind === "message"
-      ? props.message.text
-      : (delegation()?.task || details().agent?.task || props.message.text);
-    const icon = () => backend
-      ? <AgentIcon backend={backend} size={16} />
-      : <Icon name={kind === "received" || kind === "message" ? "messageSquare" : "inspectorAgents"} size={16} />;
-
-    return (
-      <SubagentTrace
-        testID={`trace-step-${props.message.id}`}
-        open={open()}
-        onToggle={() => expanded.set(!open())}
-        title={title}
-        accessibilityDescription={status.label}
-        status={traceLineStatus(status.status)}
-        icon={icon()}
-        inspectLabel={`查看执行: ${targetName}`}
-        onInspect={agentId() && props.onInspectAgent ? () => props.onInspectAgent?.(agentId()!) : undefined}
-      >
-        <View testID={kind === "message" || kind === "received" ? `collaboration-message-${props.message.id}` : undefined} class="min-w-0 gap-2">
-          {!!bodyText() && <MarkdownView markdown={bodyText()} muted />}
-        </View>
-      </SubagentTrace>
-    );
-  }
+  const kind = () => props.message.collaborationKind;
+  const targetName = () => selected()?.name || props.message.collaborationAgentId || details().title || props.message.toolName || "子代理";
+  const collaborationTitle = () => props.message.collaborationTitle
+    || (kind() === "received" || kind() === "message"
+      ? `消息来自@${targetName()}`
+      : kind() === "delegation" || details().kind === "agent" ? `派遣@${targetName()}` : targetName());
+  const backend = () => selected()?.backend || (details().kind === "agent" ? props.message.backend : "");
+  const collaborationOpen = () => expanded() ?? (kind() === "delegation" && traceStatus().status !== "completed");
+  const bodyText = () => kind() === "received" || kind() === "message"
+    ? props.message.text
+    : (delegation()?.task || details().agent?.task || props.message.text);
+  const icon = () => backend()
+    ? <AgentIcon backend={backend()} size={16} />
+    : <Icon name={kind() === "received" || kind() === "message" ? "messageSquare" : "inspectorAgents"} size={16} />;
 
   const title = () => {
     const info = details();
@@ -205,6 +184,25 @@ function ToolStep(props: {
   };
 
   return (
+    <>
+    <If when={isCollaboration()}>
+      <SubagentTrace
+        testID={`trace-step-${props.message.id}`}
+        open={collaborationOpen()}
+        onToggle={() => expanded.set(!collaborationOpen())}
+        title={collaborationTitle()}
+        accessibilityDescription={status().label}
+        status={traceLineStatus(status().status)}
+        icon={icon()}
+        inspectLabel={`查看执行: ${targetName()}`}
+        onInspect={agentId() && props.onInspectAgent ? () => props.onInspectAgent?.(agentId()!) : undefined}
+      >
+        <View testID={kind() === "message" || kind() === "received" ? `collaboration-message-${props.message.id}` : undefined} class="min-w-0 gap-2">
+          <If when={!!bodyText()}><MarkdownView markdown={bodyText()} muted /></If>
+        </View>
+      </SubagentTrace>
+    </If>
+    <If when={!isCollaboration()}>
     <TraceCollapsible
       testID={`trace-step-${props.message.id}`}
       contentTestID={`trace-content-${props.message.id}`}
@@ -243,6 +241,8 @@ function ToolStep(props: {
         onInspectAgent={props.onInspectAgent}
       />
     </TraceCollapsible>
+    </If>
+    </>
   );
 }
 
@@ -281,16 +281,16 @@ function ToolGroup(props: {
       }
     >
       <Trace class="gap-3">
-        {props.tools.map((step) => (
+        <Each of={props.tools} key={(step) => step.id}>{(step) => (
           <ToolStep
-            message={step}
+            message={step()}
             streaming={props.streaming}
             projectId={props.projectId}
             projectPath={props.projectPath}
             collaboration={props.collaboration}
             onInspectAgent={props.onInspectAgent}
           />
-        ))}
+        )}</Each>
       </Trace>
     </TraceCollapsible>
   );
@@ -299,6 +299,7 @@ function ToolGroup(props: {
 type TimelineGroup =
   | { kind: "reasoning"; messages: ConversationMessage[]; isLast: boolean }
   | { kind: "tools"; messages: ConversationMessage[] }
+  | { kind: "output"; message: ConversationMessage }
   | { kind: "single"; message: ConversationMessage };
 
 function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
@@ -313,6 +314,10 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
       groups.push({ kind: "reasoning", messages: reasoning, isLast: index === steps.length - 1 });
       continue;
     }
+    if (step.role === "assistant" || step.role === "error") {
+      groups.push({ kind: "output", message: step });
+      continue;
+    }
     const isStandalone = (item: ConversationMessage) =>
       Boolean(item.collaborationKind) || presentTool(item).kind === "image";
     if (isStandalone(step)) {
@@ -323,6 +328,8 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
     while (
       steps[index + 1] &&
       steps[index + 1]!.role !== "reasoning" &&
+      steps[index + 1]!.role !== "assistant" &&
+      steps[index + 1]!.role !== "error" &&
       !isStandalone(steps[index + 1]!)
     ) {
       tools.push(steps[++index]!);
@@ -331,6 +338,18 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
     else groups.push({ kind: "single", message: step });
   }
   return groups;
+}
+
+function OutputStep(props: { message: ConversationMessage; streaming: boolean }) {
+  const body = useMessageBody(() => props.message, false, () => props.streaming);
+  return (
+    <View class="min-w-0 gap-2">
+      {props.message.role === "error" && <View class="flex-row items-center gap-1.5 text-destructive"><Icon name="circleAlert" size={14} /><Text class="text-xs font-medium text-destructive">处理未完成</Text></View>}
+      <If when={!!body.text()}><MarkdownView markdown={body.text()} streaming={props.streaming || body.remaining()} class={props.message.role === "error" ? "text-destructive" : undefined} /></If>
+      {body.remaining() && (!props.message.id.startsWith("nsh-native:") || !!body.error()) && <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>{body.reading() ? "读取中…" : body.error() ? "重试读取正文" : "展开更多正文"}</Button>}
+      {!!body.error() && <Text class="text-xs text-destructive">{body.error()}</Text>}
+    </View>
+  );
 }
 
 function TimelineSteps(props: {
@@ -344,29 +363,18 @@ function TimelineSteps(props: {
   const groups = () => groupTimeline(props.steps);
   return (
     <Trace class="gap-3">
-      {groups().map((group) =>
-        group.kind === "reasoning" ? (
-          <ReasoningStep messages={group.messages} streaming={props.streaming && group.isLast} />
-        ) : group.kind === "tools" ? (
-          <ToolGroup
-            tools={group.messages}
-            streaming={props.streaming}
-            projectId={props.projectId}
-            projectPath={props.projectPath}
-            collaboration={props.collaboration}
-            onInspectAgent={props.onInspectAgent}
-          />
-        ) : (
-          <ToolStep
-            message={group.message}
-            streaming={props.streaming}
-            projectId={props.projectId}
-            projectPath={props.projectPath}
-            collaboration={props.collaboration}
-            onInspectAgent={props.onInspectAgent}
-          />
-        ),
-      )}
+      <Each of={groups()} key={(group) => group.kind + ":" + (group.kind === "reasoning" || group.kind === "tools" ? group.messages[0]!.id : group.message.id)}>{(group, index) => {
+        const reasoning = () => { const current = group(); return current.kind === "reasoning" ? current : null; };
+        const tools = () => { const current = group(); return current.kind === "tools" ? current : null; };
+        const output = () => { const current = group(); return current.kind === "output" ? current : null; };
+        const single = () => { const current = group(); return current.kind === "single" ? current : null; };
+        return <>
+          <If when={reasoning()}>{(current) => <ReasoningStep messages={current().messages} streaming={props.streaming && current().isLast} />}</If>
+          <If when={tools()}>{(current) => <ToolGroup tools={current().messages} streaming={props.streaming} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
+          <If when={output()}>{(current) => <OutputStep message={current().message} streaming={props.streaming && index() === groups().length - 1} />}</If>
+          <If when={single()}>{(current) => <ToolStep message={current().message} streaming={props.streaming} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
+        </>;
+      }}</Each>
     </Trace>
   );
 }
@@ -434,8 +442,8 @@ function FinalProcess(props: {
   collaboration?: CollaborationState | null;
   onInspectAgent?(id: string): void;
 }) {
-  const expanded = rowExpansion(`process-${props.row.message.turnId}`);
-  const open = () => expanded() ?? false;
+  const expanded = () => rowExpansion(`process-${props.row.message.turnId}`);
+  const open = () => expanded()() ?? false;
   const title = () => messageDuration(props.row);
 
   return (
@@ -444,7 +452,7 @@ function FinalProcess(props: {
         testID={`process-${props.row.message.turnId}`}
         contentTestID={`process-content-${props.row.message.turnId}`}
         open={open()}
-        onToggle={() => expanded.set(!open())}
+        onToggle={() => expanded().set(!open())}
         accessibilityLabel={title()}
         borderless
         trigger={<TraceTitle>{title()}</TraceTitle>}
@@ -483,20 +491,18 @@ export function TraceRow(props: {
 
   const textContent = () => (
     <View class="min-w-0 gap-2">
-      {!!body.text() && (
-        error() ? (
+      <If when={!!body.text()}>
+        <If when={error()} else={<MarkdownView markdown={body.text()} streaming={streaming() || body.remaining()} />}>
           <TextView
             document={userBubbleDocument()}
             classes={{ root: "gap-0 text-xs leading-5 text-destructive" }}
             selectable
           />
-        ) : (
-          <MarkdownView markdown={body.text()} streaming={streaming() || body.remaining()} />
-        )
-      )}
-      {body.remaining() && (
+        </If>
+      </If>
+      {body.remaining() && (!message().id.startsWith("nsh-native:") || !!body.error()) && (
         <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
-          {body.reading() ? "读取中…" : "展开更多正文"}
+          {body.reading() ? "读取中…" : body.error() ? "重试读取正文" : "展开更多正文"}
         </Button>
       )}
       {!!body.error() && <Text class="text-xs text-destructive">{body.error()}</Text>}
@@ -507,6 +513,7 @@ export function TraceRow(props: {
   const own = () => !user() && message().role !== "reasoning" && message().role !== "tool";
   const showFinalProcess = () =>
     props.row.process.length > 0 &&
+    !props.row.process.some((item) => item.role === "assistant" || item.role === "error") &&
     message().role === "assistant" &&
     message().turnStatus === "completed" &&
     !!body.text().trim() &&
@@ -517,28 +524,29 @@ export function TraceRow(props: {
     const tail = props.row.timeline.at(-1);
     if (!tail || message().text.trim()) return false;
     if (tail.role === "reasoning") return true;
-    return toolStatus(tail, true).status === "running";
+    return tail.role === "tool" && toolStatus(tail, true).status === "running";
   };
 
   const containerPadding = () => props.embedded ? "w-full px-4" : "mx-auto w-full max-w-3xl px-8";
 
-  if (user()) {
-    return (
+  return (
+    <>
+    <If when={user()}>
       <View
         testID={"message-" + message().id}
         class={`group ${containerPadding()} items-end ${body.text().trim() ? "-mb-5" : ""}`}
       >
         <View class="max-w-[80%] min-w-0 rounded-xl bg-muted px-3 py-2">
-          {!!body.text() && (
+          <If when={!!body.text()}>
             <TextView
               document={userBubbleDocument()}
               classes={{ root: "gap-0 text-sm leading-6 text-foreground" }}
               selectable
             />
-          )}
-          {body.remaining() && (
+          </If>
+          {body.remaining() && (!message().id.startsWith("nsh-native:") || !!body.error()) && (
             <Button class={QUIET_BUTTON + " mt-1 self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
-              {body.reading() ? "读取中…" : "展开更多正文"}
+              {body.reading() ? "读取中…" : body.error() ? "重试读取正文" : "展开更多正文"}
             </Button>
           )}
         </View>
@@ -548,22 +556,12 @@ export function TraceRow(props: {
           </View>
         )}
       </View>
-    );
-  }
-
-  return (
+    </If>
+    <If when={!user()}>
     <View testID={"message-" + message().id} class={`${containerPadding()} items-start`}>
       <View class="w-full min-w-0 gap-3">
-        {!!props.row.process.length && (
-          showFinalProcess() ? (
-            <FinalProcess
-              row={props.row}
-              projectId={props.projectId}
-              projectPath={props.projectPath}
-              collaboration={props.collaboration}
-              onInspectAgent={props.onInspectAgent}
-            />
-          ) : (
+        <If when={props.row.process.length > 0}>
+          <If when={showFinalProcess()} else={
             <TimelineSteps
               steps={props.row.timeline}
               streaming={streaming()}
@@ -572,17 +570,23 @@ export function TraceRow(props: {
               collaboration={props.collaboration}
               onInspectAgent={props.onInspectAgent}
             />
-          )
-        )}
+          }>
+            <FinalProcess
+              row={props.row}
+              projectId={props.projectId}
+              projectPath={props.projectPath}
+              collaboration={props.collaboration}
+              onInspectAgent={props.onInspectAgent}
+            />
+          </If>
+        </If>
 
-        {error() ? (
+        <If when={error()} else={<If when={own() && (!!body.text() || body.remaining() || !!body.error())}>{textContent()}</If>}>
           <View class="w-full min-w-0 flex-row items-start gap-2 rounded-[5px] bg-destructive/10 px-3.5 py-3 text-destructive">
             <Icon name="circleAlert" size={14} class="mt-0.5 shrink-0 text-destructive" />
             <View class="min-w-0 flex-1">{textContent()}</View>
           </View>
-        ) : (
-          own() && (!!body.text() || body.remaining() || !!body.error()) && textContent()
-        )}
+        </If>
 
         {streaming() && !processOwnsStatus() && (
           <ConversationRunStatus message={message()} processing={!!message().text} />
@@ -598,5 +602,7 @@ export function TraceRow(props: {
         )}
       </View>
     </View>
+    </If>
+    </>
   );
 }

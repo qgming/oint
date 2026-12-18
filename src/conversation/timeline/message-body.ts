@@ -1,5 +1,5 @@
 import { effect, signal } from "nsh";
-import { messageText, toolInput, type Message } from "../../workbench";
+import { messageText, toolInput, NATIVE_TRANSCRIPT_MESSAGE_PREFIX, type Message } from "../../workbench";
 
 export function useMessageBody(message: () => Message, input = false, automatic: () => boolean = () => false) {
   const body = signal<string | null>(null);
@@ -50,7 +50,8 @@ export function useMessageBody(message: () => Message, input = false, automatic:
   };
 
   effect(() => {
-    if (automatic() && remaining() && !error() && total() <= 256 * 1024) void loadMore();
+    const native = message().id.startsWith(NATIVE_TRANSCRIPT_MESSAGE_PREFIX);
+    if ((automatic() || native) && remaining() && !error() && (native || total() <= 256 * 1024)) void loadMore();
   });
 
   return { text, remaining, reading, error, loadMore };
