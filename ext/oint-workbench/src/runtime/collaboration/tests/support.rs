@@ -79,6 +79,8 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
     let (changes, _) = watch::channel(ChangeStamp {
         runtime_id: runtime_id.clone(),
         sequence: 1,
+        workspace_sequence: 1,
+        catalog_sequence: 1,
     });
     let actor = Actor {
         store,

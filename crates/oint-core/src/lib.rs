@@ -229,6 +229,30 @@ impl Workbench {
         })
     }
 
+    pub fn project_path(&self, id: &str) -> Result<PathBuf> {
+        validate_id(id, "project id")?;
+        let connection = self.lock_connection()?;
+        let path: Option<String> = connection
+            .query_row("SELECT path FROM projects WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        path.map(PathBuf::from)
+            .ok_or_else(|| Error::NotFound(format!("project {id}")))
+    }
+
+    pub fn first_project_path(&self) -> Result<Option<PathBuf>> {
+        let connection = self.lock_connection()?;
+        Ok(connection
+            .query_row(
+                "SELECT path FROM projects ORDER BY created_at ASC, id ASC LIMIT 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(PathBuf::from))
+    }
+
     pub fn add_project(&self, path: &str, name: &str) -> Result<Project> {
         validate_text(path, "project path", 4096)?;
         validate_display_name(name, "project name", 512)?;
@@ -1761,6 +1785,21 @@ mod tests {
             .create_session(&project.id, "fixture", "Test")
             .unwrap();
         (directory, workbench, project, session)
+    }
+
+    #[test]
+    fn project_path_queries_track_metadata_and_removal_without_mutating_state() {
+        let (_directory, workbench, project, _session) = setup();
+        let revision = workbench.overview().unwrap().revision;
+        assert_eq!(workbench.project_path(&project.id).unwrap(), PathBuf::from(&project.path));
+        assert_eq!(workbench.first_project_path().unwrap(), Some(PathBuf::from(&project.path)));
+        assert_eq!(workbench.overview().unwrap().revision, revision);
+        workbench.update_project(&project.id, "Renamed", "code").unwrap();
+        assert_eq!(workbench.project_path(&project.id).unwrap(), PathBuf::from(&project.path));
+        assert!(matches!(workbench.project_path(""), Err(Error::InvalidInput(_))));
+        workbench.remove_project(&project.id).unwrap();
+        assert!(matches!(workbench.project_path(&project.id), Err(Error::NotFound(_))));
+        assert_eq!(workbench.first_project_path().unwrap(), None);
     }
 
     #[test]

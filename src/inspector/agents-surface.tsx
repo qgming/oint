@@ -1,4 +1,4 @@
-import { effect, List, Scroll, signal, Text, untracked, View, type ListRef } from "nsh";
+import { computed, effect, List, Scroll, signal, Text, untracked, View, type ListRef } from "nsh";
 import { Button, Collapsible, TextView } from "nsh/base";
 import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
 import { createAgentTimeline } from "../collaboration/agent-timeline";
@@ -10,11 +10,13 @@ import { collaborationCopy, collaborationStatus, type CollaborationCopy } from "
 import { StatusDot } from "../collaboration/controls";
 import { activeDelegation, descendantAgents, descendantNativeAgents, participantName, parseCollaborationState, type CollaborationAgent, type CollaborationLanguage, type Delegation } from "../collaboration/types";
 import { ConversationMessageRow } from "../conversation/message-row";
-import { conversationRows } from "../conversation/conversation-rows";
-import type { Project, Session } from "../workbench";
+import { conversationRows, type ConversationRow } from "../conversation/conversation-rows";
+import type { Message, Project, Session } from "../workbench";
 import { backendLabel } from "../configuration";
 import { QUIET_BUTTON, ROW } from "../design/controls";
 import { AgentIcon, Icon } from "../design/icons";
+
+const EMPTY_MESSAGES: Message[] = [];
 
 export interface AgentsSurfaceProps {
   session?: Session | null;
@@ -38,13 +40,14 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   const view = createCollaborationView(() => props.session);
   const selected = signal("");
   const expanded = signal<Set<string>>(new Set());
-  const agents = () => descendantAgents(view.state(), props.session?.id ?? "").filter((agent) => !agent.member);
-  const agent = () => agents().find((item) => item.id === selected());
-  const nativeAgents = () => descendantNativeAgents(view.state(), props.session?.id ?? "");
-  const nativeAgent = () => nativeAgents().find((item) => nativeSelection(item) === selected());
-  const tasks = () => view.state()?.tasks.filter((item) => item.childSessionId === selected()).sort((first, second) => second.createdAt - first.createdAt) ?? [];
+  const agents = computed(() => descendantAgents(view.state(), props.session?.id ?? "").filter((agent) => !agent.member));
+  const agent = computed(() => agents().find((item) => item.id === selected()));
+  const nativeAgents = computed(() => descendantNativeAgents(view.state(), props.session?.id ?? ""));
+  const nativeAgent = computed(() => nativeAgents().find((item) => nativeSelection(item) === selected()));
+  const tasks = computed(() => view.state()?.tasks.filter((item) => item.childSessionId === selected()).sort((first, second) => second.createdAt - first.createdAt) ?? []);
+  const latestTasks = computed(() => new Map((view.state()?.tasks ?? []).map((task) => [task.childSessionId, task])));
   const taskStatus = (task: Delegation) => task.status === "completed" ? "completed" : ["failed", "error", "errored"].includes(task.status) ? "failed" : activeDelegation(task.status) ? "running" : task.status;
-  const project = () => props.projects?.find((item) => item.id === props.session?.projectId);
+  const project = computed(() => props.projects?.find((item) => item.id === props.session?.projectId));
   const timeline = createAgentTimeline(() => agent()?.id ?? "");
   const messageList = signal<ListRef | undefined>(undefined);
   let resetScrollFor = "";
@@ -82,11 +85,11 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
     untracked(() => { selected.set(id); });
   });
   const toggleTask = (id: string) => expanded.update((previous) => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
-  const conversation = () => {
-    const page = timeline.page();
-    const collaboration = page?.collaborationState ? parseCollaborationState(page.collaborationState) : null;
-    return conversationRows(page?.items ?? [], page?.activeTurnId, collaboration, agent()?.id ?? "");
-  };
+  const collaborationState = computed(() => timeline.page()?.collaborationState);
+  const collaboration = computed(() => collaborationState() ? parseCollaborationState(collaborationState()!) : null);
+  const messageItems = computed(() => timeline.page()?.items ?? EMPTY_MESSAGES);
+  const activeTurnId = computed(() => timeline.page()?.activeTurnId);
+  const conversation = computed((previous: ConversationRow[] | undefined) => conversationRows(messageItems(), activeTurnId(), collaboration(), agent()?.id ?? "", previous));
 
   return <View testID="agents-surface" class="min-h-0 min-w-0 flex-1">
     {!!view.error() && <Text role="alert" accessibilityLiveRegion="polite" class="shrink-0 border-b border-border px-3 py-2 text-xs leading-5 text-destructive">{view.error()}</Text>}
@@ -101,7 +104,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
       <If when={!nativeAgent() && !agent()}>
         <View testID="agent-list" class="min-h-0 flex-1">
           <Scroll class="min-h-0 flex-1" contentClass="p-2">
-            <Each of={agents()} key={(item) => item.id}>{(item) => <AgentRow agent={item()} task={view.state()?.tasks.filter((entry) => entry.childSessionId === item().id).at(-1)} parent={view.state() ? participantName(view.state()!, item().parent) : item().parent} text={text()} onSelect={() => selected.set(item().id)} />}</Each>
+            <Each of={agents()} key={(item) => item.id}>{(item) => <AgentRow agent={item()} task={latestTasks().get(item().id)} parent={view.state() ? participantName(view.state()!, item().parent) : item().parent} text={text()} onSelect={() => selected.set(item().id)} />}</Each>
             <If when={nativeAgents().length > 0}><View class="mt-2 border-t border-border pt-2"><Each of={nativeAgents()} key={(item) => nativeSelection(item)}>{(item) => <NativeAgentRow agent={item()} onSelect={() => selected.set(nativeSelection(item()))} />}</Each></View></If>
             {!agents().length && !nativeAgents().length && !view.loading() && <Text class="px-2 py-3 text-xs leading-5 text-muted-foreground">{text().noAgents}</Text>}
           </Scroll>
@@ -129,7 +132,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
           <List testID="agent-messages" class="min-h-0 min-w-0 flex-1" contentClass="gap-5 py-4" each={conversation()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }}
             header={() => <View class="items-center">{timeline.page()?.nextBefore != null && <Button testID="agent-older-messages" class={QUIET_BUTTON} disabled={timeline.loading()} onPress={() => { void timeline.loadOlder(); }}>{text().older}</Button>}</View>}
             empty={() => <Text class="px-4 py-3 text-xs text-muted-foreground">{timeline.loading() ? text().loading : text().noHistory}</Text>}>
-            {(row) => <ConversationMessageRow row={row()} embedded projectId={props.session?.projectId} projectPath={project()?.path} collaboration={timeline.page()?.collaborationState ? parseCollaborationState(timeline.page()!.collaborationState!) : null} onInspectAgent={(id) => selected.set(id)} />}
+            {(row) => <ConversationMessageRow row={row()} embedded projectId={props.session?.projectId} projectPath={project()?.path} collaboration={collaboration()} onInspectAgent={(id) => selected.set(id)} />}
           </List>
         </>}</Each>
       </If>

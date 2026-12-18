@@ -1,8 +1,8 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Collapsible, Input, TitleBar } from "nsh/base";
 import { AgentIcon, Icon, ProjectIcon } from "../design/icons";
-import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
-import { groupHistory, isActive, sessionStatus, visibleSessions } from "./navigation";
+import { COLLAPSIBLE_SPRING } from "../design/motion";
+import { groupSortedHistory, isActive, sessionStatus, visibleSessions } from "./navigation";
 import type { Project, Session } from "../workbench";
 
 import { IconButton, ICON_BUTTON } from "../design/controls";
@@ -71,7 +71,9 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
     || project.name.toLocaleLowerCase().includes(normalizedQuery())
     || byProject().has(project.id)));
   const projectNames = computed(() => new Map(props.projects.map((project) => [project.id, project.name])));
-  const history = computed(() => groupHistory(sessions(), today()));
+  const history = computed(() => groupSortedHistory(sessions(), today()));
+  const activeProjects = computed(() => new Set(props.sessions.filter((session) => isActive(session.status)).map((session) => session.projectId)));
+  const hasArchivedSessions = computed(() => props.sessions.some((session) => session.archived));
 
   // Keep history headings correct over midnight, including local DST changes.
   effect(() => {
@@ -156,10 +158,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                 >
                   <View class="group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 hover:bg-accent focus-within:bg-accent">
                     <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium focus-visible:bg-accent ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={project().path} expanded={expanded()} onPress={() => toggleProject(project().id)}>
-                      <View class="h-5 w-7 shrink-0 flex-row items-center justify-center gap-0.5">
-                        <View class="h-3 w-3 shrink-0 items-center justify-center" style={chevronStyle(expanded())}>
-                          <Icon name="chevronRight" size={11} class="text-muted-foreground" />
-                        </View>
+                      <View class="h-5 w-7 shrink-0 items-center justify-center">
                         <ProjectIcon icon={project().icon} expanded={expanded()} size={14} />
                       </View>
                       <Text class="min-w-0 flex-1 pr-1 line-clamp-1">{project().name}</Text>
@@ -175,7 +174,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                       { testID: "project-browse", label: "浏览项目文件", icon: "folder", onSelect: () => props.onBrowseProject(project().id) },
                       { testID: "project-edit", label: "编辑项目", icon: "squarePen", onSelect: () => props.onEditProject(project()) },
                       { testID: "project-open-folder", label: "打开项目文件夹", icon: "folderOpen", onSelect: () => props.onOpenProjectFolder(project().id) },
-                      { testID: "project-remove", label: "移除项目", icon: "trash", destructive: true, disabled: props.sessions.some((item) => item.projectId === project().id && isActive(item.status)), onSelect: () => props.onRemoveProject(project()) },
+                      { testID: "project-remove", label: "移除项目", icon: "trash", destructive: true, disabled: activeProjects().has(project().id), onSelect: () => props.onRemoveProject(project()) },
                     ]} />
                   </View>
                 </Collapsible>
@@ -190,7 +189,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
         </View>
 
         <View accessibilityLabel="按时间" class="mt-4 shrink-0 gap-3">
-          {(props.archivedView || props.sessions.some((item) => item.archived)) && <View class="flex-row items-center px-1.5">
+          {(props.archivedView || hasArchivedSessions()) && <View class="flex-row items-center px-1.5">
             <Text role="header" accessibilityLevel={2} class="flex-1 text-[11px] leading-[18px] text-muted-foreground">{props.archivedView ? "已归档" : "最近会话"}</Text>
             <Button testID="navigation-toggle-archive" class={`${ICON_BUTTON} h-6 w-6`} accessibilityLabel={props.archivedView ? "显示最近会话" : "显示已归档会话"} tooltip={props.archivedView ? "显示最近会话" : "显示已归档会话"} onPress={() => props.onArchivedViewChange?.(!props.archivedView)}><Icon name={props.archivedView ? "chevronLeft" : "archive"} size={14} /></Button>
           </View>}

@@ -114,6 +114,8 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
     let (changes, _subscription) = watch::channel(ChangeStamp {
         runtime_id: runtime_id.clone(),
         sequence: 1,
+        workspace_sequence: 1,
+        catalog_sequence: 1,
     });
     Actor {
         store,
@@ -174,6 +176,57 @@ fn handle<T>(actor: &mut Actor, make: impl FnOnce(Reply<T>) -> Command) -> Resul
     let (reply, mut response) = oneshot::channel();
     actor.handle(make(reply));
     response.try_recv().expect("actor must synchronously reply")
+}
+
+#[test]
+fn workspace_and_catalog_stamps_ignore_unrelated_preference_changes() {
+    let mut case = setup();
+    let initial = case.actor.changes.borrow().clone();
+    handle(&mut case.actor, |reply| Command::SetPreference {
+        key: "sidebarOpen".into(),
+        value: "false".into(),
+        reply,
+    }).unwrap();
+    let preference = case.actor.changes.borrow().clone();
+    assert_eq!(preference.sequence, initial.sequence + 1);
+    assert_eq!(preference.workspace_sequence, initial.workspace_sequence);
+    assert_eq!(preference.catalog_sequence, initial.catalog_sequence);
+    let catalog: AgentCatalog = case.actor.store.agent_settings().unwrap().into();
+    let backend = catalog.backends[0].id.clone();
+    case.actor.catalog = Some(catalog);
+    case.actor.handle(Command::ApplyModelCatalog {
+        backend,
+        catalog: ModelCatalogView {
+            models: vec![],
+            default_model: "test-model".into(),
+            default_reasoning_effort: "high".into(),
+        },
+    });
+    let catalog = case.actor.changes.borrow().clone();
+    assert_eq!(catalog.sequence, preference.sequence + 1);
+    assert_eq!(catalog.workspace_sequence, preference.workspace_sequence);
+    assert_eq!(catalog.catalog_sequence, preference.catalog_sequence + 1);
+    handle(&mut case.actor, |reply| Command::RenameSession {
+        session: case.session_id.clone(),
+        title: "Updated".into(),
+        reply,
+    }).unwrap();
+    let workspace = case.actor.changes.borrow().clone();
+    assert_eq!(workspace.workspace_sequence, catalog.workspace_sequence + 1);
+    assert_eq!(workspace.catalog_sequence, catalog.catalog_sequence);
+}
+
+#[test]
+fn project_root_command_returns_only_the_requested_path_and_rejects_deleted_projects() {
+    let mut case = setup();
+    let project = case.actor.overview().unwrap().projects[0].clone();
+    let initial = case.actor.changes.borrow().sequence;
+    let path = handle(&mut case.actor, |reply| Command::ProjectRoot { project: project.id.clone(), reply }).unwrap();
+    assert_eq!(path, PathBuf::from(&project.path));
+    assert_eq!(case.actor.changes.borrow().sequence, initial);
+    handle(&mut case.actor, |reply| Command::RemoveProject { project: project.id.clone(), reply }).unwrap();
+    let error = handle(&mut case.actor, |reply| Command::ProjectRoot { project: project.id.clone(), reply }).unwrap_err();
+    assert_eq!(error, "项目不存在");
 }
 
 #[test]
@@ -636,6 +689,7 @@ fn lifecycle_commands_publish_metadata_and_preferences_and_survive_reopen() {
     assert_eq!(preferences[1].value, "280");
     let saved = case.actor.overview().expect("updated overview");
     assert_eq!(saved.sequence, initial.sequence + 6);
+    assert_eq!(saved.workspace_sequence, initial.workspace_sequence + 4);
     assert_eq!(saved.revision, initial.revision + 8);
     assert!(
         saved

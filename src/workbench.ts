@@ -22,6 +22,8 @@ import {
   type TurnView,
 } from "oint-workbench";
 import { parseCollaborationResult, parseCollaborationState, type CollaborationInput, type CollaborationTool } from "./collaboration/types";
+import { watchWorkbench, type ChangeScope } from "./workbench-changes";
+export { hasWorkbenchChange } from "./workbench-changes";
 
 // Rust's generated DTOs are the only wire contract, including Option/null.
 export type AgentCatalog = NativeAgentCatalog;
@@ -35,6 +37,7 @@ export type Overview = OverviewView;
 export type SessionPage = NativeSessionPage;
 export type ChangeStamp = NativeChangeStamp;
 export type Preferences = PreferenceView[];
+let preferenceRequest: Promise<Preferences> | undefined;
 export type { ApprovalAnswer, CollaborationMembershipView, DirectoryPage, FileEntryView, FilePreview, GitBranchItem, GitBranchesView, TerminalChunk };
 export type Turn = TurnView;
 export const NATIVE_TRANSCRIPT_MESSAGE_PREFIX = "nsh-native:";
@@ -165,7 +168,7 @@ export function archiveSession(sessionId: string, archived: boolean): Promise<Se
   return Workbench.archiveSession(sessionId, archived);
 }
 export function preferences(): Promise<Preferences> {
-  return Workbench.preferences();
+  return preferenceRequest ??= Workbench.preferences().finally(() => { preferenceRequest = undefined; });
 }
 export function setPreference(key: string, value: string): Promise<boolean> {
   return Workbench.setPreference(key, value);
@@ -214,6 +217,6 @@ export function shutdown(): Promise<boolean> {
   return Workbench.shutdown();
 }
 
-export function watch(listener: (stamp: ChangeStamp) => void): () => void {
-  return Workbench.watch(listener);
+export function watch(listener: (stamp: ChangeStamp) => void, scope: ChangeScope = "workspace", immediate = true): () => void {
+  return watchWorkbench(listener, scope, immediate);
 }

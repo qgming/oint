@@ -5,7 +5,7 @@ import { NavigationSidebar } from "./src/navigation/navigation-sidebar";
 import { ConversationComposer } from "./src/conversation/conversation-composer";
 import { ApprovalPanel } from "./src/conversation/approval-panel";
 import { ConversationMessageRow } from "./src/conversation/message-row";
-import { conversationRows } from "./src/conversation/conversation-rows";
+import { conversationRows, type ConversationRow } from "./src/conversation/conversation-rows";
 import { InspectorPanel } from "./src/inspector/inspector-panel";
 import { ConfirmationDialog, ProjectEditDialog, SessionRenameDialog } from "./src/navigation/edit-dialogs";
 import { SettingsDialog } from "./src/settings/settings-dialog";
@@ -20,8 +20,10 @@ import { createWorkspace } from "./src/workspace/controller";
 import { parseCollaborationState } from "./src/collaboration/types";
 import {
   agentCatalog, answerApproval, archiveSession, backendVersion, cancelTurn, configureBackend, preferences,
-  refreshAgents, renameSession, setDefaults, setPreference, updateProject,
+  refreshAgents, renameSession, setDefaults, setPreference, updateProject, type Message,
 } from "./src/workbench";
+
+const EMPTY_MESSAGES: Message[] = [];
 
 function App() {
   let lastMessageScroll: ScrollEvent | undefined;
@@ -61,14 +63,11 @@ function App() {
     setInspectorOpen(!inspectorOpen());
   }, { when: "notEditing" });
 
-  const collaboration = computed(() => {
-    const current = page();
-    return current?.collaborationState ? parseCollaborationState(current.collaborationState) : null;
-  });
-  const rows = computed(() => {
-    const current = page();
-    return conversationRows(current?.items ?? [], current?.activeTurnId, collaboration(), selectedSession());
-  });
+  const collaborationState = computed(() => page()?.collaborationState);
+  const collaboration = computed(() => collaborationState() ? parseCollaborationState(collaborationState()!) : null);
+  const messageItems = computed(() => page()?.items ?? EMPTY_MESSAGES);
+  const activeTurnId = computed(() => page()?.activeTurnId);
+  const rows = computed((previous: ConversationRow[] | undefined) => conversationRows(messageItems(), activeTurnId(), collaboration(), selectedSession(), previous));
   const showLatestButton = () => Boolean(page() && !followingLatest());
 
   return <Window id="main" title="Oint" titleBar={{ style: "hidden", height: TITLE_HEIGHT, controlsOffset: { x: 8, y: 3 }, controls: imageLightboxOpen() ? "app" : "system" }}>

@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, untracked } from "nsh";
+import { batch, cleanup, effect, signal, untracked } from "nsh";
 import { backendModels, preferences, setPreference, type AgentCatalog, type ModelCatalog } from "../workbench";
 
 export interface BackendModelSource {
@@ -93,11 +93,14 @@ async function persistCache() {
 }
 
 function cachedFor(source: BackendModelSource): CachedCatalog | undefined {
-  const matching = [...cache.entries()]
-    .filter(([, entry]) => entry.projectId === source.projectId && entry.backend === source.backend && entry.identity === source.identity)
-    .sort((left, right) => right[1].createdAt - left[1].createdAt)[0];
-  const direct = cache.get(sourceKey(source)) ?? matching?.[1];
+  const direct = cache.get(sourceKey(source));
   if (direct) return direct;
+  let matching: CachedCatalog | undefined;
+  for (const entry of cache.values()) {
+    if (entry.projectId === source.projectId && entry.backend === source.backend && entry.identity === source.identity
+      && (!matching || entry.createdAt > matching.createdAt)) matching = entry;
+  }
+  if (matching) return matching;
   const seeded = prewarmedCatalogFor(source.backend, source.identity);
   if (seeded) {
     return {
@@ -151,17 +154,21 @@ export function useBackendModels(source: () => BackendModelSource | undefined) {
       if (!loaded()) {
         const saved = cachedFor(current);
         if (saved) {
-          catalog.set(saved.catalog);
-          loadedSource.set(current);
-          loaded.set(true);
-          pending.set(false);
+          batch(() => {
+            catalog.set(saved.catalog);
+            loadedSource.set(current);
+            loaded.set(true);
+            pending.set(false);
+          });
         }
       }
       const next = await read(current, force);
       if (request === generation && key === requestKey) {
-        catalog.set(next);
-        loadedSource.set(current);
-        loaded.set(true);
+        batch(() => {
+          catalog.set(next);
+          loadedSource.set(current);
+          loaded.set(true);
+        });
       }
     } catch (reason) {
       if (request === generation && key === requestKey) {

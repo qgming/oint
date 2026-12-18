@@ -1,4 +1,4 @@
-import { effect, setColorScheme, signal, windowSize, type ListRef } from "nsh";
+import { batch, computed, effect, setColorScheme, signal, windowSize, type ListRef } from "nsh";
 import { createInspector } from "../inspector/controller";
 import type { ConfirmationTarget } from "../navigation/edit-dialogs";
 import { createDrawerAnimator, type DrawerAnimator } from "../design/animated-panels";
@@ -8,14 +8,15 @@ import { isActive } from "../navigation/navigation";
 import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "../conversation/message-window";
 import { seedPrewarmedCatalogs } from "../agents/models";
 import { sessionDefaults } from "../configuration";
+import { reconcileOverview } from "./overview";
 import {
   addProject, agentCatalog, archiveSession, changeStamp, chooseDirectory, configureSession, createSession,
-  cancelTurn, deleteSession, initialize, messages, openProjectFolder, overview, preferences, refreshAgents,
+  cancelTurn, deleteSession, hasWorkbenchChange, initialize, messages, openProjectFolder, overview, preferences, refreshAgents,
   removeProject, setPreference, startTurn, watch, type AgentCatalog,
-  type Overview, type Project, type Session,
+  type ChangeStamp, type Overview, type Project, type Session,
 } from "../workbench";
 
-const EMPTY_OVERVIEW: Overview = { runtimeId: "", sequence: 0, revision: 0, projects: [], sessions: [], collaboration: [] };
+const EMPTY_OVERVIEW: Overview = { runtimeId: "", sequence: 0, workspaceSequence: 0, revision: 0, projects: [], sessions: [], collaboration: [] };
 const EMPTY_CATALOG: AgentCatalog = { backends: [], defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native" };
 const EMPTY = "";
 const STALE_REFRESH = Symbol("stale-refresh");
@@ -52,6 +53,7 @@ export function createWorkspace() {
   const followingLatest = signal(true);
   let disposed = false;
   let refreshQueued = false;
+  let overviewQueued = false;
   let refreshTask: Promise<void> | undefined;
   let refreshVersion = 0;
   const messageList = signal<ListRef | undefined>(undefined);
@@ -61,6 +63,8 @@ export function createWorkspace() {
   let activityRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let lastActivityRefresh = 0;
   let persistChain: Promise<void> = Promise.resolve();
+  const touchedPreferences = new Set<string>();
+  const pendingPreferences = new Map<string, string>();
   const invalidateMessageRequests = () => {
     refreshVersion += 1;
     olderLoading.set(false);
@@ -69,11 +73,14 @@ export function createWorkspace() {
     lastActivityRefresh = 0;
   };
 
-  const selected = () => state().sessions.find((item) => item.id === selectedSession())
-    ?? (pendingSession()?.id === selectedSession() ? pendingSession()! : undefined);
-  const currentProjectId = () => selected()?.projectId ?? selectedProject();
-  const currentProject = () => state().projects.find((item) => item.id === currentProjectId());
-  const fileProject = () => state().projects.find((item) => item.id === inspector.inspectorProject());
+  const projects = computed(() => state().projects);
+  const sessions = computed(() => state().sessions);
+  const projectIndex = computed(() => new Map(projects().map((item) => [item.id, item])));
+  const sessionIndex = computed(() => new Map(sessions().map((item) => [item.id, item])));
+  const selected = computed(() => sessionIndex().get(selectedSession())
+    ?? (pendingSession()?.id === selectedSession() ? pendingSession()! : undefined));
+  const currentProjectId = computed(() => selected()?.projectId ?? selectedProject());
+  const currentProject = computed(() => projectIndex().get(currentProjectId()));
   const projectEdit = () => {
     const target = editTarget();
     return target?.kind === "project" ? target.item : null;
@@ -92,13 +99,22 @@ export function createWorkspace() {
   const commandId = (prefix: string) => prefix + "-" + Date.now() + "-" + Math.random().toString(36).slice(2);
   const persist = (key: string, value: string) => {
     // Keep preference writes ordered so an older resize cannot win a race.
-    persistChain = persistChain.then(async () => { await setPreference(key, value); }).catch(showError);
+    touchedPreferences.add(key);
+    const scheduled = pendingPreferences.has(key);
+    pendingPreferences.set(key, value);
+    if (scheduled) return;
+    persistChain = persistChain.then(async () => {
+      const latest = pendingPreferences.get(key)!;
+      pendingPreferences.delete(key);
+      await setPreference(key, latest);
+    }).catch(showError);
   };
   const sidebarAnimator = createDrawerAnimator(sidebarOpen);
   let inspectorAnimator!: DrawerAnimator;
   const inspector = createInspector(persist, (nextOpen) => inspectorAnimator.prepare(nextOpen));
   const { inspectorOpen, inspectorProject, selectFileProject } = inspector;
   inspectorAnimator = createDrawerAnimator(inspectorOpen);
+  const fileProject = computed(() => projectIndex().get(inspectorProject()));
   const setSidebarOpen = (open: boolean) => {
     if (sidebarOpen() === open) return;
     sidebarAnimator.prepare(open);
@@ -115,7 +131,7 @@ export function createWorkspace() {
     const fallback = Math.round(panelSizes(windowSize().width, sidebarOpen(), inspectorOpen()).inspector);
     persist("inspectorWidth", String(fallback));
   };
-  const sizes = () => panelSizes(windowSize().width, sidebarOpen(), inspectorOpen(), sidebarWidth(), inspectorWidth());
+  const sizes = computed(() => panelSizes(windowSize().width, sidebarOpen(), inspectorOpen(), sidebarWidth(), inspectorWidth()));
   const confirmation = signal<ConfirmationTarget | null>(null);
   const confirmDelete = (session: Session) => confirmation.set({ kind: "delete", session });
   const confirmRemove = (project: Project) => confirmation.set({ kind: "remove-project", project });
@@ -158,32 +174,39 @@ export function createWorkspace() {
     page.set(null);
     draft.set(drafts()[id] ?? EMPTY);
     persist("selectedSession", id);
-    void refresh();
+    void refresh(false);
   };
 
   // Coalesce watcher notifications into one reader and discard stale message pages.
-  const refresh = (): Promise<void> => {
+  const refresh = (readOverview = true): Promise<void> => {
     refreshQueued = true;
+    overviewQueued ||= readOverview;
     if (refreshTask) return refreshTask;
     refreshTask = (async () => {
       while (refreshQueued && !disposed) {
         refreshQueued = false;
+        const needsOverview = overviewQueued;
+        overviewQueued = false;
         try {
           const requestedVersion = refreshVersion;
-          const next = await overview();
+          const next = needsOverview ? await overview() : state();
           if (disposed) return;
-          if (refreshVersion !== requestedVersion) { refreshQueued = true; continue; }
-          state.set(next);
-          if (pendingSession() && next.sessions.some((item) => item.id === pendingSession()!.id)) pendingSession.set(null);
+          if (refreshVersion !== requestedVersion) { refreshQueued = true; overviewQueued ||= needsOverview; continue; }
+          batch(() => {
+            if (needsOverview) state.set(reconcileOverview(state(), next));
+            if (pendingSession() && next.sessions.some((item) => item.id === pendingSession()!.id)) pendingSession.set(null);
+          });
           const id = selectedSession();
           const session = next.sessions.find((item) => item.id === id && item.archived === archivedView());
           if (!session) {
-            if (id) {
-              selectedSession.set(EMPTY);
-              persist("selectedSession", EMPTY);
-            }
-            page.set(null);
-            error.set(next.error || EMPTY);
+            batch(() => {
+              if (id) {
+                selectedSession.set(EMPTY);
+                persist("selectedSession", EMPTY);
+              }
+              page.set(null);
+              error.set(next.error || EMPTY);
+            });
             continue;
           }
           const version = refreshVersion;
@@ -214,20 +237,22 @@ export function createWorkspace() {
           if (pendingActivity && !includeRunning && !activityRefreshTimer) {
             activityRefreshTimer = setTimeout(() => {
               activityRefreshTimer = undefined;
-              if (!disposed && selectedSession() === id && refreshVersion === version) void refresh();
+              if (!disposed && selectedSession() === id && refreshVersion === version) void refresh(false);
             }, Math.max(1, 500 - (now - lastActivityRefresh)));
           }
           if (disposed) return;
           if (selectedSession() === id && refreshVersion === version && result.runtimeId === next.runtimeId && result.sessionId === id) {
             const previous = page();
-            page.set(latestWindow(result, previous));
+            batch(() => {
+              page.set(latestWindow(result, previous));
+              error.set(next.error || EMPTY);
+            });
             if (scrollLatestOnRefresh && followingLatest()) {
               setTimeout(() => {
                 if (!disposed && selectedSession() === id && refreshVersion === version && followingLatest()) messageList()?.scrollToEnd({ animated: false });
               }, 0);
             }
             scrollLatestOnRefresh = false;
-            error.set(next.error || EMPTY);
           } else refreshQueued = true;
         } catch (reason) {
           if (reason === STALE_REFRESH) { refreshQueued = true; continue; }
@@ -236,7 +261,7 @@ export function createWorkspace() {
       }
     })().finally(() => {
       refreshTask = undefined;
-      if (refreshQueued && !disposed) void refresh();
+      if (refreshQueued && !disposed) void refresh(false);
     });
     return refreshTask;
   };
@@ -245,67 +270,53 @@ export function createWorkspace() {
     let stop: (() => void) | undefined;
     initialize().then(async (initial) => {
       if (disposed) return;
-      state.set(initial);
-      const saved = await preferences();
+      batch(() => { state.set(initial); ready.set(true); });
+      let lastStamp: ChangeStamp = { runtimeId: initial.runtimeId, sequence: initial.sequence, workspaceSequence: initial.workspaceSequence, catalogSequence: 0 };
+      try { lastStamp = { ...await Promise.resolve(changeStamp()), runtimeId: initial.runtimeId, workspaceSequence: initial.workspaceSequence }; } catch {}
       if (disposed) return;
+      stop = watch((stamp) => {
+        if (disposed) return;
+        const workspaceChanged = hasWorkbenchChange(stamp, lastStamp);
+        const catalogChanged = hasWorkbenchChange(stamp, lastStamp, "catalog");
+        lastStamp = stamp;
+        if (workspaceChanged) void refresh();
+        if (catalogChanged) void loadCatalog();
+      }, "all");
       void loadCatalog();
+      const saved = await preferences().catch((reason) => { showError(reason); return []; });
+      if (disposed) return;
       const values = new Map(saved.map(({ key, value }) => [key, value]));
       const storedWidth = Number(values.get("sidebarWidth"));
       const storedInspector = Number(values.get("inspectorWidth"));
-      if (storedWidth >= SIDEBAR.min && storedWidth <= SIDEBAR.max) sidebarWidth.set(storedWidth);
-      if (storedInspector >= INSPECTOR.min && storedInspector <= INSPECTOR.max) inspectorWidth.set(storedInspector);
-      sidebarOpen.set(values.get("sidebarOpen") !== "false");
-      inspectorOpen.set(values.has("inspectorOpen") ? values.get("inspectorOpen") !== "false" : windowSize().width >= DESKTOP_WIDTH);
-      const ids = JSON.parse(values.get("expandedProjects") || "[]") as unknown;
-      if (Array.isArray(ids)) expanded.set(new Set(ids.filter((id): id is string => typeof id === "string")));
+      let ids: unknown;
+      try { ids = JSON.parse(values.get("expandedProjects") || "[]"); } catch {}
       const storedSession = values.get("selectedSession") || EMPTY;
-      const initialSession = initial.sessions.find((item) => item.id === storedSession && !item.archived)
-        ?? [...initial.sessions].filter((item) => !item.archived && !item.collaborationRootId).sort((a, b) => b.updatedAt - a.updatedAt)[0];
-      inspectorProject.set(initialSession?.projectId ?? initial.projects[0]?.id ?? EMPTY);
-      if (initialSession) {
-        selectedSession.set(initialSession.id);
-        selectedProject.set(initialSession.projectId);
-        draft.set(drafts()[initialSession.id] ?? EMPTY);
-        persist("selectedSession", initialSession.id);
-      } else if (initial.projects[0]) selectedProject.set(initial.projects[0].id);
-      applyTheme(readTheme(values));
-      const appearance = values.get("appearance");
-      if (appearance === "light" || appearance === "dark" || appearance === "system") setColorScheme(appearance);
-      let lastStamp = await Promise.resolve(changeStamp()).catch(() => ({ runtimeId: "", sequence: 0 }));
-      const onChange = (stamp?: { runtimeId: string; sequence: number }) => {
-        if (stamp) lastStamp = stamp;
-        void refresh();
-        if (catalog().backends.some((backend) => backend.enabled && backend.available && backend.models.length === 0)) {
-          void loadCatalog();
+      const current = state();
+      const initialSession = current.sessions.find((item) => item.id === storedSession && !item.archived)
+        ?? current.sessions.reduce<Session | undefined>((latest, item) => !item.archived && !item.collaborationRootId
+          && (!latest || item.updatedAt > latest.updatedAt) ? item : latest, undefined);
+      batch(() => {
+        if (!touchedPreferences.has("sidebarWidth") && sidebarWidth() == null && storedWidth >= SIDEBAR.min && storedWidth <= SIDEBAR.max) sidebarWidth.set(storedWidth);
+        if (!touchedPreferences.has("inspectorWidth") && inspectorWidth() == null && storedInspector >= INSPECTOR.min && storedInspector <= INSPECTOR.max) inspectorWidth.set(storedInspector);
+        if (!touchedPreferences.has("sidebarOpen")) sidebarOpen.set(values.get("sidebarOpen") !== "false");
+        if (!touchedPreferences.has("inspectorOpen") && inspector.panel() === "menu") inspectorOpen.set(values.has("inspectorOpen") ? values.get("inspectorOpen") !== "false" : windowSize().width >= DESKTOP_WIDTH);
+        if (!touchedPreferences.has("expandedProjects") && Array.isArray(ids)) expanded.set(new Set(ids.filter((id): id is string => typeof id === "string")));
+        if (!touchedPreferences.has("selectedSession") && !selectedSession() && !selectedProject() && !inspectorProject()) {
+          inspectorProject.set(initialSession?.projectId ?? current.projects[0]?.id ?? EMPTY);
+          if (initialSession) {
+            selectedSession.set(initialSession.id);
+            selectedProject.set(initialSession.projectId);
+            draft.set(drafts()[initialSession.id] ?? EMPTY);
+            if (storedSession !== initialSession.id) persist("selectedSession", initialSession.id);
+          } else if (current.projects[0]) selectedProject.set(current.projects[0].id);
         }
-      };
-      let watchWorked = false;
-      try {
-        const watcher = watch((stamp) => {
-          watchWorked = true;
-          onChange(stamp);
-        });
-        if (typeof watcher === "function") stop = watcher;
-      } catch {}
-      // Fallback lightweight stamp poll when the test bridge strips JS callback args.
-      let polling = false;
-      const stampPoll = setInterval(() => {
-        if (disposed || watchWorked || polling) return;
-        polling = true;
-        void Promise.resolve().then(() => changeStamp()).then((next) => {
-          if (disposed || watchWorked) return;
-          if (next && (next.sequence !== lastStamp?.sequence || next.runtimeId !== lastStamp?.runtimeId)) {
-            onChange(next);
-          }
-        }).catch(() => {}).finally(() => { polling = false; });
-      }, 60);
-      const prevStop = stop;
-      stop = () => {
-        clearInterval(stampPoll);
-        prevStop?.();
-      };
-      ready.set(true);
-      await refresh();
+        if (!settingsOpen()) {
+          applyTheme(readTheme(values));
+          const appearance = values.get("appearance");
+          if (appearance === "light" || appearance === "dark" || appearance === "system") setColorScheme(appearance);
+        }
+      });
+      await refresh(false);
     }).catch((reason) => { if (!disposed) showError(reason); });
     return () => {
       disposed = true;
@@ -378,7 +389,7 @@ export function createWorkspace() {
     const current = page();
     if (current && !current.atLatest) page.set({ ...current, atLatest: true });
     messageList()?.scrollToEnd({ animated: false });
-    void refresh();
+    void refresh(false);
   };
   const setFollowingLatest = (following: boolean) => {
     const changed = followingLatest() !== following;
@@ -386,7 +397,7 @@ export function createWorkspace() {
     const current = page();
     if (!current || current.atLatest === following) return;
     page.set({ ...current, atLatest: following });
-    if (following && changed) void refresh();
+    if (following && changed) void refresh(false);
   };
   const setArchivedView = (value: boolean) => {
     if (archivedView() === value) return;
@@ -396,7 +407,7 @@ export function createWorkspace() {
     invalidateMessageRequests();
     page.set(null);
     persist("selectedSession", EMPTY);
-    void refresh();
+    void refresh(false);
   };
   const archiveOrRestore = (session: Session) => {
     if (isActive(session.status)) return;

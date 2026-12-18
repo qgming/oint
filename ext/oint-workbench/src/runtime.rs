@@ -47,6 +47,10 @@ const MAX_INPUT: usize = 64 * 1024;
 
 pub(crate) enum Command {
     Overview(Reply<OverviewView>),
+    ProjectRoot {
+        project: String,
+        reply: Reply<PathBuf>,
+    },
     AddProject {
         path: String,
         reply: Reply<ProjectView>,
@@ -207,6 +211,8 @@ impl Client {
         let (changes, subscription) = watch::channel(ChangeStamp {
             runtime_id: runtime_id.clone(),
             sequence: 1,
+            workspace_sequence: 1,
+            catalog_sequence: 1,
         });
         let groups = collaboration::GroupStore::load(&store)?;
         let mut actor = Actor {
@@ -228,10 +234,9 @@ impl Client {
         let initial_catalog = actor.refresh_catalog()?;
         let prewarm_root = actor
             .store
-            .overview()
+            .first_project_path()
             .ok()
-            .and_then(|view| view.projects.into_iter().next())
-            .map(|project| PathBuf::from(project.path))
+            .flatten()
             .filter(|path| path.is_dir())
             .unwrap_or_else(|| home.clone());
         let stop = stopped.clone();
@@ -267,7 +272,8 @@ impl Client {
 
     pub(crate) fn prewarm_models(&self, catalog: AgentCatalog, root: Option<PathBuf>) {
         let root = root.unwrap_or_else(|| self.home.clone());
-        let backends: Vec<BackendView> = catalog
+        let default_backend = catalog.default_backend;
+        let mut backends: Vec<BackendView> = catalog
             .backends
             .into_iter()
             .filter(|backend| backend.enabled && backend.available)
@@ -275,13 +281,13 @@ impl Client {
         if backends.is_empty() {
             return;
         }
+        backends.sort_by_key(|backend| backend.id != default_backend);
         let stopped = self.stopped.clone();
         let cache = self.model_cache.clone();
         let sender = self.normal.clone();
         let _ = thread::Builder::new()
             .name("oint-model-prewarm".into())
             .spawn(move || {
-                let mut handles = Vec::new();
                 for entry in backends {
                     if stopped.load(Ordering::Acquire) {
                         break;
@@ -289,32 +295,15 @@ impl Client {
                     if cache.is_fresh(&entry) {
                         continue;
                     }
-                    let stopped = stopped.clone();
-                    let cache = cache.clone();
-                    let sender = sender.clone();
-                    let root = root.clone();
-                    if let Ok(handle) = thread::Builder::new()
-                        .name(format!("oint-prewarm-{}", entry.id))
-                        .spawn(move || {
-                            if stopped.load(Ordering::Acquire) {
-                                return;
-                            }
-                            if let Ok(models) = crate::model_catalog::read(&entry, &root, "")
-                                && !stopped.load(Ordering::Acquire)
-                            {
-                                cache.put(&entry, &models);
-                                let _ = sender.try_send(Command::ApplyModelCatalog {
-                                    backend: entry.id,
-                                    catalog: models,
-                                });
-                            }
-                        })
+                    if let Ok(models) = crate::model_catalog::read(&entry, &root, "")
+                        && !stopped.load(Ordering::Acquire)
                     {
-                        handles.push(handle);
+                        cache.put(&entry, &models);
+                        let _ = sender.try_send(Command::ApplyModelCatalog {
+                            backend: entry.id,
+                            catalog: models,
+                        });
                     }
-                }
-                for handle in handles {
-                    let _ = handle.join();
                 }
             });
     }
@@ -379,11 +368,23 @@ struct Actor {
 }
 impl Actor {
     fn changed(&self) {
-        let sequence = self.changes.borrow().sequence.wrapping_add(1);
-        self.changes.send_replace(ChangeStamp {
-            runtime_id: self.runtime_id.clone(),
-            sequence,
-        });
+        self.publish_change(true, false);
+    }
+
+    fn catalog_changed(&self) {
+        self.publish_change(false, true);
+    }
+
+    fn publish_change(&self, workspace: bool, catalog: bool) {
+        let mut stamp = self.changes.borrow().clone();
+        stamp.sequence = stamp.sequence.wrapping_add(1);
+        if workspace {
+            stamp.workspace_sequence = stamp.workspace_sequence.wrapping_add(1);
+        }
+        if catalog {
+            stamp.catalog_sequence = stamp.catalog_sequence.wrapping_add(1);
+        }
+        self.changes.send_replace(stamp);
     }
     fn run(mut self, rx: Receiver<Command>, controls: Receiver<Command>, stopped: Arc<AtomicBool>) {
         while !stopped.load(Ordering::Acquire) {
@@ -472,6 +473,13 @@ impl Actor {
             Command::Overview(reply) => {
                 let _ = reply.send(self.overview());
             }
+            Command::ProjectRoot { project, reply } => {
+                let result = self.store.project_path(&project).map_err(|error| match error {
+                    oint_core::Error::NotFound(_) => "项目不存在".into(),
+                    error => error.to_string(),
+                });
+                let _ = reply.send(result);
+            }
             Command::AddProject { path, reply } => {
                 let _ = reply.send(self.add_project(&path));
             }
@@ -503,7 +511,7 @@ impl Actor {
                     self.agent_catalog()
                 };
                 if refresh && result.is_ok() {
-                    self.changed();
+                    self.catalog_changed();
                 }
                 let _ = reply.send(result);
             }
@@ -529,7 +537,7 @@ impl Actor {
                     .map_err(|e| e.to_string())
                     .and_then(|_| self.refresh_catalog());
                 if result.is_ok() {
-                    self.changed();
+                    self.catalog_changed();
                 }
                 let _ = reply.send(result);
             }
@@ -544,7 +552,7 @@ impl Actor {
                     .map_err(|e| e.to_string())
                     .and_then(|_| self.refresh_catalog());
                 if result.is_ok() {
-                    self.changed();
+                    self.catalog_changed();
                 }
                 let _ = reply.send(result);
             }
@@ -641,7 +649,7 @@ impl Actor {
                     .store
                     .set_preference(&key, &value)
                     .map(|_| {
-                        self.changed();
+                        self.publish_change(false, false);
                         true
                     })
                     .map_err(|e| e.to_string());
@@ -703,7 +711,7 @@ impl Actor {
                     if entry.default_reasoning_effort.is_empty() {
                         entry.default_reasoning_effort = catalog.default_reasoning_effort;
                     }
-                    self.changed();
+                    self.catalog_changed();
                 }
             }
             Command::Shutdown(_) => unreachable!(),
@@ -778,12 +786,19 @@ impl Actor {
             .map(SessionView::from)
             .collect::<Vec<_>>();
         let mut collaboration = Vec::new();
-        for root_id in self.groups.roots() {
+        let roots = self.groups.roots();
+        let session_index: HashMap<_, _> = if roots.is_empty() {
+            HashMap::new()
+        } else {
+            sessions.iter().enumerate().map(|(position, session)| (session.id.clone(), position)).collect()
+        };
+        for root_id in roots {
             let Some(group) = self.groups.get(&root_id) else {
                 continue;
             };
             for agent in &group.agents {
-                if let Some(session) = sessions.iter_mut().find(|session| session.id == agent.id) {
+                if let Some(position) = session_index.get(&agent.id) {
+                    let session = &mut sessions[*position];
                     session.collaboration_root_id = Some(root_id.clone());
                 }
                 collaboration.push(CollaborationMembershipView {
@@ -800,6 +815,7 @@ impl Actor {
         Ok(OverviewView {
             runtime_id: self.runtime_id.clone(),
             sequence: self.changes.borrow().sequence,
+            workspace_sequence: self.changes.borrow().workspace_sequence,
             revision: value.revision,
             projects: value.projects.into_iter().map(Into::into).collect(),
             sessions,

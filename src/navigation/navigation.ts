@@ -1,7 +1,10 @@
 import type { Project, Session } from "../workbench";
 
+const ACTIVE_STATUSES = new Set(["running", "awaitingApproval", "waiting-approval", "queued", "waiting-child", "stopping"]);
+const compareSessions = (first: Session, second: Session) => second.updatedAt - first.updatedAt || first.id.localeCompare(second.id);
+
 export function isActive(status: string): boolean {
-  return ["running", "awaitingApproval", "waiting-approval", "queued", "waiting-child", "stopping"].includes(status);
+  return ACTIVE_STATUSES.has(status);
 }
 
 export function visibleSessions(
@@ -11,14 +14,14 @@ export function visibleSessions(
   projects: readonly Project[] = [],
 ): Session[] {
   const normalized = query.trim().toLocaleLowerCase();
-  const matchedProjects = new Set(projects
+  const matchedProjects = new Set(normalized ? projects
     .filter((project) => project.name.toLocaleLowerCase().includes(normalized))
-    .map((project) => project.id));
+    .map((project) => project.id) : []);
   return sessions
     .filter((session) => !session.collaborationRootId && session.archived === archived && (!normalized
       || session.title.toLocaleLowerCase().includes(normalized)
       || matchedProjects.has(session.projectId)))
-    .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    .sort(compareSessions);
 }
 
 export interface HistoryGroup {
@@ -29,6 +32,10 @@ export interface HistoryGroup {
 
 // Use local calendar boundaries, not 24-hour subtraction (DST changes days).
 export function groupHistory(sessions: readonly Session[], now = Date.now()): HistoryGroup[] {
+  return groupSortedHistory([...sessions].sort(compareSessions), now);
+}
+
+export function groupSortedHistory(sessions: readonly Session[], now = Date.now()): HistoryGroup[] {
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   const daysAgo = (days: number) => {
@@ -43,13 +50,13 @@ export function groupHistory(sessions: readonly Session[], now = Date.now()): Hi
     { id: "month", label: "过去 30 天", start: daysAgo(29) },
   ];
   const groups = new Map<string, HistoryGroup>();
-  for (const session of [...sessions].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))) {
-    const date = new Date(session.updatedAt);
+  for (const session of sessions) {
     const boundary = boundaries.find((item) => session.updatedAt >= item.start);
-    const id = boundary?.id ?? `${date.getFullYear()}-${date.getMonth() + 1}`;
+    const date = boundary ? undefined : new Date(session.updatedAt);
+    const id = boundary?.id ?? `${date!.getFullYear()}-${date!.getMonth() + 1}`;
     let group = groups.get(id);
     if (!group) {
-      group = { id, label: boundary?.label ?? `${date.getFullYear()}年${date.getMonth() + 1}月`, sessions: [] };
+      group = { id, label: boundary?.label ?? `${date!.getFullYear()}年${date!.getMonth() + 1}月`, sessions: [] };
       groups.set(id, group);
     }
     group.sessions.push(session);

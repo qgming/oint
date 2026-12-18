@@ -1,6 +1,31 @@
-import type { SessionPage } from "../workbench";
+import type { Message, SessionPage } from "../workbench";
+import { sameItems, sameRecord } from "../records";
 
 export type MessageWindow = SessionPage & { atLatest: boolean };
+
+function orderedMessages(messages: Message[]): Message[] {
+  return messages.every((message, position) => position === 0 || message.sequence > messages[position - 1].sequence) ? messages
+    : [...new Map(messages.map((message) => [message.sequence, message])).values()].sort((first, second) => first.sequence - second.sequence);
+}
+
+function mergeMessages(current: Message[], incoming: Message[]): Message[] {
+  if (incoming.length === 0) return current;
+  const previous = orderedMessages(current);
+  const latest = orderedMessages(incoming);
+  const items: Message[] = [];
+  let previousIndex = 0;
+  let latestIndex = 0;
+  while (previousIndex < previous.length && latestIndex < latest.length) {
+    const saved = previous[previousIndex];
+    const next = latest[latestIndex];
+    if (saved.sequence < next.sequence) { items.push(saved); previousIndex++; }
+    else if (saved.sequence > next.sequence) { items.push(next); latestIndex++; }
+    else { items.push(sameRecord(saved, next) ? saved : next); previousIndex++; latestIndex++; }
+  }
+  while (previousIndex < previous.length) items.push(previous[previousIndex++]);
+  while (latestIndex < latest.length) items.push(latest[latestIndex++]);
+  return sameItems(current, items) ? current : items;
+}
 
 export async function fillLatestGap<Page extends { items: { sequence: number }[]; nextBefore?: number | null }>(
   latest: Page,
@@ -65,12 +90,10 @@ export function latestWindow(latest: SessionPage, current?: MessageWindow | null
   if (!current || current.runtimeId !== latest.runtimeId || current.sessionId !== latest.sessionId) {
     return { ...latest, atLatest: true };
   }
-  const items = new Map(current.items.map((item) => [item.sequence, item]));
-  for (const item of latest.items) items.set(item.sequence, item);
   const extendsHistory = latest.items[0] != null && (current.items[0] == null || latest.items[0].sequence < current.items[0].sequence);
   return {
     ...latest,
-    items: [...items.values()].sort((left, right) => left.sequence - right.sequence),
+    items: mergeMessages(current.items, latest.items),
     nextBefore: extendsHistory ? latest.nextBefore : current.nextBefore,
     atLatest: current.atLatest,
   };

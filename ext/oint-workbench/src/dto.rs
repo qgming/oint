@@ -277,12 +277,15 @@ impl From<(String, String)> for PreferenceView {
 pub struct ChangeStamp {
     pub runtime_id: String,
     pub sequence: u32,
+    pub workspace_sequence: u32,
+    pub catalog_sequence: u32,
 }
 
 #[derive(Clone, Debug, JsObject)]
 pub struct OverviewView {
     pub runtime_id: String,
     pub sequence: u32,
+    pub workspace_sequence: u32,
     pub revision: u64,
     pub projects: Vec<ProjectView>,
     pub sessions: Vec<SessionView>,

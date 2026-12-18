@@ -80,8 +80,8 @@ test("native agent UI: older pages remain available and refresh does not revive 
   await app.waitFor("text:complete");
   expect(app.texts()).toContain(Array.from({ length: 85 }, (_, index) => index + 1).join(","));
   await app.press("id:native-refresh");
-  await app.waitUntil(() => fake.model.nativeTranscriptRequests.filter((request) => request.before == null).length === 2);
-  await app.wait(30);
+  await app.wait(80);
+  expect(fake.model.nativeTranscriptRequests.filter((request) => request.before == null)).toHaveLength(2);
   expect(app.texts()).toContain("complete");
   expect(app.enabled("id:native-older")).toBe(false);
 });
@@ -132,8 +132,8 @@ test("native agent UI: a cached running tool outside the latest page refreshes a
   const app = await open("./fixtures/native-transcript.tsx", { modules: fake.modules });
   await app.waitFor("text:正在读取");
   await app.press("id:native-refresh");
-  await app.waitUntil(() => fake.model.nativeTranscriptRequests.filter((request) => request.before == null).length === 2);
-  await app.wait(30);
+  await app.wait(80);
+  expect(fake.model.nativeTranscriptRequests.filter((request) => request.before == null)).toHaveLength(2);
   messages[0] = { ...messages[0]!, text: "工具输出完整结束", toolStatus: "completed", version: 2 };
   agent.messages = messages;
   await app.press("id:native-refresh");

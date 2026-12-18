@@ -2,6 +2,7 @@
 target/
 dist/
 node_modules/
+logs/
 .data/
 *.sqlite
 *.sqlite3

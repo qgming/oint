@@ -1,0 +1,91 @@
+import { expect, open, test } from "nsh/test";
+import { reconcileOverview } from "../src/workspace/overview";
+import { groupSortedHistory, groupHistory, visibleSessions } from "../src/navigation/navigation";
+import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
+
+test("startup reuses the initialized overview and loads the selected message page once", async () => {
+  const fake = fakeWorkbench();
+  const bridge = fake.modules["oint-workbench"];
+  const project = await bridge["Workbench.addProject"]("C:/fixture/project");
+  const session = await bridge["Workbench.createSession"](project.id);
+  fake.model.preferences.set("selectedSession", session.id);
+  const app = await open("../App.tsx", { width: 1180, height: 780, modules: fake.modules });
+  await app.waitFor("id:message-input");
+  await app.waitUntil(() => fake.model.messageRequests.length > 0);
+  await app.wait(160);
+  expect(fake.model.initializeRequests).toBe(1);
+  expect(fake.model.overviewRequests).toBe(0);
+  expect(fake.model.messageRequests).toHaveLength(1);
+  expect(fake.model.watchRequests).toBe(1);
+});
+
+test("sidebar, project expansion and inspector toggles do not reload messages", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.wait(200);
+  const messageReads = model.messageRequests.length;
+  const overviewReads = model.overviewRequests;
+  await app.press("id:navigation-collapse");
+  await app.press("id:toggle-sidebar");
+  await app.press("id:navigation-project-project-1");
+  await app.press("id:navigation-project-project-1");
+  await app.press("id:toggle-inspector");
+  await app.press("id:toggle-inspector");
+  await app.wait(220);
+  expect(model.messageRequests).toHaveLength(messageReads);
+  expect(model.overviewRequests).toBe(overviewReads);
+});
+
+test("catalog updates refresh only the catalog while real workspace changes still reload messages", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  await app.wait(200);
+  const messageReads = model.messageRequests.length;
+  const overviewReads = model.overviewRequests;
+  const catalogReads = model.catalogRequests;
+  changed("preferences");
+  changed("catalog");
+  await app.waitUntil(() => model.catalogRequests > catalogReads);
+  await app.wait(180);
+  expect(model.messageRequests).toHaveLength(messageReads);
+  expect(model.overviewRequests).toBe(overviewReads);
+  model.overview.sessions[0].title = "Updated session";
+  changed();
+  changed("preferences");
+  changed("catalog");
+  await app.waitFor("text:Updated session");
+  await app.waitUntil(() => model.messageRequests.length > messageReads);
+  expect(model.overviewRequests > overviewReads).toBe(true);
+});
+
+test("unchanged overview rows preserve identity and changed or removed rows remain reactive", async () => {
+  const fake = fakeWorkbench();
+  const bridge = fake.modules["oint-workbench"];
+  const project = await bridge["Workbench.addProject"]("C:/fixture/project");
+  await bridge["Workbench.createSession"](project.id);
+  await bridge["Workbench.createSession"](project.id);
+  const previous = fake.model.overview;
+  const incoming = { ...previous, sequence: previous.sequence + 1, projects: previous.projects.map((row) => ({ ...row })), sessions: previous.sessions.map((row) => ({ ...row })) };
+  const retained = reconcileOverview(previous, incoming);
+  expect(retained.projects).toBe(previous.projects);
+  expect(retained.sessions).toBe(previous.sessions);
+  incoming.sessions[1].status = "running";
+  const changed = reconcileOverview(previous, incoming);
+  expect(changed.sessions[0]).toBe(previous.sessions[0]);
+  expect(changed.sessions[1].status).toBe("running");
+  expect(changed.sessions[1]).not.toBe(previous.sessions[1]);
+  expect(reconcileOverview(previous, { ...incoming, sessions: [] }).sessions).toHaveLength(0);
+  const restarted = { ...incoming, runtimeId: "new-runtime" };
+  expect(reconcileOverview(previous, restarted)).toBe(restarted);
+});
+
+test("sorted history grouping keeps the same calendar groups without sorting twice", async () => {
+  const fake = fakeWorkbench();
+  const bridge = fake.modules["oint-workbench"];
+  const project = await bridge["Workbench.addProject"]("C:/fixture/project");
+  const first = await bridge["Workbench.createSession"](project.id);
+  const second = await bridge["Workbench.createSession"](project.id);
+  const now = new Date(2026, 11, 18, 12).getTime();
+  const rows = [{ ...first, updatedAt: now - 10 * 86_400_000 }, { ...second, updatedAt: now }];
+  expect(groupSortedHistory(visibleSessions(rows), now)).toEqual(groupHistory(rows, now));
+});

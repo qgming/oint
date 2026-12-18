@@ -1,6 +1,6 @@
-import { cleanup, effect, signal, untracked } from "nsh";
+import { batch, cleanup, effect, signal, untracked } from "nsh";
 import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "../conversation/message-window";
-import { changeStamp, messages, watch } from "../workbench";
+import { messages, watch } from "../workbench";
 
 export function createAgentTimeline(session: () => string) {
   const page = signal<MessageWindow | null>(null);
@@ -16,9 +16,6 @@ export function createAgentTimeline(session: () => string) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let activityRefreshedAt = 0;
-  let stampTimer: ReturnType<typeof setInterval> | undefined;
-  let polling = false;
-  let lastStamp = changeStamp();
 
   async function load(older = false) {
     const id = selected;
@@ -56,8 +53,10 @@ export function createAgentTimeline(session: () => string) {
           }
         }
       }
-      page.set(older && current ? olderWindow(current, next) : latestWindow(next, current));
-      error.set(next.error ?? "");
+      batch(() => {
+        page.set(older && current ? olderWindow(current, next) : latestWindow(next, current));
+        error.set(next.error ?? "");
+      });
       loadOlderNext = draining && next.nextBefore != null;
       if (draining && !loadOlderNext) draining = false;
     } catch (reason) {
@@ -79,19 +78,8 @@ export function createAgentTimeline(session: () => string) {
     if (timer || disposed || !selected) return;
     timer = setTimeout(() => { timer = undefined; void load(); }, 200);
   }
-  const unsubscribe = watch((stamp) => { lastStamp = stamp; schedule(); });
-  stampTimer = setInterval(() => {
-    if (disposed || polling) return;
-    polling = true;
-    void Promise.resolve().then(() => changeStamp()).then((next) => {
-      if (disposed || !next) return;
-      if (next.runtimeId !== lastStamp.runtimeId || next.sequence !== lastStamp.sequence) {
-        lastStamp = next;
-        schedule();
-      }
-    }).catch(() => {}).finally(() => { polling = false; });
-  }, 120);
-  cleanup(() => { disposed = true; request++; if (typeof unsubscribe === "function") unsubscribe(); if (timer) clearTimeout(timer); if (activityTimer) clearTimeout(activityTimer); if (stampTimer) clearInterval(stampTimer); });
+  const unsubscribe = watch(schedule);
+  cleanup(() => { disposed = true; request++; unsubscribe(); if (timer) clearTimeout(timer); if (activityTimer) clearTimeout(activityTimer); });
   effect(() => {
     const id = session();
     untracked(() => {

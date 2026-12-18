@@ -77,13 +77,10 @@ fn absolute_home(sys: &System, home: Option<String>) -> Result<PathBuf, String> 
 
 async fn project_root(sys: &System, project_id: &str) -> Result<PathBuf, String> {
     bounded(project_id, 256, "项目 ID")?;
-    let overview: OverviewView = current(sys)?.call(false, Command::Overview).await?;
-    overview
-        .projects
-        .into_iter()
-        .find(|project| project.id == project_id)
-        .map(|project| PathBuf::from(project.path))
-        .ok_or_else(|| "项目不存在".into())
+    current(sys)?.call(false, |reply| Command::ProjectRoot {
+        project: project_id.into(),
+        reply,
+    }).await
 }
 
 fn bounded(value: &str, max: usize, label: &str) -> Result<(), String> {

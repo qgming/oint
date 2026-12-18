@@ -1,11 +1,13 @@
 import { open } from "nsh/test";
-import type { GitOverview, AgentCatalog, Backend, Message, ModelCatalog, Overview, Project, Session, SessionPage } from "../src/workbench";
+import type { GitOverview, AgentCatalog, Backend, ChangeStamp, Message, ModelCatalog, Overview, Project, Session, SessionPage } from "../src/workbench";
 import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
 
 export function fakeWorkbench() {
-  const listeners = new Set<(stamp: { runtimeId: string; sequence: number }) => void>();
+  const listeners = new Set<(stamp: ChangeStamp) => void>();
   let sequence = 1;
+  let workspaceSequence = 1;
+  let catalogSequence = 1;
   let nextId = 1;
   const savedPreferences = new Map<string, string>();
   const defaultBackends: Backend[] = [
@@ -20,12 +22,19 @@ export function fakeWorkbench() {
     overview: {
       runtimeId: "test-runtime",
       sequence,
+      workspaceSequence,
       revision: 0,
       projects: [] as Project[],
       sessions: [] as Session[],
       collaboration: [] as Overview["collaboration"],
     } satisfies Overview,
     messages: new Map<string, Message[]>(),
+    initializeRequests: 0,
+    overviewRequests: 0,
+    preferenceRequests: 0,
+    preferenceGate: undefined as Promise<void> | undefined,
+    stampRequests: 0,
+    watchRequests: 0,
     messageRequests: [] as { sessionId: string; before?: number }[],
     collaborations: new Map<string, CollaborationState>(),
     nativeTranscriptRequests: [] as { owner: string; backend: string; agent: string; before?: number }[],
@@ -60,11 +69,15 @@ export function fakeWorkbench() {
     defaultChanges: [] as { backend: string; permissionMode: string }[],
     sessionChanges: [] as { sessionId: string; backend: string; model: string; permissionMode: string; reasoningEffort: string }[],
   };
-  const changed = () => {
+  const stamp = (): ChangeStamp => ({ runtimeId: model.overview.runtimeId, sequence, workspaceSequence, catalogSequence });
+  const changed = (scope: "workspace" | "catalog" | "preferences" = "workspace") => {
     sequence += 1;
+    if (scope === "workspace") workspaceSequence += 1;
+    if (scope === "catalog") catalogSequence += 1;
     model.overview.sequence = sequence;
+    model.overview.workspaceSequence = workspaceSequence;
     model.overview.revision += 1;
-    for (const listener of listeners) listener({ runtimeId: model.overview.runtimeId, sequence });
+    for (const listener of listeners) listener(stamp());
   };
   const getPage = (sessionId: string, before?: number): SessionPage => {
     model.messageRequests.push({ sessionId, before });
@@ -125,14 +138,15 @@ export function fakeWorkbench() {
   };
   const modules = {
     "oint-workbench": {
-      "Workbench.initialize": async () => model.overview,
-      "Workbench.changeStamp": () => ({ runtimeId: model.overview.runtimeId, sequence }),
-      "Workbench.watch": (callback: ((stamp: { runtimeId: string; sequence: number }) => void) | null) => {
+      "Workbench.initialize": async () => { model.initializeRequests += 1; return model.overview; },
+      "Workbench.changeStamp": () => { model.stampRequests += 1; return stamp(); },
+      "Workbench.watch": (callback: ((stamp: ChangeStamp) => void) | null) => {
+        model.watchRequests += 1;
         if (typeof callback !== "function") return () => {};
         listeners.add(callback);
         return () => { listeners.delete(callback); };
       },
-      "Workbench.overview": async () => model.overview,
+      "Workbench.overview": async () => { model.overviewRequests += 1; return model.overview; },
       "Workbench.agentCatalog": async () => {
         model.catalogRequests += 1;
         await model.catalogGate;
@@ -144,25 +158,33 @@ export function fakeWorkbench() {
         model.catalogRefreshes += 1;
         await model.catalogGate;
         if (model.catalogError) throw new Error(model.catalogError);
+        changed("catalog");
         return model.catalog;
       },
       "Workbench.backendModels": async (projectId: string, backend: string, selection: string) => {
         model.modelRequests.push({ projectId, backend, model: selection });
         if (model.modelError) throw new Error(model.modelError);
         const agent = model.catalog.backends.find((item) => item.id === backend)!;
-        return model.modelCatalogs.get(backend) ?? { models: agent.models, defaultModel: agent.defaultModel, defaultReasoningEffort: agent.defaultReasoningEffort };
+        const catalog = model.modelCatalogs.get(backend) ?? { models: agent.models, defaultModel: agent.defaultModel, defaultReasoningEffort: agent.defaultReasoningEffort };
+        agent.models = catalog.models;
+        if (!agent.defaultModel) agent.defaultModel = catalog.defaultModel;
+        if (!agent.defaultReasoningEffort) agent.defaultReasoningEffort = catalog.defaultReasoningEffort;
+        changed("catalog");
+        return catalog;
       },
       "Workbench.configureBackend": async (backendId: string, enabled: boolean, path: string, defaultModel: string, launchMode: string, magpieExecutable: string) => {
         model.backendChanges.push({ backend: backendId, enabled, path, model: defaultModel });
         const backend = model.catalog.backends.find((item) => item.id === backendId)!;
         const found = path.startsWith("C:/fixture/");
         Object.assign(backend, { enabled, configuredPath: path, defaultModel, launchMode, magpieExecutable, available: found, executablePath: found ? path : "", status: found ? "available" : path ? "invalid" : "unavailable", error: !found && path ? "configured executable was not found as a file" : "" });
+        changed("catalog");
         return model.catalog;
       },
       "Workbench.setDefaults": async (backend: string, permissionMode: string) => {
         model.defaultChanges.push({ backend, permissionMode });
         model.catalog.defaultBackend = backend;
         model.catalog.defaultPermissionMode = permissionMode;
+        changed("catalog");
         return model.catalog;
       },
       "Workbench.configureSession": async (sessionId: string, backend: string, modelName: string, permissionMode: string, reasoningEffort: string) => {
@@ -173,10 +195,16 @@ export function fakeWorkbench() {
         changed();
         return session;
       },
-      "Workbench.preferences": async () => [...savedPreferences].map(([key, value]) => ({ key, value })),
+      "Workbench.preferences": async () => {
+        model.preferenceRequests += 1;
+        const saved = [...savedPreferences].map(([key, value]) => ({ key, value }));
+        await model.preferenceGate;
+        return saved;
+      },
 
       "Workbench.setPreference": async (key: string, value: string) => {
         savedPreferences.set(key, value);
+        changed("preferences");
         return true;
       },
       "Workbench.chooseDirectory": async () => model.pickerPath,

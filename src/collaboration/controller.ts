@@ -1,5 +1,5 @@
-import { cleanup, effect, signal, untracked } from "nsh";
-import { changeStamp, collaborationAction, collaborationState, watch, type Session } from "../workbench";
+import { batch, cleanup, effect, signal, untracked } from "nsh";
+import { collaborationAction, collaborationState, watch, type Session } from "../workbench";
 import type { CollaborationInput, CollaborationResult, CollaborationState, CollaborationTool } from "./types";
 
 export function createCollaborationView(session: () => Session | null | undefined) {
@@ -14,9 +14,6 @@ export function createCollaborationView(session: () => Session | null | undefine
   let pending = false;
   let dirty = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let stampTimer: ReturnType<typeof setInterval> | undefined;
-  let polling = false;
-  let lastStamp = changeStamp();
 
   async function refresh() {
     const id = selected;
@@ -27,7 +24,7 @@ export function createCollaborationView(session: () => Session | null | undefine
     loading.set(true);
     try {
       const next = await collaborationState(id);
-      if (!disposed && token === generation && selected === id) { state.set(next); error.set(""); }
+      if (!disposed && token === generation && selected === id) batch(() => { state.set(next); error.set(""); });
     } catch (reason) {
       if (!disposed && token === generation && selected === id) error.set(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -42,22 +39,8 @@ export function createCollaborationView(session: () => Session | null | undefine
     timer = setTimeout(() => { timer = undefined; void refresh(); }, 250);
   }
 
-  const unsubscribe = watch((stamp) => {
-    lastStamp = stamp;
-    schedule();
-  });
-  stampTimer = setInterval(() => {
-    if (disposed || polling) return;
-    polling = true;
-    void Promise.resolve().then(() => changeStamp()).then((next) => {
-      if (disposed || !next) return;
-      if (next.runtimeId !== lastStamp.runtimeId || next.sequence !== lastStamp.sequence) {
-        lastStamp = next;
-        schedule();
-      }
-    }).catch(() => {}).finally(() => { polling = false; });
-  }, 60);
-  cleanup(() => { disposed = true; generation++; if (typeof unsubscribe === "function") unsubscribe(); if (timer) clearTimeout(timer); if (stampTimer) clearInterval(stampTimer); });
+  const unsubscribe = watch(schedule);
+  cleanup(() => { disposed = true; generation++; unsubscribe(); if (timer) clearTimeout(timer); });
   effect(() => {
     const id = session()?.id ?? "";
     untracked(() => {

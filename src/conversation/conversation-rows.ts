@@ -1,6 +1,7 @@
 import type { CollaborationState, TeamLetter } from "../collaboration/types";
 import type { Message } from "../workbench";
 import { presentTool } from "./timeline/tool-presentation";
+import { sameItems, sameRecord } from "../records";
 
 export interface ConversationRow {
   key: string;
@@ -89,7 +90,7 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
   return [...dispatches, ...replies];
 }
 
-export function conversationRows(messages: Message[], activeTurnId?: string | null, collaboration?: CollaborationState | null, sessionId = collaboration?.root ?? ""): ConversationRow[] {
+export function conversationRows(messages: Message[], activeTurnId?: string | null, collaboration?: CollaborationState | null, sessionId = collaboration?.root ?? "", previous?: ConversationRow[]): ConversationRow[] {
   const turns = new Map<string, TurnRows>();
   const order: ({ kind: "turn"; id: string } | { kind: "message"; message: Message })[] = [];
   const collaborationRows = collaborationMessages(collaboration ?? null, sessionId, messages, messages.at(-1)?.sequence ?? 0);
@@ -139,5 +140,12 @@ export function conversationRows(messages: Message[], activeTurnId?: string | nu
       rows.push({ key: `response-${turn.id}`, message, process, timeline: process, active });
     }
   }
-  return rows;
+  if (!previous) return rows;
+  const savedRows = new Map(previous.map((row) => [row.key, row]));
+  const retained = rows.map((row) => {
+    const saved = savedRows.get(row.key);
+    return saved && saved.active === row.active && sameRecord(saved.message, row.message)
+      && sameItems(saved.process, row.process) && sameItems(saved.timeline, row.timeline) ? saved : row;
+  });
+  return sameItems(previous, retained) ? previous : retained;
 }
