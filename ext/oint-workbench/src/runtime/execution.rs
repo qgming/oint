@@ -1,23 +1,242 @@
 use super::*;
 use oint_cli::NativeEvent;
 
+const MAX_ATTACHMENT_TEXT_BYTES: usize = oint_core::MAX_MESSAGE_ATTACHMENT_BYTES;
+
+pub(super) struct PendingAttachmentStart {
+    command: String,
+    text: String,
+    attachments: Vec<oint_core::MessageAttachment>,
+    prompt_attachments: Vec<oint_cli::PromptAttachment>,
+    configuration: oint_core::TurnConfiguration,
+    replies: Vec<super::Reply<TurnView>>,
+}
+
+pub(super) fn settle_attachment_start(pending: PendingAttachmentStart, error: impl Into<String>) {
+    let error = error.into();
+    for reply in pending.replies {
+        let _ = reply.send(Err(error.clone()));
+    }
+}
+
 impl Actor {
+    pub(super) fn start_attachments(
+        &mut self,
+        session: String,
+        command: String,
+        text: String,
+        attachments: Vec<oint_core::MessageAttachment>,
+        reply: super::Reply<TurnView>,
+    ) {
+        let result = self
+            .store
+            .replay_turn(&session, &command, &text, &attachments);
+        match result {
+            Ok(Some(turn)) => {
+                let _ = reply.send(Ok(turn.into()));
+                return;
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error.to_string()));
+                return;
+            }
+            Ok(None) => {}
+        }
+        if let Some(pending) = self.attachment_starts.get_mut(&session) {
+            if pending.command == command
+                && pending.text == text
+                && pending.attachments == attachments
+            {
+                pending.replies.push(reply);
+            } else {
+                let _ = reply.send(Err("该会话正在准备另一条附件消息，请稍后重试".into()));
+            }
+            return;
+        }
+        if let Err(error) = validate_attachment_input(&command, &text, &attachments) {
+            let _ = reply.send(Err(error));
+            return;
+        }
+        let prompt_attachments = match prepare_prompt_attachments(&self.store, &attachments) {
+            Ok(attachments) => attachments,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let configuration = match session_configuration(&self.store, &session) {
+            Ok(configuration) => configuration,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let ready = match self.connection(&session, &configuration) {
+            Ok(connection) => {
+                let ready = connection.prompt_ready();
+                if !ready && connection.deadline.is_none() {
+                    connection.deadline = Some(Instant::now() + Duration::from_secs(45));
+                }
+                ready
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let pending = PendingAttachmentStart {
+            command,
+            text,
+            attachments,
+            prompt_attachments,
+            configuration,
+            replies: vec![reply],
+        };
+        if ready {
+            self.dispatch_attachments(&session, pending);
+        } else {
+            self.attachment_starts.insert(session, pending);
+        }
+    }
+
+    pub(super) fn pump_attachment_starts(&mut self) {
+        let sessions: Vec<_> = self.attachment_starts.keys().cloned().collect();
+        for session in sessions {
+            let state: Result<Option<oint_core::TurnConfiguration>, String> =
+                match self.connections.get(&session) {
+                    Some(connection) if connection.preparation_failed() => {
+                        Err("CLI 连接初始化失败，附件尚未发送".into())
+                    }
+                    Some(connection) if connection.prompt_ready() => {
+                        Ok(Some(connection.configuration.clone()))
+                    }
+                    Some(_) => Ok(None),
+                    None => Err("CLI 连接已关闭，附件尚未发送".into()),
+                };
+            match state {
+                Ok(None) => continue,
+                Err(error) => {
+                    if let Some(pending) = self.attachment_starts.remove(&session) {
+                        settle_attachment_start(pending, error);
+                    }
+                }
+                Ok(Some(ready_configuration)) => {
+                    if let Some(connection) = self.connections.get_mut(&session) {
+                        connection.deadline = None;
+                    }
+                    let pending = self
+                        .attachment_starts
+                        .remove(&session)
+                        .expect("pending start exists");
+                    if ready_configuration != pending.configuration {
+                        settle_attachment_start(pending, "会话配置在附件校验期间已变化，请重试");
+                        continue;
+                    }
+                    let current_configuration = match session_configuration(&self.store, &session) {
+                        Ok(configuration) => configuration,
+                        Err(error) => {
+                            settle_attachment_start(pending, error);
+                            continue;
+                        }
+                    };
+                    if current_configuration != pending.configuration {
+                        settle_attachment_start(pending, "会话配置在附件校验期间已变化，请重试");
+                        continue;
+                    }
+                    self.dispatch_attachments(&session, pending);
+                }
+            }
+        }
+    }
+
+    pub(super) fn fail_attachment_start(&mut self, session: &str, error: impl Into<String>) {
+        if let Some(pending) = self.attachment_starts.remove(session) {
+            settle_attachment_start(pending, error);
+        }
+    }
+
+    fn dispatch_attachments(&mut self, session: &str, pending: PendingAttachmentStart) {
+        let result = self.submit_prepared_attachments(
+            session,
+            &pending.command,
+            &pending.text,
+            &pending.attachments,
+            &pending.prompt_attachments,
+            &pending.configuration,
+        );
+        for reply in pending.replies {
+            let _ = reply.send(result.clone());
+        }
+    }
+
+    fn submit_prepared_attachments(
+        &mut self,
+        session: &str,
+        command: &str,
+        text: &str,
+        attachments: &[oint_core::MessageAttachment],
+        prompt_attachments: &[oint_cli::PromptAttachment],
+        configuration: &oint_core::TurnConfiguration,
+    ) -> Result<TurnView, String> {
+        self.connections
+            .get(session)
+            .ok_or("附件准备连接不存在")?
+            .validate_prompt(text, prompt_attachments)?;
+        let turn = self
+            .store
+            .start_turn_with_attachments(session, command, text, attachments)
+            .map_err(|error| error.to_string())?;
+        if turn.replayed {
+            return Ok(turn.into());
+        }
+        if turn.configuration != *configuration {
+            self.store
+                .finish_turn(&turn.id, TurnStatus::Interrupted)
+                .map_err(|error| error.to_string())?;
+            return Err("会话配置在附件发送前已变化，请重试".into());
+        }
+        self.changed();
+        self.last.remove(session);
+        self.failures.remove(session);
+        let sent = self
+            .connections
+            .get_mut(session)
+            .ok_or("附件准备连接不存在")?
+            .begin(&turn.id, text, prompt_attachments, Default::default());
+        if let Err(error) = sent {
+            if let Some(connection) = self.connections.get_mut(session) {
+                connection.broken = true;
+                let _ = connection.process.dispose();
+                connection.turn = None;
+            }
+            self.store
+                .finish_turn(&turn.id, TurnStatus::Interrupted)
+                .map_err(|e| e.to_string())?;
+            self.failures.insert(session.into(), error.clone());
+            self.last.insert(session.into(), "interrupted".into());
+            self.changed();
+            return Err(error);
+        }
+        Ok(turn.into())
+    }
+
     pub(super) fn submit(
         &mut self,
         session: &str,
         command: &str,
         text: &str,
+        attachments: &[oint_core::MessageAttachment],
         options: connection::Dispatch,
     ) -> Result<TurnView, String> {
-        if text.trim().is_empty() || text.len() > MAX_INPUT {
-            return Err("输入不能为空且不能超过 64 KiB".into());
+        if !attachments.is_empty() || text.trim().is_empty() || text.len() > MAX_TURN_INPUT {
+            return Err("输入和附件不能同时为空，文本不能超过 10 MiB".into());
         }
         if command.is_empty() || command.len() > 256 {
             return Err("commandId 无效".into());
         }
         let turn = self
             .store
-            .start_turn(session, command, text)
+            .start_turn_with_attachments(session, command, text, attachments)
             .map_err(|e| e.to_string())?;
         if turn.replayed {
             return Ok(turn.into());
@@ -28,7 +247,7 @@ impl Actor {
         self.failures.remove(session);
         let sent = self
             .connection(session, &turn.configuration)
-            .and_then(|connection| connection.begin(&id, text, options));
+            .and_then(|connection| connection.begin(&id, text, &[], options));
         if let Err(error) = sent {
             if let Some(connection) = self.connections.get_mut(session) {
                 connection.broken = true;
@@ -44,6 +263,16 @@ impl Actor {
             return Err(error);
         }
         Ok(turn.into())
+    }
+
+    pub(super) fn submit_text(
+        &mut self,
+        session: &str,
+        command: &str,
+        text: &str,
+        options: connection::Dispatch,
+    ) -> Result<TurnView, String> {
+        self.submit(session, command, text, &[], options)
     }
 
     pub(super) fn cancel(&mut self, session: &str, turn: &str) -> Result<bool, String> {
@@ -120,6 +349,8 @@ impl Actor {
                     failure = Some(
                         if waiting {
                             "CLI 初始化超时"
+                        } else if self.attachment_starts.contains_key(&session) {
+                            "CLI 初始化或权限门控超时，附件尚未发送"
                         } else {
                             "停止超时，已请求清理进程"
                         }
@@ -166,6 +397,7 @@ impl Actor {
             }
             if let Some(error) = failure {
                 self.fail(&session, error);
+                self.fail_attachment_start(&session, "CLI 初始化失败，附件尚未发送");
             }
         }
     }
@@ -338,11 +570,13 @@ impl Actor {
         Ok(())
     }
     pub(super) fn fail(&mut self, session: &str, mut error: String) {
+        self.fail_attachment_start(session, "CLI 连接失败，附件尚未发送");
         if let Err(reason) = self.groups.interrupt_native(&self.store, session) {
             error.push_str(&format!("；保存原生子代理状态失败: {reason}"));
         }
         let turn = if let Some(connection) = self.connections.get_mut(session) {
             connection.broken = true;
+            connection.deadline = None;
             connection.pending = None;
             connection.revoke_bridge_approvals();
             if let Some(bridge) = &mut connection.bridge {
@@ -374,9 +608,13 @@ impl Actor {
         self.changed();
     }
     pub(super) fn shutdown(&mut self) -> Result<(), String> {
+        for (_, pending) in self.attachment_starts.drain() {
+            settle_attachment_start(pending, "工作台已关闭，附件尚未发送");
+        }
         let mut errors = Vec::new();
         let sessions: Vec<_> = self.connections.keys().cloned().collect();
         for session in sessions {
+            self.fail_attachment_start(&session, "工作台已关闭，附件尚未发送");
             let turn = self
                 .connections
                 .get_mut(&session)
@@ -408,4 +646,78 @@ impl Actor {
             Err(errors.join("\n"))
         }
     }
+}
+
+fn validate_attachment_input(
+    command: &str,
+    text: &str,
+    attachments: &[oint_core::MessageAttachment],
+) -> Result<(), String> {
+    if (text.trim().is_empty() && attachments.is_empty()) || text.len() > MAX_TURN_INPUT {
+        return Err("输入和附件不能同时为空，文本不能超过 10 MiB".into());
+    }
+    if command.is_empty() || command.len() > 256 {
+        return Err("commandId 无效".into());
+    }
+    Ok(())
+}
+
+fn session_configuration(
+    store: &oint_core::Workbench,
+    session: &str,
+) -> Result<oint_core::TurnConfiguration, String> {
+    let overview = store.overview().map_err(|error| error.to_string())?;
+    let session = overview
+        .sessions
+        .into_iter()
+        .find(|item| item.id == session)
+        .ok_or_else(|| "会话不存在".to_owned())?;
+    Ok(oint_core::TurnConfiguration {
+        backend: session.backend,
+        model: session.model,
+        permission_mode: session.permission_mode,
+        execution_mode: session.execution_mode,
+        reasoning_effort: session.reasoning_effort,
+    })
+}
+
+fn prepare_prompt_attachments(
+    store: &oint_core::Workbench,
+    attachments: &[oint_core::MessageAttachment],
+) -> Result<Vec<oint_cli::PromptAttachment>, String> {
+    let mut prompt_attachments = Vec::with_capacity(attachments.len());
+    for attachment in attachments {
+        let path = store
+            .materialize_attachment(attachment)
+            .map_err(|error| error.to_string())?;
+        let bytes = store
+            .read_attachment(attachment)
+            .map_err(|error| error.to_string())?;
+        let text_content = if attachment.media_type.starts_with("text/")
+            || matches!(
+                attachment.media_type.as_str(),
+                "application/json" | "application/xml" | "application/x-ndjson"
+            ) {
+            if bytes.len() > MAX_ATTACHMENT_TEXT_BYTES {
+                return Err(format!(
+                    "{} 超过 10 MiB，无法作为文本附件发送",
+                    attachment.name
+                ));
+            }
+            Some(
+                String::from_utf8(bytes.clone())
+                    .map_err(|_| format!("{} 不是有效 UTF-8 文本", attachment.name))?,
+            )
+        } else {
+            None
+        };
+        prompt_attachments.push(oint_cli::PromptAttachment {
+            name: attachment.name.clone(),
+            media_type: attachment.media_type.clone(),
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            path: path.to_string_lossy().into_owned(),
+            text_content,
+        });
+    }
+    Ok(prompt_attachments)
 }

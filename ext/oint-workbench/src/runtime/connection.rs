@@ -1,4 +1,5 @@
 use super::*;
+use oint_cli::PromptAttachment;
 use oint_cli::{
     ApprovalDecision, NativeEvent, Protocol, ProtocolOptions, ProtocolOutput, launcher::Launcher,
 };
@@ -170,13 +171,48 @@ impl Connection {
             }
     }
 
-    pub fn begin(&mut self, turn: &str, text: &str, _options: Dispatch) -> Result<(), String> {
+    pub fn prompt_ready(&self) -> bool {
+        !self.broken
+            && match &self.driver {
+                Driver::Native { protocol, .. } => {
+                    protocol.is_ready() && protocol.started() && protocol.gate_verified()
+                }
+                #[cfg(test)]
+                Driver::Fixture => true,
+            }
+    }
+
+    pub fn preparation_failed(&self) -> bool {
+        self.broken
+    }
+
+    pub fn validate_prompt(
+        &self,
+        text: &str,
+        attachments: &[PromptAttachment],
+    ) -> Result<(), String> {
+        match &self.driver {
+            Driver::Native { protocol, .. } => protocol
+                .validate_prompt(text, attachments)
+                .map_err(|error| error.to_string()),
+            #[cfg(test)]
+            Driver::Fixture => Ok(()),
+        }
+    }
+
+    pub fn begin(
+        &mut self,
+        turn: &str,
+        text: &str,
+        attachments: &[PromptAttachment],
+        _options: Dispatch,
+    ) -> Result<(), String> {
         self.cancelling = false;
         self.turn = Some(turn.to_owned());
         self.last_used = Instant::now();
         match &self.driver {
             Driver::Native { .. } => {
-                self.pending = Some(text.to_owned());
+                self.pending = Some(serde_json::to_string(&serde_json::json!({"text":text,"attachments":attachments})).map_err(|error| error.to_string())?);
                 self.deadline = Some(Instant::now() + Duration::from_secs(45));
                 self.dispatch_pending()
             }
@@ -191,8 +227,16 @@ impl Connection {
         }
         match &mut self.driver {
             Driver::Native { protocol, .. } if protocol.started() && protocol.gate_verified() => {
-                if let Some(text) = self.pending.take() {
-                    let output = protocol.prompt(&text).map_err(|error| error.to_string())?;
+                if let Some(prompt) = self.pending.take() {
+                    let value: serde_json::Value =
+                        serde_json::from_str(&prompt).map_err(|error| error.to_string())?;
+                    let text = value["text"].as_str().ok_or("待发送消息格式无效")?;
+                    let attachments: Vec<oint_cli::PromptAttachment> =
+                        serde_json::from_value(value["attachments"].clone())
+                            .map_err(|error| error.to_string())?;
+                    let output = protocol
+                        .prompt_with_attachments(text, &attachments)
+                        .map_err(|error| error.to_string())?;
                     Self::send(&self.process, output, false)?;
                     self.deadline = None;
                 }
@@ -371,6 +415,9 @@ impl Actor {
         if let Some(previous) = self.connections.get_mut(session)
             && !previous.matches(config, entry.as_ref())
         {
+            if let Some(pending) = self.attachment_starts.remove(session) {
+                execution::settle_attachment_start(pending, "会话配置已变化，附件尚未发送");
+            }
             previous
                 .process
                 .dispose()
@@ -382,7 +429,11 @@ impl Actor {
                 let (key, idle) = self
                     .connections
                     .iter_mut()
-                    .filter(|(_, connection)| connection.turn.is_none())
+                    .filter(|(id, connection)| {
+                        connection.turn.is_none()
+                            && connection.deadline.is_none()
+                            && !self.attachment_starts.contains_key(*id)
+                    })
                     .min_by_key(|(_, connection)| connection.last_used)
                     .ok_or("已有 8 个活跃会话")?;
                 let key = key.clone();

@@ -12,7 +12,7 @@ export interface ToolPresentation {
   kind: ToolKind; icon: IconName; title: string; label: string; displayLabel: string; status: ToolStatus; statusLabel: string; subtitle?: string; additions?: number; deletions?: number; input: unknown; output: unknown;
   outputText: string; shell?: { command: string; cwd: string; output: string; exitCode?: number };
   diffs: ToolDiff[]; plan?: ToolPlan; planExplanation: string; queries: string[]; page?: string; results: ToolSearchResult[]; files: ToolSearchFile[];
-  images: ToolImage[]; imagePath?: string; agent?: { task: string; taskId: string; requestId: string; childSessionId: string; status: string; result: string };
+  images: ToolImage[]; imagePath?: string; agent?: { action: "dispatch" | "received" | "sent" | "other"; name: string; content: string; task: string; taskId: string; requestId: string; childSessionId: string; status: string; result: string };
 }
 
 const icons: Record<ToolKind, IconName> = {
@@ -310,7 +310,7 @@ function kindFor(name: string, input: unknown, output: unknown, shell: ToolPrese
   if (/^(?:webfetch|web_fetch|fetch|read_url|browse|open_url)$/.test(lowered)) return "fetch";
   if (/^(?:read|read_file|readfile|read_text_file|view_file|open_file)$/.test(lowered)) return "read";
   if (/^(?:glob|grep|search|find|codebase_search|search_files|file_search|ripgrep)$/.test(lowered)) return "search";
-  if (/delegate|sub.?agent|spawn.?agent|collabagent|\bagent\b|^task$/i.test(lowered) || field(output, "childSessionId", "child_session_id", "taskId") || ["collabAgentToolCall", "subAgentActivity"].includes(field(input, "type")) || outputRecord(output)?.type === "subAgentActivity") return "agent";
+  if (/delegate|sub.?agent|spawn.?agent|send_message|collabagent|\bagent\b|^task$/i.test(lowered) || field(output, "childSessionId", "child_session_id", "taskId") || ["collabAgentToolCall", "subAgentActivity"].includes(field(input, "type")) || outputRecord(output)?.type === "subAgentActivity") return "agent";
   if (/team.*send|message|send.*agent|receive.*agent/i.test(name) || /^(?:send|broadcast|message|receive|reply)$/.test(action)) return "message";
   if (lowered.startsWith("mcp__") || lowered.includes("mcp")) return "mcp";
   if (/file|read|view/i.test(name) && field(input, "path", "file_path", "filePath")) return "read";
@@ -376,7 +376,20 @@ function createToolPresentation(message: Message): ToolPresentation {
   const status = statusFor(message, output, shell);
   const agentValue = record(resultFields?.tool_use_result) ?? resultFields;
   const agentActivity = field(item, "type") === "subAgentActivity" ? item : record(resultFields?.type === "subAgentActivity" ? resultFields : undefined);
-  const agent = kind === "agent" ? { task: field(item, "task", "prompt", "description"), taskId: field(agentValue, "taskId", "task_id") || field(item, "taskId", "task_id"), requestId: field(item, "requestId", "request_id"), childSessionId: field(agentValue, "childSessionId", "child_session_id", "sessionId", "agentThreadId") || field(agentActivity, "agentThreadId") || field(item, "childSessionId", "child_session_id", "sessionId", "thread_id") || field(record(record(output)?.native_task), "session_id", "sessionId", "thread_id"), status: field(agentValue, "status", "kind") || field(agentActivity, "kind"), result: field(agentValue, "result", "summary", "message") } : undefined;
+  const agentAction = field(agentActivity, "kind");
+  const agent = kind === "agent" ? {
+    action: agentAction === "started" || message.toolName === "spawn_agent" || field(item, "type") === "collabAgentToolCall" ? "dispatch" as const
+      : agentAction === "interacted" || message.toolName === "send_message" ? "sent" as const
+        : agentAction === "completed" || message.toolName === "subagent_result" ? "received" as const : "other" as const,
+    name: field(item, "agentName", "agent_name", "agentPath", "agent_path", "name"),
+    content: field(agentActivity, "message", "summary", "content") || field(agentValue, "message", "summary", "content"),
+    task: field(item, "task", "prompt", "description") || (agentAction === "started" ? field(item, "content") : ""),
+    taskId: field(agentValue, "taskId", "task_id") || field(item, "taskId", "task_id"),
+    requestId: field(item, "requestId", "request_id"),
+    childSessionId: field(agentValue, "childSessionId", "child_session_id", "sessionId", "agentThreadId") || field(agentActivity, "agentThreadId") || field(item, "childSessionId", "child_session_id", "sessionId", "thread_id") || field(record(record(output)?.native_task), "session_id", "sessionId", "thread_id") || (Array.isArray(record(item)?.receiverThreadIds) ? String((record(item)?.receiverThreadIds as unknown[])[0] ?? "") : ""),
+    status: field(agentValue, "status", "kind") || agentAction,
+    result: field(agentValue, "result", "summary", "message"),
+  } : undefined;
   const title = titleFor(kind, message.toolName, input, shell, diffs, search, agent?.task ?? "", rawPath);
   const additions = diffs.reduce((sum, value) => sum + value.additions, 0);
   const deletions = diffs.reduce((sum, value) => sum + value.deletions, 0);

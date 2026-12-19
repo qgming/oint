@@ -9,18 +9,19 @@ import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type M
 import { seedPrewarmedCatalogs } from "../agents/models";
 import { sessionDefaults } from "../configuration";
 import { reconcileOverview } from "./overview";
+import { MAX_TOTAL_ATTACHMENT_BYTES, pickAttachments } from "../conversation/attachments";
 import {
   addProject, agentCatalog, archiveSession, changeStamp, chooseDirectory, configureSession, createSession,
   cancelTurn, deleteSession, hasWorkbenchChange, initialize, messages, openProjectFolder, overview, preferences, refreshAgents,
   removeProject, setPreference, startTurn, watch, type AgentCatalog,
-  type ChangeStamp, type Overview, type Project, type Session,
+  type Attachment, type ChangeStamp, type Overview, type Project, type Session,
 } from "../workbench";
 
 const EMPTY_OVERVIEW: Overview = { runtimeId: "", sequence: 0, workspaceSequence: 0, revision: 0, projects: [], sessions: [], collaboration: [] };
 const EMPTY_CATALOG: AgentCatalog = { backends: [], defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native" };
 const EMPTY = "";
 const STALE_REFRESH = Symbol("stale-refresh");
-type QueuedMessage = { id: string; text: string; status: "queued" | "sending" | "failed"; error?: string; commandId?: string };
+type QueuedMessage = { id: string; text: string; attachments?: Attachment[]; status: "queued" | "sending" | "failed"; error?: string; commandId?: string };
 type EditTarget = { kind: "project"; item: Project } | { kind: "session"; item: Session } | null;
 
 export function createWorkspace() {
@@ -33,9 +34,13 @@ export function createWorkspace() {
   const searchOpen = signal(false);
   const draft = signal(EMPTY);
   const drafts = signal<Record<string, string>>({});
+  const attachmentDrafts = signal<Record<string, Attachment[]>>({});
+  const pickingSession = signal(EMPTY);
+  const attachments = computed(() => attachmentDrafts()[selectedSession()] ?? []);
+  const pickingAttachments = computed(() => !!selectedSession() && pickingSession() === selectedSession());
   const queued = signal<Record<string, QueuedMessage[]>>({});
   const pausedQueues = signal<Record<string, boolean>>({});
-  const pendingCommands = signal<Record<string, { commandId: string; text: string }[]>>({});
+  const pendingCommands = signal<Record<string, { commandId: string; text: string; attachmentsKey: string; files: Attachment[] }[]>>({});
   let queueTask = false;
   const sidebarWidth = signal<number | undefined>(undefined);
   const inspectorWidth = signal<number | undefined>(undefined);
@@ -143,6 +148,33 @@ export function createWorkspace() {
   const saveDraft = (sessionId: string, value: string) => {
     if (selectedSession() === sessionId) draft.set(value);
     drafts.update((current) => ({ ...current, [sessionId]: value }));
+  };
+  const saveAttachments = (sessionId: string, value: Attachment[]) => {
+    attachmentDrafts.update((current) => ({ ...current, [sessionId]: value }));
+  };
+  const mergeAttachments = (existing: Attachment[], incoming: Attachment[]) => {
+    const merged = [...new Map([...existing, ...incoming].map((attachment) => [attachment.id, attachment])).values()];
+    if (merged.reduce((total, attachment) => total + attachment.size, 0) > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error("每条消息的附件总大小不能超过 10 MiB");
+    return merged;
+  };
+  const addAttachments = async () => {
+    const id = selectedSession();
+    if (!id || disposed || pickingSession() || selected()?.archived || busy() || configurationBusy()) return;
+    pickingSession.set(id);
+    try {
+      const picked = await pickAttachments(attachmentDrafts()[id] ?? []);
+      if (disposed || !state().sessions.some((session) => session.id === id && !session.archived)) return;
+      saveAttachments(id, mergeAttachments(attachmentDrafts()[id] ?? [], picked));
+    } catch (reason) {
+      if (!disposed && selectedSession() === id) showError(reason);
+    } finally {
+      if (!disposed && pickingSession() === id) pickingSession.set(EMPTY);
+    }
+  };
+  const removeAttachment = (attachmentId: string) => {
+    const id = selectedSession();
+    if (!id || selected()?.archived || busy() || pickingAttachments()) return;
+    saveAttachments(id, (attachmentDrafts()[id] ?? []).filter((attachment) => attachment.id !== attachmentId));
   };
   const saveSelectedDraft = () => {
     const id = selectedSession();
@@ -442,6 +474,7 @@ export function createWorkspace() {
     const removed = target.kind === "delete" ? await deleteSession(target.session.id) : await removeProject(target.project.id);
     if (!removed) throw new Error("未能删除记录，请重试。");
     drafts.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
+    attachmentDrafts.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
     queued.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
     pausedQueues.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
     pendingCommands.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
@@ -482,14 +515,16 @@ export function createWorkspace() {
     const id = selectedSession();
     const text = draft();
     const session = selected();
-    if (!id || session?.archived || !text.trim() || page()?.activeTurnId || isActive(session?.status ?? "")) return;
+    const files = attachmentDrafts()[id] ?? [];
+    const attachmentsKey = JSON.stringify(files);
+    if (!id || session?.archived || (!text.trim() && !files.length) || pickingAttachments() || page()?.activeTurnId || isActive(session?.status ?? "")) return;
     const pending = pendingCommands()[id] ?? [];
-    const current = pending.find((entry) => entry.text === text) ?? { commandId: commandId("ui"), text };
+    const current = pending.find((entry) => entry.text === text && entry.attachmentsKey === attachmentsKey) ?? { commandId: commandId("ui"), text, attachmentsKey, files };
     pendingCommands.update((commands) => ({ ...commands, [id]: pending.some((entry) => entry.commandId === current.commandId) ? pending : [...pending, current] }));
-    await startTurn(id, current.commandId, text);
+    await startTurn(id, current.commandId, text, current.files);
     pendingCommands.update((commands) => ({ ...commands, [id]: (commands[id] ?? []).filter((entry) => entry.commandId !== current.commandId) }));
-    if (drafts()[id] === text) {
-      saveDraft(id, EMPTY);
+    if ((drafts()[id] ?? EMPTY) === text && JSON.stringify(attachmentDrafts()[id] ?? []) === attachmentsKey) {
+      batch(() => { saveDraft(id, EMPTY); saveAttachments(id, []); });
     }
     if (selectedSession() === id && drafts()[id] === EMPTY) {
       scrollLatestOnRefresh = true;
@@ -499,18 +534,28 @@ export function createWorkspace() {
   const queueMessage = () => {
     const id = selectedSession();
     const text = draft();
-    if (!id || !text.trim() || selected()?.archived || !isActive(selected()?.status ?? "")) return;
-    queued.update((current) => ({ ...current, [id]: [...(current[id] ?? []), { id: commandId("queued"), text, status: "queued" }] }));
-    saveDraft(id, EMPTY);
+    const files = attachmentDrafts()[id] ?? [];
+    if (!id || (!text.trim() && !files.length) || pickingAttachments() || selected()?.archived || !isActive(selected()?.status ?? "")) return;
+    batch(() => {
+      queued.update((current) => ({ ...current, [id]: [...(current[id] ?? []), { id: commandId("queued"), text, attachments: files, status: "queued" }] }));
+      saveDraft(id, EMPTY);
+      saveAttachments(id, []);
+    });
   };
-  const editQueued = (message: { id: string; text: string }) => {
+  const editQueued = (message: { id: string; text: string; attachments?: Attachment[] }) => {
     const owner = Object.entries(queued()).find(([, messages]) => messages.some((item) => item.id === message.id));
     if (!owner) return;
     const [id] = owner;
     const current = drafts()[id] ?? EMPTY;
     const next = current && current !== message.text ? current + "\n\n" + message.text : current || message.text;
-    saveDraft(id, next);
-    queued.update((messages) => ({ ...messages, [id]: (messages[id] ?? []).filter((item) => item.id !== message.id) }));
+    try {
+      const files = mergeAttachments(attachmentDrafts()[id] ?? [], message.attachments ?? []);
+      batch(() => {
+        saveDraft(id, next);
+        saveAttachments(id, files);
+        queued.update((messages) => ({ ...messages, [id]: (messages[id] ?? []).filter((item) => item.id !== message.id) }));
+      });
+    } catch (reason) { showError(reason); }
   };
   const removeQueued = (messageId: string) => {
     const owner = Object.entries(queued()).find(([, messages]) => messages.some((item) => item.id === messageId));
@@ -548,7 +593,7 @@ export function createWorkspace() {
     try {
       const currentSession = state().sessions.find((entry) => entry.id === id);
       if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) throw new Error("会话状态已变化，消息仍保留在队列中。");
-      await startTurn(id, command, item.text);
+      await startTurn(id, command, item.text, item.attachments ?? []);
       queued.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== item.id) }));
       if (selectedSession() === id) {
         scrollLatestOnRefresh = true;
@@ -597,7 +642,7 @@ export function createWorkspace() {
       if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) {
         throw new Error("会话仍在处理中，消息已保留在队列中。");
       }
-      await startTurn(id, command, item.text);
+      await startTurn(id, command, item.text, item.attachments ?? []);
       queued.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== messageId) }));
       if (selectedSession() === id) {
         scrollLatestOnRefresh = true;
@@ -629,6 +674,7 @@ export function createWorkspace() {
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
+    attachments, pickingAttachments, addAttachments, removeAttachment,
     queued: () => queued()[selectedSession()] ?? [], queuePaused: () => pausedQueues()[selectedSession()] ?? false,
     queueMessage, editQueued, removeQueued, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
     busy, configurationBusy, error, act, refresh,

@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子代理。
 
 <p>
-  <img alt="Version 0.1.3" src="https://img.shields.io/badge/version-0.1.3-171717?style=flat-square" />
+  <img alt="Version 0.1.4" src="https://img.shields.io/badge/version-0.1.4-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -114,14 +114,14 @@ ext/oint-workbench             Rust 工作台、状态、权限与执行编排
 将要发布的代码提交并推送到 GitHub 后，推送一个新的 SemVer Tag：
 
 ```powershell
-git tag -a v0.1.3+build.2 -m "Oint 0.1.3 build 2"
-git push origin v0.1.3+build.2
+git tag -a v0.1.4 -m "Oint 0.1.4"
+git push origin v0.1.4
 ```
 
 `.github/workflows/release.yml` 在 Windows runner 上固定使用 NSH 0.10.1，检查和测试通过后构建 Windows x64 应用并创建 GitHub Release：
 
 - 普通分支提交与 PR 不生成安装包；只有新的 `v*` Tag 触发发布。发布不因后续分支提交而取消，复用原生构建缓存，并保留测试报告及 Windows 包作为 Actions 产物。
-- 应用版本取自 Tag（移除 `v` 和 `+` 后的构建元数据），构建号取自 GitHub Actions run number；如 `v0.1.3+build.2` 仍打包应用版本 `0.1.3`。只修改本次构建的 `nsh.json`，不会自动提交或改动仓库版本；已有 Tag 不覆盖。
+- 应用版本取自 Tag（移除 `v` 和 `+` 后的构建元数据），构建号取自 GitHub Actions run number；如 `v0.1.4+build.2` 仍打包应用版本 `0.1.4`。只修改本次构建的 `nsh.json`，不会自动提交或改动仓库版本；已有 Tag 不覆盖。
 - Release 正文优先使用 `changelogs/<版本号>.md`，未提供时使用 GitHub 自动生成的说明，并附上提交记录；相同说明也写入更新清单，在关于页展示。
 - Release Assets 包含带版本号的 Windows x64 ZIP 与 `latest.json` 更新清单；如 NSH 生成了 Windows 安装程序，也一并上传。ZIP 包含可运行的 `Oint.exe` 及所需资源，解压到可写目录后运行。
 - 清单固定指向本次 Tag 的下载地址，并验证 ZIP 的 SHA-256、大小和版本；未配置签名密钥时不生成或上传不存在的 `.sig` 文件。

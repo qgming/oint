@@ -47,6 +47,29 @@ test("native agent UI: isolated persisted transcript exposes reasoning tool fail
   await app.waitFor("id:native-agent-row-native-worker");
 });
 
+test("native dispatch inspect arrow opens the matching native agent transcript directly", async () => {
+  const { app, model } = await openApp((model) => {
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent()] });
+  });
+  await createProjectAndSession(app);
+  const input = JSON.stringify({ task: "检查原生子代理详情。", childSessionId: "native-worker" });
+  const now = Date.now();
+  model.messages.set("session-2", [
+    { id: "native-dispatch-user", sequence: 1, role: "user", createdAt: now, turnId: "native-dispatch-turn", turnStartedAt: now, turnFinishedAt: now + 2, backend: "claude", turnStatus: "completed", toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1, text: "检查原生子代理", textBytes: 20, textTruncated: false },
+    { id: "native-dispatch-tool", sequence: 2, role: "tool", createdAt: now + 1, turnId: "native-dispatch-turn", turnStartedAt: now, turnFinishedAt: now + 2, backend: "claude", turnStatus: "completed", toolName: "spawn_agent", toolStatus: "completed", toolInput: input, toolInputBytes: input.length, contentVersion: 1, text: "", textBytes: 0, textTruncated: false },
+    { id: "native-dispatch-answer", sequence: 3, role: "assistant", createdAt: now + 2, turnId: "native-dispatch-turn", turnStartedAt: now, turnFinishedAt: now + 2, backend: "claude", turnStatus: "completed", toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1, text: "已完成。", textBytes: 12, textTruncated: false },
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:process-native-dispatch-turn");
+  await app.press("id:process-native-dispatch-turn");
+  await app.waitFor("id:trace-step-native-dispatch-tool");
+  await app.waitFor("label:查看执行: native-worker");
+  await app.press("label:查看执行: native-worker");
+  await app.waitFor("id:native-agent-transcript");
+  expect(app.shows("id:agent-list")).toBe(false);
+  expect(app.texts()).toContain("检查协议实现。");
+});
+
 test("native agent UI: isolated status selection reopens the original native transcript without creating a session", async () => {
   const { app, model } = await openApp((model) => {
     model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ status: "running" })] });

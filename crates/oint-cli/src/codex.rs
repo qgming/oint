@@ -357,7 +357,21 @@ fn tool_name(item: &Value) -> String {
 fn tool_input(item: &Value) -> String {
     match string(item, "type").unwrap_or_default() {
         "commandExecution" => json!({"command":item["command"],"cwd":item["cwd"]}).to_string(),
-        "collabAgentToolCall" | "subAgentActivity" | "webSearch" => item.to_string(),
+        "collabAgentToolCall" => item.to_string(),
+        "subAgentActivity" => {
+            let name = string(item, "agentPath").unwrap_or_default();
+            let kind = string(item, "kind").unwrap_or_default();
+            let content = match kind {
+                "started" => string(item, "prompt").or_else(|| string(item, "description")),
+                "interacted" | "completed" => {
+                    string(item, "message").or_else(|| string(item, "summary"))
+                }
+                _ => string(item, "message"),
+            }
+            .unwrap_or_default();
+            json!({"type":"subAgentActivity","kind":kind,"name":name,"content":content}).to_string()
+        }
+        "webSearch" => item.to_string(),
         "imageView" => json!({"path":item["path"]}).to_string(),
         "imageGeneration" => {
             let mut input = json!({});

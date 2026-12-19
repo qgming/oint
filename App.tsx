@@ -40,6 +40,7 @@ function App() {
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
+    attachments, pickingAttachments, addAttachments, removeAttachment,
     queued, queueMessage, editQueued, removeQueued, queuePaused, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
     busy, configurationBusy, error, act, refresh,
   } = createWorkspace();
@@ -225,6 +226,8 @@ function App() {
               session={selected()!}
               catalog={catalog()}
               value={draft()}
+              attachments={attachments()}
+              pickingAttachments={pickingAttachments()}
               sending={busy()}
               active={!!page()?.activeTurnId}
               configuring={busy() || configurationBusy()}
@@ -232,6 +235,8 @@ function App() {
               queued={queued()}
               queuePaused={queuePaused()}
               onChange={(value) => saveDraft(selectedSession(), value)}
+              onAttach={() => { void addAttachments(); }}
+              onRemoveAttachment={removeAttachment}
               onSend={send}
               onQueue={queueMessage}
               onEditQueued={editQueued}

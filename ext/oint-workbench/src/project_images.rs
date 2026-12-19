@@ -1,12 +1,12 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use oint_core::Workbench;
 
-const MAX_IMAGE_BYTES: usize = 512 * 1024;
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 pub(crate) const MAX_ICON_INPUT: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4 + 64;
 
 fn image_type(bytes: &[u8]) -> Result<&'static str, String> {
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
-        return Err("项目图片不能为空或超过 512 KiB".into());
+        return Err("项目图片不能为空或超过 10 MiB".into());
     }
     let mime = if bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
         "image/png"
@@ -22,10 +22,10 @@ fn image_type(bytes: &[u8]) -> Result<&'static str, String> {
     let dimensions = imagesize::blob_size(bytes).map_err(|_| "项目图片格式无效或数据不完整")?;
     if dimensions.width == 0
         || dimensions.height == 0
-        || dimensions.width > 512
-        || dimensions.height > 512
+        || dimensions.width > 1024
+        || dimensions.height > 1024
     {
-        return Err("项目图片尺寸必须在 512 × 512 像素以内".into());
+        return Err("项目图片尺寸必须在 1024 × 1024 像素以内".into());
     }
     Ok(mime)
 }
@@ -81,10 +81,13 @@ mod tests {
             .unwrap();
         assert_eq!(image_type(&png).unwrap(), "image/png");
         assert!(image_type(&[]).is_err());
+        let mut max_size_image = vec![0; MAX_IMAGE_BYTES];
+        max_size_image[..png.len()].copy_from_slice(&png);
+        assert_eq!(image_type(&max_size_image).unwrap(), "image/png");
         assert!(image_type(&vec![0; MAX_IMAGE_BYTES + 1]).is_err());
         assert!(image_type(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").is_err());
         let mut oversized = png.clone();
-        oversized[16..20].copy_from_slice(&513_u32.to_be_bytes());
+        oversized[16..20].copy_from_slice(&1025_u32.to_be_bytes());
         assert!(image_type(&oversized).is_err());
         let mut empty = png;
         empty[20..24].copy_from_slice(&0_u32.to_be_bytes());

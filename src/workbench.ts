@@ -2,6 +2,7 @@ import {
   Workbench,
   type ApprovalAnswer,
   type ApprovalView,
+  type AttachmentView,
   type AgentCatalog as NativeAgentCatalog,
   type BackendView as NativeBackendView,
   type ChangeStamp as NativeChangeStamp,
@@ -35,10 +36,11 @@ export type CliCommand = CommandView;
 export type Backend = NativeBackendView;
 export type Project = ProjectView;
 export type Session = SessionView;
-export type Message = MessageView;
+export type Attachment = AttachmentView;
+export type Message = Omit<MessageView, "attachments"> & { attachments?: MessageView["attachments"] };
 export type Approval = ApprovalView;
 export type Overview = OverviewView;
-export type SessionPage = NativeSessionPage;
+export type SessionPage = Omit<NativeSessionPage, "items"> & { items: Message[] };
 export type ChangeStamp = NativeChangeStamp;
 export type Preferences = PreferenceView[];
 let preferenceRequest: Promise<Preferences> | undefined;
@@ -218,8 +220,15 @@ export function startTurn(
   sessionId: string,
   commandId: string,
   text: string,
+  attachments: Attachment[] = [],
 ): Promise<Turn> {
-  return Workbench.startTurn(sessionId, commandId, text);
+  return attachments.length ? Workbench.startTurnWithAttachments(sessionId, commandId, text, attachments) : Workbench.startTurn(sessionId, commandId, text);
+}
+export function importAttachment(name: string, mediaType: string, data: string): Promise<Attachment> {
+  return Workbench.importAttachment(name, mediaType, data);
+}
+export function readAttachment(attachment: Attachment): Promise<string> {
+  return Workbench.readAttachment(attachment);
 }
 export function cancelTurn(sessionId: string, turnId: string): Promise<boolean> {
   return Workbench.cancelTurn(sessionId, turnId);

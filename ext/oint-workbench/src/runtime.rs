@@ -1,4 +1,5 @@
 //! Application-owned actor. Neither a TSX view nor a subscription owns execution.
+use base64::Engine as _;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -46,6 +47,7 @@ use crate::dto::*;
 type Reply<T> = oneshot::Sender<Result<T, String>>;
 const MAX_CONNECTIONS: usize = 8;
 const MAX_INPUT: usize = 64 * 1024;
+const MAX_TURN_INPUT: usize = oint_core::MAX_INPUT_BYTES;
 
 pub(crate) struct SessionCommandContext {
     pub root: PathBuf,
@@ -163,7 +165,18 @@ pub(crate) enum Command {
         session: String,
         command: String,
         text: String,
+        attachments: Vec<oint_core::MessageAttachment>,
         reply: Reply<TurnView>,
+    },
+    ImportAttachment {
+        name: String,
+        media_type: String,
+        bytes: Vec<u8>,
+        reply: Reply<oint_core::MessageAttachment>,
+    },
+    ReadAttachment {
+        attachment: oint_core::MessageAttachment,
+        reply: Reply<Vec<u8>>,
     },
     Cancel {
         session: String,
@@ -238,6 +251,7 @@ impl Client {
             #[cfg(test)]
             fixture: None,
             connections: HashMap::new(),
+            attachment_starts: HashMap::new(),
             last: HashMap::new(),
             failures: HashMap::new(),
             catalog: None,
@@ -382,6 +396,7 @@ struct Actor {
     #[cfg(test)]
     fixture: Option<PathBuf>,
     connections: HashMap<String, Connection>,
+    attachment_starts: HashMap<String, execution::PendingAttachmentStart>,
     last: HashMap<String, String>,
     failures: HashMap<String, String>,
     catalog: Option<AgentCatalog>,
@@ -445,6 +460,7 @@ impl Actor {
                 }
             }
             self.pump();
+            self.pump_attachment_starts();
             self.pump_collaboration();
             self.pump_native_tools();
             let active = self.connections.values().any(|connection| {
@@ -631,6 +647,12 @@ impl Actor {
                         .map_err(|error| error.to_string())
                 };
                 if result.is_ok() {
+                    self.fail_attachment_start(&session, "会话配置已变化，附件尚未发送");
+                    if let Some(connection) = self.connections.get_mut(&session) {
+                        connection.deadline = None;
+                    }
+                }
+                if result.is_ok() {
                     self.changed();
                 }
                 let _ = reply.send(result);
@@ -664,7 +686,7 @@ impl Actor {
                 let result = self
                     .store
                     .rename_session(&session, &title)
-                    .map(Into::into)
+                    .map(crate::dto::SessionView::from)
                     .map_err(|e| e.to_string());
                 if result.is_ok() {
                     self.changed();
@@ -679,8 +701,14 @@ impl Actor {
                 let result = self
                     .store
                     .set_session_archived(&session, archived)
-                    .map(Into::into)
+                    .map(crate::dto::SessionView::from)
                     .map_err(|e| e.to_string());
+                if result.as_ref().is_ok_and(|value| value.archived) {
+                    self.fail_attachment_start(&session, "会话已归档，附件尚未发送");
+                    if let Some(connection) = self.connections.get_mut(&session) {
+                        connection.deadline = None;
+                    }
+                }
                 if result.is_ok() {
                     self.changed();
                 }
@@ -716,9 +744,34 @@ impl Actor {
                 session,
                 command,
                 text,
+                attachments,
                 reply,
             } => {
-                let result = self.submit(&session, &command, &text, Default::default());
+                if attachments.is_empty() {
+                    let result =
+                        self.submit(&session, &command, &text, &attachments, Default::default());
+                    let _ = reply.send(result);
+                } else {
+                    self.start_attachments(session, command, text, attachments, reply);
+                }
+            }
+            Command::ImportAttachment {
+                name,
+                media_type,
+                bytes,
+                reply,
+            } => {
+                let result = self
+                    .store
+                    .store_attachment(&name, &media_type, &bytes)
+                    .map_err(|error| error.to_string());
+                let _ = reply.send(result);
+            }
+            Command::ReadAttachment { attachment, reply } => {
+                let result = self
+                    .store
+                    .read_attachment(&attachment)
+                    .map_err(|error| error.to_string());
                 let _ = reply.send(result);
             }
             Command::Cancel {
@@ -957,6 +1010,7 @@ impl Actor {
                 .connections
                 .get(&session.id)
                 .is_some_and(|connection| connection.turn.is_some())
+                || self.attachment_starts.contains_key(&session.id)
         }) {
             return Err(format!(
                 "cannot delete active session {}; stop it first",
@@ -992,9 +1046,11 @@ impl Actor {
             sessions.extend(group.agents.iter().map(|agent| agent.id.clone()));
         }
         if sessions.iter().any(|id| {
-            self.connections
-                .get(id)
-                .is_some_and(|connection| connection.turn.is_some())
+            self.attachment_starts.contains_key(id)
+                || self
+                    .connections
+                    .get(id)
+                    .is_some_and(|connection| connection.turn.is_some())
         }) {
             return Err(format!(
                 "cannot delete active session {session}; stop it first"

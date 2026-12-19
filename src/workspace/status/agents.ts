@@ -1,5 +1,6 @@
 import { descendantAgents, descendantNativeAgents, type CollaborationState, type Delegation } from "../../collaboration/types";
 import { nativeSelection } from "../../collaboration/native/types";
+import { agentDisplayName } from "../../collaboration/agent-name";
 
 export interface StatusAgent {
   id: string;
@@ -18,18 +19,25 @@ export function statusActive(status: string) {
   return ["running", "busy", "queued", "dispatching", "starting", "pendingInit", "waiting", "awaitingApproval", "waiting-approval", "waiting-child", "waiting_child", "stopping"].includes(status);
 }
 
+export function statusAgentName(name: string) {
+  return agentDisplayName(name) || name;
+}
+
 export function statusAgents(state: CollaborationState | null, sessionId: string): StatusAgent[] {
-  const parentName = (parent: string) => parent !== sessionId ? state?.agents.find((agent) => agent.id === parent)?.name ?? "" : "";
+  const parentName = (parent: string) => {
+    const name = parent !== sessionId ? state?.agents.find((agent) => agent.id === parent)?.name ?? "" : "";
+    return name ? statusAgentName(name) : "";
+  };
   const delegated = descendantAgents(state, sessionId).map((agent): StatusAgent => {
     const task = state?.tasks.filter((task) => task.childSessionId === agent.id).reduce<Delegation | undefined>((latest, task) => !latest || task.createdAt >= latest.createdAt ? task : latest, undefined);
     return {
-      id: agent.id, selection: agent.id, name: agent.name, backend: agent.backend, status: agent.status,
+      id: agent.id, selection: agent.id, name: statusAgentName(agent.name), backend: agent.backend, status: agent.status,
       native: false, member: agent.member, parentName: parentName(agent.parent),
       startedAt: task?.createdAt, completedAt: statusActive(agent.status) ? undefined : task?.finishedAt,
     };
   });
   const native = descendantNativeAgents(state, sessionId).map((agent): StatusAgent => ({
-    id: agent.id, selection: nativeSelection(agent), name: agent.name, backend: agent.backend, status: agent.status,
+    id: agent.id, selection: nativeSelection(agent), name: statusAgentName(agent.name), backend: agent.backend, status: agent.status,
     native: true, member: false, parentName: parentName(agent.owner), startedAt: agent.startedAt,
     completedAt: ["completed", "failed", "interrupted", "cancelled", "stopped", "errored", "error", "notFound"].includes(agent.status) ? agent.updatedAt : undefined,
   }));

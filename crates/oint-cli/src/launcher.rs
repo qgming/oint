@@ -395,7 +395,7 @@ impl Launcher {
             }
         }
         let mut limits = ProcessOptions {
-            max_frame_bytes: 8 * 1024 * 1024,
+            max_frame_bytes: 32 * 1024 * 1024,
             ..ProcessOptions::default()
         };
         let mut environment: Vec<_> = magpie

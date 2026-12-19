@@ -14,6 +14,7 @@ impl Actor {
             session,
             command,
             text,
+            &[],
             connection::Dispatch { approval, slow },
         )
     }

@@ -6,9 +6,12 @@ pub const MAX_PAGE_ITEMS: usize = 100;
 pub const MAX_PREVIEW_BYTES: usize = 16 * 1024;
 /// Maximum bytes returned by either range-read API, independent of object size.
 pub const MAX_READ_BYTES: usize = 1024 * 1024;
-pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_INPUT_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_DELTA_BYTES: usize = 1024 * 1024;
 pub const MAX_BLOB_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_MESSAGE_ATTACHMENTS: usize = 4096;
+pub const MAX_MESSAGE_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_PENDING_APPROVALS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +201,17 @@ pub struct Message {
     pub tool_input: String,
     pub tool_input_bytes: i64,
     pub content_version: i64,
+    pub attachments: Vec<MessageAttachment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAttachment {
+    pub id: String,
+    pub name: String,
+    pub media_type: String,
+    pub size: u64,
+    pub hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

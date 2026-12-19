@@ -134,10 +134,22 @@ impl Protocol {
         if item["type"] == "subAgentActivity"
             && let Some(id) = string(item, "agentThreadId")
         {
+            let interacted = string(item, "kind") == Some("interacted");
+            let instruction = if interacted {
+                string(item, "message").unwrap_or_default()
+            } else {
+                ""
+            };
             self.child(
                 id,
                 ChildUpdate {
                     title: string(item, "agentPath").unwrap_or_default().into(),
+                    instruction: instruction.into(),
+                    instruction_source_id: if interacted {
+                        call_id.clone()
+                    } else {
+                        String::new()
+                    },
                     parent_tool_id: call_id.clone(),
                     model: string(item, "model").unwrap_or_default().into(),
                     status: match string(item, "kind") {

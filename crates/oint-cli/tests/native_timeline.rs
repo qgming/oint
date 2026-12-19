@@ -238,6 +238,49 @@ fn child_instruction_identity_is_explicit_and_not_replayed_with_cached_metadata(
 }
 
 #[test]
+fn codex_interaction_is_recorded_as_a_distinct_child_user_message() {
+    let mut native = protocol(Backend::Codex);
+    let update = native
+        .ingest(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "root",
+                "item": {
+                    "id": "message-42",
+                    "type": "subAgentActivity",
+                    "kind": "interacted",
+                    "agentThreadId": "child",
+                    "agentPath": "workers/reviewer",
+                    "message": "Please verify the edge cases."
+                }
+            }
+        }))
+        .unwrap();
+    assert!(update.events.iter().any(|event| matches!(event,
+        NativeEvent::ChildSessionUpdate { session_id, update }
+            if session_id == "child"
+                && update.title == "workers/reviewer"
+                && update.instruction == "Please verify the edge cases."
+                && update.instruction_source_id == "message-42"
+    )));
+    let activity = update
+        .events
+        .iter()
+        .find_map(|event| match event {
+            NativeEvent::ToolUpdate { name, input, .. }
+                if name.as_deref() == Some("send_message") =>
+            {
+                input.as_deref()
+            }
+            _ => None,
+        })
+        .unwrap();
+    let activity: serde_json::Value = serde_json::from_str(activity).unwrap();
+    assert_eq!(activity["content"], "Please verify the edge cases.");
+    assert_eq!(activity["name"], "workers/reviewer");
+}
+
+#[test]
 fn legacy_child_updates_deserialize_without_an_instruction_identity() {
     let update: oint_cli::protocol::ChildUpdate = serde_json::from_value(json!({
         "title": "Reviewer",

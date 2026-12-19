@@ -82,6 +82,48 @@ test("sends a prompt, requests approval and settles the turn", async () => {
   expect(app.texts()).not.toContain("需要确认");
 });
 
+test("picks image and document attachments, removes one, then sends image-only and restores cards", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZV8AAAAASUVORK5CYII=";
+  const imageBytes = new Uint8Array(Buffer.from(png, "base64"));
+  const documentBytes = new TextEncoder().encode("# hello");
+  app.onPick((pick) => {
+    expect(pick.kind).toBe("files");
+    expect(pick.multiple).toBe(true);
+    expect(pick.limit).toBe(100);
+    expect(pick.maxSize).toBe(10 * 1024 * 1024);
+    expect(pick.filters).toHaveLength(0);
+    return [
+      { name: "photo.png", type: "image/png", data: imageBytes },
+      { name: "notes.md", type: "text/plain", data: documentBytes },
+    ];
+  });
+  await app.press("id:composer-attach");
+  await app.waitFor("id:composer-attachments");
+  expect(model.importedAttachments.map((item) => [item.name, item.mediaType])).toEqual([["photo.png", "image/png"], ["notes.md", "text/markdown"]]);
+  const imageId = model.importedAttachments[0]!.id;
+  const documentId = model.importedAttachments[1]!.id;
+  await app.waitFor(`id:composer-attachments-image-${imageId}`);
+  await app.waitFor(`id:composer-attachments-${documentId}`);
+  await app.press(`id:composer-attachments-remove-${documentId}`);
+  await app.waitUntil(() => !app.shows(`id:composer-attachments-${documentId}`));
+  expect(app.shows(`id:composer-attachments-${imageId}`)).toBe(true);
+  await app.press("id:send-message");
+  await app.waitUntil(() => model.startRequests.length === 1);
+  await app.waitUntil(() => app.value("id:message-input") === "");
+  expect(model.startRequests[0]).toMatchObject({ text: "", attachments: [{ id: imageId, name: "photo.png", mediaType: "image/png" }] });
+  const userMessage = model.messages.get("session-2")!.find((message) => message.role === "user")!;
+  expect(userMessage.attachments).toEqual([model.importedAttachments[0]]);
+  await app.waitFor(`id:message-attachments-${userMessage.id}`);
+  expect(app.shows(`id:message-attachments-${userMessage.id}-${imageId}`)).toBe(true);
+  await app.press("id:navigation-new-session-project-1");
+  await app.waitFor("id:message-input");
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor(`id:message-attachments-${userMessage.id}`);
+  expect(app.shows(`id:message-attachments-${userMessage.id}-${imageId}`)).toBe(true);
+});
+
 test("renders streamed output instead of thinking and clears active status on completion", async () => {
   const { app, model, changed } = await openApp();
   await createProjectAndSession(app);
@@ -636,19 +678,34 @@ test("session permissions remain configurable when the real CLI model catalog fa
   expect(model.sessionChanges.at(-1)).toMatchObject({ backend: "pi", model: "", reasoningEffort: "", permissionMode: "full-access" });
 });
 
-test("project icon edits persist and reopen with the saved choice checked", async () => {
+test("project emoji edits persist and reopen with the saved choice checked", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:navigation-project-menu-project-1");
+  await app.press("id:project-edit");
+  expect(app.texts()).not.toContain("在 Oint 中显示的项目头像");
+  expect(app.texts()).not.toContain("选择外部图片");
+  await app.press("id:project-edit-icon");
+  await app.press("id:project-edit-icon-emoji-rocket");
+  await app.press("id:project-edit-dialog-confirm");
+  await app.waitUntil(() => model.overview.projects[0].icon === "emoji-rocket");
+  await app.press("id:navigation-project-menu-project-1");
+  await app.press("id:project-edit");
+  await app.press("id:project-edit-icon");
+  expect(app.accessibility("id:project-edit-icon-emoji-rocket")?.checked).toBe("true");
+});
+
+test("project emoji picker browses categorized faces and persists the selection", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
   await app.press("id:navigation-project-menu-project-1");
   await app.press("id:project-edit");
   await app.press("id:project-edit-icon");
-  await app.press("id:project-edit-icon-code");
+  await app.press("id:project-edit-emoji-category-表情");
+  expect(app.layout("id:project-edit-icon-emoji-smile")).toBeTruthy();
+  await app.press("id:project-edit-icon-emoji-smile");
   await app.press("id:project-edit-dialog-confirm");
-  await app.waitUntil(() => model.overview.projects[0].icon === "code");
-  await app.press("id:navigation-project-menu-project-1");
-  await app.press("id:project-edit");
-  await app.press("id:project-edit-icon");
-  expect(app.accessibility("id:project-edit-icon-code")?.checked).toBe("true");
+  await app.waitUntil(() => model.overview.projects[0]!.icon === "emoji-smile");
 });
 
 test("project avatars use the native image picker and save without changing the directory", async () => {
@@ -659,13 +716,14 @@ test("project avatars use the native image picker and save without changing the 
   app.onPick((pick) => {
     expect(pick.kind).toBe("images");
     expect(pick.multiple).toBe(false);
-    expect(pick.maxDimension).toBe(256);
+    expect(pick.maxDimension).toBe(1024);
     expect(pick.format).toBe("compatible");
     return [{ name: "avatar.png", type: "image/png", data: new Uint8Array(Buffer.from(png, "base64")) }];
   });
   await app.press("id:navigation-project-menu-project-1");
   await app.press("id:project-edit");
   expect(app.layout("id:project-edit-icon")!.y).toBeLessThan(app.layout("id:project-edit-name")!.y);
+  await app.press("id:project-edit-icon");
   await app.press("id:project-edit-external-icon");
   await app.waitUntil(() => app.enabled("id:project-edit-dialog-confirm"));
   await app.press("id:project-edit-dialog-confirm");
@@ -673,6 +731,7 @@ test("project avatars use the native image picker and save without changing the 
   expect(model.overview.projects[0]!.path).toBe(originalPath);
   await app.press("id:navigation-project-menu-project-1");
   await app.press("id:project-edit");
+  await app.press("id:project-edit-icon");
   await app.press("id:project-edit-reset-icon");
   await app.press("id:project-edit-dialog-confirm");
   await app.waitUntil(() => model.overview.projects[0]!.icon === "folder");
@@ -685,8 +744,9 @@ test("cancelling an external avatar pick keeps the draft unchanged", async () =>
   app.onPick(() => null);
   await app.press("id:navigation-project-menu-project-1");
   await app.press("id:project-edit");
+  await app.press("id:project-edit-icon");
   await app.press("id:project-edit-external-icon");
-  await app.waitUntil(() => app.enabled("id:project-edit-external-icon"));
+  await app.waitUntil(() => app.enabled("id:project-edit-icon"));
   expect(app.enabled("id:project-edit-dialog-confirm")).toBe(false);
   expect(model.overview.projects[0]!.icon).toBe("folder");
 });

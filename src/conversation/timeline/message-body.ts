@@ -1,6 +1,17 @@
 import { effect, signal } from "nsh";
 import { messageText, toolInput, NATIVE_TRANSCRIPT_MESSAGE_PREFIX, type Message } from "../../workbench";
 
+export function canRetainLoadedBody(
+  previousId: string,
+  currentId: string,
+  previousTotal: number,
+  currentTotal: number,
+  previousPreview: string,
+  currentPreview: string,
+): boolean {
+  return previousId === currentId && currentTotal > previousTotal && currentPreview.startsWith(previousPreview);
+}
+
 export function useMessageBody(message: () => Message, input = false, automatic: () => boolean = () => false) {
   const body = signal<string | null>(null);
   const loaded = signal(0);
@@ -14,16 +25,26 @@ export function useMessageBody(message: () => Message, input = false, automatic:
   const text = () => body() ?? preview();
   const offset = () => loaded() || new TextEncoder().encode(preview()).length;
   const remaining = () => offset() < total();
+  let previousPreview = "";
+  let previousTotal = 0;
 
   effect(() => {
     const current = message();
-    if (identity === current.id && version === current.contentVersion) return;
+    const currentPreview = preview();
+    const currentTotal = total();
+    if (identity === current.id && version === current.contentVersion
+      && currentTotal === previousTotal && currentPreview === previousPreview) return;
+    const appended = canRetainLoadedBody(identity, current.id, previousTotal, currentTotal, previousPreview, currentPreview);
     identity = current.id;
     version = current.contentVersion;
-    generation += 1;
-    body.set(null);
-    loaded.set(0);
-    reading.set(false);
+    previousPreview = currentPreview;
+    previousTotal = currentTotal;
+    if (!appended) {
+      generation += 1;
+      body.set(null);
+      loaded.set(0);
+      reading.set(false);
+    }
     error.set("");
   });
 
@@ -51,7 +72,7 @@ export function useMessageBody(message: () => Message, input = false, automatic:
 
   effect(() => {
     const native = message().id.startsWith(NATIVE_TRANSCRIPT_MESSAGE_PREFIX);
-    if ((automatic() || native) && remaining() && !error() && (native || total() <= 256 * 1024)) void loadMore();
+    if ((automatic() || native) && remaining() && !reading() && !error() && (native || total() <= 256 * 1024)) void loadMore();
   });
 
   return { text, remaining, reading, error, loadMore };

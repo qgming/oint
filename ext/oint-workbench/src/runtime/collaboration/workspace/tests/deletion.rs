@@ -18,6 +18,7 @@ fn make_actor(data: &Path) -> Actor {
         store,
         fixture: None,
         connections: HashMap::new(),
+        attachment_starts: HashMap::new(),
         last: HashMap::new(),
         failures: HashMap::new(),
         catalog: None,

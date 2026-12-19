@@ -157,6 +157,26 @@ impl From<oint_core::Session> for SessionView {
 }
 
 #[derive(Clone, Debug, JsObject)]
+pub struct AttachmentView {
+    pub id: String,
+    pub name: String,
+    pub media_type: String,
+    pub size: u64,
+    pub hash: String,
+}
+impl From<oint_core::MessageAttachment> for AttachmentView {
+    fn from(value: oint_core::MessageAttachment) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            media_type: value.media_type,
+            size: value.size,
+            hash: value.hash,
+        }
+    }
+}
+
+#[derive(Clone, Debug, JsObject)]
 pub struct MessageView {
     pub id: String,
     pub sequence: i64,
@@ -175,6 +195,7 @@ pub struct MessageView {
     pub text: String,
     pub text_bytes: u64,
     pub text_truncated: bool,
+    pub attachments: Vec<AttachmentView>,
 }
 impl From<oint_core::Message> for MessageView {
     fn from(value: oint_core::Message) -> Self {
@@ -196,6 +217,7 @@ impl From<oint_core::Message> for MessageView {
             text: value.text,
             text_bytes: value.text_bytes,
             text_truncated: value.text_truncated,
+            attachments: value.attachments.into_iter().map(Into::into).collect(),
         }
     }
 }

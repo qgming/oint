@@ -348,7 +348,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
               {!!archiveError() && <Text role="alert" class="mb-3 text-xs text-destructive">{archiveError()}</Text>}
               {!!archiveSaved() && <Text accessibilityLiveRegion="polite" class="mb-3 text-xs text-muted-foreground">{archiveSaved()}</Text>}
               <Each of={archived().slice(0, archiveLimit())} key={(session) => session.id}>
-                {(session) => <View testID={`settings-archived-${session().id}`} class="flex-row items-center gap-3 border-b border-border py-4">
+                {(session) => <View testID={`settings-archived-${session().id}`} class="mb-2 flex-row items-center gap-3 rounded-xl border border-border bg-card p-3">
                   <AgentIcon backend={session().backend} size={18} />
                   <View class="min-w-0 flex-1 gap-1"><Text class="text-[13px] font-medium line-clamp-1">{session().title}</Text><Text class="text-[11px] text-muted-foreground line-clamp-1">{props.projects?.find((project) => project.id === session().projectId)?.name ?? "未提供项目信息"} · {archiveDate(session().updatedAt)}</Text></View>
                   <View class="flex-row flex-wrap justify-end gap-1">

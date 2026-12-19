@@ -121,6 +121,7 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         store,
         fixture: Some(fixture),
         connections: HashMap::new(),
+        attachment_starts: HashMap::new(),
         last: HashMap::new(),
         failures: HashMap::new(),
         catalog: None,
@@ -250,7 +251,7 @@ fn stale_model_probes_do_not_override_updated_cli_configuration() {
 fn command_catalog_events_do_not_write_messages_or_change_workspace_activity() {
     let mut case = setup();
     case.actor
-        .submit(
+        .submit_text(
             &case.session_id,
             "catalog-test",
             "Keep running",
@@ -622,6 +623,35 @@ fn native_configuration_persists_and_invalid_launcher_does_not_dispatch() {
     assert_eq!(session.permission_mode, "full-access");
     assert_eq!(session.execution_mode, "native");
     assert!(case.actor.connections.is_empty());
+
+    let attachment = case
+        .actor
+        .store
+        .store_attachment("photo.png", "image/png", &[1, 2, 3])
+        .unwrap();
+    let attachment_error = handle(&mut case.actor, |reply| Command::Start {
+        session: session.id.clone(),
+        command: "native-attachment-selection".into(),
+        text: String::new(),
+        attachments: vec![attachment],
+        reply,
+    })
+    .unwrap_err();
+    assert!(
+        attachment_error.contains("Codex")
+            || attachment_error.contains("探测")
+            || attachment_error.contains("启动")
+            || attachment_error.contains("路径")
+    );
+    assert!(case.actor.connections.is_empty());
+    assert!(
+        case.actor
+            .store
+            .read_messages(&session.id, None, 10)
+            .unwrap()
+            .items
+            .is_empty()
+    );
 
     let error = case
         .actor

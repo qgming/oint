@@ -11,6 +11,7 @@ use std::{
 
 #[path = "acp.rs"]
 mod acp;
+mod attachments;
 mod children;
 #[path = "claude.rs"]
 mod claude;
@@ -22,6 +23,7 @@ pub mod elicitation;
 mod pi;
 mod reasoning;
 mod tools;
+pub use attachments::PromptAttachment;
 pub use children::ChildUpdate;
 
 static GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -312,6 +314,9 @@ impl Protocol {
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }
+    pub fn is_ready(&self) -> bool {
+        self.ready
+    }
     pub fn started(&self) -> bool {
         self.started
     }
@@ -459,6 +464,13 @@ impl Protocol {
         }
     }
     pub fn prompt(&mut self, text: &str) -> Result<ProtocolOutput, ProtocolError> {
+        self.prompt_with_attachments(text, &[])
+    }
+    pub fn validate_prompt(
+        &self,
+        text: &str,
+        attachments: &[PromptAttachment],
+    ) -> Result<(), ProtocolError> {
         self.ensure_ready()?;
         if !self.started {
             return Err(ProtocolError::InvalidState("start session first"));
@@ -467,9 +479,6 @@ impl Protocol {
             return Err(ProtocolError::InvalidState(
                 "one active turn per connection",
             ));
-        }
-        if text.is_empty() {
-            return Err(ProtocolError::InvalidInput("prompt must not be empty"));
         }
         if self.options.restricted && !self.gate_verified() {
             return Err(ProtocolError::RestrictedGateUnavailable);
@@ -481,6 +490,34 @@ impl Protocol {
         {
             return Err(ProtocolError::MissingSession);
         }
+        attachments::prompt_content(self.backend, &self.capabilities, text, attachments).map(|_| ())
+    }
+    pub fn prompt_with_attachments(
+        &mut self,
+        text: &str,
+        attachments: &[PromptAttachment],
+    ) -> Result<ProtocolOutput, ProtocolError> {
+        self.ensure_ready()?;
+        if !self.started {
+            return Err(ProtocolError::InvalidState("start session first"));
+        }
+        if self.active.is_some() {
+            return Err(ProtocolError::InvalidState(
+                "one active turn per connection",
+            ));
+        }
+        if self.options.restricted && !self.gate_verified() {
+            return Err(ProtocolError::RestrictedGateUnavailable);
+        }
+        if matches!(
+            self.backend,
+            Backend::Codex | Backend::Antigravity | Backend::OpenCode
+        ) && self.session_id.is_none()
+        {
+            return Err(ProtocolError::MissingSession);
+        }
+        let blocks =
+            attachments::prompt_content(self.backend, &self.capabilities, text, attachments)?;
         let id = if self.backend == Backend::Claude {
             self.id()
         } else {
@@ -489,19 +526,34 @@ impl Protocol {
         self.active = Some(Active::default());
         let value = match self.backend {
             Backend::Claude => {
-                json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":text}]},"parent_tool_use_id":null,"session_id":self.session_id.as_deref().unwrap_or("")})
+                json!({"type":"user","message":{"role":"user","content":blocks},"parent_tool_use_id":null,"session_id":self.session_id.as_deref().unwrap_or("")})
             }
             Backend::Codex => {
-                let mut params =
-                    json!({"threadId":self.session_id,"input":[{"type":"text","text":text}]});
+                let mut params = json!({"threadId":self.session_id,"input":blocks});
                 if !self.options.reasoning_effort.is_empty() {
                     params["effort"] = json!(self.options.reasoning_effort);
                 }
                 json!({"id":id,"method":"turn/start","params":params})
             }
-            Backend::Pi => json!({"type":"prompt","id":id,"message":text}),
+            Backend::Pi => {
+                let images: Vec<_> = blocks
+                    .iter()
+                    .filter(|block| block["type"] == "image")
+                    .cloned()
+                    .collect();
+                let message = blocks
+                    .iter()
+                    .filter_map(|block| block["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let mut prompt = json!({"type":"prompt","id":id,"message":message});
+                if !images.is_empty() {
+                    prompt["images"] = json!(images);
+                }
+                prompt
+            }
             Backend::Antigravity | Backend::OpenCode => {
-                json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":{"sessionId":self.session_id,"prompt":[{"type":"text","text":text}]}})
+                json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":{"sessionId":self.session_id,"prompt":blocks}})
             }
         };
         Ok(ProtocolOutput::frame(value))
@@ -916,5 +968,163 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, NativeEvent::SessionStarted { .. }))
         );
+    }
+
+    #[test]
+    fn attachment_wire_formats_match_each_backend() {
+        let image = PromptAttachment {
+            name: "photo.png".into(),
+            media_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+            path: "C:/photo.png".into(),
+            ..PromptAttachment::default()
+        };
+
+        let mut claude = Protocol::new(
+            Backend::Claude,
+            ProtocolOptions {
+                restricted: false,
+                ..ProtocolOptions::default()
+            },
+        );
+        claude.ready = true;
+        claude.started = true;
+        let frame = claude
+            .prompt_with_attachments("", std::slice::from_ref(&image))
+            .unwrap()
+            .outbound
+            .remove(0);
+        assert_eq!(frame["message"]["content"][0]["type"], "image");
+        assert_eq!(frame["message"]["content"][0]["source"]["data"], "aGVsbG8=");
+
+        let mut codex = Protocol::new(
+            Backend::Codex,
+            ProtocolOptions {
+                restricted: false,
+                session_id: Some("thread".into()),
+                ..ProtocolOptions::default()
+            },
+        );
+        codex.ready = true;
+        codex.started = true;
+        let frame = codex
+            .prompt_with_attachments("", std::slice::from_ref(&image))
+            .unwrap()
+            .outbound
+            .remove(0);
+        assert_eq!(frame["params"]["input"][0]["type"], "image");
+        assert_eq!(
+            frame["params"]["input"][0]["url"],
+            "data:image/png;base64,aGVsbG8="
+        );
+
+        let mut pi = Protocol::new(
+            Backend::Pi,
+            ProtocolOptions {
+                restricted: false,
+                ..ProtocolOptions::default()
+            },
+        );
+        pi.ready = true;
+        pi.started = true;
+        let frame = pi
+            .prompt_with_attachments("", &[image])
+            .unwrap()
+            .outbound
+            .remove(0);
+        assert_eq!(frame["message"], "");
+        assert_eq!(frame["images"][0]["mimeType"], "image/png");
+    }
+
+    #[test]
+    fn acp_capability_negotiation_and_multiple_images_are_respected() {
+        let mut protocol = Protocol::new(
+            Backend::OpenCode,
+            ProtocolOptions {
+                restricted: false,
+                session_id: Some("session".into()),
+                ..ProtocolOptions::default()
+            },
+        );
+        protocol.ready = true;
+        protocol.started = true;
+        protocol.capabilities = json!({
+            "agentCapabilities":{"promptCapabilities":{"image":{}}}
+        });
+        let images = vec![
+            PromptAttachment {
+                name: "one.png".into(),
+                media_type: "image/png".into(),
+                data: "YQ==".into(),
+                path: "C:/one.png".into(),
+                ..PromptAttachment::default()
+            },
+            PromptAttachment {
+                name: "two.jpeg".into(),
+                media_type: "image/jpeg".into(),
+                data: "Yg==".into(),
+                path: "C:/two.jpeg".into(),
+                ..PromptAttachment::default()
+            },
+        ];
+        let frame = protocol
+            .prompt_with_attachments("", &images)
+            .unwrap()
+            .outbound
+            .remove(0);
+        assert_eq!(frame["params"]["prompt"].as_array().unwrap().len(), 2);
+        assert_eq!(frame["params"]["prompt"][1]["mimeType"], "image/jpeg");
+    }
+
+    #[test]
+    fn ten_mib_image_serializes_within_the_native_frame_limit() {
+        let image = PromptAttachment {
+            name: "large.png".into(),
+            media_type: "image/png".into(),
+            data: "A".repeat(14 * 1024 * 1024),
+            path: "C:/large.png".into(),
+            ..PromptAttachment::default()
+        };
+        let mut protocol = Protocol::new(
+            Backend::Pi,
+            ProtocolOptions {
+                restricted: false,
+                ..ProtocolOptions::default()
+            },
+        );
+        protocol.ready = true;
+        protocol.started = true;
+        let frame = protocol
+            .prompt_with_attachments("", &[image])
+            .unwrap()
+            .outbound
+            .remove(0);
+        let serialized = serde_json::to_vec(&frame).unwrap();
+        assert!(serialized.len() < 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn invalid_attachment_does_not_create_an_active_turn() {
+        let mut protocol = Protocol::new(
+            Backend::OpenCode,
+            ProtocolOptions {
+                restricted: false,
+                session_id: Some("session".into()),
+                ..ProtocolOptions::default()
+            },
+        );
+        protocol.ready = true;
+        protocol.started = true;
+        let image = PromptAttachment {
+            name: "photo.png".into(),
+            media_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+            path: "C:/photo.png".into(),
+            ..PromptAttachment::default()
+        };
+        assert!(protocol.prompt_with_attachments("", &[image]).is_err());
+        assert!(protocol.turn_id().is_none());
+        assert!(protocol.prompt("").is_err());
+        assert!(protocol.turn_id().is_none());
     }
 }

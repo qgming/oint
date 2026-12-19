@@ -10,7 +10,9 @@ import { CopyButton } from "./code-block";
 import { MarkdownView } from "./markdown-view";
 import { ToolDetails } from "./tool-details";
 import { presentTool } from "./tool-presentation";
+import { agentDisplayName } from "../../collaboration/agent-name";
 import { conversationRunStatus } from "./run-status";
+import { AttachmentCards } from "../attachment-cards";
 import {
   SubagentTrace,
   Trace,
@@ -140,16 +142,27 @@ function ToolStep(props: {
   const isCollaboration = () => Boolean(props.message.collaborationKind || details().kind === "agent");
 
   const kind = () => props.message.collaborationKind;
-  const targetName = () => selected()?.name || props.message.collaborationAgentId || details().title || props.message.toolName || "子代理";
-  const collaborationTitle = () => props.message.collaborationTitle
-    || (kind() === "received" || kind() === "message"
-      ? `消息来自@${targetName()}`
-      : kind() === "delegation" || details().kind === "agent" ? `派遣@${targetName()}` : targetName());
+  const targetName = () => {
+    const selectedName = selected()?.name || "";
+    const nativeName = details().agent?.name || details().agent?.childSessionId || props.message.collaborationAgentId || "";
+    return agentDisplayName(selectedName || nativeName) || "子代理";
+  };
+  const collaborationTitle = () => {
+    if (props.message.collaborationTitle) return props.message.collaborationTitle;
+    if (kind() === "received" || details().agent?.action === "received") return `消息来自@${targetName()}`;
+    if (kind() === "message" || details().agent?.action === "sent") return `发送给@${targetName()}`;
+    if (kind() === "delegation" || details().kind === "agent") return `派遣@${targetName()}`;
+    return targetName();
+  };
   const backend = () => selected()?.backend || (details().kind === "agent" ? props.message.backend : "");
   const collaborationOpen = () => expanded() ?? (kind() === "delegation" && ["running", "pending"].includes(traceStatus().status));
-  const bodyText = () => kind() === "received" || kind() === "message"
-    ? props.message.text
-    : (delegation()?.task || details().agent?.task || props.message.text);
+  const bodyText = () => {
+    if (kind() === "received" || kind() === "message") return props.message.text;
+    const agent = details().agent;
+    if (agent?.action === "dispatch") return delegation()?.task || agent.task || props.message.text;
+    if (agent?.action === "sent" || agent?.action === "received") return agent.content || agent.result || agent.task || props.message.text;
+    return delegation()?.task || agent?.task || props.message.text;
+  };
   const icon = () => backend()
     ? <AgentIcon backend={backend()} size={16} />
     : <Icon name={kind() === "received" || kind() === "message" ? "messageSquare" : "inspectorAgents"} size={16} />;
@@ -520,6 +533,9 @@ export function TraceRow(props: {
         testID={"message-" + message().id}
         class={`group ${containerPadding()} items-end ${body.text().trim() ? "-mb-5" : ""}`}
       >
+        {!!message().attachments?.length && <View class="mb-1 max-w-[80%] min-w-0 w-full"><AttachmentCards
+          attachments={message().attachments!} testID={`message-attachments-${message().id}`} size={56} align="end" /></View>}
+        <If when={!!body.text() || body.remaining()}>
         <View class="max-w-[80%] min-w-0 rounded-xl bg-muted px-3 py-2">
           <If when={!!body.text()}>
             <TextView
@@ -534,6 +550,7 @@ export function TraceRow(props: {
             </Button>
           )}
         </View>
+        </If>
         {!!body.text().trim() && (
           <View class="mt-0.5 flex h-7 w-full flex-row items-center justify-end opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
             <CopyButton value={body.text()} size="sm" />

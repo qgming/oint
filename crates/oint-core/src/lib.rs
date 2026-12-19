@@ -10,10 +10,11 @@ mod model;
 
 pub use model::{
     AgentSettings, Approval, ApprovalState, BackendId, BackendSettings, ExecutionMode, LaunchMode,
-    MAX_BLOB_BYTES, MAX_DELTA_BYTES, MAX_INPUT_BYTES, MAX_PAGE_ITEMS, MAX_PENDING_APPROVALS,
-    MAX_PREVIEW_BYTES, MAX_READ_BYTES, Message, MessagePage, NativeTranscriptImportMessage,
-    NativeTranscriptMessage, NativeTranscriptPage, Overview, PermissionMode, Project, Session,
-    SessionStatus, Turn, TurnConfiguration, TurnStatus,
+    MAX_ATTACHMENT_BYTES, MAX_BLOB_BYTES, MAX_DELTA_BYTES, MAX_INPUT_BYTES,
+    MAX_MESSAGE_ATTACHMENT_BYTES, MAX_MESSAGE_ATTACHMENTS, MAX_PAGE_ITEMS, MAX_PENDING_APPROVALS,
+    MAX_PREVIEW_BYTES, MAX_READ_BYTES, Message, MessageAttachment, MessagePage,
+    NativeTranscriptImportMessage, NativeTranscriptMessage, NativeTranscriptPage, Overview,
+    PermissionMode, Project, Session, SessionStatus, Turn, TurnConfiguration, TurnStatus,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -27,6 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 mod agent_settings;
+mod attachments;
 mod collaboration;
 pub use collaboration::Participant;
 mod native_context;
@@ -735,6 +737,7 @@ impl Workbench {
                         ),
                         tool_input_bytes: row.get(15)?,
                         content_version: row.get(16)?,
+                        attachments: Vec::new(),
                     })
                 },
             )?
@@ -742,6 +745,7 @@ impl Workbench {
         let has_older = rows.len() > limit;
         let mut items = rows.into_iter().take(limit).collect::<Vec<_>>();
         items.reverse();
+        attachments::load_message_attachments(&connection, &mut items)?;
         let next_before = if has_older {
             items.first().map(|item| item.sequence)
         } else {
@@ -805,10 +809,45 @@ impl Workbench {
     /// Starts exactly one serial turn per session. A repeated command id with
     /// the same input fingerprint returns the original turn and never re-sends it.
     pub fn start_turn(&self, session_id: &str, command_id: &str, input: &str) -> Result<Turn> {
-        validate_id(session_id, "session id")?;
-        validate_text(command_id, "command id", 512)?;
-        validate_text_bytes(input, "turn input", MAX_INPUT_BYTES)?;
-        let fingerprint = digest_hex(input.as_bytes());
+        self.start_turn_with_attachments(session_id, command_id, input, &[])
+    }
+
+    pub fn replay_turn(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        input: &str,
+        attachments: &[MessageAttachment],
+    ) -> Result<Option<Turn>> {
+        let fingerprint = validate_turn_input(session_id, command_id, input, attachments)?;
+        let connection = self.lock_connection()?;
+        let archived: bool = connection
+            .query_row(
+                "SELECT archived FROM sessions WHERE id = ?1",
+                [session_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("session {session_id}")))?;
+        if archived {
+            return Err(Error::InvalidState(format!(
+                "cannot start a turn in archived session {session_id}"
+            )));
+        }
+        for attachment in attachments {
+            attachments::validate_stored_attachment(&connection, &self.inner.blob_dir, attachment)?;
+        }
+        replay_turn_by_command(&connection, session_id, command_id, &fingerprint)
+    }
+
+    pub fn start_turn_with_attachments(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        input: &str,
+        attachments: &[MessageAttachment],
+    ) -> Result<Turn> {
+        let fingerprint = validate_turn_input(session_id, command_id, input, attachments)?;
         let mut connection = self.lock_connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (session_status, archived, configuration): (String, bool, TurnConfiguration) =
@@ -841,23 +880,18 @@ impl Workbench {
                 "cannot start a turn in archived session {session_id}"
             )));
         }
-        if let Some(existing) = load_turn_by_command(&transaction, command_id)? {
-            if existing.session_id != session_id {
-                return Err(Error::Conflict(format!(
-                    "command id {command_id} was already used by another session"
-                )));
-            }
-            if existing.input_hash != fingerprint {
-                return Err(Error::Conflict(format!(
-                    "command id {command_id} was already used with a different input"
-                )));
-            }
-            let turn = turn_from_row(&transaction, existing.id)?;
+        for attachment in attachments {
+            attachments::validate_stored_attachment(
+                &transaction,
+                &self.inner.blob_dir,
+                attachment,
+            )?;
+        }
+        if let Some(turn) =
+            replay_turn_by_command(&transaction, session_id, command_id, &fingerprint)?
+        {
             transaction.commit()?;
-            return Ok(Turn {
-                replayed: true,
-                ..turn
-            });
+            return Ok(turn);
         }
         let active: Option<String> = transaction
             .query_row(
@@ -902,18 +936,28 @@ impl Workbench {
             params![message_id, session_id, turn_id, sequence,
                     truncate_utf8_bytes(input, MAX_PREVIEW_BYTES), input.len() as i64, timestamp],
         )?;
+        attachments::insert_message_attachments(&transaction, &message_id, attachments)?;
         insert_message_chunks(&transaction, &message_id, 0, input.as_bytes())?;
         transaction.execute(
             "UPDATE sessions SET status = 'running', updated_at = ?2 WHERE id = ?1",
             params![session_id, timestamp],
         )?;
         let title = input.lines().next().unwrap_or_default().trim();
+        let fallback_title = attachments
+            .first()
+            .map(|attachment| format!("附件：{}", attachment.name));
         let current_title: String = transaction.query_row(
             "SELECT title FROM sessions WHERE id = ?1",
             [session_id],
             |row| row.get(0),
         )?;
-        if current_title == DEFAULT_SESSION_TITLE && !title.is_empty() {
+        if current_title == DEFAULT_SESSION_TITLE && (!title.is_empty() || fallback_title.is_some())
+        {
+            let title = if title.is_empty() {
+                fallback_title.unwrap_or_default()
+            } else {
+                title.to_owned()
+            };
             let title = title.chars().take(60).collect::<String>();
             transaction.execute(
                 "UPDATE sessions SET title = ?2 WHERE id = ?1",
@@ -1391,6 +1435,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
                  VALUES (1, 'claude', 'ask-for-approval');",
         )?;
         project_icons::create_schema(&transaction)?;
+        attachments::create_schema(&transaction)?;
         timeline::create_schema(&transaction)?;
         collaboration::create_schema(&transaction)?;
         native_transcript::create_schema(&transaction)?;
@@ -1419,6 +1464,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
         });
     }
     project_icons::create_schema(connection)?;
+    attachments::create_schema(connection)?;
     native_transcript::create_schema(connection)?;
     Ok(())
 }
@@ -1645,11 +1691,55 @@ struct ExistingCommand {
     input_hash: String,
 }
 
+fn validate_turn_input(
+    session_id: &str,
+    command_id: &str,
+    input: &str,
+    attachments: &[MessageAttachment],
+) -> Result<String> {
+    validate_id(session_id, "session id")?;
+    validate_text(command_id, "command id", 512)?;
+    validate_text_bytes(input, "turn input", MAX_INPUT_BYTES)?;
+    attachments::validate_attachments(attachments)?;
+    if input.trim().is_empty() && attachments.is_empty() {
+        return Err(Error::InvalidInput(
+            "turn input or at least one attachment is required".into(),
+        ));
+    }
+    Ok(attachments::turn_fingerprint(input, attachments))
+}
+
+fn replay_turn_by_command(
+    connection: &Connection,
+    session_id: &str,
+    command_id: &str,
+    fingerprint: &str,
+) -> Result<Option<Turn>> {
+    let Some(existing) = load_turn_by_command(connection, command_id)? else {
+        return Ok(None);
+    };
+    if existing.session_id != session_id {
+        return Err(Error::Conflict(format!(
+            "command id {command_id} was already used by another session"
+        )));
+    }
+    if existing.input_hash != fingerprint {
+        return Err(Error::Conflict(format!(
+            "command id {command_id} was already used with a different input"
+        )));
+    }
+    let turn = turn_from_row(connection, existing.id)?;
+    Ok(Some(Turn {
+        replayed: true,
+        ..turn
+    }))
+}
+
 fn load_turn_by_command(
-    transaction: &Transaction<'_>,
+    connection: &Connection,
     command_id: &str,
 ) -> Result<Option<ExistingCommand>> {
-    Ok(transaction
+    Ok(connection
         .query_row(
             "SELECT id, session_id, input_hash FROM turns WHERE command_id = ?1",
             [command_id],
@@ -1687,8 +1777,8 @@ fn load_turn_state(transaction: &Transaction<'_>, turn_id: &str) -> Result<Optio
         .optional()?)
 }
 
-fn turn_from_row(transaction: &Transaction<'_>, turn_id: String) -> Result<Turn> {
-    transaction
+fn turn_from_row(connection: &Connection, turn_id: String) -> Result<Turn> {
+    connection
         .query_row(
             "SELECT t.id, t.session_id, t.command_id, t.status,
                     t.backend, t.model, t.permission_mode, t.execution_mode, t.reasoning_effort
@@ -2140,6 +2230,13 @@ mod tests {
             Err(Error::BlobMissing(_))
         ));
         assert_eq!(workbench.overview().unwrap(), before);
+        let max_size_image = vec![0; project_icons::MAX_IMAGE_BYTES];
+        let max_size_hash = workbench.put_blob(&max_size_image).unwrap();
+        let max_size_icon = format!("image:{max_size_hash}");
+        let saved = workbench
+            .update_project(&project.id, "Avatar project", &max_size_icon)
+            .unwrap();
+        assert_eq!(saved.icon, max_size_icon);
         for bytes in [Vec::new(), vec![0; project_icons::MAX_IMAGE_BYTES + 1]] {
             let hash = workbench.put_blob(&bytes).unwrap();
             let before = workbench.overview().unwrap();
@@ -2562,6 +2659,170 @@ mod tests {
     }
 
     #[test]
+    fn replay_turn_is_read_only_for_new_matching_and_conflicting_commands() {
+        let (_directory, workbench, project, session) = setup();
+        let other = workbench
+            .create_session(&project.id, "fixture", "Other")
+            .unwrap();
+        let attachment = workbench
+            .store_attachment("notes.md", "text/markdown", b"notes")
+            .unwrap();
+        let before = workbench.overview().unwrap();
+        assert!(
+            workbench
+                .replay_turn(&session.id, "new", "", std::slice::from_ref(&attachment))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(workbench.overview().unwrap(), before);
+        assert!(
+            workbench
+                .read_messages(&session.id, None, 10)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+
+        let turn = workbench
+            .start_turn_with_attachments(
+                &session.id,
+                "replay",
+                "read",
+                std::slice::from_ref(&attachment),
+            )
+            .unwrap();
+        let before = workbench.overview().unwrap();
+        let messages = workbench.read_messages(&session.id, None, 10).unwrap();
+        let connection = workbench.lock_connection().unwrap();
+        let total_changes = connection.total_changes();
+        drop(connection);
+        let replay = workbench
+            .replay_turn(
+                &session.id,
+                "replay",
+                "read",
+                std::slice::from_ref(&attachment),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay.id, turn.id);
+        assert!(replay.replayed);
+        assert_eq!(replay.configuration, turn.configuration);
+        assert!(
+            workbench
+                .replay_turn(
+                    &session.id,
+                    "another",
+                    "read",
+                    std::slice::from_ref(&attachment)
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            workbench.replay_turn(
+                &session.id,
+                "replay",
+                "changed",
+                std::slice::from_ref(&attachment)
+            ),
+            Err(Error::Conflict(_))
+        ));
+        let renamed = MessageAttachment {
+            name: "renamed.md".into(),
+            ..attachment.clone()
+        };
+        assert!(matches!(
+            workbench.replay_turn(&session.id, "replay", "read", &[renamed]),
+            Err(Error::Conflict(_))
+        ));
+        assert!(matches!(
+            workbench.replay_turn(
+                &other.id,
+                "replay",
+                "read",
+                std::slice::from_ref(&attachment)
+            ),
+            Err(Error::Conflict(_))
+        ));
+        assert_eq!(workbench.overview().unwrap(), before);
+        assert_eq!(
+            workbench.read_messages(&session.id, None, 10).unwrap(),
+            messages
+        );
+        assert_eq!(
+            workbench.lock_connection().unwrap().total_changes(),
+            total_changes
+        );
+        workbench
+            .finish_turn(&turn.id, TurnStatus::Completed)
+            .unwrap();
+        assert_eq!(
+            workbench
+                .replay_turn(
+                    &session.id,
+                    "replay",
+                    "read",
+                    std::slice::from_ref(&attachment)
+                )
+                .unwrap()
+                .unwrap()
+                .status,
+            TurnStatus::Completed
+        );
+    }
+
+    #[test]
+    fn replay_turn_validates_session_and_attachment_metadata_without_mutating() {
+        let (_directory, workbench, _project, session) = setup();
+        let attachment = workbench
+            .store_attachment("notes.md", "text/markdown", b"notes")
+            .unwrap();
+        let before = workbench.overview().unwrap();
+        assert!(matches!(
+            workbench.replay_turn("missing", "new", "input", &[]),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            workbench.replay_turn(&session.id, "new", "", &[]),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            workbench.replay_turn(
+                &session.id,
+                "new",
+                "",
+                &[MessageAttachment {
+                    name: "../notes.md".into(),
+                    ..attachment.clone()
+                }]
+            ),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            workbench.replay_turn(
+                &session.id,
+                "new",
+                "",
+                &[MessageAttachment {
+                    hash: "0".repeat(64),
+                    id: "0".repeat(64),
+                    ..attachment
+                }]
+            ),
+            Err(Error::BlobMissing(_))
+        ));
+        assert_eq!(workbench.overview().unwrap(), before);
+        workbench.set_session_archived(&session.id, true).unwrap();
+        let archived = workbench.overview().unwrap();
+        assert!(matches!(
+            workbench.replay_turn(&session.id, "new", "input", &[]),
+            Err(Error::InvalidState(_))
+        ));
+        assert_eq!(workbench.overview().unwrap(), archived);
+    }
+
+    #[test]
     fn first_prompt_names_only_default_sessions_and_manual_titles_survive() {
         let (_directory, workbench, project, _) = setup();
         let session = workbench
@@ -2663,6 +2924,241 @@ mod tests {
         assert!(replay.replayed);
         assert_eq!(replay.status, TurnStatus::Interrupted);
         assert!(workbench.pending_approvals(&session.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn attachments_are_durable_ordered_and_idempotent_with_turns() {
+        let (directory, workbench, project, _original_session) = setup();
+        let session = workbench
+            .create_session(&project.id, "fixture", DEFAULT_SESSION_TITLE)
+            .unwrap();
+        let photo = workbench
+            .store_attachment("photo.png", "image/png", b"pixels")
+            .unwrap();
+        let document = workbench
+            .store_attachment("notes.md", "text/markdown", b"# notes")
+            .unwrap();
+        let turn = workbench
+            .start_turn_with_attachments(
+                &session.id,
+                "attachment-turn",
+                "",
+                &[photo.clone(), document.clone()],
+            )
+            .unwrap();
+        let page = workbench.read_messages(&session.id, None, 10).unwrap();
+        assert_eq!(page.items[0].text, "");
+        assert_eq!(
+            page.items[0].attachments,
+            vec![photo.clone(), document.clone()]
+        );
+        assert_eq!(
+            workbench
+                .overview()
+                .unwrap()
+                .sessions
+                .iter()
+                .find(|item| item.id == session.id)
+                .unwrap()
+                .title,
+            "附件：photo.png"
+        );
+        assert_eq!(workbench.read_attachment(&photo).unwrap(), b"pixels");
+        let materialized = workbench.materialize_attachment(&photo).unwrap();
+        assert!(materialized.ends_with("photo.png"));
+        assert_eq!(fs::read(&materialized).unwrap(), b"pixels");
+        assert!(workbench.materialize_attachment(&photo).is_ok());
+        assert!(
+            workbench
+                .start_turn_with_attachments(
+                    &session.id,
+                    "attachment-turn",
+                    "",
+                    &[photo.clone(), document.clone()]
+                )
+                .unwrap()
+                .replayed
+        );
+        assert!(matches!(
+            workbench.start_turn_with_attachments(
+                &session.id,
+                "attachment-turn",
+                "",
+                &[document.clone(), photo.clone()]
+            ),
+            Err(Error::Conflict(_))
+        ));
+        workbench
+            .finish_turn(&turn.id, TurnStatus::Completed)
+            .unwrap();
+        drop(workbench);
+        let reopened = Workbench::open(&directory.0).unwrap();
+        assert_eq!(
+            reopened.read_messages(&session.id, None, 10).unwrap().items[0].attachments,
+            vec![photo.clone(), document]
+        );
+        assert_eq!(reopened.read_attachment(&photo).unwrap(), b"pixels");
+    }
+
+    #[test]
+    fn attachment_pages_delete_with_their_messages_and_detect_stale_cache() {
+        let (_directory, workbench, project, session) = setup();
+        let first = workbench
+            .store_attachment("first.md", "text/markdown", b"first")
+            .unwrap();
+        let second = workbench
+            .store_attachment("second.png", "image/png", b"second")
+            .unwrap();
+        let input = "x".repeat(MAX_PREVIEW_BYTES + 10);
+        let first_turn = workbench
+            .start_turn_with_attachments(
+                &session.id,
+                "first-attachment",
+                &input,
+                std::slice::from_ref(&first),
+            )
+            .unwrap();
+        workbench
+            .finish_turn(&first_turn.id, TurnStatus::Completed)
+            .unwrap();
+        let second_turn = workbench
+            .start_turn_with_attachments(
+                &session.id,
+                "second-attachment",
+                "",
+                std::slice::from_ref(&second),
+            )
+            .unwrap();
+        workbench
+            .finish_turn(&second_turn.id, TurnStatus::Completed)
+            .unwrap();
+        let latest = workbench.read_messages(&session.id, None, 1).unwrap();
+        assert_eq!(latest.items[0].attachments, vec![second]);
+        let older = workbench
+            .read_messages(&session.id, latest.next_before, 1)
+            .unwrap();
+        assert_eq!(older.items[0].attachments, vec![first.clone()]);
+        assert!(older.items[0].text_truncated);
+        assert_eq!(
+            workbench
+                .read_message_text(&older.items[0].id, MAX_PREVIEW_BYTES as u64, 10)
+                .unwrap(),
+            b"xxxxxxxxxx"
+        );
+        let cache = workbench.materialize_attachment(&first).unwrap();
+        fs::write(cache, b"other").unwrap();
+        assert!(matches!(
+            workbench.materialize_attachment(&first),
+            Err(Error::Integrity(_))
+        ));
+        assert_eq!(workbench.read_attachment(&first).unwrap(), b"first");
+        workbench.delete_session(&session.id).unwrap();
+        assert_eq!(
+            workbench
+                .lock_connection()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM message_attachments", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let child = workbench
+            .create_session(&project.id, "fixture", "child")
+            .unwrap();
+        let turn = workbench
+            .start_turn_with_attachments(
+                &child.id,
+                "remove-attachment-project",
+                "",
+                std::slice::from_ref(&first),
+            )
+            .unwrap();
+        workbench
+            .finish_turn(&turn.id, TurnStatus::Completed)
+            .unwrap();
+        workbench.remove_project(&project.id).unwrap();
+        assert_eq!(
+            workbench
+                .lock_connection()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM message_attachments", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(workbench.read_attachment(&first).unwrap(), b"first");
+    }
+
+    #[test]
+    fn attachments_reject_invalid_names_blobs_and_limits() {
+        let (_directory, workbench, _project, session) = setup();
+        for name in ["../secret.txt", r"C:\secret.txt", "CON.txt", "bad?name"] {
+            assert!(matches!(
+                workbench.store_attachment(name, "text/plain", b"x"),
+                Err(Error::InvalidInput(_))
+            ));
+        }
+        assert!(matches!(
+            workbench.store_attachment("bad.txt", "text/plain; charset=utf-8", b"x"),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            workbench.store_attachment("empty.txt", "text/plain", b""),
+            Err(Error::LimitExceeded(_))
+        ));
+        assert!(matches!(
+            workbench.store_attachment(
+                "large.bin",
+                "application/octet-stream",
+                &vec![0; MAX_ATTACHMENT_BYTES + 1]
+            ),
+            Err(Error::LimitExceeded(_))
+        ));
+        let attachment = workbench
+            .store_attachment("photo.png", "image/png", b"pixels")
+            .unwrap();
+        assert!(matches!(
+            workbench.start_turn_with_attachments(
+                &session.id,
+                "bad-hash",
+                "",
+                &[MessageAttachment {
+                    hash: "0".repeat(64),
+                    id: "0".repeat(64),
+                    ..attachment.clone()
+                }]
+            ),
+            Err(Error::BlobMissing(_))
+        ));
+        assert!(matches!(
+            workbench.start_turn_with_attachments(
+                &session.id,
+                "bad-size",
+                "",
+                &[MessageAttachment {
+                    size: 7,
+                    ..attachment.clone()
+                }]
+            ),
+            Err(Error::Integrity(_))
+        ));
+        let too_many = vec![attachment.clone(); MAX_MESSAGE_ATTACHMENTS + 1];
+        assert!(matches!(
+            workbench.start_turn_with_attachments(&session.id, "many", "", &too_many),
+            Err(Error::LimitExceeded(_))
+        ));
+        let files = ["a.png", "b.png", "c.png"]
+            .iter()
+            .map(|name| {
+                workbench
+                    .store_attachment(name, "image/png", &vec![1; MAX_ATTACHMENT_BYTES])
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert!(matches!(
+            workbench.start_turn_with_attachments(&session.id, "too-large", "", &files),
+            Err(Error::LimitExceeded(_))
+        ));
     }
 
     #[test]

@@ -400,7 +400,7 @@ impl Actor {
                 Ok(())
             };
             match prepared.and_then(|()| {
-                self.submit(
+                self.submit_text(
                     &task.child_session_id,
                     &task.task_id,
                     prompt,
@@ -450,7 +450,7 @@ impl Actor {
             };
             group.mailbox[index].turn = "dispatching".into();
             commit(self, group.clone(), None)?;
-            match self.submit(&letter.to, &letter.id, &prompt, Default::default()) {
+            match self.submit_text(&letter.to, &letter.id, &prompt, Default::default()) {
                 Ok(turn) => {
                     group.mailbox[index].turn = turn.id;
                     group.mailbox[index].delivered = true;

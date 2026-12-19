@@ -5,6 +5,7 @@ import { createAgentTimeline } from "../collaboration/agent-timeline";
 import { createCollaborationView } from "../collaboration/controller";
 import { NativeAgentRow } from "../collaboration/native/agent-row";
 import { NativeTranscript } from "../collaboration/native/transcript";
+import { agentDisplayName } from "../collaboration/agent-name";
 import { nativeSelection } from "../collaboration/native/types";
 import { collaborationCopy, collaborationStatus, type CollaborationCopy } from "../collaboration/copy";
 import { StatusDot } from "../collaboration/controls";
@@ -30,10 +31,10 @@ export interface AgentsSurfaceProps {
 
 function AgentRow(props: { agent: CollaborationAgent; task?: Delegation; parent: string; text: CollaborationCopy; onSelect(): void }) {
   const status = () => props.task?.status ?? props.agent.status;
-  const details = () => [props.agent.name, backendLabel(props.agent.backend), props.agent.model, collaborationStatus(status(), props.text), props.parent !== "lead" ? props.parent : "", props.agent.cwd, props.agent.workspace?.mode === "worktree" ? props.agent.workspace.branch : "", props.task?.task].filter(Boolean).join(" · ");
+  const details = () => [agentDisplayName(props.agent.name), backendLabel(props.agent.backend), props.agent.model, collaborationStatus(status(), props.text), props.parent !== "lead" ? agentDisplayName(props.parent) : "", props.agent.cwd, props.agent.workspace?.mode === "worktree" ? props.agent.workspace.branch : "", props.task?.task].filter(Boolean).join(" · ");
   return <Button testID={`agent-row-${props.agent.id}`} class={`${ROW} h-[38px] min-w-0 w-full gap-2.5`} tooltip={<Hint text={details()} />} accessibilityLabel={details()} onPress={props.onSelect}>
     <View class="relative shrink-0"><AgentIcon backend={props.agent.backend} size={18} /><View class="absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-background"><StatusDot status={status()} size={7} /></View></View>
-    <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{props.agent.name}</Text>
+    <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{agentDisplayName(props.agent.name)}</Text>
   </Button>;
 }
 
@@ -45,7 +46,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   const agents = computed(() => descendantAgents(view.state(), props.session?.id ?? "").filter((agent) => !agent.member));
   const agent = computed(() => agents().find((item) => item.id === selected()));
   const nativeAgents = computed(() => descendantNativeAgents(view.state(), props.session?.id ?? ""));
-  const nativeAgent = computed(() => nativeAgents().find((item) => nativeSelection(item) === selected()));
+  const nativeAgent = computed(() => nativeAgents().find((item) => nativeSelection(item) === selected() || item.id === selected()));
   const tasks = computed(() => view.state()?.tasks.filter((item) => item.childSessionId === selected()).sort((first, second) => second.createdAt - first.createdAt) ?? []);
   const latestTasks = computed(() => new Map((view.state()?.tasks ?? []).map((task) => [task.childSessionId, task])));
   const taskStatus = (task: Delegation) => task.status === "completed" ? "completed" : ["failed", "error", "errored"].includes(task.status) ? "failed" : activeDelegation(task.status) ? "running" : task.status;

@@ -12,6 +12,7 @@ mod project_images;
 mod runtime;
 #[path = "terminal.rs"]
 mod terminal;
+use base64::Engine as _;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -175,7 +176,7 @@ pub struct Workbench;
 impl Workbench {
     /// Returns the native bridge API version.
     pub fn api_version() -> u32 {
-        8
+        9
     }
 
     /// Opens only the new data directory. No old Oint data is inspected.
@@ -880,15 +881,104 @@ impl Workbench {
     ) -> Result<TurnView, String> {
         bounded(&session_id, 256, "会话 ID")?;
         bounded(&command_id, 256, "命令 ID")?;
-        bounded(&text, 64 * 1024, "输入")?;
+        bounded(&text, oint_core::MAX_INPUT_BYTES, "输入")?;
         current(&sys)?
             .call(false, |reply| Command::Start {
                 session: session_id,
                 command: command_id,
                 text,
+                attachments: Vec::new(),
                 reply,
             })
             .await
+    }
+
+    pub async fn start_turn_with_attachments(
+        sys: System,
+        session_id: String,
+        command_id: String,
+        text: String,
+        attachments: Vec<AttachmentView>,
+    ) -> Result<TurnView, String> {
+        bounded(&session_id, 256, "会话 ID")?;
+        bounded(&command_id, 256, "命令 ID")?;
+        if text.len() > oint_core::MAX_INPUT_BYTES {
+            return Err("输入超过 10 MiB".into());
+        }
+        let attachments = attachments
+            .into_iter()
+            .map(|value| oint_core::MessageAttachment {
+                id: value.id,
+                name: value.name,
+                media_type: value.media_type,
+                size: value.size,
+                hash: value.hash,
+            })
+            .collect();
+        current(&sys)?
+            .call(false, |reply| Command::Start {
+                session: session_id,
+                command: command_id,
+                text,
+                attachments,
+                reply,
+            })
+            .await
+    }
+
+    pub async fn import_attachment(
+        sys: System,
+        name: String,
+        media_type: String,
+        data: String,
+    ) -> Result<AttachmentView, String> {
+        bounded(&name, 512, "附件名称")?;
+        bounded(&media_type, 128, "附件 MIME 类型")?;
+        if data.len() > oint_core::MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 + 4 {
+            return Err("附件编码超过 10 MiB 上限".into());
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| "附件 Base64 编码无效")?;
+        if bytes.len() > 10 * 1024 * 1024 {
+            return Err("单个附件不能超过 10 MiB".into());
+        }
+        current(&sys)?
+            .call(false, |reply| Command::ImportAttachment {
+                name,
+                media_type,
+                bytes,
+                reply,
+            })
+            .await
+            .map(Into::into)
+    }
+
+    pub async fn read_attachment(
+        sys: System,
+        attachment: AttachmentView,
+    ) -> Result<String, String> {
+        if attachment.size > 10 * 1024 * 1024 {
+            return Err("附件超过读取限制".into());
+        }
+        let attachment = oint_core::MessageAttachment {
+            id: attachment.id,
+            name: attachment.name,
+            media_type: attachment.media_type,
+            size: attachment.size,
+            hash: attachment.hash,
+        };
+        let bytes = current(&sys)?
+            .call(false, |reply| Command::ReadAttachment {
+                attachment: attachment.clone(),
+                reply,
+            })
+            .await?;
+        Ok(format!(
+            "data:{};base64,{}",
+            attachment.media_type,
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ))
     }
 
     /// Requests cancellation of an active agent turn.

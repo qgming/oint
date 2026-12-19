@@ -90,6 +90,25 @@ test("handles delegation, mailbox messages, and MCP using distinct labels", () =
   expect(presentTool(tool("mcp__files__read", { path: "src/main.ts" })).kind).toBe("mcp");
 });
 
+test("native Codex agent activities expose only dispatched, received, or sent content", () => {
+  const dispatch = presentTool(tool("spawn_agent", {
+    type: "subAgentActivity", kind: "started", agentThreadId: "child", agentPath: "workers/reviewer",
+    prompt: "Inspect this patch.", cwd: "C:/repo",
+  }, { type: "subAgentActivity", kind: "started", agentThreadId: "child", agentPath: "workers/reviewer" }));
+  expect(dispatch.agent).toMatchObject({ action: "dispatch", name: "workers/reviewer", task: "Inspect this patch.", childSessionId: "child" });
+  expect(dispatch.agent?.task).not.toContain("C:/repo");
+
+  const received = presentTool(tool("subagent_result", {
+    type: "subAgentActivity", kind: "completed", agentThreadId: "child", agentPath: "workers/reviewer",
+  }, { type: "subAgentActivity", kind: "completed", agentThreadId: "child", agentPath: "workers/reviewer", summary: "Found one issue." }));
+  expect(received.agent).toMatchObject({ action: "received", name: "workers/reviewer", content: "Found one issue." });
+
+  const sent = presentTool(tool("send_message", {
+    type: "subAgentActivity", kind: "interacted", agentThreadId: "child", agentPath: "workers/reviewer",
+  }, { type: "subAgentActivity", kind: "interacted", agentThreadId: "child", agentPath: "workers/reviewer", content: "Please check edge cases." }));
+  expect(sent.agent).toMatchObject({ action: "sent", name: "workers/reviewer", content: "Please check edge cases." });
+});
+
 test("exposes local image paths but validates embedded image signatures", () => {
   const local = presentTool(tool("view_image", { path: "C:/repo/assets/screen.png" }));
   expect(local).toMatchObject({ kind: "image", imagePath: "C:/repo/assets/screen.png" });

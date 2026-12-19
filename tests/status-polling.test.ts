@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { createProjectAndSession, openApp } from "./workbench";
-import { statusAgents, statusElapsed, type StatusAgent } from "../src/workspace/status/agents";
+import { statusAgentName, statusAgents, statusElapsed, type StatusAgent } from "../src/workspace/status/agents";
 import type { CollaborationState } from "../src/collaboration/types";
 
 test("session status loads Git and collaboration only after opening the menu", async () => {
@@ -28,6 +28,12 @@ test("session status formats real Git branch upstream counts and combined change
   expect(app.texts()).toContain("feature/native");
   expect(app.texts()).toContain("origin/feature/native ↑2 ↓3");
   expect(app.accessibility("id:session-status-diff")?.label).toBe("差异: +12 −4");
+});
+
+test("session status displays only the final segment of qualified agent names", () => {
+  expect(statusAgentName("/root/reviewer")).toBe("reviewer");
+  expect(statusAgentName("C:\\agents\\worker")).toBe("worker");
+  expect(statusAgentName("reviewer")).toBe("reviewer");
 });
 
 test("session status descendants sort active native agents and use only their recorded times", () => {

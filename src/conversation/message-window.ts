@@ -8,6 +8,15 @@ function orderedMessages(messages: Message[]): Message[] {
     : [...new Map(messages.map((message) => [message.sequence, message])).values()].sort((first, second) => first.sequence - second.sequence);
 }
 
+function reuseMessage(previous: Message, incoming: Message): Message {
+  if (sameRecord(previous, incoming)) return previous;
+  const savedAttachments = previous.attachments ?? [];
+  const nextAttachments = incoming.attachments ?? [];
+  if (savedAttachments.length !== nextAttachments.length || !nextAttachments.every((attachment, position) => sameRecord(savedAttachments[position]!, attachment))) return incoming;
+  const normalized = { ...incoming, attachments: previous.attachments };
+  return sameRecord({ ...previous, attachments: previous.attachments }, normalized) ? previous : normalized;
+}
+
 export function mergeMessages(current: Message[], incoming: Message[]): Message[] {
   if (incoming.length === 0) return current;
   const previous = orderedMessages(current);
@@ -20,7 +29,7 @@ export function mergeMessages(current: Message[], incoming: Message[]): Message[
     const next = latest[latestIndex];
     if (saved.sequence < next.sequence) { items.push(saved); previousIndex++; }
     else if (saved.sequence > next.sequence) { items.push(next); latestIndex++; }
-    else { items.push(sameRecord(saved, next) ? saved : next); previousIndex++; latestIndex++; }
+    else { items.push(reuseMessage(saved, next)); previousIndex++; latestIndex++; }
   }
   while (previousIndex < previous.length) items.push(previous[previousIndex++]);
   while (latestIndex < latest.length) items.push(latest[latestIndex++]);

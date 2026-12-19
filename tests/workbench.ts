@@ -1,5 +1,5 @@
 import { open } from "nsh/test";
-import type { GitOverview, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, Project, Session, SessionPage } from "../src/workbench";
+import type { Attachment, GitOverview, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, Project, Session, SessionPage } from "../src/workbench";
 import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
 
@@ -10,6 +10,7 @@ export function fakeWorkbench() {
   let catalogSequence = 1;
   let nextId = 1;
   const savedPreferences = new Map<string, string>();
+  const storedAttachments = new Map<string, Uint8Array>();
   const defaultBackends: Backend[] = [
     { id: "claude", label: "Claude", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
     { id: "codex", label: "Codex", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
@@ -66,7 +67,8 @@ export function fakeWorkbench() {
     commandError: "",
     turnBehavior: "complete",
     failNextStarts: 0,
-    startRequests: [] as { sessionId: string; commandId: string; text: string }[],
+    startRequests: [] as { sessionId: string; commandId: string; text: string; attachments: Attachment[] }[],
+    importedAttachments: [] as Attachment[],
     catalogRefreshes: 0,
     backendChanges: [] as { backend: string; enabled: boolean; path: string; model: string }[],
     defaultChanges: [] as { backend: string; permissionMode: string }[],
@@ -102,7 +104,7 @@ export function fakeWorkbench() {
       collaborationState: null,
     };
   };
-  const append = (sessionId: string, role: string, text: string) => {
+  const append = (sessionId: string, role: string, text: string, attachments: Attachment[] = []) => {
     const items = model.messages.get(sessionId) ?? [];
     const message: Message = {
       id: `message-${nextId++}`,
@@ -113,6 +115,7 @@ export function fakeWorkbench() {
       text,
       textBytes: new TextEncoder().encode(text).length,
       textTruncated: false,
+      attachments,
     };
     items.push(message);
     model.messages.set(sessionId, items);
@@ -138,6 +141,32 @@ export function fakeWorkbench() {
     model.turns.set(session.id, { activeTurnId: null, lastStatus: null });
     changed();
     return session;
+  };
+  const startFixtureTurn = async (sessionId: string, commandId: string, text: string, attachments: Attachment[] = []) => {
+    model.startRequests.push({ sessionId, commandId, text, attachments });
+    if (model.failNextStarts > 0) { model.failNextStarts--; throw new Error("fixture send failed"); }
+    const approval = model.turnBehavior === "approve";
+    const slow = model.turnBehavior === "wait";
+    const session = model.overview.sessions.find((item) => item.id === sessionId)!;
+    const turnId = `turn-${commandId}`;
+    const status = approval ? "awaitingApproval" : slow ? "running" : "completed";
+    const startedAt = Date.now();
+    append(sessionId, "user", text, attachments);
+    const turnMessages = model.messages.get(sessionId)!;
+    turnMessages[turnMessages.length - 1] = { ...turnMessages[turnMessages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: status === "completed" ? startedAt : null, turnStatus: status };
+    session.updatedAt += 1;
+    if (approval) {
+      model.approvals.set(sessionId, [{ id: `approval-${nextId++}`, sessionId, sourceName: "Fixture Agent", turnId, summary: "允许本地验证步骤继续？",
+        choices: [{ id: "allow", label: "允许" }, { id: "deny", label: "拒绝" }], questions: [], form: false, formErrors: [], url: "" }]);
+    }
+    session.status = status;
+    model.turns.set(sessionId, { activeTurnId: slow || approval ? turnId : null, lastStatus: status });
+    if (!slow && !approval) {
+      append(sessionId, "assistant", `fixture: ${text}`);
+      turnMessages[turnMessages.length - 1] = { ...turnMessages[turnMessages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: startedAt, turnStatus: status };
+    }
+    changed();
+    return { id: turnId, replayed: false, status };
   };
   const modules = {
     "oint-workbench": {
@@ -306,6 +335,18 @@ export function fakeWorkbench() {
         model.imageReads++;
         return "data:image/png;base64,iVBORw0KGgo=";
       },
+      "Workbench.importAttachment": async (name: string, mediaType: string, data: string): Promise<Attachment> => {
+        const hash = `sha256-${data.length}-${Array.from(data).reduce((sum, character) => (sum * 31 + character.charCodeAt(0)) >>> 0, 7).toString(16)}`;
+        const attachment: Attachment = { id: `attachment-${hash}`, name, mediaType, size: Buffer.from(data, "base64").length, hash };
+        storedAttachments.set(hash, new Uint8Array(Buffer.from(data, "base64")));
+        model.importedAttachments.push(attachment);
+        return attachment;
+      },
+      "Workbench.readAttachment": async (attachment: Attachment) => {
+        const bytes = storedAttachments.get(attachment.hash);
+        if (!bytes) throw new Error("fixture attachment not found");
+        return `data:${attachment.mediaType};base64,${Buffer.from(bytes).toString("base64")}`;
+      },
       "Workbench.openLocalImage": async () => true,
       "Workbench.gitStageAll": async (_project: string, value: boolean) => {
         model.git = {
@@ -373,32 +414,8 @@ export function fakeWorkbench() {
         if (model.collaborationError) throw new Error(model.collaborationError);
         return JSON.stringify({ text: "操作已接收" });
       },
-      "Workbench.startTurn": async (sessionId: string, commandId: string, text: string) => {
-        model.startRequests.push({ sessionId, commandId, text });
-        if (model.failNextStarts > 0) { model.failNextStarts--; throw new Error("fixture send failed"); }
-        const approval = model.turnBehavior === "approve";
-        const slow = model.turnBehavior === "wait";
-        const session = model.overview.sessions.find((item) => item.id === sessionId)!;
-        const turnId = `turn-${commandId}`;
-        const status = approval ? "awaitingApproval" : slow ? "running" : "completed";
-        const startedAt = Date.now();
-        append(sessionId, "user", text);
-        const turnMessages = model.messages.get(sessionId)!;
-        turnMessages[turnMessages.length - 1] = { ...turnMessages[turnMessages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: status === "completed" ? startedAt : null, turnStatus: status };
-        session.updatedAt += 1;
-        if (approval) {
-          model.approvals.set(sessionId, [{ id: `approval-${nextId++}`, sessionId, sourceName: "Fixture Agent", turnId, summary: "允许本地验证步骤继续？",
-            choices: [{ id: "allow", label: "允许" }, { id: "deny", label: "拒绝" }], questions: [], form: false, formErrors: [], url: "" }]);
-        }
-        session.status = status;
-        model.turns.set(sessionId, { activeTurnId: slow || approval ? turnId : null, lastStatus: status });
-        if (!slow && !approval) {
-          append(sessionId, "assistant", `fixture: ${text}`);
-          turnMessages[turnMessages.length - 1] = { ...turnMessages[turnMessages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: startedAt, turnStatus: status };
-        }
-        changed();
-        return { id: turnId, replayed: false, status };
-      },
+      "Workbench.startTurn": async (sessionId: string, commandId: string, text: string) => startFixtureTurn(sessionId, commandId, text),
+      "Workbench.startTurnWithAttachments": async (sessionId: string, commandId: string, text: string, attachments: Attachment[]) => startFixtureTurn(sessionId, commandId, text, attachments),
       "Workbench.answerApproval": async (sessionId: string, approvalId: string, turnId: string, answer: { choice: string }) => {
         const allow = answer.choice === "allow";
         model.approvals.set(sessionId, []);

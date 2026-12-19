@@ -5,24 +5,29 @@ import { Icon } from "../design/icons";
 import { ModelPicker } from "./model-picker/model-picker";
 import { SlashCommandMenu } from "./slash-commands/slash-command-menu";
 import { useSlashCommands } from "./slash-commands/use-slash-commands";
-import type { AgentCatalog, Session } from "../workbench";
+import type { AgentCatalog, Attachment, Session } from "../workbench";
 import { Hint } from "../design/hint";
+import { AttachmentCards } from "./attachment-cards";
 
 export interface ConversationComposerProps {
   session: Session;
   catalog: AgentCatalog;
   value: string;
+  attachments: Attachment[];
+  pickingAttachments: boolean;
   sending: boolean;
   active: boolean;
   configuring: boolean;
   error: string;
-  queued: { id: string; text: string; status: "queued" | "sending" | "failed"; error?: string }[];
+  queued: { id: string; text: string; attachments?: Attachment[]; status: "queued" | "sending" | "failed"; error?: string }[];
   queuePaused: boolean;
   onChange(value: string): void;
+  onAttach(): void;
+  onRemoveAttachment(id: string): void;
   onSend(): void;
   onCancel(): void;
   onQueue(): void;
-  onEditQueued(message: { id: string; text: string }): void;
+  onEditQueued(message: { id: string; text: string; attachments?: Attachment[] }): void;
   onRemoveQueued(id: string): void;
   onRetryQueued(id: string): void;
   onSendQueuedNow(id: string): void;
@@ -34,9 +39,11 @@ const CIRCLE_BUTTON = `h-8 w-8 shrink-0 items-center justify-center rounded-full
 const QUEUE_ACTION = `h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS}`;
 
 export function ConversationComposer(props: ConversationComposerProps) {
-  const disabled = () => props.session.archived || props.sending;
+  const disabled = () => props.session.archived || props.sending || props.pickingAttachments;
+  const sendDisabled = () => disabled() || props.configuring;
+  const hasContent = () => !!props.value.trim() || props.attachments.length > 0;
   const configDisabled = () => disabled() || props.active || props.configuring;
-  const showStop = () => props.active && !props.value.trim();
+  const showStop = () => props.active && !hasContent();
   let input: InputRef | undefined;
   let commandList: CommandRef | undefined;
   const inputFocused = signal(false);
@@ -56,7 +63,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
     else { input?.focus(); input?.setSelection(selected.caret); }
   };
   const submit = () => {
-    if (slash.composing() || disabled()) return;
+    if (slash.composing() || sendDisabled()) return;
     if (slash.open()) { const command = slash.chosen(); if (command) selectCommand(command.name); }
     else if (props.active) props.onQueue();
     else props.onSend();
@@ -112,6 +119,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       : "border-border bg-muted")
                   }
                 >
+                  {!!message().attachments?.length && <AttachmentCards attachments={message().attachments!} testID={`queued-attachments-${message().id}`} size={56} />}
                   <View class="min-w-0 flex-row items-center gap-2.5">
                     {message().status === "sending" && (
                       <Icon name="loader" size={13} class="animate-spin text-muted-foreground motion-reduce:animate-none" />
@@ -120,7 +128,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       <Icon name="circleAlert" size={13} class="text-destructive" />
                     )}
                     <Text class="min-w-0 flex-1 line-clamp-2 text-xs leading-5 text-foreground">
-                      {message().text}
+                      {message().text || (message().attachments?.length ? "附件消息" : "")}
                     </Text>
                     <View class="shrink-0 flex-row items-center gap-0.5">
                       {message().status === "queued" && (
@@ -180,6 +188,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
       {slash.open() && <SlashCommandMenu backend={props.session.backend} picker={slash} executingDisabled={disabled() || props.active || props.configuring}
         onSelect={selectCommand} onDismiss={dismissCommands} onRef={(ref) => { commandList = ref; }} />}
       <View class="rounded-2xl border border-input bg-card transition-colors focus-within:border-ring dark:bg-input/30">
+        {!!props.attachments.length && <View class="px-2 pt-2"><AttachmentCards attachments={props.attachments} testID="composer-attachments"
+          onRemove={props.onRemoveAttachment} disabled={sendDisabled()} /></View>}
         <Input
           testID="message-input"
           ref={(ref) => { input = ref; }}
@@ -212,11 +222,12 @@ export function ConversationComposer(props: ConversationComposerProps) {
           <Button
             testID="composer-attach"
             class={`${CIRCLE_BUTTON} border border-border text-muted-foreground hover:bg-accent hover:text-foreground`}
-            disabled
+            disabled={sendDisabled()}
             accessibilityLabel="添加文件或图片"
-            tooltip={<Hint text="添加文件或图片尚未接入原生工作台" />}
+            tooltip={<Hint text={props.pickingAttachments ? "正在添加附件…" : "添加文件或图片"} />}
+            onPress={props.onAttach}
           >
-            <Icon name="plus" size={16} />
+            <Icon name={props.pickingAttachments ? "loader" : "plus"} size={16} class={props.pickingAttachments ? "animate-spin motion-reduce:animate-none" : ""} />
           </Button>
           <View class="min-w-0 flex-1" />
           <ModelPicker
@@ -242,7 +253,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
             <Button
               testID="queue-message"
               class={`${CIRCLE_BUTTON} bg-primary text-primary-foreground hover:opacity-90`}
-              disabled={disabled() || !props.value.trim()}
+              disabled={sendDisabled() || !hasContent()}
               accessibilityLabel="排队发送消息"
               tooltip={<Hint text="当前回复完成后发送" />}
               onPress={props.onQueue}
@@ -253,7 +264,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
             <Button
               testID="send-message"
               class={`${CIRCLE_BUTTON} bg-primary text-primary-foreground hover:opacity-90`}
-              disabled={disabled() || !props.value.trim()}
+              disabled={sendDisabled() || !hasContent()}
               accessibilityLabel="发送消息"
               tooltip={<Hint text="发送消息（Enter；Shift+Enter 换行）" />}
               onPress={props.onSend}

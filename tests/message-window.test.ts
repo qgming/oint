@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
-import type { SessionPage } from "../src/workbench";
-import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "../src/conversation/message-window";
+import type { Attachment, SessionPage } from "../src/workbench";
+import { fillLatestGap, latestWindow, mergeMessages, olderWindow, refreshCachedActivity, type MessageWindow } from "../src/conversation/message-window";
 
 function page(items: SessionPage["items"], nextBefore: number | null): SessionPage {
   return {
@@ -17,6 +17,43 @@ function message(sequence: number, text: string): SessionPage["items"][number] {
     text, textBytes: text.length, textTruncated: false,
   };
 }
+
+test("reuses messages when fresh attachment arrays are empty or omitted", () => {
+  const saved = { ...message(1, "text"), attachments: [] };
+  const current = [saved];
+  expect(mergeMessages(current, [{ ...saved, attachments: [] }])).toBe(current);
+  expect(mergeMessages(current, [message(1, "text")])).toBe(current);
+  const legacy = [message(1, "text")];
+  expect(mergeMessages(legacy, [{ ...legacy[0]!, attachments: [] }])).toBe(legacy);
+});
+
+test("reuses unchanged attachment metadata and arrays across message polls", () => {
+  const attachment: Attachment = { id: "hash", name: "photo.png", mediaType: "image/png", size: 12, hash: "hash" };
+  const saved = { ...message(1, "partial"), attachments: [attachment] };
+  const current = [saved];
+  expect(mergeMessages(current, [{ ...saved, attachments: [{ ...attachment }] }])).toBe(current);
+  const updated = mergeMessages(current, [{ ...saved, text: "completed", attachments: [{ ...attachment }] }]);
+  expect(updated[0]?.text).toBe("completed");
+  expect(updated[0]?.attachments).toBe(saved.attachments);
+  expect(updated[0]?.attachments?.[0]).toBe(attachment);
+});
+
+test("retains changed attachment metadata and attachment order", () => {
+  const attachment: Attachment = { id: "hash", name: "photo.png", mediaType: "image/png", size: 12, hash: "hash" };
+  const saved = { ...message(1, "text"), attachments: [attachment] };
+  const current = [saved];
+  for (const change of [{ id: "different" }, { name: "renamed.png" }, { mediaType: "image/jpeg" }, { size: 13 }, { hash: "different" }]) {
+    const incoming = { ...saved, attachments: [{ ...attachment, ...change }] };
+    expect(mergeMessages(current, [incoming])[0]).toBe(incoming);
+  }
+  const removed = { ...saved, attachments: [] };
+  expect(mergeMessages(current, [removed])[0]).toBe(removed);
+  const second = { ...attachment, id: "second", hash: "second" };
+  const added = { ...saved, attachments: [attachment, second] };
+  expect(mergeMessages(current, [added])[0]).toBe(added);
+  const reordered = { ...saved, attachments: [second, attachment] };
+  expect(mergeMessages([added], [reordered])[0]).toBe(reordered);
+});
 
 test("merges newly streamed messages without following them to the bottom", () => {
   const current: MessageWindow = {

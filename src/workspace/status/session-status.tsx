@@ -39,11 +39,6 @@ export function SessionStatus(props: SessionStatusProps) {
   const sync = () => [view.git()?.ahead ? "↑" + view.git()!.ahead : "", view.git()?.behind ? "↓" + view.git()!.behind : ""].filter(Boolean).join(" ");
   const gitDetail = () => [view.git()?.upstream ?? "", sync()].filter(Boolean).join(" ");
   const status = () => props.session.status;
-  let previous = props.session.id;
-  effect(() => {
-    const id = props.session.id;
-    untracked(() => { if (previous !== id) { previous = id; open.set(false); } });
-  });
   const click = (action: () => void) => { open.set(false); action(); };
   return <Popover open={open()} onOpenChange={({ open: value, reason }) => {
     if (!value && reason === "focus") return;

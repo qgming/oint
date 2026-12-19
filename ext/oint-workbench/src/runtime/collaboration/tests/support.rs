@@ -86,6 +86,7 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         store,
         fixture: None,
         connections: HashMap::new(),
+        attachment_starts: HashMap::new(),
         last: HashMap::new(),
         failures: HashMap::new(),
         catalog: Some(catalog),
