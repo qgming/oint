@@ -1,4 +1,4 @@
-import { effect, signal } from "nsh";
+import { batch, cleanup, computed, effect, signal } from "nsh";
 import { messageText, toolInput, NATIVE_TRANSCRIPT_MESSAGE_PREFIX, type Message } from "../../workbench";
 
 export function canRetainLoadedBody(
@@ -20,13 +20,15 @@ export function useMessageBody(message: () => Message, input = false, automatic:
   let identity = "";
   let version = -1;
   let generation = 0;
-  const preview = () => input ? message().toolInput : message().text;
-  const total = () => input ? message().toolInputBytes : message().textBytes;
-  const text = () => body() ?? preview();
-  const offset = () => loaded() || new TextEncoder().encode(preview()).length;
-  const remaining = () => offset() < total();
+  const preview = computed(() => input ? message().toolInput : message().text);
+  const total = computed(() => input ? message().toolInputBytes : message().textBytes);
+  const text = computed(() => body() ?? preview());
+  const previewBytes = computed(() => !input && !message().textTruncated ? total() : new TextEncoder().encode(preview()).length);
+  const offset = computed(() => loaded() || previewBytes());
+  const remaining = computed(() => offset() < total());
   let previousPreview = "";
   let previousTotal = 0;
+  cleanup(() => { generation += 1; });
 
   effect(() => {
     const current = message();
@@ -61,8 +63,10 @@ export function useMessageBody(message: () => Message, input = false, automatic:
       const chunk = await (input ? toolInput(id, start) : messageText(id, start));
       if (!valid()) return;
       if (!chunk) throw new Error(input ? "未能读取工具输入" : "未能读取剩余正文");
-      body.set(current + chunk);
-      loaded.set(start + new TextEncoder().encode(chunk).length);
+      batch(() => {
+        body.set(current + chunk);
+        loaded.set(start + new TextEncoder().encode(chunk).length);
+      });
     } catch (reason) {
       if (valid()) error.set(reason instanceof Error ? reason.message : String(reason));
     } finally {

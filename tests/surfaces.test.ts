@@ -7,6 +7,8 @@ test("theme selection persists independent light and dark styles", async () => {
   await app.press("id:navigation-settings");
   await app.press("id:settings-appearance-light");
   await app.waitUntil(() => model.preferences.get("appearance") === "light");
+  expect(app.viewStyle("id:theme-classic")?.borderWidths).toBeFalsy();
+  expect(app.viewStyle("id:theme-classic")?.backgroundColor).toBe(app.viewStyle("id:theme-blue")?.backgroundColor);
   expect(app.accessibility("id:theme-classic")?.selected).toBe(true);
   await app.press("id:theme-blue");
   await app.waitUntil(() => model.preferences.get("lightStyle") === "blue");
@@ -56,7 +58,12 @@ test("archive settings require confirmation before deleting the selected record"
   await app.press("id:navigation-history-session-session-2-menu");
   await app.press("id:navigation-history-session-session-2-archive");
   await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-about");
+  const settingsCardBackground = app.viewStyle("id:settings-update-card")?.backgroundColor;
   await app.press("id:settings-tab-archive");
+  const archiveCard = "id:settings-archived-session-2";
+  expect(app.viewStyle(archiveCard)?.borderWidths).toBeFalsy();
+  expect(app.viewStyle(archiveCard)?.backgroundColor).toBe(settingsCardBackground);
   await app.press("id:settings-delete-session-2");
   expect(model.overview.sessions).toHaveLength(1);
   await app.press("id:confirmation-dialog-confirm");

@@ -27,6 +27,31 @@ test("reuses messages when fresh attachment arrays are empty or omitted", () => 
   expect(mergeMessages(legacy, [{ ...legacy[0]!, attachments: [] }])).toBe(legacy);
 });
 
+test("merges a small latest page without comparing every historical row", () => {
+  let sequenceReads = 0;
+  const history = Array.from({ length: 6_000 }, (_, index) => ({
+    ...message(index + 1, "history"),
+    get sequence() { sequenceReads += 1; return index + 1; },
+  }));
+  const latest = history.slice(-40).map((item) => ({ ...item }));
+  sequenceReads = 0;
+  expect(mergeMessages(history, latest)).toBe(history);
+  expect(sequenceReads < history.length * 2 + 200).toBe(true);
+  latest[39] = { ...latest[39]!, text: "streamed tail" };
+  const updated = mergeMessages(history, latest);
+  expect(updated[0]).toBe(history[0]);
+  expect(updated.at(-1)!.text).toBe("streamed tail");
+});
+
+test("lazy message merging preserves unchanged gaps and normalizes unordered pages", () => {
+  const current = [message(1, "first"), message(3, "third"), message(5, "fifth")];
+  const updated = mergeMessages(current, [message(2, "second"), { ...current[1]!, text: "updated" }]);
+  expect(updated.map((item) => item.text)).toEqual(["first", "second", "updated", "fifth"]);
+  expect(updated[0]).toBe(current[0]);
+  expect(updated[3]).toBe(current[2]);
+  expect(mergeMessages([...current].reverse(), [current[1]!]).map((item) => item.sequence)).toEqual([1, 3, 5]);
+});
+
 test("reuses unchanged attachment metadata and arrays across message polls", () => {
   const attachment: Attachment = { id: "hash", name: "photo.png", mediaType: "image/png", size: 12, hash: "hash" };
   const saved = { ...message(1, "partial"), attachments: [attachment] };

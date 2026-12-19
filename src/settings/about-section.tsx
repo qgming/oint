@@ -3,7 +3,8 @@ import { Button, Dialog, TextView } from "nsh/base";
 import { checkForUpdate, downloadUpdate, installAndRestart, type AppUpdate, type UpdateProgress } from "nsh/updater";
 import logo from "../../assets/branding/oint.png";
 import { Icon } from "../design/icons";
-import { ICON_BUTTON, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from "../design/controls";
+import { CARD_BUTTON, ICON_BUTTON, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from "../design/controls";
+import { downloadPercentage, downloadStatusText } from "./update-progress";
 
 interface AboutSectionProps {
   version?: string;
@@ -106,20 +107,12 @@ export function AboutSection(props: AboutSectionProps) {
     switch (updateStatus()) {
       case "checking": return "正在后台检查更新…";
       case "current": return application.development ? "开发运行不执行自动更新检查，请前往 GitHub 查看。" : "当前已是最新版本。";
-      case "downloading": {
-        const progress = downloadProgress();
-        if (!progress) return "正在下载更新…";
-        const received = formatBytes(progress.received);
-        return progress.total ? `正在下载更新… ${received} / ${formatBytes(progress.total)}` : `正在下载更新… ${received}`;
-      }
+      case "downloading": return downloadStatusText(downloadProgress());
       case "installing": return "更新已下载，正在重启并安装…";
       default: return "";
     }
   };
-  const progressValue = () => {
-    const progress = downloadProgress();
-    return progress?.total ? Math.min(100, Math.round(progress.received / progress.total * 100)) : 0;
-  };
+  const progressValue = () => downloadPercentage(downloadProgress());
 
   return <View class="gap-3">
     <View testID="settings-update-card" class="flex-row items-center gap-4 rounded-xl bg-muted/30 p-4">
@@ -135,21 +128,23 @@ export function AboutSection(props: AboutSectionProps) {
         {!!updateError() && <Text role="alert" testID="settings-update-error" class="text-[11px] leading-4 text-destructive">{updateError()}</Text>}
       </View>
       <Button testID="settings-update-action" class={update() ? PRIMARY_BUTTON + " shrink-0" : OUTLINE_BUTTON + " shrink-0"} disabled={updateBusy()} busy={updateStatus() === "checking" || updateStatus() === "downloading" || updateStatus() === "installing"} onPress={() => { if (update()) void downloadAvailableUpdate(); else void checkUpdates(); }}>
-        <Icon name={update() ? "download" : updateStatus() === "checking" ? "loader" : "refresh"} size={14} />
+        <Icon name={update() ? "download" : "refresh"} size={14} class={updateStatus() === "checking" ? "animate-spin motion-reduce:animate-none" : ""} />
         <Text>{actionText()}</Text>
       </Button>
     </View>
 
-    <Button testID="settings-author-link" class="min-h-12 flex-row items-center gap-3 rounded-xl bg-muted/30 px-4 text-left hover:bg-muted/50" onPress={() => { void openUrlSafely(AUTHOR_URL); }}>
-        <Text class="flex-1 text-[13px] text-muted-foreground">作者</Text>
-        <Text class="text-[13px] font-medium">qgming</Text>
-        <Icon name="external" size={14} class="text-muted-foreground" />
-    </Button>
-    <Button testID="settings-repository-link" class="min-h-12 flex-row items-center gap-3 rounded-xl bg-muted/30 px-4 text-left hover:bg-muted/50" onPress={() => { void openUrlSafely(REPOSITORY_URL); }}>
-        <Text class="flex-1 text-[13px] text-muted-foreground">开源地址</Text>
-        <Text class="text-[13px] font-medium">qgming/oint</Text>
-        <Icon name="external" size={14} class="text-muted-foreground" />
-    </Button>
+    <View class="flex-row gap-2">
+      <Button testID="settings-author-link" class={CARD_BUTTON + " min-w-0 flex-1 px-3"} onPress={() => { void openUrlSafely(AUTHOR_URL); }}>
+        <Text class="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">作者</Text>
+        <Text class="text-[11px] font-medium">qgming</Text>
+        <Icon name="external" size={13} class="text-muted-foreground" />
+      </Button>
+      <Button testID="settings-repository-link" class={CARD_BUTTON + " min-w-0 flex-1 px-3"} onPress={() => { void openUrlSafely(REPOSITORY_URL); }}>
+        <Text class="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">开源地址</Text>
+        <Text class="min-w-0 truncate text-[11px] font-medium">qgming/oint</Text>
+        <Icon name="external" size={13} class="text-muted-foreground" />
+      </Button>
+    </View>
 
     {update() && <Dialog testID="settings-update-notes-modal" open={notesOpen()} accessibilityLabel={`Oint ${update()!.version} 更新日志`} onOpenChange={({ open }) => notesOpen.set(open)} class="m-auto w-[92%] max-w-[560px] gap-4 rounded-xl border border-border bg-background p-5 text-foreground shadow-xl" backdropClass="bg-black/30">
       <View class="flex-row items-center gap-3">
@@ -168,8 +163,4 @@ export function AboutSection(props: AboutSectionProps) {
 
 function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
-}
-
-function formatBytes(bytes: number): string {
-  return bytes >= 1024 * 1024 ? (bytes / 1024 / 1024).toFixed(1) + " MiB" : Math.max(0, Math.round(bytes / 1024)) + " KiB";
 }

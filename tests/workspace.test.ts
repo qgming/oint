@@ -1,4 +1,7 @@
 import { expect, test } from "nsh/test";
+import { resolve } from "path";
+import { pathToFileURL } from "url";
+import { pasteAttachments } from "../src/conversation/attachments";
 import { clearBackendModelCacheForTests } from "../src/agents/models";
 import type { Message, Project, Session, SessionPage } from "../src/workbench";
 import { groupHistory, isActive, sessionStatus, visibleSessions } from "../src/navigation/navigation";
@@ -706,6 +709,52 @@ test("project emoji picker browses categorized faces and persists the selection"
   await app.press("id:project-edit-icon-emoji-smile");
   await app.press("id:project-edit-dialog-confirm");
   await app.waitUntil(() => model.overview.projects[0]!.icon === "emoji-smile");
+});
+
+test("oversized pasted attachments report the input size limit", async () => {
+  await expect(pasteAttachments([], {
+    text: "", html: "", files: [], uris: [], tooLarge: [{ name: "large.png", type: "image/png", size: 11 * 1024 * 1024 }],
+  })).rejects.toThrow("large.png 超过 10 MiB");
+});
+
+test("project emoji category tabs show their category emoji before the label", async () => {
+  const { app } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:navigation-project-menu-project-1");
+  await app.press("id:project-edit");
+  await app.press("id:project-edit-icon");
+  expect(app.texts()).toContain("常用");
+  expect(app.texts()).toContain("🚀");
+  await app.press("id:project-edit-emoji-category-表情");
+  expect(app.texts()).toContain("😀");
+  await app.press("id:project-edit-icon-emoji-smile");
+  await app.press("id:project-edit-icon");
+  expect(app.layout("id:project-edit-external-icon")!.y).toBe(app.layout("id:project-edit-reset-icon")!.y);
+});
+
+test("message input preserves pasted text and adds pasted file attachments", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.paste("id:message-input", { text: "从剪贴板粘贴的文本" });
+  expect(app.value("id:message-input")).toBe("从剪贴板粘贴的文本");
+  await app.paste("id:message-input", { files: [resolve("assets/branding/oint.png")] });
+  await app.waitUntil(() => model.importedAttachments.some((attachment) => attachment.name === "oint.png"));
+  expect(app.value("id:message-input")).toBe("从剪贴板粘贴的文本");
+  expect(app.shows("id:composer-attachments-" + model.importedAttachments[0]!.id)).toBe(true);
+});
+
+test("message input imports copied local file URLs and sends them as attachments", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.paste("id:message-input", { uris: [pathToFileURL(resolve("tests/fixtures/pasted-file.md")).href] });
+  await app.waitUntil(() => model.importedAttachments.length === 1);
+  const attachment = model.importedAttachments[0]!;
+  expect(attachment.name).toBe("pasted-file.md");
+  expect(attachment.mediaType).toBe("text/markdown");
+  expect(app.value("id:message-input")).toBe("");
+  await app.press("id:send-message");
+  await app.waitUntil(() => model.startRequests.length === 1);
+  expect(model.startRequests[0]!.attachments).toEqual([attachment]);
 });
 
 test("project avatars use the native image picker and save without changing the directory", async () => {

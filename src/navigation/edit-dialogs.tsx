@@ -1,4 +1,4 @@
-import { Button, Input, Menu, MenuItem, Tab, Tabs } from "nsh/base";
+import { Button, Input, Menu, MenuItem } from "nsh/base";
 import { cleanup, effect, Picker, Scroll, signal, Text, View, type InputRef, type ViewRef } from "nsh";
 import { MENU } from "../design/controls";
 import { Icon, ProjectIcon, PROJECT_ICON_CATEGORIES, PROJECT_ICONS, type ProjectIconCategory } from "../design/icons";
@@ -67,6 +67,7 @@ const COPY = {
 } as const;
 
 const INPUT = "h-[35px] min-w-0 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring disabled:opacity-50";
+const EMOJI_TAB = "min-h-8 flex-row items-center justify-center gap-1 rounded-md bg-muted/30 px-2 text-[11px] text-muted-foreground hover:bg-muted/50 selected:bg-muted/60 selected:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 function confirmationKey(target: ConfirmationTarget): string {
   return target.kind === "delete" ? `delete:${target.session.id}` : `remove-project:${target.project.id}`;
 }
@@ -205,23 +206,25 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
               <View accessibilityElementsHidden class="absolute -bottom-1 -right-1 h-5 w-5 items-center justify-center rounded-md border border-border bg-sidebar"><Icon name="pencil" size={11} /></View>
             </Button>}
           >
-            <Tabs orientation="horizontal" accessibilityLabel="Emoji 分类" class="flex-row flex-wrap gap-1 pb-1">
-              {PROJECT_ICON_CATEGORIES.map((category) => <Tab testID={`project-edit-emoji-category-${category}`} accessibilityLabel={category} selected={iconCategory() === category}
-                class="min-h-7 rounded-md px-2 text-[11px] text-muted-foreground hover:bg-accent selected:bg-accent selected:text-foreground" onPress={() => iconCategory.set(category)}>{category}</Tab>)}
-            </Tabs>
+            <View testID="project-edit-emoji-categories" class="flex-row flex-wrap gap-1 pb-1">
+              {PROJECT_ICON_CATEGORIES.map((category) => <Button testID={`project-edit-emoji-category-${category}`} accessibilityLabel={category} selected={iconCategory() === category}
+                class={EMOJI_TAB} onPress={() => iconCategory.set(category)}><Text class="text-base">{PROJECT_ICONS.find((item) => item.category === category)?.emoji}</Text><Text>{category}</Text></Button>)}
+            </View>
             <Scroll class="max-h-[276px]" contentClass="flex-row flex-wrap gap-1.5 p-1">
               {PROJECT_ICONS.filter((item) => item.category === iconCategory()).map((item) => <MenuItem
                 testID={`project-edit-icon-${item.id}`} role="menuitemradio" checked={icon() === item.id}
-                class={`h-[52px] w-[52px] items-center justify-center rounded-lg focus:bg-accent hover:bg-accent ${icon() === item.id ? "bg-accent" : ""}`}
+                class={`h-[60px] w-[60px] items-center justify-center rounded-lg focus:bg-accent hover:bg-accent ${icon() === item.id ? "bg-accent" : ""}`}
                 accessibilityLabel={item.label} tooltip={<Hint text={item.label} />} disabled={locked()}
                 onSelect={() => { if (!locked()) { icon.set(item.id); state.error.set(""); iconMenuOpen.set(false); } }}
-              ><ProjectIcon icon={item.id} name={name()} projectId={state.target()?.id} size={40} /></MenuItem>)}
+              ><ProjectIcon icon={item.id} name={name()} projectId={state.target()?.id} size={52} /></MenuItem>)}
             </Scroll>
-            <MenuItem testID="project-edit-external-icon" class="h-9 flex-row items-center gap-2 rounded-md px-2 text-xs hover:bg-accent focus:bg-accent"
-              disabled={locked()} onSelect={() => { iconMenuOpen.set(false); void pickImage(); }}><Icon name="image" size={15} /><Text>{COPY.externalProjectIcon}</Text></MenuItem>
-            {icon() !== "folder" && <MenuItem testID="project-edit-reset-icon"
-              class="h-9 flex-row items-center gap-2 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent focus:bg-accent"
-              disabled={locked()} onSelect={() => { icon.set("folder"); state.error.set(""); iconMenuOpen.set(false); }}><Icon name="rotateCcw" size={15} /><Text>{COPY.resetProjectIcon}</Text></MenuItem>}
+            <View class="mt-1 flex-row gap-2">
+            <Button testID="project-edit-external-icon" class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+              disabled={locked()} onPress={() => { iconMenuOpen.set(false); void pickImage(); }}><Icon name="image" size={16} /><Text>{COPY.externalProjectIcon}</Text></Button>
+            {icon() !== "folder" && <Button testID="project-edit-reset-icon"
+              class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+              disabled={locked()} onPress={() => { icon.set("folder"); state.error.set(""); iconMenuOpen.set(false); }}><Icon name="rotateCcw" size={16} /><Text>{COPY.resetProjectIcon}</Text></Button>}
+            </View>
           </Menu>
       </View>
       <View class="min-w-0 gap-2">

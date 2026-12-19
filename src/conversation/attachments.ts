@@ -1,5 +1,9 @@
 import { Picker } from "nsh";
+import { readFile, stat } from "fs/promises";
+import { basename } from "path";
+import { fileURLToPath } from "url";
 import { importAttachment, readAttachment, type Attachment } from "../workbench";
+import type { PasteEvent } from "nsh";
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_TOTAL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -71,15 +75,52 @@ export async function pickAttachments(existing: Attachment[]): Promise<Attachmen
   }
   const totalBytes = existing.reduce((total, attachment) => total + attachment.size, 0) + picked.reduce((total, item) => total + item.size, 0);
   if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error("每条消息的附件总大小不能超过 10 MiB");
-  const prepared: { name: string; mediaType: string; bytes: ArrayBuffer }[] = [];
-  for (const item of picked) {
-    const bytes = await item.file!.arrayBuffer();
+  return addAttachmentFiles(existing, picked.map((item) => ({ file: item.file!, name: item.name, mediaType: item.type, size: item.size })));
+}
+
+export async function pasteAttachments(existing: Attachment[], paste: PasteEvent, pasteMaxSize = MAX_ATTACHMENT_BYTES): Promise<Attachment[]> {
+  const attachmentLimit = Math.min(MAX_ATTACHMENT_BYTES, pasteMaxSize);
+  const files: { file?: File; name: string; mediaType: string; size: number; path?: string }[] = paste.files.map((file) => ({ file, name: file.name, mediaType: file.type, size: file.size }));
+  if (paste.tooLarge.length) {
+    const file = paste.tooLarge[0]!;
+    throw new Error(`${file.name} 超过 10 MiB，请选择更小的文件`);
+  }
+  for (const file of files) {
+    if (file.size > attachmentLimit) throw new Error(`${file.name} 超过 10 MiB，请选择更小的文件`);
+  }
+  for (const uri of paste.uris) {
+    let path: string;
+    try { path = fileURLToPath(uri); }
+    catch { throw new Error("剪贴板中的文件路径无效"); }
+    const name = basename(path);
+    if (!name) continue;
+    const metadata = await stat(path);
+    if (!metadata.isFile()) continue;
+    if (!Number.isSafeInteger(metadata.size) || metadata.size <= 0) throw new Error(`${name} 为空或无法读取`);
+    if (metadata.size > attachmentLimit) throw new Error(`${name} 超过 10 MiB，请选择更小的文件`);
+    files.push({ name, mediaType: attachmentMediaType(name), size: metadata.size, path });
+  }
+  return addAttachmentFiles(existing, files);
+}
+
+async function addAttachmentFiles(existing: Attachment[], items: { file?: File; name: string; mediaType: string; size: number; path?: string }[]): Promise<Attachment[]> {
+  if (!items.length) return existing;
+  for (const item of items) {
+    if (item.size > MAX_ATTACHMENT_BYTES) throw new Error(`${item.name} 超过 10 MiB，请选择更小的文件`);
+    if (!Number.isSafeInteger(item.size) || item.size <= 0) throw new Error(`${item.name} 为空或无法读取`);
+    if (!item.file && !item.path) throw new Error(`${item.name} 无法读取`);
+  }
+  const totalBytes = existing.reduce((total, attachment) => total + attachment.size, 0) + items.reduce((total, item) => total + item.size, 0);
+  if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error("每条消息的附件总大小不能超过 10 MiB");
+  const prepared: { name: string; mediaType: string; bytes: Uint8Array }[] = [];
+  for (const item of items) {
+    const bytes = item.file ? await item.file.arrayBuffer() : await readFile(item.path!);
     if (bytes.byteLength !== item.size) throw new Error(`${item.name} 未能完整读取，请重新选择`);
-    prepared.push({ name: item.name, mediaType: attachmentMediaType(item.name, item.type), bytes });
+    prepared.push({ name: item.name, mediaType: attachmentMediaType(item.name, item.mediaType), bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) });
   }
   const merged = new Map(existing.map((attachment) => [attachment.hash, attachment]));
   for (const item of prepared) {
-    const encoded = Buffer.from(item.bytes).toString("base64");
+    const encoded = Buffer.from(item.bytes.buffer, item.bytes.byteOffset, item.bytes.byteLength).toString("base64");
     const attachment = await importAttachment(item.name, item.mediaType, encoded);
     if (!merged.has(attachment.hash)) merged.set(attachment.hash, attachment);
     if (attachmentKind(attachment) === "image") cachePreview(attachment.hash, Promise.resolve(`data:${attachment.mediaType};base64,${encoded}`));

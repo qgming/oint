@@ -40,7 +40,7 @@ export function ThemePicker(props: {
     <View class="flex-row gap-2.5">
       {STYLES.map((style) => <Button testID={"theme-" + style} accessibilityLabel={LABELS[style]}
         selected={current() === style} disabled={props.disabled}
-        class={"min-w-0 flex-1 gap-2.5 rounded-[9px] border border-border bg-card p-1.5 pb-[9px] hover:border-muted-foreground selected:border-primary selected:ring-1 selected:ring-primary " + FOCUS}
+        class={"min-w-0 flex-1 gap-2.5 rounded-[9px] border-0 bg-muted/30 p-1.5 pb-[9px] hover:bg-muted/50 selected:bg-muted/30 " + FOCUS}
         onPress={() => props.onChange(colorScheme(), style)}>
         <Preview style={style} />
         <View class="flex-row items-center justify-between px-[3px]">

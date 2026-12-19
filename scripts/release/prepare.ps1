@@ -43,9 +43,9 @@ $commits = @(& git log '--format=- %s (%h)' $range)
 $notes = @($releaseDescription, '', '## 提交记录', '')
 $notes += if ($commits.Count) { $commits } else { '本次发布没有新的代码提交。' }
 ($notes -join [Environment]::NewLine) | Set-Content -LiteralPath $notesPath -Encoding utf8NoBOM
-
 [pscustomobject]@{
     outputDirectory = $out
     notesPath = $notesPath
     prerelease = $version.Split('+')[0].Contains('-').ToString().ToLowerInvariant()
+    releaseTag = $Tag
 }

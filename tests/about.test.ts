@@ -9,8 +9,9 @@ const availableUpdate = {
   shell: false,
 };
 
-async function openAbout(modules: NonNullable<OpenOptions["modules"]> = {}) {
+async function openAbout(modules: NonNullable<OpenOptions["modules"]> = {}, savedPreferences: Record<string, string> = {}) {
   const workbench = fakeWorkbench();
+  for (const [key, value] of Object.entries(savedPreferences)) workbench.model.preferences.set(key, value);
   const app = await open("../App.tsx", {
     width: 1180,
     height: 780,
@@ -56,6 +57,16 @@ test("about page checks for updates on startup and opens markdown release notes"
   await app.waitFor("id:settings-update-notes-modal");
   expect(app.texts().some((text) => text.includes("GitHub 发布日志"))).toBe(true);
   expect(app.shows("id:settings-update-notes-modal")).toBe(true);
+});
+
+test("about page checks stable updates without a beta setting", async () => {
+  const checked: unknown[] = [];
+  const app = await openAbout({
+    "nsh/updater": { checkForUpdate: (options: unknown) => { checked.push(options); return null; } },
+  });
+  await app.waitUntil(() => checked.length === 1);
+  expect(app.shows("id:settings-beta-update-toggle")).toBe(false);
+  expect(checked).toEqual([{ locale: "zh-CN" }]);
 });
 
 test("about page shows current version and retries a manual update check", async () => {

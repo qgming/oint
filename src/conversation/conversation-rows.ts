@@ -141,9 +141,12 @@ export function conversationRows(messages: Message[], activeTurnId?: string | nu
     if (letter.kind !== "receipt" && indexes.turns.has(letter.turn)) internalTurns.add(letter.turn);
     if (letter.kind === "receipt" && indexes.internalTurns.has(letter.turn)) standaloneReceiptTurns.add(letter.turn);
   }
-  const visibleMessages = messages.filter((message) => !standaloneReceiptTurns.has(message.turnId) && !(message.role === "user" && message.turnId && internalTurns.has(message.turnId)));
-  const timeline: ConversationMessage[] = [...visibleMessages, ...collaborationRows]
-    .sort((left, right) => left.createdAt - right.createdAt || left.sequence - right.sequence);
+  const visibleMessages = standaloneReceiptTurns.size || internalTurns.size
+    ? messages.filter((message) => !standaloneReceiptTurns.has(message.turnId) && !(message.role === "user" && message.turnId && internalTurns.has(message.turnId))) : messages;
+  const combined = collaborationRows.length ? [...visibleMessages, ...collaborationRows] : visibleMessages;
+  const compare = (left: Message, right: Message) => left.createdAt - right.createdAt || left.sequence - right.sequence;
+  const timeline: ConversationMessage[] = combined.every((message, index) => index === 0 || compare(combined[index - 1]!, message) <= 0)
+    ? combined : [...combined].sort(compare);
 
   for (const message of timeline) {
     if (!message.turnId) { order.push({ kind: "message", message }); continue; }
@@ -195,4 +198,63 @@ export function conversationRows(messages: Message[], activeTurnId?: string | nu
       ? saved : { ...row, message, process, timeline };
   });
   return sameItems(previous, retained) ? previous : retained;
+}
+
+export function createConversationRows() {
+  let savedMessages: Message[] = [];
+  let savedRows: ConversationRow[] = [];
+  let savedTurn: string | null | undefined;
+  let savedCollaboration: CollaborationState | null | undefined;
+  let savedSession = "";
+  return (messages: Message[], activeTurnId?: string | null, collaboration?: CollaborationState | null, sessionId = collaboration?.root ?? ""): ConversationRow[] => {
+    let next: ConversationRow[] | undefined;
+    if (savedTurn === activeTurnId && savedCollaboration === collaboration && savedSession === sessionId) {
+      let changedAt = 0;
+      while (changedAt < savedMessages.length && changedAt < messages.length && savedMessages[changedAt] === messages[changedAt]) changedAt += 1;
+      if (changedAt === savedMessages.length && changedAt === messages.length) next = savedRows;
+      else if (savedMessages.length === messages.length && changedAt === messages.length - 1) {
+        const previous = savedMessages.at(-1);
+        const incoming = messages.at(-1);
+        const row = savedRows.at(-1);
+        const stableTail = previous && incoming && previous.role !== "user" && previous.id === incoming.id
+          && previous.role === incoming.role && previous.turnId === incoming.turnId && previous.sequence === incoming.sequence
+          && previous.createdAt === incoming.createdAt && previous.turnStartedAt === incoming.turnStartedAt && previous.turnFinishedAt === incoming.turnFinishedAt;
+        const safeCollaboration = !!incoming && ["assistant", "error"].includes(incoming.role) || !collaboration?.tasks.length && !collaboration?.mailbox.length;
+        if (stableTail && safeCollaboration && row) {
+          if (row.message === previous) next = [...savedRows.slice(0, -1), { ...row, message: incoming! }];
+          else if (row.message.id === `activity-${incoming!.turnId}` && row.process.at(-1) === previous && row.timeline === row.process) {
+            const process = [...row.process.slice(0, -1), incoming!];
+            const message: ConversationMessage = { ...incoming!, id: row.message.id, role: "assistant", text: "", textBytes: 0, textTruncated: false };
+            next = [...savedRows.slice(0, -1), { ...row, message, process, timeline: process }];
+          }
+        }
+      } else if (changedAt === savedMessages.length && messages.length > savedMessages.length && !collaboration?.tasks.length && !collaboration?.mailbox.length) {
+        const previous = savedMessages.at(-1);
+        const row = savedRows.at(-1);
+        const appended = messages.slice(changedAt);
+        const sameTurn = previous?.turnId && row?.key === "response-" + previous.turnId
+          && appended.every((message, index) => {
+            const before = index ? appended[index - 1]! : previous;
+            return message.turnId === previous.turnId && message.role !== "user"
+              && (message.createdAt > before.createdAt || message.createdAt === before.createdAt && message.sequence >= before.sequence);
+          });
+        if (sameTurn && row) {
+          let response = row;
+          for (const message of appended) {
+            const process = response.message.id === "activity-" + message.turnId ? [...response.process] : [...response.process, response.message];
+            const answer = message.role === "assistant" || message.role === "error";
+            if (!answer) process.push(message);
+            response = { ...response, process, timeline: process, message: answer ? message : { ...message, id: "activity-" + message.turnId, role: "assistant", text: "", textBytes: 0, textTruncated: false } };
+          }
+          next = [...savedRows.slice(0, -1), response];
+        }
+      }
+    }
+    savedRows = next ?? conversationRows(messages, activeTurnId, collaboration, sessionId, savedRows);
+    savedMessages = messages;
+    savedTurn = activeTurnId;
+    savedCollaboration = collaboration;
+    savedSession = sessionId;
+    return savedRows;
+  };
 }

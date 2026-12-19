@@ -22,9 +22,9 @@ Push-Location -LiteralPath $sandbox
 try {
     New-Item -ItemType Directory -Path 'changelogs' | Out-Null
     $cases = @(
-        @{ tag = 'v0.1.3'; version = '0.1.3'; prerelease = 'false' },
-        @{ tag = 'v0.1.3+build.2'; version = '0.1.3'; prerelease = 'false' },
-        @{ tag = 'v0.1.3-beta.1+build.2'; version = '0.1.3-beta.1'; prerelease = 'true' }
+        @{ tag = 'v0.1.5'; version = '0.1.5'; prerelease = 'false' },
+        @{ tag = 'v0.1.5+build.2'; version = '0.1.5'; prerelease = 'false' },
+        @{ tag = 'v0.1.5-rc.1+build.2'; version = '0.1.5-rc.1'; prerelease = 'true' }
     )
     foreach ($case in $cases) {
         @{ name = 'Oint'; version = '0.0.0'; build = 1 } | ConvertTo-Json | Set-Content -LiteralPath 'nsh.json' -Encoding utf8NoBOM
@@ -35,12 +35,13 @@ try {
         Assert-Release ($manifest.version -ceq $case.version) "Unexpected application version for $($case.tag)."
         Assert-Release ($manifest.build -eq 42) 'The release build number must come from the workflow.'
         Assert-Release ($metadata.prerelease -ceq $case.prerelease) "Unexpected prerelease flag for $($case.tag)."
+        Assert-Release ($metadata.releaseTag -ceq $case.tag) "Unexpected release tag for $($case.tag)."
         $notes = Get-Content -LiteralPath $metadata.notesPath -Raw
         Assert-Release ($notes.Contains($description)) 'Release notes must use the application version changelog.'
         Assert-Release ($notes.Contains('Release regression fixture')) 'Release notes must contain the commit list.'
         Assert-Release ([System.IO.File]::ReadAllBytes((Join-Path $sandbox 'nsh.json'))[0] -eq 123) 'The manifest must be written as UTF-8 without a BOM.'
     }
-    foreach ($tag in @('0.1.3', 'v01.1.3', 'v0.1.3+')) {
+    foreach ($tag in @('0.1.5', 'v01.1.5', 'v0.1.5+')) {
         $rejected = $false
         try { & $preparePath -Tag $tag -Build 42 -Repository 'fixture/oint' -OutputDirectory (Join-Path $sandbox 'output') | Out-Null }
         catch { $rejected = $true }

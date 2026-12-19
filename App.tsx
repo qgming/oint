@@ -5,7 +5,7 @@ import { NavigationSidebar } from "./src/navigation/navigation-sidebar";
 import { ConversationComposer } from "./src/conversation/conversation-composer";
 import { ApprovalPanel } from "./src/conversation/approval-panel";
 import { ConversationMessageRow } from "./src/conversation/message-row";
-import { conversationRows, type ConversationRow } from "./src/conversation/conversation-rows";
+import { createConversationRows, type ConversationRow } from "./src/conversation/conversation-rows";
 import { InspectorPanel } from "./src/inspector/inspector-panel";
 import { ConfirmationDialog, ProjectEditDialog, SessionRenameDialog } from "./src/navigation/edit-dialogs";
 import { SettingsDialog } from "./src/settings/settings-dialog";
@@ -18,7 +18,7 @@ import { imageLightboxOpen } from "./src/design/image-lightbox-state";
 import { Welcome, WorkbenchHeader } from "./src/workspace/header";
 import { createWorkspace } from "./src/workspace/controller";
 import { parseCollaborationState } from "./src/collaboration/types";
-import { listSnapshot, type ListSnapshot } from "./src/list-source";
+import { createKeyedListSource } from "./src/list-source";
 import {
   agentCatalog, answerApproval, archiveSession, backendVersion, cancelTurn, configureBackend, preferences,
   refreshAgents, renameSession, setDefaults, setPreference, updateProject, type Message,
@@ -40,7 +40,7 @@ function App() {
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
-    attachments, pickingAttachments, addAttachments, removeAttachment,
+    attachments, pickingAttachments, addAttachments, pasteAttachmentFiles, removeAttachment,
     queued, queueMessage, editQueued, removeQueued, queuePaused, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
     busy, configurationBusy, error, act, refresh,
   } = createWorkspace();
@@ -70,8 +70,10 @@ function App() {
   const collaboration = computed(() => collaborationState() ? parseCollaborationState(collaborationState()!) : null);
   const messageItems = computed(() => page()?.items ?? EMPTY_MESSAGES);
   const activeTurnId = computed(() => page()?.activeTurnId);
-  const rows = computed((previous: ConversationRow[] | undefined) => conversationRows(messageItems(), activeTurnId(), collaboration(), selectedSession(), previous));
-  const list = computed((previous: ListSnapshot<ConversationRow> | undefined) => listSnapshot(rows(), previous));
+  const buildRows = createConversationRows();
+  const rows = computed(() => buildRows(messageItems(), activeTurnId(), collaboration(), selectedSession()));
+  const snapshotRows = createKeyedListSource<ConversationRow>((row) => row.key);
+  const list = computed(() => snapshotRows(rows()));
   const showLatestButton = () => Boolean(page() && !followingLatest());
 
   return <Window id="main" title="Oint" titleBar={{ style: "hidden", height: TITLE_HEIGHT, controlsOffset: { x: 8, y: 3 }, controls: imageLightboxOpen() ? "app" : "system" }}>
@@ -195,7 +197,7 @@ function App() {
                   <Text class="text-lg font-medium">准备好开始了</Text>
                   <Text class="max-w-sm text-center text-sm text-muted-foreground">描述你的任务，Agent 会在这个项目中工作。</Text>
                 </View>}>
-                {(row) => <ConversationMessageRow row={row()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspector.inspectAgent} />}
+                {(row) => <ConversationMessageRow row={row().value()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspector.inspectAgent} />}
               </List>
               <View
                 class="absolute bottom-4 left-1/2 z-10 -translate-x-1/2"
@@ -236,6 +238,7 @@ function App() {
               queuePaused={queuePaused()}
               onChange={(value) => saveDraft(selectedSession(), value)}
               onAttach={() => { void addAttachments(); }}
+              onPasteAttachments={pasteAttachmentFiles}
               onRemoveAttachment={removeAttachment}
               onSend={send}
               onQueue={queueMessage}

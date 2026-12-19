@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$NotesPath,
-    [Parameter(Mandatory)][string]$ReleaseUrl
+    [Parameter(Mandatory)][string]$ReleaseUrl,
+    [string]$PreviousArchive,
+    [Parameter(Mandatory)][string]$UpdateKeyPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +13,15 @@ nsh package --target windows --out $OutputDirectory | Out-Host
 $archives = @(Get-ChildItem -LiteralPath $OutputDirectory -Filter "*-$($application.version)-windows-x86_64.zip" -File)
 if ($archives.Count -ne 1) { throw "Expected one versioned Windows x64 update archive in $OutputDirectory; found $($archives.Count)." }
 $archive = $archives[0]
-nsh update-manifest $archive.FullName --notes $NotesPath --out $OutputDirectory --base-url $ReleaseUrl | Out-Host
+$manifestArgs = @($archive.FullName, '--notes', $NotesPath, '--out', $OutputDirectory, '--base-url', $ReleaseUrl)
+if ($PreviousArchive) {
+    $previous = Get-Item -LiteralPath $PreviousArchive
+    if ($previous.Name -notmatch '-windows-x86_64.zip$') { throw "Previous archive is not a Windows x64 NSH update archive: $PreviousArchive" }
+    $manifestArgs += @('--previous', $previous.FullName)
+}
+if (-not (Test-Path -LiteralPath $UpdateKeyPath -PathType Leaf)) { throw "NSH update signing key does not exist: $UpdateKeyPath" }
+$manifestArgs += @('--key', (Get-Item -LiteralPath $UpdateKeyPath).FullName)
+nsh update-manifest @manifestArgs | Out-Host
 
 $manifestPath = Join-Path $archive.DirectoryName 'latest.json'
 $update = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
@@ -23,8 +33,14 @@ if ($update.id -cne $application.id -or $update.version -cne $application.versio
 if (-not $asset -or $asset.size -ne $archive.Length -or $asset.sha256 -ne $hash) { throw 'Update manifest does not match the Windows ZIP size or hash.' }
 if ([Uri]::UnescapeDataString($asset.url) -cne $expectedUrl) { throw 'Update manifest URL is not pinned to this release.' }
 if (([string]$update.notes).TrimEnd() -cne $notes.TrimEnd()) { throw 'Update manifest does not include the release notes.' }
+$signaturePath = "$manifestPath.sig"
+if (-not (Test-Path -LiteralPath $signaturePath -PathType Leaf)) { throw 'Update manifest signature was not generated.' }
+$patches = @(Get-ChildItem -LiteralPath $OutputDirectory -Filter "$($archive.Name).from-*.patch" -File)
+if ($PreviousArchive -and $patches.Count -lt 1) { throw 'The previous update archive was provided, but NSH generated no incremental patch.' }
 
 [pscustomobject]@{
     archivePath = $archive.FullName
     manifestPath = $manifestPath
+    signaturePath = if (Test-Path -LiteralPath $signaturePath -PathType Leaf) { $signaturePath } else { $null }
+    patchPaths = @($patches | ForEach-Object { $_.FullName })
 }

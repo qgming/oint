@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { Message } from "../src/workbench";
-import { conversationRows } from "../src/conversation/conversation-rows";
+import { conversationRows, createConversationRows } from "../src/conversation/conversation-rows";
 import { conversationRunStatus } from "../src/conversation/timeline/run-status";
 import type { CollaborationState } from "../src/collaboration/types";
 
@@ -11,6 +11,52 @@ function message(id: string, role: string, overrides: Partial<Message> = {}): Me
     toolInputBytes: 0, contentVersion: 0, text: id, textBytes: id.length, textTruncated: false, ...overrides,
   };
 }
+
+test("streaming the latest answer reuses history without regrouping its turns", () => {
+  let turnReads = 0;
+  const history = Array.from({ length: 4_000 }, (_, index) => ({
+    ...message("history-" + index, "assistant", { createdAt: index, sequence: index }),
+    get turnId() { turnReads += 1; return "history-turn-" + index; },
+  }));
+  const answer = message("latest", "assistant", { createdAt: 4_001, sequence: 4_001, turnId: "active", turnStatus: "running", turnFinishedAt: null });
+  const build = createConversationRows();
+  const first = build([...history, answer], "active");
+  turnReads = 0;
+  const updated = { ...answer, text: "Latest streamed content", contentVersion: 2 };
+  const next = build([...history, updated], "active");
+  expect(next[0]).toBe(first[0]);
+  expect(next.at(-1)!.message).toBe(updated);
+  expect(first.at(-1)!.message).toBe(answer);
+  expect(turnReads).toBe(0);
+});
+
+test("incremental turn appends match full grouping and preserve earlier rows", () => {
+  const build = createConversationRows();
+  const history = message("history", "assistant", { turnId: "history", createdAt: 0 });
+  const ongoing = { turnId: "active", turnStatus: "running", turnFinishedAt: null };
+  let messages = [history, message("user", "user", { ...ongoing, createdAt: 1 })];
+  let rows = build(messages, "active");
+  const first = rows[0];
+  for (const [index, role] of ["reasoning", "assistant", "tool", "assistant", "error"].entries()) {
+    messages = [...messages, message("step-" + index, role, { ...ongoing, createdAt: index + 2, sequence: index + 2 })];
+    rows = build(messages, "active");
+    expect(rows).toEqual(conversationRows(messages, "active"));
+    expect(rows[0]).toBe(first);
+  }
+});
+
+test("streaming tools update the existing timeline while out of order appends use full grouping", () => {
+  const build = createConversationRows();
+  const tool = message("tool", "tool", { turnStatus: "running", turnFinishedAt: null, toolStatus: "running", createdAt: 200 });
+  const first = build([tool], "turn-1");
+  const updated = { ...tool, text: "New tool output", contentVersion: 2 };
+  const next = build([updated], "turn-1");
+  expect(next[0]!.key).toBe(first[0]!.key);
+  expect(next[0]!.process[0]).toBe(updated);
+  expect(next[0]!.timeline).toBe(next[0]!.process);
+  const outOfOrder = message("earlier", "assistant", { createdAt: 100 });
+  expect(build([updated, outOfOrder], "turn-1")).toEqual(conversationRows([updated, outOfOrder], "turn-1"));
+});
 
 test("groups turn activity under the final response without duplicating answer text", () => {
   const rows = conversationRows([

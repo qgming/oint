@@ -193,7 +193,7 @@ export function ProjectIcon(props: { icon: string; name?: string; projectId?: st
   const externalImage = () => props.icon.startsWith("image:") || props.icon.startsWith("data:image/");
   return <View accessibilityElementsHidden class={`shrink-0 items-center justify-center overflow-hidden ${hasImage() ? externalImage() ? "bg-muted" : "" : emoji()?.color ?? color()}`}
     style={{ width: size(), height: size(), borderRadius: Math.max(4, Math.round(size() * 0.22)) }}>
-    <If when={hasImage()} else={<Text class="font-semibold" style={{ fontSize: Math.max(9, Math.round(size() * (emoji() ? 0.52 : 0.38))) }}>{emoji()?.emoji ?? initials()}</Text>}>
+    <If when={hasImage()} else={<Text class="font-semibold" style={{ fontSize: Math.max(9, Math.round(size() * (emoji() ? 0.58 : 0.38))) }}>{emoji()?.emoji ?? initials()}</Text>}>
       <Image src={source()} fadeDuration={0} class={`h-full w-full ${externalImage() ? "object-contain" : "object-cover"}`} onError={() => failed.set(props.icon)} />
     </If>
   </View>;

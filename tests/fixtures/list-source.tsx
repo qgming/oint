@@ -18,6 +18,7 @@ mount(() => {
       <Button testID="list-stats" onPress={() => inspected.set("Item reads: " + itemReads)}>Inspect reads</Button>
       <Button testID="list-append" onPress={() => items.update((previous) => [...previous, { id: "appended", text: "Appended" }])}>Append</Button>
       <Button testID="list-replace-first" onPress={() => items.update((previous) => [{ id: "changed", text: "Changed first" }, ...previous.slice(1)])}>Replace first</Button>
+      <Button testID="list-update-first" onPress={() => items.update((previous) => [{ ...previous[0]!, text: "Updated first" }, ...previous.slice(1)])}>Update first</Button>
       <Button testID="list-remove-last" onPress={() => items.update((previous) => previous.slice(0, -1))}>Remove last</Button>
       <Button testID="list-first" onPress={() => list?.scrollToIndex({ index: 0, animated: false })}>First</Button>
       <Button testID="list-last" onPress={() => list?.scrollToEnd({ animated: false })}>Last</Button>

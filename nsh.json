@@ -1,13 +1,14 @@
 {
   "name": "Oint",
   "id": "com.qgming.oint",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "build": 1,
   "icon": "assets/branding/oint.png",
   "appearance": "system",
   "theme": "theme.json",
   "updater": {
-    "github": "qgming/oint"
+    "github": "qgming/oint",
+    "publicKey": "aIthle9ylh0SjjJ3HRGuWRrSB8ZW2ZAdTEIYfM1L7KY="
   },
   "capabilities": {
     "application": true,

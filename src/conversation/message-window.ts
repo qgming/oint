@@ -1,5 +1,5 @@
 import type { Message, SessionPage } from "../workbench";
-import { sameItems, sameRecord } from "../records";
+import { sameRecord } from "../records";
 
 export type MessageWindow = SessionPage & { atLatest: boolean };
 
@@ -21,19 +21,39 @@ export function mergeMessages(current: Message[], incoming: Message[]): Message[
   if (incoming.length === 0) return current;
   const previous = orderedMessages(current);
   const latest = orderedMessages(incoming);
-  const items: Message[] = [];
-  let previousIndex = 0;
+  let low = 0;
+  let high = previous.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (previous[middle]!.sequence < latest[0]!.sequence) low = middle + 1;
+    else high = middle;
+  }
+  let items: Message[] | undefined;
+  let previousIndex = low;
   let latestIndex = 0;
   while (previousIndex < previous.length && latestIndex < latest.length) {
     const saved = previous[previousIndex];
     const next = latest[latestIndex];
-    if (saved.sequence < next.sequence) { items.push(saved); previousIndex++; }
-    else if (saved.sequence > next.sequence) { items.push(next); latestIndex++; }
-    else { items.push(reuseMessage(saved, next)); previousIndex++; latestIndex++; }
+    if (saved.sequence < next.sequence) { items?.push(saved); previousIndex++; }
+    else if (saved.sequence > next.sequence) {
+      items ??= previous.slice(0, previousIndex);
+      items.push(next);
+      latestIndex++;
+    } else {
+      const message = reuseMessage(saved, next);
+      if (message !== saved) items ??= previous.slice(0, previousIndex);
+      items?.push(message);
+      previousIndex++;
+      latestIndex++;
+    }
   }
+  if (latestIndex < latest.length) {
+    items ??= previous.slice(0, previousIndex);
+    while (latestIndex < latest.length) items.push(latest[latestIndex++]);
+  }
+  if (!items) return previous;
   while (previousIndex < previous.length) items.push(previous[previousIndex++]);
-  while (latestIndex < latest.length) items.push(latest[latestIndex++]);
-  return sameItems(current, items) ? current : items;
+  return items;
 }
 
 export async function fillLatestGap<Page extends { items: { sequence: number }[]; nextBefore?: number | null }>(

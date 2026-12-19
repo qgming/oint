@@ -1,6 +1,7 @@
 import { effect, keymap, Scroll, signal, Text, View, type InputRef } from "nsh";
 import { Button, Input, type CommandRef } from "nsh/base";
-import { FOCUS } from "../design/controls";
+import type { PasteEvent } from "nsh";
+import { CARD_ICON_BUTTON, FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
 import { ModelPicker } from "./model-picker/model-picker";
 import { SlashCommandMenu } from "./slash-commands/slash-command-menu";
@@ -8,6 +9,7 @@ import { useSlashCommands } from "./slash-commands/use-slash-commands";
 import type { AgentCatalog, Attachment, Session } from "../workbench";
 import { Hint } from "../design/hint";
 import { AttachmentCards } from "./attachment-cards";
+import { MAX_ATTACHMENT_BYTES } from "./attachments";
 
 export interface ConversationComposerProps {
   session: Session;
@@ -23,6 +25,7 @@ export interface ConversationComposerProps {
   queuePaused: boolean;
   onChange(value: string): void;
   onAttach(): void;
+  onPasteAttachments(paste: PasteEvent, pasteMaxSize: number): void;
   onRemoveAttachment(id: string): void;
   onSend(): void;
   onCancel(): void;
@@ -35,7 +38,6 @@ export interface ConversationComposerProps {
   onConfigure(backend: string, model: string, permission: string, reasoningEffort?: string): Promise<boolean>;
 }
 
-const CIRCLE_BUTTON = `h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${FOCUS}`;
 const QUEUE_ACTION = `h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS}`;
 
 export function ConversationComposer(props: ConversationComposerProps) {
@@ -195,6 +197,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           ref={(ref) => { input = ref; }}
           multiline
           submitBehavior="submit"
+          pasteMaxSize={MAX_ATTACHMENT_BYTES}
           class="min-h-14 max-h-64 bg-transparent px-3 pt-3 pb-1.5 text-sm leading-5"
           accessibilityLabel="消息内容"
           placeholder={
@@ -206,6 +209,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           }
           value={props.value}
           onChange={({ value }) => { slash.selection.set(null); props.onChange(value); }}
+          onPaste={(paste) => { if (paste.files.length || paste.uris.length || paste.tooLarge.length) props.onPasteAttachments(paste, MAX_ATTACHMENT_BYTES); }}
           onSelectionChange={({ start, end }) => slash.selection.set({ start, end })}
           onCompositionChange={({ composing }) => slash.composing.set(composing)}
           onFocus={() => inputFocused.set(true)}
@@ -218,10 +222,10 @@ export function ConversationComposer(props: ConversationComposerProps) {
             {props.error}
           </Text>
         )}
-        <View class="flex-row items-center gap-2 px-2.5 pt-1 pb-2">
+        <View testID="composer-actions" class="flex-row items-center gap-2 px-2.5 pt-1 pb-2">
           <Button
             testID="composer-attach"
-            class={`${CIRCLE_BUTTON} border border-border text-muted-foreground hover:bg-accent hover:text-foreground`}
+            class={CARD_ICON_BUTTON}
             disabled={sendDisabled()}
             accessibilityLabel="添加文件或图片"
             tooltip={<Hint text={props.pickingAttachments ? "正在添加附件…" : "添加文件或图片"} />}
@@ -229,19 +233,20 @@ export function ConversationComposer(props: ConversationComposerProps) {
           >
             <Icon name={props.pickingAttachments ? "loader" : "plus"} size={16} class={props.pickingAttachments ? "animate-spin motion-reduce:animate-none" : ""} />
           </Button>
-          <View class="min-w-0 flex-1" />
-          <ModelPicker
-            session={props.session}
-            catalog={props.catalog}
-            disabled={configDisabled()}
-            saving={props.configuring}
-            error={props.error}
-            onConfigure={props.onConfigure}
-          />
+          <View class="min-w-0 flex-1 flex-row justify-end">
+            <ModelPicker
+              session={props.session}
+              catalog={props.catalog}
+              disabled={configDisabled()}
+              saving={props.configuring}
+              error={props.error}
+              onConfigure={props.onConfigure}
+            />
+          </View>
           {showStop() ? (
             <Button
               testID="cancel-turn"
-              class={`${CIRCLE_BUTTON} bg-primary text-primary-foreground hover:opacity-90`}
+              class={CARD_ICON_BUTTON}
               disabled={props.sending}
               accessibilityLabel="停止生成"
               tooltip={<Hint text="停止生成" />}
@@ -252,7 +257,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           ) : props.active ? (
             <Button
               testID="queue-message"
-              class={`${CIRCLE_BUTTON} bg-primary text-primary-foreground hover:opacity-90`}
+              class={CARD_ICON_BUTTON + " text-primary"}
               disabled={sendDisabled() || !hasContent()}
               accessibilityLabel="排队发送消息"
               tooltip={<Hint text="当前回复完成后发送" />}
@@ -263,7 +268,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           ) : (
             <Button
               testID="send-message"
-              class={`${CIRCLE_BUTTON} bg-primary text-primary-foreground hover:opacity-90`}
+              class={CARD_ICON_BUTTON + " text-primary"}
               disabled={sendDisabled() || !hasContent()}
               accessibilityLabel="发送消息"
               tooltip={<Hint text="发送消息（Enter；Shift+Enter 换行）" />}

@@ -19,6 +19,7 @@ const MUTED_MARKDOWN_CLASSES: TextViewClasses = {
 };
 
 const CODE_BLOCK_ACTIONS = [{ id: "copy", label: "复制" }];
+const STREAMING_OPTIONS = { streaming: true };
 
 export function MarkdownView(props: {
   markdown: string;
@@ -29,7 +30,7 @@ export function MarkdownView(props: {
   return (
     <TextView
       markdown={props.markdown}
-      options={props.streaming ? { streaming: true } : undefined}
+      options={props.streaming ? STREAMING_OPTIONS : undefined}
       classes={props.muted ? MUTED_MARKDOWN_CLASSES : MARKDOWN_CLASSES}
       codeBlockActions={CODE_BLOCK_ACTIONS}
       links="open"

@@ -9,7 +9,8 @@ import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type M
 import { seedPrewarmedCatalogs } from "../agents/models";
 import { sessionDefaults } from "../configuration";
 import { reconcileOverview } from "./overview";
-import { MAX_TOTAL_ATTACHMENT_BYTES, pickAttachments } from "../conversation/attachments";
+import { MAX_TOTAL_ATTACHMENT_BYTES, pasteAttachments, pickAttachments } from "../conversation/attachments";
+import type { PasteEvent } from "nsh";
 import {
   addProject, agentCatalog, archiveSession, changeStamp, chooseDirectory, configureSession, createSession,
   cancelTurn, deleteSession, hasWorkbenchChange, initialize, messages, openProjectFolder, overview, preferences, refreshAgents,
@@ -165,6 +166,22 @@ export function createWorkspace() {
       const picked = await pickAttachments(attachmentDrafts()[id] ?? []);
       if (disposed || !state().sessions.some((session) => session.id === id && !session.archived)) return;
       saveAttachments(id, mergeAttachments(attachmentDrafts()[id] ?? [], picked));
+    } catch (reason) {
+      if (!disposed && selectedSession() === id) showError(reason);
+    } finally {
+      if (!disposed && pickingSession() === id) pickingSession.set(EMPTY);
+    }
+  };
+  const pasteAttachmentFiles = async (paste: PasteEvent, pasteMaxSize: number) => {
+    const id = selectedSession();
+    if (!id || disposed || pickingSession() || selected()?.archived || busy() || configurationBusy()) return;
+    pickingSession.set(id);
+    error.set(EMPTY);
+    try {
+      const existing = attachmentDrafts()[id] ?? [];
+      const pasted = await pasteAttachments(existing, paste, pasteMaxSize);
+      if (disposed || !state().sessions.some((session) => session.id === id && !session.archived)) return;
+      saveAttachments(id, mergeAttachments(existing, pasted));
     } catch (reason) {
       if (!disposed && selectedSession() === id) showError(reason);
     } finally {
@@ -674,7 +691,7 @@ export function createWorkspace() {
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
-    attachments, pickingAttachments, addAttachments, removeAttachment,
+    attachments, pickingAttachments, addAttachments, pasteAttachmentFiles, removeAttachment,
     queued: () => queued()[selectedSession()] ?? [], queuePaused: () => pausedQueues()[selectedSession()] ?? false,
     queueMessage, editQueued, removeQueued, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
     busy, configurationBusy, error, act, refresh,
