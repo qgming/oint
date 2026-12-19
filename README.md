@@ -107,7 +107,7 @@ ext/oint-workbench             Rust 工作台、状态、权限与执行编排
 
 ### 自动检查
 
-`.github/workflows/ci.yml` 会在每次分支提交和 Pull Request 上运行 Rust 格式检查、NSH 类型检查、Rust 测试与 NSH UI/集成测试。流水线固定使用 NSH 0.10.1，并缓存 Cargo 依赖和构建产物；失败时会上传 NSH 的 JUnit 测试报告。
+`.github/workflows/ci.yml` 会在推送到任意分支和 Pull Request 更新时运行 Rust 格式检查、发布脚本回归、NSH 类型检查、Rust 测试与 NSH UI/集成测试。流水线固定使用 NSH 0.10.1，并缓存 Cargo 依赖及 Rust/NSH 原生构建产物；同一分支或 PR 的新提交会取消旧校验，生成的 NSH JUnit 报告保留 7 天，即使测试失败也会上传。只有推送到 GitHub 才会触发，单纯的本地提交不会占用本机资源。
 
 ### 推送 Tag 自动发布
 
@@ -120,6 +120,7 @@ git push origin v0.1.3+build.2
 
 `.github/workflows/release.yml` 在 Windows runner 上固定使用 NSH 0.10.1，检查和测试通过后构建 Windows x64 应用并创建 GitHub Release：
 
+- 普通分支提交与 PR 不生成安装包；只有新的 `v*` Tag 触发发布。发布不因后续分支提交而取消，复用原生构建缓存，并保留测试报告及 Windows 包作为 Actions 产物。
 - 应用版本取自 Tag（移除 `v` 和 `+` 后的构建元数据），构建号取自 GitHub Actions run number；如 `v0.1.3+build.2` 仍打包应用版本 `0.1.3`。只修改本次构建的 `nsh.json`，不会自动提交或改动仓库版本；已有 Tag 不覆盖。
 - Release 正文优先使用 `changelogs/<版本号>.md`，未提供时使用 GitHub 自动生成的说明，并附上提交记录；相同说明也写入更新清单，在关于页展示。
 - Release Assets 包含带版本号的 Windows x64 ZIP 与 `latest.json` 更新清单；如 NSH 生成了 Windows 安装程序，也一并上传。ZIP 包含可运行的 `Oint.exe` 及所需资源，解压到可写目录后运行。

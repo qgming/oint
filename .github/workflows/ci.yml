@@ -42,10 +42,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-            ext/oint-workbench/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+            .nsh/rust/target
+            .nsh/rust-describe/target
+          key: ${{ runner.os }}-${{ runner.arch }}-nsh-${{ env.NSH_VERSION }}-test-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-${{ runner.arch }}-nsh-${{ env.NSH_VERSION }}-test-
 
       - name: Install NSH
         run: |
@@ -63,14 +64,17 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Test release preparation
+        run: ./scripts/release/prepare.tests.ps1
+
       - name: Check application
         run: nsh check
 
       - name: Build Rust fixture
-        run: cargo build -p oint-cli --bin oint-fixture
+        run: cargo build --locked -p oint-cli --bin oint-fixture
 
       - name: Run Rust tests
-        run: cargo test --workspace --all-targets --no-fail-fast
+        run: cargo test --locked --workspace --all-targets --no-fail-fast
 
       - name: Run NSH tests
         run: nsh test --jobs 2 --junit .nsh/ci-test-results.xml
@@ -79,6 +83,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: nsh-test-report-${{ github.run_id }}
+          name: nsh-test-report-${{ github.run_id }}-${{ github.run_attempt }}
           path: .nsh/ci-test-results.xml
+          include-hidden-files: true
           if-no-files-found: ignore
+          retention-days: 7
