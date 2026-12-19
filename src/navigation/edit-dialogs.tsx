@@ -4,6 +4,7 @@ import { MENU } from "../design/controls";
 import { Icon, ProjectIcon, PROJECT_ICONS } from "../design/icons";
 import { ModalDialog as EditDialogFrame } from "../design/modal-dialog";
 import { renameSession, updateProject, type Project, type Session } from "../workbench";
+import { Hint } from "../design/hint";
 
 /**
  * Controlled selection: return null to close. Drafts are captured on opening or
@@ -198,7 +199,7 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
               testID="project-edit-icon"
               class="relative h-16 w-16 shrink-0 items-center justify-center rounded-[14px] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
               accessibilityLabel={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon}
-              tooltip={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon}
+              tooltip={<Hint text={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon} />}
               disabled={locked()}
             >
               <ProjectIcon icon={icon()} name={name()} projectId={state.target()?.id} size={64} />
@@ -209,7 +210,7 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
               {PROJECT_ICONS.map((item) => <MenuItem
                 testID={`project-edit-icon-${item.id}`} role="menuitemradio" checked={icon() === item.id}
                 class={`h-[52px] w-[52px] items-center justify-center rounded-lg focus:bg-accent hover:bg-accent ${icon() === item.id ? "bg-accent" : ""}`}
-                accessibilityLabel={item.label} tooltip={item.label} disabled={locked()}
+                accessibilityLabel={item.label} tooltip={<Hint text={item.label} />} disabled={locked()}
                 onSelect={() => { if (!locked()) { icon.set(item.id); state.error.set(""); } }}
               ><ProjectIcon icon={item.id} name={name()} projectId={state.target()?.id} size={40} /></MenuItem>)}
             </View>

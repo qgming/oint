@@ -10,6 +10,7 @@ import { CodeBlock, DiffCodeBlock } from "./code-block";
 import { MarkdownView } from "./markdown-view";
 import { presentTool, safeUrl, type ToolDiff, type ToolPlan, type ToolSearchFile, type ToolSearchResult } from "./tool-presentation";
 import { Trace, TraceCollapsible, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "./trace";
+import { Hint } from "../../design/hint";
 
 function outputLanguage(input: unknown): string {
   try {
@@ -104,7 +105,7 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
             class={`overflow-hidden rounded-[10px] border border-border bg-muted hover:border-muted-foreground ${FOCUS}`}
             style={{ cursor: "zoom-in" }}
             accessibilityLabel={`查看原图：${label()}`}
-            tooltip={`点击全屏查看 · ${props.path || label()}`}
+            tooltip={<Hint text={`点击全屏查看 · ${props.path || label()}`} />}
             onPress={() => lightboxOpen.set(true)}
           >
             <Image
@@ -125,7 +126,7 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
           />
         </>
       ) : error() ? (
-        <View class="flex-row items-center gap-2 rounded-[10px] border border-border bg-muted/40 px-3 py-2.5" tooltip={props.path || label()}>
+        <View class="flex-row items-center gap-2 rounded-[10px] border border-border bg-muted/40 px-3 py-2.5" tooltip={<Hint text={props.path || label()} />}>
           <Icon name="imageOff" size={16} class="shrink-0 text-muted-foreground" />
           <Text class="text-xs text-muted-foreground">{error()}</Text>
         </View>

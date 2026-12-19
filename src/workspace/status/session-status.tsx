@@ -8,6 +8,7 @@ import type { Project, Session } from "../../workbench";
 import { createStatusView } from "./controller";
 import { statusActive, statusAgents } from "./agents";
 import { StatusAgentRow, StatusDiffRow, StatusDot, StatusRow } from "./rows";
+import { Hint } from "../../design/hint";
 
 export interface SessionStatusProps {
   session: Session;
@@ -49,7 +50,7 @@ export function SessionStatus(props: SessionStatusProps) {
     open.set(value);
   }} placement="bottom" align="end" offset={12} margin={12}
     popupClass="w-[280px] rounded-xl border border-border bg-sidebar p-1.5 text-foreground shadow-xl"
-    trigger={<Button testID="session-status" class={ICON_BUTTON} accessibilityLabel="会话状态" tooltip="会话状态"><Icon name="squareMenu" size={16} /></Button>}>
+    trigger={<Button testID="session-status" class={ICON_BUTTON} accessibilityLabel="会话状态" tooltip={<Hint text="会话状态" />}><Icon name="squareMenu" size={16} /></Button>}>
     <Scroll testID="session-status-panel" accessibilityLabel="会话状态" class="max-h-[480px] min-w-0" contentClass="gap-0.5">
       <View class="min-h-[30px] min-w-0 flex-row items-center gap-2 px-1.5 py-1"><AgentIcon backend={props.session.backend} size={16} /><Text class="min-w-0 flex-1 text-xs">{backendLabel(props.session.backend)}</Text><StatusDot status={status()} /><Text testID="session-status-label" class="text-[11px] text-muted-foreground">{collaborationStatus(status(), text)}</Text></View>
       {group()?.team && <StatusRow testID="session-status-team" icon="usersRound" label={text.team} status={group()!.team!.status} value={collaborationStatus(group()!.team!.status, text)} onPress={() => click(props.onOpenTeam)} />}

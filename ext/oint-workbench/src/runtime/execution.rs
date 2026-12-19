@@ -195,9 +195,15 @@ impl Actor {
         let (events, host_tools) = super::native_tools::take_host_tools(events);
         let connection = self.connections.get_mut(session).ok_or("连接不存在")?;
         let mut changed = false;
+        let mut catalog_changed = false;
         for event in events {
             let turn = connection.turn.as_deref().ok_or("CLI 事件缺少对应轮次");
             match event {
+                NativeEvent::CommandsChanged { catalog } => {
+                    connection.commands = Some(catalog.into());
+                    catalog_changed = true;
+                    continue;
+                }
                 NativeEvent::SessionStarted { session_id } => {
                     self.store
                         .bind_native_context(session, connection.configuration.backend, &session_id)
@@ -322,6 +328,9 @@ impl Actor {
         }
         if changed {
             self.changed();
+        }
+        if catalog_changed {
+            self.catalog_changed();
         }
         for (request, name, input) in host_tools {
             self.native_tool(session, request, name, input);

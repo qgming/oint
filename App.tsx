@@ -23,6 +23,7 @@ import {
   agentCatalog, answerApproval, archiveSession, backendVersion, cancelTurn, configureBackend, preferences,
   refreshAgents, renameSession, setDefaults, setPreference, updateProject, type Message,
 } from "./src/workbench";
+import { Hint } from "./src/design/hint";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -205,7 +206,7 @@ function App() {
                   testID={showLatestButton() ? "latest-messages" : undefined}
                   class={`h-8 w-8 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-sm transition-colors hover:bg-muted ${FOCUS}`}
                   accessibilityLabel="回到最新消息"
-                  tooltip="回到最新消息"
+                  tooltip={<Hint text="回到最新消息" />}
                   onPress={() => { resetMessageScroll(); returnToLatest(); }}
                 >
                   <Icon name="arrowDown" size={15} />

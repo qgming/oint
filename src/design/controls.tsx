@@ -1,5 +1,6 @@
 import { Button } from "nsh/base";
 import { Icon, type IconName } from "./icons";
+import { Hint } from "./hint";
 
 export const FOCUS = "focus-visible:ring-2 focus-visible:ring-ring";
 export const ICON_BUTTON = "h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground disabled:opacity-40";
@@ -28,7 +29,7 @@ interface IconButtonProps {
 export function IconButton(props: IconButtonProps) {
   return <Button testID={props.testID || undefined} class={ICON_BUTTON + " selected:bg-accent selected:text-foreground"}
     selected={props.selected} expanded={props.expanded} disabled={props.disabled}
-    accessibilityLabel={props.label} tooltip={props.tooltip ?? props.label} onPress={props.onPress}>
+    accessibilityLabel={props.label} tooltip={<Hint text={props.tooltip ?? props.label} />} onPress={props.onPress}>
     <Icon name={props.icon} size={props.size ?? 16} />
   </Button>;
 }

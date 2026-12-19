@@ -1,9 +1,12 @@
-import { Scroll, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { effect, keymap, Scroll, signal, Text, View, type InputRef } from "nsh";
+import { Button, Input, type CommandRef } from "nsh/base";
 import { FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
 import { ModelPicker } from "./model-picker/model-picker";
+import { SlashCommandMenu } from "./slash-commands/slash-command-menu";
+import { useSlashCommands } from "./slash-commands/use-slash-commands";
 import type { AgentCatalog, Session } from "../workbench";
+import { Hint } from "../design/hint";
 
 export interface ConversationComposerProps {
   session: Session;
@@ -34,6 +37,48 @@ export function ConversationComposer(props: ConversationComposerProps) {
   const disabled = () => props.session.archived || props.sending;
   const configDisabled = () => disabled() || props.active || props.configuring;
   const showStop = () => props.active && !props.value.trim();
+  let input: InputRef | undefined;
+  let commandList: CommandRef | undefined;
+  const inputFocused = signal(false);
+  const slash = useSlashCommands({
+    get session() { return props.session; }, get catalog() { return props.catalog; },
+    get value() { return props.value; }, get disabled() { return disabled() || props.configuring; },
+  });
+  const dismissCommands = () => { slash.dismiss(); input?.focus(); };
+  const selectCommand = (name: string, execute = false) => {
+    if (execute && (props.active || props.configuring || !slash.canExecute())) return;
+    const selected = slash.choose(name);
+    if (!selected) return;
+    slash.selection.set({ start: selected.caret, end: selected.caret });
+    props.onChange(execute ? selected.text.trim() : selected.text);
+    slash.dismiss();
+    if (execute) props.onSend();
+    else { input?.focus(); input?.setSelection(selected.caret); }
+  };
+  const submit = () => {
+    if (slash.composing() || disabled()) return;
+    if (slash.open()) { const command = slash.chosen(); if (command) selectCommand(command.name); }
+    else if (props.active) props.onQueue();
+    else props.onSend();
+  };
+  const moveCommand = (direction: number) => {
+    const commands = slash.commands();
+    if (!commands.length) return;
+    const current = commands.findIndex((command) => command.name === slash.chosen()?.name);
+    const index = (current + direction + commands.length) % commands.length;
+    const command = commands[index];
+    slash.highlighted.set(command.name);
+    commandList?.highlight(command.name);
+  };
+  effect(() => {
+    if (!inputFocused() || !slash.open()) return;
+    return keymap.bind({
+      escape: dismissCommands,
+      tab: () => { const command = slash.chosen(); if (command) selectCommand(command.name); },
+      up: () => moveCommand(-1),
+      down: () => moveCommand(1),
+    }, { forFocus: true, when: "always", repeat: true });
+  });
 
   return (
     <View testID="conversation-composer" class="mx-auto w-full max-w-3xl shrink-0 px-8 pb-5">
@@ -46,7 +91,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                 testID="resume-queued-messages"
                 class={`h-7 flex-row items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-40 ${FOCUS}`}
                 accessibilityLabel="继续发送待发送消息"
-                tooltip="继续发送待发送消息"
+                tooltip={<Hint text="继续发送待发送消息" />}
                 disabled={props.sending || props.session.archived}
                 onPress={props.onResumeQueued}
               >
@@ -83,7 +128,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                           testID={"send-queued-now-" + message().id}
                           class={QUEUE_ACTION + " text-primary hover:bg-primary/10"}
                           accessibilityLabel="立即发送待发送消息"
-                          tooltip="立即发送（暂停当前回复）"
+                          tooltip={<Hint text="立即发送（暂停当前回复）" />}
                           disabled={props.sending || props.session.archived}
                           onPress={() => props.onSendQueuedNow(message().id)}
                         >
@@ -95,7 +140,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                           testID={"retry-queued-" + message().id}
                           class={QUEUE_ACTION}
                           accessibilityLabel="重试发送待发送消息"
-                          tooltip="重试发送"
+                          tooltip={<Hint text="重试发送" />}
                           disabled={props.sending || props.session.archived}
                           onPress={() => props.onRetryQueued(message().id)}
                         >
@@ -105,7 +150,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       <Button
                         class={QUEUE_ACTION}
                         accessibilityLabel="编辑待发送消息"
-                        tooltip="编辑待发送消息"
+                        tooltip={<Hint text="编辑待发送消息" />}
                         disabled={message().status === "sending" || props.session.archived}
                         onPress={() => props.onEditQueued(message())}
                       >
@@ -114,7 +159,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       <Button
                         class={`${QUEUE_ACTION} hover:text-destructive`}
                         accessibilityLabel="删除待发送消息"
-                        tooltip="删除待发送消息"
+                        tooltip={<Hint text="删除待发送消息" />}
                         disabled={message().status === "sending" || props.session.archived}
                         onPress={() => props.onRemoveQueued(message().id)}
                       >
@@ -132,9 +177,12 @@ export function ConversationComposer(props: ConversationComposerProps) {
         </View>
       )}
 
+      {slash.open() && <SlashCommandMenu backend={props.session.backend} picker={slash} executingDisabled={disabled() || props.active || props.configuring}
+        onSelect={selectCommand} onDismiss={dismissCommands} onRef={(ref) => { commandList = ref; }} />}
       <View class="rounded-2xl border border-input bg-card transition-colors focus-within:border-ring dark:bg-input/30">
         <Input
           testID="message-input"
+          ref={(ref) => { input = ref; }}
           multiline
           submitBehavior="submit"
           class="min-h-14 max-h-64 bg-transparent px-3 pt-3 pb-1.5 text-sm leading-5"
@@ -147,8 +195,12 @@ export function ConversationComposer(props: ConversationComposerProps) {
                 : "描述任务，或让当前 Agent 派遣另一位 Agent…"
           }
           value={props.value}
-          onChange={({ value }) => props.onChange(value)}
-          onSubmit={() => (props.active ? props.onQueue() : props.onSend())}
+          onChange={({ value }) => { slash.selection.set(null); props.onChange(value); }}
+          onSelectionChange={({ start, end }) => slash.selection.set({ start, end })}
+          onCompositionChange={({ composing }) => slash.composing.set(composing)}
+          onFocus={() => inputFocused.set(true)}
+          onBlur={() => inputFocused.set(false)}
+          onSubmit={submit}
           disabled={disabled()}
         />
         {!!props.error && (
@@ -162,7 +214,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
             class={`${CIRCLE_BUTTON} border border-border text-muted-foreground hover:bg-accent hover:text-foreground`}
             disabled
             accessibilityLabel="添加文件或图片"
-            tooltip="添加文件或图片尚未接入原生工作台"
+            tooltip={<Hint text="添加文件或图片尚未接入原生工作台" />}
           >
             <Icon name="plus" size={16} />
           </Button>
@@ -181,7 +233,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
               class={`${CIRCLE_BUTTON} bg-primary text-primary-foreground hover:opacity-90`}
               disabled={props.sending}
               accessibilityLabel="停止生成"
-              tooltip="停止生成"
+              tooltip={<Hint text="停止生成" />}
               onPress={props.onCancel}
             >
               <Icon name="stop" size={13} />
@@ -192,7 +244,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
               class={`${CIRCLE_BUTTON} bg-primary text-primary-foreground hover:opacity-90`}
               disabled={disabled() || !props.value.trim()}
               accessibilityLabel="排队发送消息"
-              tooltip="当前回复完成后发送"
+              tooltip={<Hint text="当前回复完成后发送" />}
               onPress={props.onQueue}
             >
               <Icon name="arrowUp" size={16} />
@@ -203,7 +255,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
               class={`${CIRCLE_BUTTON} bg-primary text-primary-foreground hover:opacity-90`}
               disabled={disabled() || !props.value.trim()}
               accessibilityLabel="发送消息"
-              tooltip="发送消息（Enter；Shift+Enter 换行）"
+              tooltip={<Hint text="发送消息（Enter；Shift+Enter 换行）" />}
               onPress={props.onSend}
             >
               {props.sending ? (

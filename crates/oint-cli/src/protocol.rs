@@ -116,6 +116,9 @@ pub enum NativeEvent {
         backend: Backend,
         capabilities: Option<Value>,
     },
+    CommandsChanged {
+        catalog: crate::commands::CommandCatalog,
+    },
     SessionStarted {
         session_id: String,
     },
@@ -226,6 +229,7 @@ enum Request {
     Cancel,
     PiClear,
     PiAbort,
+    Commands,
 }
 #[derive(Default)]
 struct Active {
@@ -268,6 +272,8 @@ pub struct Protocol {
     approvals: HashMap<String, Approval>,
     tool_requests: HashMap<String, Value>,
     capabilities: Value,
+    commands: Option<crate::commands::CommandCatalog>,
+    pending_commands: Option<(String, crate::commands::CommandCatalog)>,
     children: HashMap<String, children::Child>,
 }
 impl Protocol {
@@ -290,6 +296,8 @@ impl Protocol {
             approvals: HashMap::new(),
             tool_requests: HashMap::new(),
             capabilities: Value::Null,
+            commands: None,
+            pending_commands: None,
             children: HashMap::new(),
         }
     }
@@ -401,7 +409,11 @@ impl Protocol {
         match self.backend {
             Backend::Claude | Backend::Pi => {
                 self.started = true;
-                Ok(ProtocolOutput::default())
+                let mut output = ProtocolOutput::default();
+                if let Some(request) = self.command_request(cwd)? {
+                    output.outbound.push(request);
+                }
+                Ok(output)
             }
             Backend::Codex => {
                 let id = self.request(Request::Start)?;
@@ -436,9 +448,12 @@ impl Protocol {
                 } else {
                     "thread/start"
                 };
-                Ok(ProtocolOutput::frame(
-                    json!({"id":id,"method":method,"params":params}),
-                ))
+                let mut output =
+                    ProtocolOutput::frame(json!({"id":id,"method":method,"params":params}));
+                if let Some(request) = self.command_request(cwd)? {
+                    output.outbound.push(request);
+                }
+                Ok(output)
             }
             Backend::Antigravity | Backend::OpenCode => self.acp_start(cwd),
         }
@@ -561,6 +576,27 @@ impl Protocol {
         if !value.is_object() {
             return Err(ProtocolError::Malformed("wire frame must be an object"));
         }
+        if let Some(id) = value["id"].as_str()
+            && self.pending.get(id) == Some(&Request::Commands)
+            && (value.get("result").is_some()
+                || value.get("error").is_some()
+                || value["type"] == "response")
+        {
+            self.take_response(&value["id"])?;
+            let catalog = if value.get("error").is_some() || value["success"] == false {
+                crate::commands::CommandCatalog {
+                    notice: "CLI 未能读取指令目录，请刷新或升级 CLI 后重试。".into(),
+                    ..crate::commands::CommandCatalog::default()
+                }
+            } else if self.backend == Backend::Codex {
+                crate::commands::codex(&value["result"])
+            } else {
+                crate::commands::pi(&value["data"])
+            };
+            let mut output = ProtocolOutput::default();
+            self.commands_changed(catalog, &mut output);
+            return Ok(output);
+        }
         match self.backend {
             Backend::Claude => self.ingest_claude(value),
             Backend::Codex => self.ingest_codex(value),
@@ -677,10 +713,38 @@ impl Protocol {
     fn ready(&mut self, capabilities: Value, out: &mut ProtocolOutput) {
         self.ready = true;
         self.capabilities = capabilities.clone();
+        if self.backend == Backend::Claude
+            && let Some(catalog) = crate::commands::claude(&capabilities)
+        {
+            self.commands_changed(catalog, out);
+        }
         out.events.push(NativeEvent::Ready {
             backend: self.backend,
             capabilities: Some(capabilities),
         });
+    }
+
+    fn command_request(&mut self, cwd: &str) -> Result<Option<Value>, ProtocolError> {
+        if !matches!(self.backend, Backend::Codex | Backend::Pi) {
+            return Ok(None);
+        }
+        let id = self.request(Request::Commands)?;
+        Ok(Some(if self.backend == Backend::Codex {
+            json!({"id":id,"method":"skills/list","params":{"cwds":[cwd],"forceReload":false}})
+        } else {
+            json!({"id":id,"type":"get_commands"})
+        }))
+    }
+
+    fn commands_changed(
+        &mut self,
+        catalog: crate::commands::CommandCatalog,
+        out: &mut ProtocolOutput,
+    ) {
+        if self.commands.as_ref() != Some(&catalog) {
+            self.commands = Some(catalog.clone());
+            out.events.push(NativeEvent::CommandsChanged { catalog });
+        }
     }
     fn session(&mut self, id: &str, out: &mut ProtocolOutput) {
         if !self.session_confirmed || self.session_id.as_deref() != Some(id) {
@@ -689,6 +753,11 @@ impl Protocol {
             out.events.push(NativeEvent::SessionStarted {
                 session_id: id.into(),
             });
+        }
+        if let Some((session, catalog)) = self.pending_commands.take()
+            && session == id
+        {
+            self.commands_changed(catalog, out);
         }
     }
     fn text(&mut self, text: &str, source: Option<String>, out: &mut ProtocolOutput) {

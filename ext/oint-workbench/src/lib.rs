@@ -175,7 +175,7 @@ pub struct Workbench;
 impl Workbench {
     /// Returns the native bridge API version.
     pub fn api_version() -> u32 {
-        7
+        8
     }
 
     /// Opens only the new data directory. No old Oint data is inspected.
@@ -601,12 +601,36 @@ impl Workbench {
             .ok_or("请先在设置中启用 CLI 并检查路径。")?;
         let cache = client.model_cache();
         let entry_for_read = entry.clone();
-        let result = blocking(move || model_catalog::read(&entry_for_read, &root, &model))
+        let result = blocking(move || cache.load(&entry_for_read, &root, &model, true))
             .await
             .map_err(|_| "读取 CLI 选项失败，请重试。")??;
-        cache.put(&entry, &result);
-        client.notify_model_catalog(entry.id, result.clone());
-        Ok(result)
+        let models = result.models?;
+        client.notify_model_catalog(entry.id, result.identity, models.clone());
+        Ok(models)
+    }
+
+    /// Reads executable commands from the session's CLI or its cached catalog.
+    pub async fn session_commands(
+        sys: System,
+        session_id: String,
+        refresh: bool,
+    ) -> Result<CommandCatalogView, String> {
+        bounded(&session_id, 256, "会话 ID")?;
+        let client = current(&sys)?;
+        let context = client
+            .call(false, |reply| Command::SessionCommandContext {
+                session: session_id,
+                reply,
+            })
+            .await?;
+        if !refresh && let Some(catalog) = context.live {
+            return Ok(catalog);
+        }
+        let cache = client.model_cache();
+        blocking(move || cache.load(&context.backend, &context.root, &context.model, refresh))
+            .await
+            .map_err(|_| "读取 CLI 指令失败，请重试。")??
+            .commands
     }
 
     /// Saves a backend's CLI configuration and prewarms its model catalog if needed.

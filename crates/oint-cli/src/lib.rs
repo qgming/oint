@@ -4,6 +4,7 @@
 //! Restricted turns fail closed until the caller supplies independently verified gate evidence.
 
 pub mod bridge;
+pub mod commands;
 pub mod jsonl;
 pub mod launcher;
 pub mod magpie;

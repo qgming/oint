@@ -132,6 +132,15 @@ impl Protocol {
         let mut out = ProtocolOutput::default();
         if let Some(method) = string(&value, "method") {
             let params = value.get("params").cloned().unwrap_or(Value::Null);
+            if method == "session/update"
+                && self.start_pending
+                && self.session_id().is_none()
+                && let Some(session) = string(&params, "sessionId")
+                && let Some(catalog) = crate::commands::acp(&params["update"])
+            {
+                self.pending_commands = Some((session.to_owned(), catalog));
+                return Ok(out);
+            }
             if self.acp_child(&value, &mut out) {
                 return Ok(out);
             }
@@ -261,6 +270,11 @@ impl Protocol {
                         "Pi abort response routed to ACP backend",
                     ));
                 }
+                Request::Commands => {
+                    return Err(ProtocolError::InvalidState(
+                        "command response routed to ACP backend",
+                    ));
+                }
             }
         } else {
             out.events.push(NativeEvent::Unknown { value });
@@ -272,7 +286,9 @@ impl Protocol {
         let kind = string(update, "sessionUpdate")
             .or_else(|| string(update, "type"))
             .unwrap_or_default();
-        if kind == "agent_message_chunk" {
+        if let Some(catalog) = crate::commands::acp(update) {
+            self.commands_changed(catalog, out);
+        } else if kind == "agent_message_chunk" {
             let content = update.get("content").unwrap_or(update);
             self.text(
                 content

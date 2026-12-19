@@ -18,6 +18,8 @@ import {
   type SessionPage as NativeSessionPage,
   type SessionView,
   type ModelCatalogView,
+  type CommandCatalogView,
+  type CommandView,
   type TerminalChunk,
   type TurnView,
 } from "oint-workbench";
@@ -28,6 +30,8 @@ export { hasWorkbenchChange } from "./workbench-changes";
 // Rust's generated DTOs are the only wire contract, including Option/null.
 export type AgentCatalog = NativeAgentCatalog;
 export type ModelCatalog = ModelCatalogView;
+export type CommandCatalog = CommandCatalogView;
+export type CliCommand = CommandView;
 export type Backend = NativeBackendView;
 export type Project = ProjectView;
 export type Session = SessionView;
@@ -76,6 +80,9 @@ export function magpieModels(): Promise<string[]> {
 }
 export function backendModels(projectId: string, backend: string, model = ""): Promise<ModelCatalog> {
   return Workbench.backendModels(projectId, backend, model);
+}
+export function sessionCommands(sessionId: string, refresh = false): Promise<CommandCatalog> {
+  return Workbench.sessionCommands(sessionId, refresh);
 }
 export function configureBackend(backend: string, enabled: boolean, path: string, model: string, launchMode: string, magpieExecutable: string): Promise<AgentCatalog> {
   return Workbench.configureBackend(backend, enabled, path, model, launchMode, magpieExecutable);

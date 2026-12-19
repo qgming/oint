@@ -1,4 +1,4 @@
-use crate::{Backend, launcher::Launcher, magpie};
+use crate::{Backend, commands::CommandCatalog, launcher::Launcher, magpie};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
 use transport::CatalogProcess;
@@ -23,6 +23,12 @@ pub struct ModelCatalog {
     pub default_reasoning_effort: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct CliCatalog {
+    pub models: Result<ModelCatalog, String>,
+    pub commands: Result<CommandCatalog, String>,
+}
+
 fn field(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
@@ -43,18 +49,32 @@ impl ModelChoice {
 }
 
 pub fn read(launcher: &Launcher, root: &Path, selected: &str) -> Result<ModelCatalog, String> {
+    read_catalog(launcher, root, selected)?.models
+}
+
+pub fn read_catalog(
+    launcher: &Launcher,
+    root: &Path,
+    selected: &str,
+) -> Result<CliCatalog, String> {
     if let Some(executable) = launcher.magpie_executable() {
         let ids = magpie::model_ids(executable.to_str().ok_or("Magpie 路径无效。")?)?;
-        return Ok(ModelCatalog {
-            default_model: ids.first().cloned().unwrap_or_default(),
-            models: ids
-                .into_iter()
-                .map(|id| {
-                    let label = id.trim_start_matches("magpie/").to_owned();
-                    ModelChoice::new(id, label, "Magpie".into())
-                })
-                .collect(),
-            ..ModelCatalog::default()
+        return Ok(CliCatalog {
+            models: Ok(ModelCatalog {
+                default_model: ids.first().cloned().unwrap_or_default(),
+                models: ids
+                    .into_iter()
+                    .map(|id| {
+                        let label = id.trim_start_matches("magpie/").to_owned();
+                        ModelChoice::new(id, label, "Magpie".into())
+                    })
+                    .collect(),
+                ..ModelCatalog::default()
+            }),
+            commands: Ok(CommandCatalog {
+                notice: "Magpie 模式未提供可枚举的 CLI 指令。".into(),
+                ..CommandCatalog::default()
+            }),
         });
     }
     let path = root.to_str().ok_or("项目路径无效。")?;
@@ -64,6 +84,26 @@ pub fn read(launcher: &Launcher, root: &Path, selected: &str) -> Result<ModelCat
         .unwrap_or(path);
     let (mut process, initialized) =
         CatalogProcess::initialize(launcher, Path::new(cwd), String::new())?;
+    let command_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let commands = match launcher.backend {
+        Backend::Claude => Ok(
+            crate::commands::claude(&initialized).unwrap_or(CommandCatalog {
+                notice: "此版本 Claude CLI 未公布指令目录，请升级 CLI 后重试。".into(),
+                ..CommandCatalog::default()
+            }),
+        ),
+        Backend::Codex => process
+            .request_until(
+                "skills/list",
+                json!({"cwds":[cwd],"forceReload":true}),
+                command_deadline,
+            )
+            .map(|value| crate::commands::codex(&value)),
+        Backend::Pi => process
+            .request_until("get_commands", json!({}), command_deadline)
+            .map(|value| crate::commands::pi(&value)),
+        Backend::Antigravity | Backend::OpenCode => Ok(CommandCatalog::default()),
+    };
     let result = match launcher.backend {
         Backend::Claude => {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -78,9 +118,24 @@ pub fn read(launcher: &Launcher, root: &Path, selected: &str) -> Result<ModelCat
             acp::read(&mut process, &initialized, cwd, selected)
         }
     };
-    let cleanup = process.finish();
-    let mut catalog = result?;
-    cleanup?;
+    let commands = if matches!(launcher.backend, Backend::Antigravity | Backend::OpenCode) {
+        Ok(process.command_catalog().unwrap_or(CommandCatalog {
+            notice: "此 CLI 尚未通过 ACP 公布可用指令。".into(),
+            ..CommandCatalog::default()
+        }))
+    } else if launcher.backend == Backend::Claude {
+        process.command_catalog().map(Ok).unwrap_or(commands)
+    } else {
+        commands
+    };
+    process.finish()?;
+    Ok(CliCatalog {
+        models: result.and_then(normalize),
+        commands,
+    })
+}
+
+fn normalize(mut catalog: ModelCatalog) -> Result<ModelCatalog, String> {
     let mut seen = HashSet::new();
     catalog.models.retain_mut(|model| {
         let mut efforts = HashSet::new();

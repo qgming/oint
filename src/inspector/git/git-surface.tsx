@@ -7,6 +7,7 @@ import { GitBranchMenu } from "./branch-menu";
 import { createGitView } from "./controller";
 import type { ChangeRow } from "./changes";
 import { listSnapshot, type ListSnapshot } from "../../list-source";
+import { Hint } from "../../design/hint";
 
 function Counts(props: { value?: ChangeStats | null }) {
   return <View class="shrink-0 flex-row gap-1.5 text-[11px]">
@@ -68,7 +69,7 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
       {selected() ? (
         <>
           <IconButton testID="git-back" icon="arrowLeft" label="返回更改列表" onPress={view.back} />
-          <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium" accessibilityLabel={caption()} tooltip={caption()}>{caption()}</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium" accessibilityLabel={caption()} tooltip={<Hint text={caption()} />}>{caption()}</Text>
           <Counts value={selected()?.stats} />
           <IconButton testID="git-layout" icon="panelRight" selected={split()} label={split() ? "统一视图" : "并排视图"} onPress={() => split.set(!split())} />
         </>
@@ -117,7 +118,7 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
                 </View>
               </Button>}
               <Button testID={"git-file-" + item().mode + "-" + item().file.path} class={ROW + " min-w-0 flex-1 gap-1.5"}
-                tooltip={item().file.oldPath ? `${item().file.oldPath} → ${item().file.path}` : item().file.path}
+                tooltip={<Hint text={item().file.oldPath ? `${item().file.oldPath} → ${item().file.path}` : item().file.path} />}
                 onPress={() => view.preview(item())}>
                 <View class="min-w-0 flex-1 flex-row items-baseline gap-1.5">
                   <Text class="shrink-0 text-xs font-medium text-foreground">{parts.name}</Text>

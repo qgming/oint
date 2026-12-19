@@ -5,6 +5,7 @@ import { AgentIcon, Icon } from "../../design/icons";
 import { PermissionPicker } from "../permission-picker";
 import { ReasoningOptions } from "./reasoning-options";
 import { reasoningEffortLabel, useModelPicker, type ModelPickerProps } from "./use-model-picker";
+import { Hint } from "../../design/hint";
 
 export function ModelPicker(props: ModelPickerProps) {
   const picker = useModelPicker(props);
@@ -37,7 +38,7 @@ export function ModelPicker(props: ModelPickerProps) {
           testID="session-model"
           class="h-7 max-w-[232px] flex-row items-center gap-1.5 rounded-md px-2 text-xs hover:bg-accent focus-visible:bg-accent disabled:opacity-40"
           accessibilityLabel="选择模型"
-          tooltip={triggerTooltip()}
+          tooltip={<Hint text={triggerTooltip()} />}
           disabled={props.disabled || props.saving}
         >
           <AgentIcon backend={props.session.backend} size={16} />
@@ -65,7 +66,7 @@ export function ModelPicker(props: ModelPickerProps) {
                   selected={active}
                   disabled={!item.enabled || !item.available || props.disabled || props.saving}
                   accessibilityLabel={backendLabel(item.id)}
-                  tooltip={`${backendLabel(item.id)}${!item.enabled || !item.available ? " · 不可用" : ""}`}
+                  tooltip={<Hint text={`${backendLabel(item.id)}${!item.enabled || !item.available ? " · 不可用" : ""}`} />}
                   onPress={() => picker.browse(item.id)}
                 >
                   <AgentIcon backend={item.id} size={20} />
@@ -114,7 +115,7 @@ export function ModelPicker(props: ModelPickerProps) {
                   class="min-h-8 flex-row items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent disabled:opacity-40"
                   selected={picker.chosen(item().id)}
                   disabled={picker.blocked() || item().disabled}
-                  tooltip={item().description || item().label}
+                  tooltip={<Hint text={item().description || item().label} />}
                   onPress={() => { void picker.choose({ model: item().id }); }}
                 >
                   <AgentIcon backend={picker.browsing()} size={14} />
@@ -141,7 +142,7 @@ export function ModelPicker(props: ModelPickerProps) {
           testID="model-refresh"
           class="h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent disabled:opacity-40"
           accessibilityLabel="刷新模型"
-          tooltip="刷新模型"
+          tooltip={<Hint text="刷新模型" />}
           disabled={picker.native.pending() || !picker.available()}
           onPress={() => { void picker.native.refresh(); }}
         >
@@ -158,7 +159,7 @@ export function ModelPicker(props: ModelPickerProps) {
           testID="model-dismiss"
           class="h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent"
           accessibilityLabel="关闭模型选择"
-          tooltip="关闭"
+          tooltip={<Hint text="关闭" />}
           onPress={() => picker.setOpen(false)}
         >
           <Icon name="close" size={13} />

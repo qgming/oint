@@ -47,6 +47,13 @@ type Reply<T> = oneshot::Sender<Result<T, String>>;
 const MAX_CONNECTIONS: usize = 8;
 const MAX_INPUT: usize = 64 * 1024;
 
+pub(crate) struct SessionCommandContext {
+    pub root: PathBuf,
+    pub backend: BackendView,
+    pub model: String,
+    pub live: Option<CommandCatalogView>,
+}
+
 pub(crate) enum Command {
     Overview(Reply<OverviewView>),
     ProjectRoot {
@@ -72,6 +79,10 @@ pub(crate) enum Command {
     AgentCatalog {
         refresh: bool,
         reply: Reply<AgentCatalog>,
+    },
+    SessionCommandContext {
+        session: String,
+        reply: Reply<SessionCommandContext>,
     },
     ConfigureBackend {
         backend: String,
@@ -178,6 +189,7 @@ pub(crate) enum Command {
     },
     ApplyModelCatalog {
         backend: String,
+        identity: String,
         catalog: ModelCatalogView,
     },
     Shutdown(Reply<bool>),
@@ -268,11 +280,18 @@ impl Client {
         self.model_cache.clone()
     }
 
-    pub(crate) fn notify_model_catalog(&self, backend: String, catalog: ModelCatalogView) {
+    pub(crate) fn notify_model_catalog(
+        &self,
+        backend: String,
+        identity: String,
+        catalog: ModelCatalogView,
+    ) {
         if !self.stopped.load(Ordering::Acquire) {
-            let _ = self
-                .normal
-                .try_send(Command::ApplyModelCatalog { backend, catalog });
+            let _ = self.normal.try_send(Command::ApplyModelCatalog {
+                backend,
+                identity,
+                catalog,
+            });
         }
     }
 
@@ -301,12 +320,13 @@ impl Client {
                     if cache.is_fresh(&entry) {
                         continue;
                     }
-                    if let Ok(models) = crate::model_catalog::read(&entry, &root, "")
+                    if let Ok(catalog) = cache.load(&entry, &root, "", false)
+                        && let Ok(models) = catalog.models
                         && !stopped.load(Ordering::Acquire)
                     {
-                        cache.put(&entry, &models);
                         let _ = sender.try_send(Command::ApplyModelCatalog {
                             backend: entry.id,
+                            identity: catalog.identity,
                             catalog: models,
                         });
                     }
@@ -537,6 +557,9 @@ impl Actor {
                 }
                 let _ = reply.send(result);
             }
+            Command::SessionCommandContext { session, reply } => {
+                let _ = reply.send(self.session_command_context(&session));
+            }
             Command::ConfigureBackend {
                 backend,
                 enabled,
@@ -727,9 +750,14 @@ impl Actor {
             } => {
                 self.handle_collaboration(session, tool, input, reply);
             }
-            Command::ApplyModelCatalog { backend, catalog } => {
+            Command::ApplyModelCatalog {
+                backend,
+                identity,
+                catalog,
+            } => {
                 if let Some(current) = &mut self.catalog
                     && let Some(entry) = current.backends.iter_mut().find(|item| item.id == backend)
+                    && crate::model_catalog::backend_identity(entry) == identity
                 {
                     entry.models = catalog.models;
                     if entry.default_model.is_empty() {
@@ -750,6 +778,44 @@ impl Actor {
             .clone()
             .map(Ok)
             .unwrap_or_else(|| self.refresh_catalog())
+    }
+
+    fn session_command_context(&mut self, session: &str) -> Result<SessionCommandContext, String> {
+        let view = self.store.overview().map_err(|error| error.to_string())?;
+        let target = view
+            .sessions
+            .into_iter()
+            .find(|target| target.id == session)
+            .ok_or("会话不存在")?;
+        let backend = self
+            .agent_catalog()?
+            .backends
+            .into_iter()
+            .find(|backend| {
+                backend.id == target.backend.as_str() && backend.enabled && backend.available
+            })
+            .ok_or("请先在设置中启用 CLI 并检查路径。")?;
+        let launcher = resolve_launcher(&backend)?;
+        let connection = self.connections.get(session).filter(|connection| {
+            !connection.broken && connection.configuration.backend == target.backend && connection.configuration.model == target.model
+                && connection.configuration.permission_mode == target.permission_mode
+                && matches!(&connection.driver, connection::Driver::Native { launcher: current, .. } if *current == launcher)
+        });
+        let root = connection
+            .map(|connection| PathBuf::from(&connection.cwd))
+            .or_else(|| self.groups.session_cwd(session).map(PathBuf::from))
+            .map(Ok)
+            .unwrap_or_else(|| {
+                self.store
+                    .project_path(&target.project_id)
+                    .map_err(|error| error.to_string())
+            })?;
+        Ok(SessionCommandContext {
+            root,
+            backend,
+            model: target.model,
+            live: connection.and_then(|connection| connection.commands.clone()),
+        })
     }
 
     fn refresh_catalog(&mut self) -> Result<AgentCatalog, String> {

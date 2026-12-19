@@ -80,6 +80,7 @@ pub(super) fn read(
     if session_id.is_empty() {
         return Err("ACP 未返回配置会话 ID。".into());
     }
+    process.set_command_session(&session_id);
     let sessions = &capabilities["agentCapabilities"]["sessionCapabilities"];
     let dispose = if sessions
         .get("delete")
@@ -95,6 +96,7 @@ pub(super) fn read(
         None
     };
     let result = read_session(process, &mut session, &session_id, selected);
+    process.wait_for_commands();
     if let Some(method) = dispose {
         let deadline = Instant::now() + Duration::from_secs(2);
         let _ = process.request_until(method, json!({"sessionId":session_id}), deadline);

@@ -4,6 +4,7 @@ import { CopyButton } from "../conversation/timeline/code-block";
 import { FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
 import { setImageLightboxOpen } from "./image-lightbox-state";
+import { Hint } from "./hint";
 
 export interface ImageLightboxProps {
   open: boolean;
@@ -87,7 +88,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       >
         <View class="h-14 shrink-0 flex-row items-center justify-between gap-3 px-5">
           <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-            <Text class="min-w-0 shrink truncate text-sm font-medium text-white/90" tooltip={props.filePath || props.label}>
+            <Text class="min-w-0 shrink truncate text-sm font-medium text-white/90" tooltip={<Hint text={props.filePath || props.label} />}>
               {props.label}
             </Text>
             {!!dimensionsLabel() && (
@@ -111,7 +112,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                 testID="image-lightbox-open-external"
                 class={`h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 ${FOCUS}`}
                 accessibilityLabel="在系统查看器中打开"
-                tooltip="在系统查看器中打开"
+                tooltip={<Hint text="在系统查看器中打开" />}
                 onPress={props.onOpenExternal}
               >
                 <Icon name="external" size={16} />
@@ -121,7 +122,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
               testID="image-lightbox-close"
               class={`h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 ${FOCUS}`}
               accessibilityLabel="关闭图片预览"
-              tooltip="关闭 (Esc)"
+              tooltip={<Hint text="关闭 (Esc)" />}
               onPress={props.onClose}
             >
               <Icon name="close" size={18} />
@@ -155,7 +156,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
               testID="image-lightbox-zoom-out"
               class={`h-8 w-8 items-center justify-center rounded-full text-white hover:bg-white/15 disabled:opacity-40 ${FOCUS}`}
               accessibilityLabel="缩小"
-              tooltip="缩小 (-)"
+              tooltip={<Hint text="缩小 (-)" />}
               disabled={scale() <= 0.15}
               onPress={zoomOut}
             >
@@ -165,7 +166,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
               testID="image-lightbox-reset"
               class={`h-8 min-w-14 items-center justify-center rounded-full px-2 text-xs font-medium text-white hover:bg-white/15 ${FOCUS}`}
               accessibilityLabel="适应窗口"
-              tooltip="适应窗口 (0)"
+              tooltip={<Hint text="适应窗口 (0)" />}
               onPress={reset}
             >
               <Text class="text-xs text-white">{displayPercent()}%</Text>
@@ -174,7 +175,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
               testID="image-lightbox-zoom-in"
               class={`h-8 w-8 items-center justify-center rounded-full text-white hover:bg-white/15 disabled:opacity-40 ${FOCUS}`}
               accessibilityLabel="放大"
-              tooltip="放大 (+)"
+              tooltip={<Hint text="放大 (+)" />}
               disabled={scale() >= 8}
               onPress={zoomIn}
             >

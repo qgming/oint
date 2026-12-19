@@ -186,16 +186,19 @@ fn workspace_and_catalog_stamps_ignore_unrelated_preference_changes() {
         key: "sidebarOpen".into(),
         value: "false".into(),
         reply,
-    }).unwrap();
+    })
+    .unwrap();
     let preference = case.actor.changes.borrow().clone();
     assert_eq!(preference.sequence, initial.sequence + 1);
     assert_eq!(preference.workspace_sequence, initial.workspace_sequence);
     assert_eq!(preference.catalog_sequence, initial.catalog_sequence);
     let catalog: AgentCatalog = case.actor.store.agent_settings().unwrap().into();
     let backend = catalog.backends[0].id.clone();
+    let identity = crate::model_catalog::backend_identity(&catalog.backends[0]);
     case.actor.catalog = Some(catalog);
     case.actor.handle(Command::ApplyModelCatalog {
         backend,
+        identity,
         catalog: ModelCatalogView {
             models: vec![],
             default_model: "test-model".into(),
@@ -210,10 +213,140 @@ fn workspace_and_catalog_stamps_ignore_unrelated_preference_changes() {
         session: case.session_id.clone(),
         title: "Updated".into(),
         reply,
-    }).unwrap();
+    })
+    .unwrap();
     let workspace = case.actor.changes.borrow().clone();
     assert_eq!(workspace.workspace_sequence, catalog.workspace_sequence + 1);
     assert_eq!(workspace.catalog_sequence, catalog.catalog_sequence);
+}
+
+#[test]
+fn stale_model_probes_do_not_override_updated_cli_configuration() {
+    let mut case = setup();
+    let mut catalog: AgentCatalog = case.actor.store.agent_settings().unwrap().into();
+    let backend = catalog.backends[0].id.clone();
+    let identity = crate::model_catalog::backend_identity(&catalog.backends[0]);
+    catalog.backends[0].configured_path = "updated-cli".into();
+    case.actor.catalog = Some(catalog);
+    let before = case.actor.changes.borrow().clone();
+    case.actor.handle(Command::ApplyModelCatalog {
+        backend,
+        identity,
+        catalog: ModelCatalogView {
+            models: vec![],
+            default_model: "old-default".into(),
+            default_reasoning_effort: String::new(),
+        },
+    });
+    assert_eq!(case.actor.changes.borrow().sequence, before.sequence);
+    assert!(
+        case.actor.catalog.as_ref().unwrap().backends[0]
+            .default_model
+            .is_empty()
+    );
+}
+
+#[test]
+fn command_catalog_events_do_not_write_messages_or_change_workspace_activity() {
+    let mut case = setup();
+    case.actor
+        .submit(
+            &case.session_id,
+            "catalog-test",
+            "Keep running",
+            connection::Dispatch {
+                slow: true,
+                ..connection::Dispatch::default()
+            },
+        )
+        .unwrap();
+    let before = case.actor.changes.borrow().clone();
+    let page = case.actor.page(&case.session_id, None).unwrap();
+    let catalog = oint_cli::commands::CommandCatalog {
+        commands: vec![oint_cli::commands::CommandChoice {
+            name: "review".into(),
+            insert_text: "/review".into(),
+            ..oint_cli::commands::CommandChoice::default()
+        }],
+        supported: true,
+        notice: String::new(),
+    };
+    case.actor
+        .events(
+            &case.session_id,
+            vec![oint_cli::NativeEvent::CommandsChanged { catalog }],
+        )
+        .unwrap();
+    let after = case.actor.changes.borrow().clone();
+    assert_eq!(after.workspace_sequence, before.workspace_sequence);
+    assert_eq!(after.catalog_sequence, before.catalog_sequence + 1);
+    let current = case.actor.page(&case.session_id, None).unwrap();
+    assert_eq!(current.items.len(), page.items.len());
+    assert_eq!(current.active_turn_id, page.active_turn_id);
+    let connection = case.actor.connections.get_mut(&case.session_id).unwrap();
+    assert_eq!(
+        connection.commands.as_ref().unwrap().commands[0].name,
+        "review"
+    );
+    connection.turn = None;
+    case.actor
+        .events(
+            &case.session_id,
+            vec![oint_cli::NativeEvent::CommandsChanged {
+                catalog: oint_cli::commands::CommandCatalog::default(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(
+        case.actor.changes.borrow().workspace_sequence,
+        before.workspace_sequence
+    );
+}
+
+#[test]
+fn command_context_uses_the_requested_session_project_and_cli_without_spawning() {
+    let mut case = setup();
+    case.actor
+        .store
+        .configure_session(
+            &case.session_id,
+            "codex",
+            "selected-model",
+            "ask-for-approval",
+        )
+        .unwrap();
+    let mut catalog: AgentCatalog = case.actor.store.agent_settings().unwrap().into();
+    let backend = catalog
+        .backends
+        .iter_mut()
+        .find(|backend| backend.id == "codex")
+        .unwrap();
+    backend.available = true;
+    backend.enabled = true;
+    backend.executable_path = fixture_path().to_string_lossy().into_owned();
+    case.actor.catalog = Some(catalog);
+    let before = case.actor.changes.borrow().sequence;
+    let context = handle(&mut case.actor, |reply| Command::SessionCommandContext {
+        session: case.session_id.clone(),
+        reply,
+    })
+    .unwrap();
+    assert_eq!(context.backend.id, "codex");
+    assert_eq!(context.model, "selected-model");
+    assert_eq!(
+        context.root,
+        case.temp.path.join("project").canonicalize().unwrap()
+    );
+    assert!(context.live.is_none());
+    assert!(case.actor.connections.is_empty());
+    assert_eq!(case.actor.changes.borrow().sequence, before);
+    assert!(
+        handle(&mut case.actor, |reply| Command::SessionCommandContext {
+            session: "deleted-session".into(),
+            reply
+        })
+        .is_err()
+    );
 }
 
 #[test]
@@ -221,11 +354,23 @@ fn project_root_command_returns_only_the_requested_path_and_rejects_deleted_proj
     let mut case = setup();
     let project = case.actor.overview().unwrap().projects[0].clone();
     let initial = case.actor.changes.borrow().sequence;
-    let path = handle(&mut case.actor, |reply| Command::ProjectRoot { project: project.id.clone(), reply }).unwrap();
+    let path = handle(&mut case.actor, |reply| Command::ProjectRoot {
+        project: project.id.clone(),
+        reply,
+    })
+    .unwrap();
     assert_eq!(path, PathBuf::from(&project.path));
     assert_eq!(case.actor.changes.borrow().sequence, initial);
-    handle(&mut case.actor, |reply| Command::RemoveProject { project: project.id.clone(), reply }).unwrap();
-    let error = handle(&mut case.actor, |reply| Command::ProjectRoot { project: project.id.clone(), reply }).unwrap_err();
+    handle(&mut case.actor, |reply| Command::RemoveProject {
+        project: project.id.clone(),
+        reply,
+    })
+    .unwrap();
+    let error = handle(&mut case.actor, |reply| Command::ProjectRoot {
+        project: project.id.clone(),
+        reply,
+    })
+    .unwrap_err();
     assert_eq!(error, "项目不存在");
 }
 

@@ -1,5 +1,9 @@
 use super::*;
 use oint_cli::{Backend, models::ModelChoice};
+use std::sync::{
+    Barrier,
+    atomic::{AtomicUsize, Ordering},
+};
 
 fn backend() -> BackendView {
     BackendView {
@@ -115,7 +119,7 @@ fn disk_catalog_cache_persists_and_populates_backends_immediately() {
         }],
     };
     let cache = CatalogCache::open(&dir);
-    cache.put(&entry, &catalog);
+    cache.put(&entry.id, backend_identity(&entry), &catalog);
     assert!(cache.is_fresh(&entry));
 
     // Reopen from disk and confirm populate() hydrates BackendView instantly.
@@ -129,4 +133,266 @@ fn disk_catalog_cache_persists_and_populates_backends_immediately() {
     assert_eq!(fresh.default_model, "gpt-5.3-codex");
     assert_eq!(fresh.default_reasoning_effort, "high");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn cache() -> CatalogCache {
+    static NEXT_CACHE: AtomicUsize = AtomicUsize::new(0);
+    CatalogCache::open(&std::env::temp_dir().join(format!(
+        "oint-command-cache-test-{}-{}-{}",
+        std::process::id(),
+        now_secs(),
+        NEXT_CACHE.fetch_add(1, Ordering::Relaxed)
+    )))
+}
+
+fn probe_catalog() -> CliCatalogView {
+    CliCatalogView {
+        identity: String::new(),
+        models: Ok(ModelCatalogView {
+            models: vec![],
+            default_model: "model".into(),
+            default_reasoning_effort: String::new(),
+        }),
+        commands: Ok(CommandCatalogView {
+            commands: vec![crate::dto::CommandView {
+                name: "review".into(),
+                description: "Review".into(),
+                argument_hint: String::new(),
+                insert_text: "/review".into(),
+                source: "command".into(),
+            }],
+            supported: true,
+            notice: String::new(),
+        }),
+    }
+}
+
+fn expire(cache: &CatalogCache, seconds: u64) {
+    let slot = cache
+        .probes
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    slot.lock().unwrap().as_mut().unwrap().0 -= Duration::from_secs(seconds);
+}
+
+#[test]
+fn model_and_command_queries_share_the_same_cached_cli_probe() {
+    let cache = cache();
+    let entry = backend();
+    let root = Path::new("project");
+    let first = cache
+        .load_with(&entry, root, "", false, || Ok(probe_catalog()))
+        .unwrap();
+    assert_eq!(first.identity, backend_identity(&entry));
+    assert_eq!(first.models.unwrap().default_model, "model");
+    let second = cache
+        .load_with(&entry, root, "", false, || {
+            panic!("cached probe must not spawn another CLI")
+        })
+        .unwrap();
+    assert_eq!(second.commands.unwrap().commands[0].name, "review");
+    expire(&cache, 301);
+    let refreshed = cache
+        .load_with(&entry, root, "", false, || {
+            let mut next = probe_catalog();
+            next.commands.as_mut().unwrap().commands.clear();
+            Ok(next)
+        })
+        .unwrap();
+    assert!(refreshed.commands.unwrap().commands.is_empty());
+}
+
+#[test]
+fn same_source_concurrent_queries_are_singleflight() {
+    let cache = Arc::new(cache());
+    let entry = backend();
+    let barrier = Arc::new(Barrier::new(8));
+    let calls = Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            let cache = cache.clone();
+            let entry = entry.clone();
+            let barrier = barrier.clone();
+            let calls = calls.clone();
+            scope.spawn(move || {
+                barrier.wait();
+                let result = cache
+                    .load_with(&entry, Path::new("project"), "", false, || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(20));
+                        Ok(probe_catalog())
+                    })
+                    .unwrap();
+                assert!(result.commands.unwrap().supported);
+            });
+        }
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn different_cli_queries_never_run_more_than_two_probe_processes() {
+    let cache = Arc::new(cache());
+    let entry = backend();
+    let barrier = Arc::new(Barrier::new(8));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for index in 0..8 {
+            let cache = cache.clone();
+            let entry = entry.clone();
+            let barrier = barrier.clone();
+            let active = active.clone();
+            let peak = peak.clone();
+            scope.spawn(move || {
+                barrier.wait();
+                cache
+                    .load_with(
+                        &entry,
+                        Path::new("project"),
+                        &index.to_string(),
+                        false,
+                        || {
+                            let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                            peak.fetch_max(count, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(20));
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            Ok(probe_catalog())
+                        },
+                    )
+                    .unwrap();
+            });
+        }
+    });
+    assert!(peak.load(Ordering::SeqCst) <= 2);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+    assert_eq!(*cache.active_probes.lock().unwrap(), 0);
+}
+
+#[test]
+fn probe_cache_isolates_project_model_and_backend_configuration() {
+    let cache = cache();
+    let entry = backend();
+    let mut calls = 0;
+    for (root, selected, backend) in [
+        ("project", "", entry.clone()),
+        ("other-project", "", entry.clone()),
+        ("project", "other-model", entry.clone()),
+        ("project", "", {
+            let mut other = entry.clone();
+            other.configured_path = "changed".into();
+            other
+        }),
+    ] {
+        cache
+            .load_with(&backend, Path::new(root), selected, false, || {
+                calls += 1;
+                Ok(probe_catalog())
+            })
+            .unwrap();
+    }
+    assert_eq!(calls, 4);
+    assert_eq!(cache.probes.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn failed_refreshes_remove_stale_commands_and_retry_after_the_short_ttl() {
+    let cache = cache();
+    let entry = backend();
+    let root = Path::new("project");
+    cache
+        .load_with(&entry, root, "", false, || Ok(probe_catalog()))
+        .unwrap();
+    assert_eq!(
+        cache
+            .load_with(&entry, root, "", true, || Err("CLI unavailable".into()))
+            .unwrap_err(),
+        "CLI unavailable"
+    );
+    assert_eq!(
+        cache
+            .load_with(&entry, root, "", false, || panic!("negative cache"))
+            .unwrap_err(),
+        "CLI unavailable"
+    );
+    expire(&cache, 11);
+    assert!(
+        cache
+            .load_with(&entry, root, "", false, || Ok(probe_catalog()))
+            .unwrap()
+            .commands
+            .is_ok()
+    );
+}
+
+#[test]
+fn model_failures_do_not_hide_successful_commands_and_use_a_short_retry_ttl() {
+    let cache = cache();
+    let entry = backend();
+    let root = Path::new("project");
+    let first = cache
+        .load_with(&entry, root, "", false, || {
+            let mut catalog = probe_catalog();
+            catalog.models = Err("No models".into());
+            Ok(catalog)
+        })
+        .unwrap();
+    assert!(first.models.is_err());
+    assert_eq!(first.commands.unwrap().commands[0].name, "review");
+    expire(&cache, 11);
+    assert!(
+        cache
+            .load_with(&entry, root, "", false, || Ok(probe_catalog()))
+            .unwrap()
+            .models
+            .is_ok()
+    );
+}
+
+#[test]
+fn probe_cache_evicts_completed_entries_at_its_capacity() {
+    let cache = cache();
+    let entry = backend();
+    for index in 0..CACHE_MAX_ENTRIES + 1 {
+        cache
+            .load_with(
+                &entry,
+                Path::new("project"),
+                &index.to_string(),
+                false,
+                || Ok(probe_catalog()),
+            )
+            .unwrap();
+    }
+    let probes = cache.probes.lock().unwrap();
+    assert_eq!(probes.len(), CACHE_MAX_ENTRIES);
+    assert!(!probes.keys().any(|key| key.selected == "0"));
+}
+
+#[test]
+fn replacing_a_cli_during_a_probe_cannot_stamp_old_results_as_the_new_version() {
+    let cache = cache();
+    let directory = cache.path.parent().unwrap();
+    fs::create_dir_all(directory).unwrap();
+    let executable = directory.join("cli.exe");
+    fs::write(&executable, b"old-cli").unwrap();
+    let mut entry = backend();
+    entry.executable_path = executable.to_string_lossy().into_owned();
+    let initial = backend_identity(&entry);
+    let result = cache.load_with(&entry, directory, "", false, || {
+        fs::write(&executable, b"new-cli-version").unwrap();
+        Ok(probe_catalog())
+    });
+    assert!(result.unwrap_err().contains("CLI 配置已更新"));
+    assert!(cache.get(&entry).is_none());
+    assert_ne!(initial, backend_identity(&entry));
+    let fresh = cache
+        .load_with(&entry, directory, "", false, || Ok(probe_catalog()))
+        .unwrap();
+    assert_eq!(fresh.identity, backend_identity(&entry));
+    fs::remove_dir_all(directory).unwrap();
 }

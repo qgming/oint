@@ -13,7 +13,7 @@ $tagPattern = "^v$number\.$number\.$number(?:-$identifier(?:\.$identifier)*)?(?:
 if ($Tag -notmatch $tagPattern) { throw "Expected a SemVer tag such as v0.1.1; received $Tag." }
 if ($Build -lt 1) { throw 'The build number must be positive.' }
 
-$version = $Tag.Substring(1)
+$version = $Tag.Substring(1).Split('+')[0]
 $manifest = Get-Content -LiteralPath 'nsh.json' -Raw | ConvertFrom-Json
 $manifest.version = $version
 $manifest.build = $Build

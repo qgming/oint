@@ -16,6 +16,7 @@ import { backendLabel } from "../configuration";
 import { QUIET_BUTTON, ROW } from "../design/controls";
 import { AgentIcon, Icon } from "../design/icons";
 import { listSnapshot, type ListSnapshot } from "../list-source";
+import { Hint } from "../design/hint";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -30,7 +31,7 @@ export interface AgentsSurfaceProps {
 function AgentRow(props: { agent: CollaborationAgent; task?: Delegation; parent: string; text: CollaborationCopy; onSelect(): void }) {
   const status = () => props.task?.status ?? props.agent.status;
   const details = () => [props.agent.name, backendLabel(props.agent.backend), props.agent.model, collaborationStatus(status(), props.text), props.parent !== "lead" ? props.parent : "", props.agent.cwd, props.agent.workspace?.mode === "worktree" ? props.agent.workspace.branch : "", props.task?.task].filter(Boolean).join(" · ");
-  return <Button testID={`agent-row-${props.agent.id}`} class={`${ROW} h-[38px] min-w-0 w-full gap-2.5`} tooltip={details()} accessibilityLabel={details()} onPress={props.onSelect}>
+  return <Button testID={`agent-row-${props.agent.id}`} class={`${ROW} h-[38px] min-w-0 w-full gap-2.5`} tooltip={<Hint text={details()} />} accessibilityLabel={details()} onPress={props.onSelect}>
     <View class="relative shrink-0"><AgentIcon backend={props.agent.backend} size={18} /><View class="absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-background"><StatusDot status={status()} size={7} /></View></View>
     <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{props.agent.name}</Text>
   </Button>;
@@ -123,7 +124,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
               class="w-full"
               content={<View class="gap-2 py-2"><Text class="text-xs leading-5">{entry().task}</Text><TextView testID={`agent-result-${entry().taskId}`} markdown={entry().result || text().resultEmpty} selectable class="text-xs leading-5 text-muted-foreground" /></View>}
             >
-              <Button testID={`agent-task-${entry().taskId}`} class="min-w-0 flex-row items-center gap-1.5 py-1 text-left text-muted-foreground hover:text-foreground" tooltip={collaborationStatus(entry().status, text())} expanded={expanded().has(entry().taskId)} onPress={() => toggleTask(entry().taskId)}>
+              <Button testID={`agent-task-${entry().taskId}`} class="min-w-0 flex-row items-center gap-1.5 py-1 text-left text-muted-foreground hover:text-foreground" tooltip={<Hint text={collaborationStatus(entry().status, text())} />} expanded={expanded().has(entry().taskId)} onPress={() => toggleTask(entry().taskId)}>
                 <View class="h-3.5 w-3.5 shrink-0 items-center justify-center" style={chevronStyle(expanded().has(entry().taskId))}><Icon name="chevronRight" size={12} /></View>
                 <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{entry().task}</Text>
                 <StatusDot status={taskStatus(entry())} size={7} />

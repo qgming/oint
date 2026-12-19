@@ -2,6 +2,42 @@
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct CommandView {
+    pub name: String,
+    pub description: String,
+    pub argument_hint: String,
+    pub insert_text: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct CommandCatalogView {
+    pub commands: Vec<CommandView>,
+    pub supported: bool,
+    pub notice: String,
+}
+
+impl From<oint_cli::commands::CommandCatalog> for CommandCatalogView {
+    fn from(value: oint_cli::commands::CommandCatalog) -> Self {
+        Self {
+            commands: value
+                .commands
+                .into_iter()
+                .map(|command| CommandView {
+                    name: command.name,
+                    description: command.description,
+                    argument_hint: command.argument_hint,
+                    insert_text: command.insert_text,
+                    source: command.source,
+                })
+                .collect(),
+            supported: value.supported,
+            notice: value.notice,
+        }
+    }
+}
+
 #[derive(Clone, Debug, JsObject)]
 pub struct BackendView {
     pub id: String,

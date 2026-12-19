@@ -7,6 +7,7 @@ import type { Project, Session } from "../workbench";
 
 import { IconButton, ICON_BUTTON } from "../design/controls";
 import { ActionMenu } from "../design/action-menu";
+import { Hint } from "../design/hint";
 
 const ROW_ACTION = "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100";
 const EMPTY_TEXT = "text-[11px] text-muted-foreground";
@@ -127,7 +128,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
           <Icon name="search" size={14} class="text-muted-foreground" />
           <Input testID="navigation-search-input" autoFocus autoCorrect={false} autoCapitalize="none" class="h-full min-w-0 flex-1 bg-transparent px-1 text-xs text-foreground placeholder:text-muted-foreground" accessibilityLabel="查找项目和会话" placeholder="查找项目和会话" value={query()} onChange={({ value }) => changeQuery(value)} />
           {query().length > 0 && (
-            <Button class={`${ICON_BUTTON} h-6 w-6`} accessibilityLabel="清空搜索" tooltip="清空搜索" onPress={() => changeQuery("")}>
+            <Button class={`${ICON_BUTTON} h-6 w-6`} accessibilityLabel="清空搜索" tooltip={<Hint text="清空搜索" />} onPress={() => changeQuery("")}>
               <Icon name="close" size={12} />
             </Button>
           )}
@@ -157,17 +158,17 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                   }
                 >
                   <View class="group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 hover:bg-accent focus-within:bg-accent">
-                    <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium focus-visible:bg-accent ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={project().path} expanded={expanded()} onPress={() => toggleProject(project().id)}>
+                    <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium focus-visible:bg-accent ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={<Hint text={project().path} />} expanded={expanded()} onPress={() => toggleProject(project().id)}>
                       <View class="h-5 w-7 shrink-0 items-center justify-center">
                         <ProjectIcon icon={project().icon} name={project().name} projectId={project().id} size={20} />
                       </View>
                       <Text class="min-w-0 flex-1 pr-1 line-clamp-1">{project().name}</Text>
                     </Button>
-                    <Button testID={`navigation-new-session-${project().id}`} class={`${ICON_BUTTON} ${ROW_ACTION} h-[25px] w-[22px]`} accessibilityLabel={`新建会话：${project().name}`} tooltip="新建会话" onPress={() => props.onNewSession(project().id)}>
+                    <Button testID={`navigation-new-session-${project().id}`} class={`${ICON_BUTTON} ${ROW_ACTION} h-[25px] w-[22px]`} accessibilityLabel={`新建会话：${project().name}`} tooltip={<Hint text="新建会话" />} onPress={() => props.onNewSession(project().id)}>
                       <Icon name="squarePen" size={14} />
                     </Button>
                     <ActionMenu trigger={
-                      <Button testID={`navigation-project-menu-${project().id}`} class={`${ICON_BUTTON} ${ROW_ACTION} h-[25px] w-[23px]`} accessibilityLabel={`项目操作：${project().name}`} tooltip="项目操作">
+                      <Button testID={`navigation-project-menu-${project().id}`} class={`${ICON_BUTTON} ${ROW_ACTION} h-[25px] w-[23px]`} accessibilityLabel={`项目操作：${project().name}`} tooltip={<Hint text="项目操作" />}>
                         <Icon name="more" size={15} />
                       </Button>
                     } items={[
@@ -191,7 +192,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
         <View accessibilityLabel="按时间" class="mt-4 shrink-0 gap-3">
           {(props.archivedView || hasArchivedSessions()) && <View class="flex-row items-center px-1.5">
             <Text role="header" accessibilityLevel={2} class="flex-1 text-[11px] leading-[18px] text-muted-foreground">{props.archivedView ? "已归档" : "最近会话"}</Text>
-            <Button testID="navigation-toggle-archive" class={`${ICON_BUTTON} h-6 w-6`} accessibilityLabel={props.archivedView ? "显示最近会话" : "显示已归档会话"} tooltip={props.archivedView ? "显示最近会话" : "显示已归档会话"} onPress={() => props.onArchivedViewChange?.(!props.archivedView)}><Icon name={props.archivedView ? "chevronLeft" : "archive"} size={14} /></Button>
+            <Button testID="navigation-toggle-archive" class={`${ICON_BUTTON} h-6 w-6`} accessibilityLabel={props.archivedView ? "显示最近会话" : "显示已归档会话"} tooltip={<Hint text={props.archivedView ? "显示最近会话" : "显示已归档会话"} />} onPress={() => props.onArchivedViewChange?.(!props.archivedView)}><Icon name={props.archivedView ? "chevronLeft" : "archive"} size={14} /></Button>
           </View>}
           <Each of={history()} key={(group) => group.id}>
             {(group) => (
@@ -210,7 +211,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
       </Scroll>
 
       <View class="shrink-0 flex-row items-center gap-0.5 p-2">
-        <Button testID="navigation-settings" class={`${ICON_BUTTON} selected:bg-accent selected:text-foreground`} selected={props.settingsOpen ?? false} accessibilityLabel="设置" tooltip="设置" onPress={props.onOpenSettings}>
+        <Button testID="navigation-settings" class={`${ICON_BUTTON} selected:bg-accent selected:text-foreground`} selected={props.settingsOpen ?? false} accessibilityLabel="设置" tooltip={<Hint text="设置" />} onPress={props.onOpenSettings}>
           <Icon name="settings" size={16} />
         </Button>
       </View>
@@ -229,12 +230,12 @@ function NavigationSessionRow(props: SessionActions & {
   const rowId = () => `navigation-${props.location}-session-${props.session.id}`;
   return (
     <View class={`group h-[30px] shrink-0 flex-row items-center rounded-[10px] hover:bg-accent focus-within:bg-accent ${props.selected ? "bg-accent" : ""}`}>
-      <Button testID={rowId()} class={`h-full min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-left text-xs focus-visible:bg-accent group-hover:text-foreground group-focus-within:text-foreground ${props.selected ? "text-accent-foreground" : "text-muted-foreground"}`} selected={props.selected} accessibilityState={{ current: props.selected ? "page" : false }} accessibilityLabel={props.session.title} accessibilityDescription={[props.projectName, sessionStatus(props.session.status)].filter(Boolean).join(" · ")} tooltip={[props.projectName, props.session.title].filter(Boolean).join(" · ")} onPress={() => props.onSelectSession(props.session.id)}>
+      <Button testID={rowId()} class={`h-full min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-left text-xs focus-visible:bg-accent group-hover:text-foreground group-focus-within:text-foreground ${props.selected ? "text-accent-foreground" : "text-muted-foreground"}`} selected={props.selected} accessibilityState={{ current: props.selected ? "page" : false }} accessibilityLabel={props.session.title} accessibilityDescription={[props.projectName, sessionStatus(props.session.status)].filter(Boolean).join(" · ")} tooltip={<Hint text={[props.projectName, props.session.title].filter(Boolean).join(" · ")} />} onPress={() => props.onSelectSession(props.session.id)}>
         <AgentIcon backend={props.session.backend} size={15} />
         <Text class="min-w-0 flex-1 line-clamp-1">{props.session.title}</Text>
       </Button>
       <ActionMenu open={menuOpen()} onOpenChange={menuOpen.set} trigger={
-        <Button testID={`${rowId()}-menu`} class={`${ICON_BUTTON} h-[25px] w-[25px] mr-1 ${active() || menuOpen() ? "" : ROW_ACTION}`} accessibilityLabel={`会话操作：${props.session.title}`} accessibilityDescription={sessionStatus(props.session.status)} tooltip="会话操作">
+        <Button testID={`${rowId()}-menu`} class={`${ICON_BUTTON} h-[25px] w-[25px] mr-1 ${active() || menuOpen() ? "" : ROW_ACTION}`} accessibilityLabel={`会话操作：${props.session.title}`} accessibilityDescription={sessionStatus(props.session.status)} tooltip={<Hint text="会话操作" />}>
           {active() && !menuOpen() && <Icon name="loader" size={15} class="animate-spin motion-reduce:animate-none group-hover:hidden group-focus-within:hidden" />}
           <Icon name="more" size={15} class={active() && !menuOpen() ? "hidden group-hover:flex group-focus-within:flex" : ""} />
         </Button>

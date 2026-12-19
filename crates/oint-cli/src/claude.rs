@@ -61,7 +61,7 @@ impl Protocol {
                     .unwrap_or(Value::Null);
                 let request = self.take_response(&wire_id)?;
                 if request == Request::Init {
-                    self.ready(response.clone(), &mut out);
+                    self.ready(response["response"].clone(), &mut out);
                 }
             }
             "control_cancel_request" => self.withdraw(&value["request_id"], &mut out),
@@ -96,6 +96,15 @@ impl Protocol {
                 }
             }
             "system" => {
+                if matches!(string(&value, "subtype"), Some("init" | "commands_changed"))
+                    && string(&value, "session_id").is_none_or(|session| {
+                        self.session_id().is_none_or(|current| current == session)
+                    })
+                    && let Some(catalog) =
+                        crate::commands::claude_update(&value, self.commands.as_ref())
+                {
+                    self.commands_changed(catalog, &mut out);
+                }
                 if string(&value, "subtype") == Some("init")
                     && let Some(session) = string(&value, "session_id")
                 {

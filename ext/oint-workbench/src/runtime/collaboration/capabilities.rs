@@ -88,8 +88,13 @@ pub(super) fn prepare(actor: &mut Actor, group: &Group, caller: &str) -> Result<
     })
 }
 
-pub(super) fn start(query: Query) -> Result<oneshot::Receiver<Result<String, String>>, String> {
-    start_with(query, crate::model_catalog::read)
+pub(super) fn start(
+    query: Query,
+    cache: Arc<crate::model_catalog::CatalogCache>,
+) -> Result<oneshot::Receiver<Result<String, String>>, String> {
+    start_with(query, move |backend, cwd, selected| {
+        cache.load(backend, cwd, selected, false)?.models
+    })
 }
 
 fn start_with(

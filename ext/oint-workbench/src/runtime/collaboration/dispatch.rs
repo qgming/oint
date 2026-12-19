@@ -216,7 +216,7 @@ impl Actor {
             let result = self
                 .collaboration_group(&caller, &input)
                 .and_then(|group| capabilities::prepare(self, &group, &caller))
-                .and_then(capabilities::start);
+                .and_then(|query| capabilities::start(query, self.model_cache.clone()));
             match result {
                 Ok(result) => self
                     .groups

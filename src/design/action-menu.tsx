@@ -2,6 +2,7 @@ import { Text, type JSX } from "nsh";
 import { Menu, MenuItem } from "nsh/base";
 import { MENU, MENU_ITEM } from "./controls";
 import { Icon, type IconName } from "./icons";
+import { Hint } from "./hint";
 
 export interface MenuAction {
   testID?: string;
@@ -33,7 +34,7 @@ export function ActionMenuItem(props: {
     class={MENU_ITEM + (props.presentation.destructive ? " text-destructive" : "")}
     role={props.presentation.radio ? "menuitemradio" : undefined}
     checked={props.presentation.radio ? props.presentation.checked : undefined}
-    disabled={props.disabled} tooltip={props.tooltip} onSelect={props.onSelect}>
+    disabled={props.disabled} tooltip={<Hint text={props.tooltip} />} onSelect={props.onSelect}>
     {props.presentation.icon && <Icon name={props.presentation.icon} size={15} />}
     <Text class="min-w-0 flex-1">{props.presentation.label}</Text>
     {props.presentation.trailing}

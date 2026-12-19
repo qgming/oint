@@ -32,8 +32,13 @@ test("native agent UI: isolated persisted transcript exposes reasoning tool fail
   expect(app.shows("id:native-agent-readonly")).toBe(false);
   expect(app.shows("id:agent-followup")).toBe(false);
   expect(app.shows("id:agent-open-session")).toBe(false);
+  const toolId = nativeTranscriptMessageId(nativeAgent(), "tool");
+  await app.waitFor("id:trace-step-" + toolId);
+  expect(app.shows("id:trace-content-" + toolId)).toBe(false);
+  expect(app.texts()).not.toContain("读取失败：文件不存在。");
   await app.press("label:思考过程");
   await app.waitFor("text:先读取实际协议内容。");
+  await app.press("id:trace-step-" + toolId);
   await app.waitFor("text:读取失败：文件不存在。");
   expect(app.texts().some((content) => content.includes('\"path\": \"missing.rs\"'))).toBe(true);
   expect(model.messageRequests.some((request) => request.sessionId === "native-worker")).toBe(false);

@@ -7,6 +7,7 @@ import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
 import { CopyButton } from "../conversation/timeline/code-block";
 import type { SurfaceProps } from "./inspector-panel";
 import { listDirectory, openLocalImage, readImage, type FileEntryView } from "../workbench";
+import { Hint } from "../design/hint";
 
 function isImageFile(path: string) {
   return /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i.test(path);
@@ -35,7 +36,7 @@ function FileTreeNode(props: TreeBranchProps) {
         testID={`inspector-file-${props.entry.path}`}
         class={`${ROW} min-h-7 w-full gap-1.5`}
         style={{ paddingLeft: 8 + props.depth * 14 }}
-        tooltip={props.entry.link ? `${props.entry.path} (符号链接)` : props.entry.path}
+        tooltip={<Hint text={props.entry.link ? `${props.entry.path} (符号链接)` : props.entry.path} />}
         disabled={props.entry.link}
         onPress={() => props.onSelectFile(props.entry.path)}
       >
@@ -119,7 +120,7 @@ function FileTreeNode(props: TreeBranchProps) {
         testID={`inspector-file-${props.entry.path}`}
         class={`${ROW} min-h-7 w-full gap-1.5`}
         style={{ paddingLeft: 4 + props.depth * 14 }}
-        tooltip={props.entry.path}
+        tooltip={<Hint text={props.entry.path} />}
         accessibilityState={{ expanded: open() }}
         onPress={() => open.set(!open())}
       >
@@ -222,13 +223,13 @@ export function FilesSurface(props: SurfaceProps) {
         testID="inspector-preview-back"
         class={ICON_BUTTON}
         accessibilityLabel={t().backToFiles}
-        tooltip={t().backToFiles}
+        tooltip={<Hint text={t().backToFiles} />}
         disabled={p.fileBusy() || imageBusy()}
         onPress={() => { clearImage(); p.onClearPreview(); }}
       >
         <Icon name="arrowLeft" size={15} />
       </Button>
-      <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-foreground" tooltip={activeFilePath()}>
+      <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-foreground" tooltip={<Hint text={activeFilePath()} />}>
         {fileBasename(activeFilePath())}
       </Text>
       {markdown() && <>
@@ -238,12 +239,12 @@ export function FilesSurface(props: SurfaceProps) {
       {p.preview()?.kind === "text" && !!p.preview()?.text && (
         <CopyButton value={p.preview()!.text} label="复制文件内容" size="sm" />
       )}
-      <Button testID="inspector-files-refresh" class={ICON_BUTTON} accessibilityLabel={t().refresh} tooltip={t().refresh} disabled={!p.project() || p.fileBusy() || imageBusy()} onPress={refresh}>
+      <Button testID="inspector-files-refresh" class={ICON_BUTTON} accessibilityLabel={t().refresh} tooltip={<Hint text={t().refresh} />} disabled={!p.project() || p.fileBusy() || imageBusy()} onPress={refresh}>
         <Icon name="refresh" size={15} />
       </Button>
     </View>}
     {!!directoryPath() && !activeFilePath() && <View class="shrink-0 flex-row items-center gap-1 border-b border-border px-2 py-1">
-      <Button testID="inspector-files-parent" class={ICON_BUTTON} accessibilityLabel={t().parent} tooltip={t().parent} disabled={p.fileBusy() || imageBusy()} onPress={goParent}>
+      <Button testID="inspector-files-parent" class={ICON_BUTTON} accessibilityLabel={t().parent} tooltip={<Hint text={t().parent} />} disabled={p.fileBusy() || imageBusy()} onPress={goParent}>
         <Icon name="chevronLeft" size={16} />
       </Button>
       <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">{directoryPath()}</Text>
@@ -276,7 +277,7 @@ export function FilesSurface(props: SurfaceProps) {
                     class="max-h-full max-w-full overflow-hidden rounded-lg border border-border bg-muted hover:border-muted-foreground"
                     style={{ cursor: "zoom-in" }}
                     accessibilityLabel={`查看原图：${imagePath()}`}
-                    tooltip="点击全屏查看"
+                    tooltip={<Hint text="点击全屏查看" />}
                     onPress={() => lightboxOpen.set(true)}
                   >
                     <Image src={imageSource()} accessibilityLabel={imagePath()} class="max-h-96 max-w-full object-contain" />

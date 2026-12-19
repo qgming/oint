@@ -351,8 +351,6 @@ impl Launcher {
                 Backend::Pi => &[
                     "--no-session",
                     "--no-mcp",
-                    "--no-skills",
-                    "--no-prompt-templates",
                     "--no-themes",
                     "--no-context-files",
                 ],

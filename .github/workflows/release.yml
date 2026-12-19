@@ -32,6 +32,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
+          ./scripts/release/prepare.tests.ps1
           $metadata = ./scripts/release/prepare.ps1 -Tag $env:GITHUB_REF_NAME -Build $env:GITHUB_RUN_NUMBER -Repository $env:GITHUB_REPOSITORY -OutputDirectory (Join-Path $env:RUNNER_TEMP 'oint-release')
           @("PACKAGE_OUT=$($metadata.outputDirectory)", "NOTES_PATH=$($metadata.notesPath)", "PRERELEASE=$($metadata.prerelease)") | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 

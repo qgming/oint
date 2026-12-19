@@ -6,6 +6,7 @@ import {
   gitBranches, gitCheckout, gitCreateBranch, gitSync,
   type GitBranchesView, type GitBranchItem, type GitOverview, type GitSyncAction,
 } from "../../workbench";
+import { Hint } from "../../design/hint";
 
 interface GitBranchMenuProps {
   projectId: string;
@@ -116,7 +117,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
               testID={`git-branch-${key}-${item.name}`}
               class={`min-h-7 flex-row items-center gap-2 rounded-md px-2.5 py-1 text-left text-xs hover:bg-accent focus-visible:bg-accent disabled:opacity-40 ${item.current ? "bg-muted font-medium text-foreground" : "text-foreground"}`}
               disabled={busy() || item.current}
-              tooltip={item.name}
+              tooltip={<Hint text={item.name} />}
               onPress={() => { void runAction(() => gitCheckout(props.projectId, item.name, item.kind)); }}
             >
               <Icon name={item.current ? "check" : key === "tags" ? "tag" : "git"} size={13} class={item.current ? "text-primary" : "text-muted-foreground"} />
@@ -144,7 +145,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
           class={`h-7 max-w-[190px] flex-row items-center gap-1.5 rounded-md px-2 text-xs text-foreground hover:bg-accent focus-visible:bg-accent disabled:opacity-40 ${FOCUS}`}
           disabled={props.disabled || !props.projectId}
           accessibilityLabel={`切换分支：${props.branch || "HEAD"}`}
-          tooltip={props.upstream ? `${props.branch} → ${props.upstream}` : props.branch}
+          tooltip={<Hint text={props.upstream ? `${props.branch} → ${props.upstream}` : props.branch} />}
         >
           <Icon name="git" size={14} class="shrink-0 text-muted-foreground" />
           <Text class="min-w-0 flex-1 truncate text-xs font-medium">{props.branch || "HEAD"}</Text>
@@ -168,7 +169,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
             testID="git-sync-fetch"
             class={ICON_BUTTON}
             accessibilityLabel="获取远程 (Fetch)"
-            tooltip="获取远程 (Fetch)"
+            tooltip={<Hint text="获取远程 (Fetch)" />}
             disabled={busy()}
             onPress={() => { void runAction(() => gitSync(props.projectId, "fetch" as GitSyncAction), false); }}
           >
@@ -178,7 +179,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
             testID="git-sync-pull"
             class={ICON_BUTTON}
             accessibilityLabel="拉取 (Pull)"
-            tooltip="拉取 (Pull)"
+            tooltip={<Hint text="拉取 (Pull)" />}
             disabled={busy()}
             onPress={() => { void runAction(() => gitSync(props.projectId, "pull" as GitSyncAction), false); }}
           >
@@ -188,7 +189,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
             testID="git-sync-push"
             class={ICON_BUTTON}
             accessibilityLabel="推送 (Push)"
-            tooltip="推送 (Push)"
+            tooltip={<Hint text="推送 (Push)" />}
             disabled={busy()}
             onPress={() => { void runAction(() => gitSync(props.projectId, "push" as GitSyncAction), false); }}
           >

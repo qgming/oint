@@ -1,4 +1,7 @@
-use crate::{Backend, ManagedProcess, ProcessError, ProcessEvent, launcher::Launcher};
+use crate::{
+    Backend, ManagedProcess, ProcessError, ProcessEvent, commands::CommandCatalog,
+    launcher::Launcher,
+};
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -13,6 +16,9 @@ pub(super) struct CatalogProcess {
     pub(super) backend: Backend,
     deadline: Instant,
     next_id: u32,
+    commands: Option<CommandCatalog>,
+    command_session: Option<String>,
+    advertised_session: Option<String>,
 }
 
 impl CatalogProcess {
@@ -22,11 +28,14 @@ impl CatalogProcess {
         model: String,
     ) -> Result<(Self, Value), String> {
         let (process, mut protocol) = launcher.launch_catalog(cwd, model)?;
-        let catalog = Self {
+        let mut catalog = Self {
             process,
             backend: launcher.backend,
             deadline: Instant::now() + Duration::from_secs(30),
             next_id: 0,
+            commands: None,
+            command_session: None,
+            advertised_session: None,
         };
         let frame = protocol
             .initialize()
@@ -35,6 +44,9 @@ impl CatalogProcess {
             .pop()
             .ok_or("CLI 初始化请求为空。")?;
         let capabilities = catalog.exchange(frame, "initialize")?;
+        if launcher.backend == Backend::Claude {
+            catalog.commands = crate::commands::claude(&capabilities);
+        }
         if launcher.backend == Backend::Codex {
             catalog.send(json!({"method":"initialized", "params":{}}))?;
         }
@@ -75,6 +87,68 @@ impl CatalogProcess {
         Instant::now() >= deadline.min(self.deadline)
     }
 
+    pub fn command_catalog(&self) -> Option<CommandCatalog> {
+        self.commands.clone()
+    }
+
+    pub fn set_command_session(&mut self, session: &str) {
+        if self
+            .advertised_session
+            .as_deref()
+            .is_some_and(|advertised| advertised != session)
+        {
+            self.commands = None;
+        }
+        self.command_session = Some(session.to_owned());
+    }
+
+    pub fn wait_for_commands(&mut self) {
+        let deadline = (Instant::now() + Duration::from_millis(300)).min(self.deadline);
+        while self.commands.is_none() {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let Ok(ProcessEvent::Frame(frame)) = self.process.recv_timeout(remaining) else {
+                break;
+            };
+            self.observe(&frame);
+            let _ = self.reject_request(&frame);
+        }
+    }
+
+    fn observe(&mut self, frame: &Value) {
+        if self.backend == Backend::Claude && frame["type"] == "system" {
+            if matches!(frame["subtype"].as_str(), Some("init" | "commands_changed"))
+                && let Some(catalog) = crate::commands::claude_update(frame, self.commands.as_ref())
+            {
+                self.commands = Some(catalog);
+            }
+        } else if frame["method"] == "session/update" {
+            let params = &frame["params"];
+            if let Some(session) = params["sessionId"].as_str()
+                && self
+                    .command_session
+                    .as_deref()
+                    .is_none_or(|current| current == session)
+                && let Some(catalog) = crate::commands::acp(&params["update"])
+            {
+                self.commands = Some(catalog);
+                self.advertised_session = Some(session.to_owned());
+            }
+        }
+    }
+
+    fn reject_request(&self, frame: &Value) -> Result<(), String> {
+        if frame.get("method").is_some()
+            && let Some(request) = frame.get("id")
+        {
+            self.send(json!({"jsonrpc":"2.0","id":request,"error":{"code":-32601,"message":"Unsupported client method"}}))?;
+        } else if frame["type"] == "control_request" {
+            self.send(json!({"type":"control_response","response":{"subtype":"error","request_id":frame["request_id"],"error":"Catalog queries do not run host tools"}}))?;
+        }
+        Ok(())
+    }
+
     pub fn finish(mut self) -> Result<(), String> {
         self.process
             .dispose()
@@ -94,12 +168,12 @@ impl CatalogProcess {
             .map_err(|_| CLOSED.to_owned())
     }
 
-    fn exchange(&self, frame: Value, method: &str) -> Result<Value, String> {
+    fn exchange(&mut self, frame: Value, method: &str) -> Result<Value, String> {
         self.exchange_until(frame, method, self.deadline)
     }
 
     fn exchange_until(
-        &self,
+        &mut self,
         frame: Value,
         method: &str,
         deadline: Instant,
@@ -119,10 +193,9 @@ impl CatalogProcess {
                 Err(ProcessError::Timeout) => return Err(TIMEOUT.into()),
                 _ => return Err(CLOSED.into()),
             };
+            self.observe(&response);
+            self.reject_request(&response)?;
             if response.get("method").is_some() {
-                if let Some(request) = response.get("id") {
-                    self.send(json!({"jsonrpc":"2.0","id":request,"error":{"code":-32601,"message":"Unsupported client method"}}))?;
-                }
                 continue;
             }
             match self.backend {

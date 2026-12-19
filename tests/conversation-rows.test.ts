@@ -99,6 +99,10 @@ test("run status follows the current tool operation and editing target", () => {
   for (const [toolName, toolInput, label] of [
     ["web_search", '{"query":"NSH"}', "搜索中…"],
     ["Edit", '{"file_path":"src/App.tsx","old_string":"before","new_string":"after"}', "正在编辑 App.tsx…"],
+    ["Edit", JSON.stringify({ file_path: "C:\\repo\\src\\App.tsx", old_string: "before", new_string: "after" }), "正在编辑 App.tsx…"],
+    ["Read", '{"path":"src/readme.md"}', "正在读取 readme.md…"],
+    ["Write", '{"file_path":"src/new.ts","content":"export {}"}', "正在写入 new.ts…"],
+    ["delete_file", '{"path":"src/old.ts"}', "正在删除 old.ts…"],
     ["shell", '{"command":"git status"}', "正在运行命令…"],
   ]) {
     const row = conversationRows([
@@ -245,7 +249,13 @@ test("indexes mailbox turns once instead of scanning the transcript per letter",
     })),
   };
   const rows = conversationRows(messages, null, collaboration);
-  expect(rows.at(-1)!.process).toHaveLength(collaboration.mailbox.length);
+  const response = rows.at(-1)!;
+  expect(response.message).toMatchObject({ id: "activity-turn-3999", text: "", turnStatus: "completed" });
+  expect(response.process[0]).toBe(messages.at(-1));
+  expect(response.process.map((item) => item.id)).toEqual([
+    "3999", ...collaboration.mailbox.map((letter) => "collaboration-" + letter.id),
+  ]);
+  expect(response.process.filter((item) => item.role === "tool")).toHaveLength(collaboration.mailbox.length);
   expect(turnReads < messages.length * 20 + collaboration.mailbox.length * 10).toBe(true);
 });
 

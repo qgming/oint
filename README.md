@@ -44,7 +44,7 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 | 分区 | 能力 |
 | --- | --- |
 | 项目与会话 | 管理本地项目、会话与偏好；按页读取会话时间线 |
-| 对话与模型 | 展示消息、思考、工具执行及错误；从 CLI 查询真实模型与思考选项 |
+| 对话与模型 | 展示消息、思考、工具执行及错误；从 CLI 查询真实模型、思考选项与 `/` 指令 |
 | Agent CLI | 接入 Claude Code、Codex、Pi、Antigravity 和 OpenCode 的原生或 ACP 协议 |
 | 工具与审批 | 关联真实工具调用、权限请求、表单输入和处理结果 |
 | 子代理与团队 | 展示 CLI 子会话、委派、团队任务与成员消息 |
@@ -105,18 +105,22 @@ ext/oint-workbench             Rust 工作台、状态、权限与执行编排
 
 ## 发布与更新
 
+### 自动检查
+
+`.github/workflows/ci.yml` 会在每次分支提交和 Pull Request 上运行 Rust 格式检查、NSH 类型检查、Rust 测试与 NSH UI/集成测试。流水线固定使用 NSH 0.10.1，并缓存 Cargo 依赖和构建产物；失败时会上传 NSH 的 JUnit 测试报告。
+
 ### 推送 Tag 自动发布
 
 将要发布的代码提交并推送到 GitHub 后，推送一个新的 SemVer Tag：
 
 ```powershell
-git tag -a v0.1.3 -m "Oint v0.1.3"
-git push origin v0.1.3
+git tag -a v0.1.3+build.2 -m "Oint 0.1.3 build 2"
+git push origin v0.1.3+build.2
 ```
 
 `.github/workflows/release.yml` 在 Windows runner 上固定使用 NSH 0.10.1，检查和测试通过后构建 Windows x64 应用并创建 GitHub Release：
 
-- 应用版本取自 Tag（移除 `v`），构建号取自 GitHub Actions run number；只修改本次构建的 `nsh.json`，不会自动提交或改动仓库版本。
+- 应用版本取自 Tag（移除 `v` 和 `+` 后的构建元数据），构建号取自 GitHub Actions run number；如 `v0.1.3+build.2` 仍打包应用版本 `0.1.3`。只修改本次构建的 `nsh.json`，不会自动提交或改动仓库版本；已有 Tag 不覆盖。
 - Release 正文优先使用 `changelogs/<版本号>.md`，未提供时使用 GitHub 自动生成的说明，并附上提交记录；相同说明也写入更新清单，在关于页展示。
 - Release Assets 包含带版本号的 Windows x64 ZIP 与 `latest.json` 更新清单；如 NSH 生成了 Windows 安装程序，也一并上传。ZIP 包含可运行的 `Oint.exe` 及所需资源，解压到可写目录后运行。
 - 清单固定指向本次 Tag 的下载地址，并验证 ZIP 的 SHA-256、大小和版本；未配置签名密钥时不生成或上传不存在的 `.sig` 文件。
@@ -138,8 +142,17 @@ git push origin v0.1.3
 
 ### 项目与会话展示
 
-- 项目编辑按头像、显示名称纵向排列，不修改项目目录；默认头像使用名称前两个字符和稳定配色，内置图像与外部图片统一使用圆角裁切。外部图片由系统选择器压缩后按内容哈希持久保存。
+- 项目编辑按头像、显示名称纵向排列，不修改项目目录；默认头像使用两位大写英文字母或数字和稳定配色，中文取拼音首字母，多词英文取单词首字母，单词取前两位。单字符重复补齐，无可用字符时显示 `OI`；内置图像与外部图片统一使用圆角裁切。外部图片由系统选择器压缩后按内容哈希持久保存。
 - 会话正文保留实际输出顺序，不将较早正文重复移到活动提示下方；错误工具默认收起，活动提示随思考、搜索、文件编辑、命令执行和权限等待切换。
+
+### CLI `/` 指令
+
+- 在消息框开头输入 `/`，打开当前会话 CLI 的指令浮层；支持名称和说明筛选、↑/↓ 选择、Tab/Enter 填入、Esc 关闭，并在中文等组合输入期间暂时隐藏。普通正文和文件路径不会触发。
+- 点击指令只填入草稿，不自动发送；“立即执行”明确发送到当前 CLI 的真实会话执行路径。需要参数的指令先填入，运行中的会话可以将指令排队，不能从浮层中直接打断当前回复。
+- Claude 从初始化与 `commands_changed` 读取目录；Pi 使用 `get_commands`；OpenCode/Antigravity 使用 ACP `available_commands_update`。仅显示协议真实公布的可执行内容，不虚构终端专用指令。
+- Codex 从 `skills/list` 读取技能，在浮层中显示 `/技能名`，实际填入 CLI 原生的 `$技能名`；不将 Codex 终端专用 `/` 命令作为 app-server 指令执行。Magpie 未提供可枚举的指令目录时明确提示限制。
+- 模型和指令共享原生 CLI 探测与缓存，同来源请求复用进行中的读取，最多同时探测两个 CLI；缓存按项目、模型、CLI 配置和可执行文件身份隔离。活跃会话优先使用其已公布的目录，动态更新只通知目录，不写入会话正文。
+- 提供手动刷新与失败重试；切换 CLI 或项目后，旧目录不会覆盖新的来源，缓存及等待队列均限制容量。
 
 ### 性能回归
 
@@ -152,4 +165,4 @@ git push origin v0.1.3
 
 ## 许可
 
-本项目使用 [MIT License](LICENSE)。第三方素材授权见 `assets/icons/` 中的许可文件。
+本项目使用 [MIT License](LICENSE)。第三方素材授权见 `assets/icons/` 中的许可文件。默认头像的汉字首字母查表数据衍生自 [pinyin-data](https://github.com/mozillazg/pinyin-data)，使用每个汉字的首选读音，不进行词组级多音字消歧；固定数据版本与 MIT 许可随数据一同保留，完整授权见 `assets/licenses/pinyin-data.txt`。

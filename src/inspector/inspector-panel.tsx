@@ -9,6 +9,7 @@ import { FilesSurface } from "./files-surface";
 import { AgentsSurface } from "./agents-surface";
 import { TeamSurface } from "./team/team-surface";
 import { TerminalSurface } from "./terminal-surface";
+import { Hint } from "../design/hint";
 
 export const INSPECTOR_SURFACES = ["files", "diff", "git", "agents", "team"] as const;
 export type InspectorSurface = typeof INSPECTOR_SURFACES[number];
@@ -122,7 +123,7 @@ function InspectorTabItem(props: {
         testID={`inspector-close-${props.id}`}
         class="absolute top-1 left-1.5 h-5 w-5 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-border/80 hover:text-foreground focus-visible:bg-border/80 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
         accessibilityLabel={props.closeLabel}
-        tooltip={props.closeLabel}
+        tooltip={<Hint text={props.closeLabel} />}
         onPress={props.onClose}
       >
         <Icon name="close" size={12} />
@@ -265,7 +266,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
             defaultOpen={false}
             popupClass={MENU_POPUP}
             trigger={
-              <Button testID="inspector-add-surface" class={ICON_BUTTON} accessibilityLabel={text().addSurface} tooltip={text().addSurface}>
+              <Button testID="inspector-add-surface" class={ICON_BUTTON} accessibilityLabel={text().addSurface} tooltip={<Hint text={text().addSurface} />}>
                 <Icon name="plus" size={16} />
               </Button>
             }
@@ -306,7 +307,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <Button
                   testID={`inspector-choose-${surface()}`}
                   disabled={!supported(surface())}
-                  tooltip={supported(surface()) ? undefined : text().unavailable}
+                  tooltip={<Hint text={supported(surface()) ? undefined : text().unavailable} />}
                   class="min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
                   onPress={() => choose(surface())}
                 >

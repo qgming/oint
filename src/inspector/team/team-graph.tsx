@@ -7,6 +7,7 @@ import { ICON_BUTTON } from "../../design/controls";
 import { AgentIcon, Icon } from "../../design/icons";
 import type { Session } from "../../workbench";
 import { TEAM_GRAPH_RADIUS, TEAM_GRAPH_SIZE, teamGraph, type TeamGraph } from "./graph";
+import { Hint } from "../../design/hint";
 
 const COLORS = { light: ["#4f6fbf", "#2f8f83", "#b7791f", "#7c5cbf", "#b45464"], dark: ["#7aa2ef", "#55b3a5", "#d8a64a", "#a98ae6", "#e08594"] };
 type Replay = { graph: TeamGraph; index: number; duration: number };
@@ -45,8 +46,8 @@ export function TeamGraphView(props: {
   };
   return <View class="gap-1 px-3 pt-2">
     <View class="flex-row items-center justify-end gap-1">
-      <Button testID="team-refresh" class={ICON_BUTTON} accessibilityLabel={props.text.refresh} tooltip={props.text.refresh} disabled={props.refreshing} onPress={props.onRefresh}><Icon name="refresh" size={16} class={props.refreshing ? "animate-spin motion-reduce:animate-none" : ""} /></Button>
-      <Button testID="team-replay" class={ICON_BUTTON + " selected:bg-accent selected:text-foreground"} accessibilityLabel={replay() ? props.text.stopReplay : props.text.replay} tooltip={replay() ? props.text.stopReplay : props.text.replay} selected={!!replay()} disabled={!replay() && !live().edges.length} onPress={() => { const current = live(); replay.set(replay() ? null : { graph: current, index: 0, duration: Math.max(120, Math.min(600, 30_000 / current.edges.length)) }); }}><Icon name={replay() ? "loader" : "history"} size={16} class={replay() ? "animate-spin motion-reduce:animate-none" : ""} /></Button>
+      <Button testID="team-refresh" class={ICON_BUTTON} accessibilityLabel={props.text.refresh} tooltip={<Hint text={props.text.refresh} />} disabled={props.refreshing} onPress={props.onRefresh}><Icon name="refresh" size={16} class={props.refreshing ? "animate-spin motion-reduce:animate-none" : ""} /></Button>
+      <Button testID="team-replay" class={ICON_BUTTON + " selected:bg-accent selected:text-foreground"} accessibilityLabel={replay() ? props.text.stopReplay : props.text.replay} tooltip={<Hint text={replay() ? props.text.stopReplay : props.text.replay} />} selected={!!replay()} disabled={!replay() && !live().edges.length} onPress={() => { const current = live(); replay.set(replay() ? null : { graph: current, index: 0, duration: Math.max(120, Math.min(600, 30_000 / current.edges.length)) }); }}><Icon name={replay() ? "loader" : "history"} size={16} class={replay() ? "animate-spin motion-reduce:animate-none" : ""} /></Button>
     </View>
     <View testID="team-graph" role="group" accessibilityLabel={props.text.graph} class="relative w-full" style={{ aspectRatio: 1 }} onLayout={({ bounds }) => width.set(bounds.size.width)}>
       <Canvas testID="team-graph-canvas" accessible={false} class="absolute inset-0" onPress={({ position }) => hit(position.x, position.y)} draw={(drawing, size) => {

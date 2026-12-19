@@ -12,7 +12,7 @@ const THINKING: RunStatus = { label: "思考中…", icon: "brain", status: "run
 const ACTIVE_TOOLS = new Set(["running", "in_progress", "inprogress", "input-available", "pending", "queued", "waiting", "dispatching", "starting"]);
 
 function toolActivity(tool: ToolPresentation, name: string): RunStatus {
-  const file = tool.title !== name ? Array.from(tool.title).slice(0, 80).join("") : "";
+  const file = tool.title !== name ? Array.from(tool.title.split(/[\\/]/).at(-1) ?? "").slice(0, 80).join("") : "";
   const target = file ? ` ${file}` : "";
   const labels: Partial<Record<ToolPresentation["kind"], string>> = {
     edit: `正在编辑${target}…`, write: `正在写入${target}…`, delete: `正在删除${target}…`, read: `正在读取${target}…`,

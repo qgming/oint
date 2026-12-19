@@ -3,6 +3,7 @@ import { Button, TextView } from "nsh/base";
 import { FOCUS } from "../../design/controls";
 import { Icon } from "../../design/icons";
 import type { ToolDiff } from "./tool-presentation";
+import { Hint } from "../../design/hint";
 
 export function CopyButton(props: {
   value: string;
@@ -37,7 +38,7 @@ export function CopyButton(props: {
       testID={props.testID}
       class={`${buttonSize} shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${FOCUS} ${props.class ?? ""}`}
       accessibilityLabel={label()}
-      tooltip={label()}
+      tooltip={<Hint text={label()} />}
       onPress={onCopy}
     >
       <Icon name={copied() ? "check" : "copy"} size={iconSize} />

@@ -3,6 +3,7 @@ import { Button, Collapsible } from "nsh/base";
 import { FOCUS } from "../../design/controls";
 import { Icon, type IconName } from "../../design/icons";
 import { chevronStyle, COLLAPSIBLE_SPRING } from "../../design/motion";
+import { Hint } from "../../design/hint";
 
 export type TraceLineStatus = "running" | "error" | "pending";
 
@@ -187,7 +188,7 @@ export function SubagentTrace(props: {
           <Button
             class={`h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${FOCUS}`}
             accessibilityLabel={props.inspectLabel ?? `查看执行: ${props.title}`}
-            tooltip={props.inspectLabel ?? `查看执行: ${props.title}`}
+            tooltip={<Hint text={props.inspectLabel ?? `查看执行: ${props.title}`} />}
             onPress={props.onInspect}
           >
             <Icon name="arrowUpRight" size={14} />

@@ -1,5 +1,5 @@
 import { open } from "nsh/test";
-import type { GitOverview, AgentCatalog, Backend, ChangeStamp, Message, ModelCatalog, Overview, Project, Session, SessionPage } from "../src/workbench";
+import type { GitOverview, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, Project, Session, SessionPage } from "../src/workbench";
 import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
 
@@ -61,6 +61,9 @@ export function fakeWorkbench() {
     modelCatalogs: new Map<string, ModelCatalog>(),
     modelRequests: [] as { projectId: string; backend: string; model: string }[],
     modelError: "",
+    commandCatalogs: new Map<string, CommandCatalog>(),
+    commandRequests: [] as { sessionId: string; backend: string; refresh: boolean }[],
+    commandError: "",
     turnBehavior: "complete",
     failNextStarts: 0,
     startRequests: [] as { sessionId: string; commandId: string; text: string }[],
@@ -170,6 +173,14 @@ export function fakeWorkbench() {
         if (!agent.defaultModel) agent.defaultModel = catalog.defaultModel;
         if (!agent.defaultReasoningEffort) agent.defaultReasoningEffort = catalog.defaultReasoningEffort;
         changed("catalog");
+        return catalog;
+      },
+      "Workbench.sessionCommands": async (sessionId: string, refresh: boolean) => {
+        const session = model.overview.sessions.find((item) => item.id === sessionId)!;
+        model.commandRequests.push({ sessionId, backend: session.backend, refresh });
+        const catalog = model.commandCatalogs.get(sessionId) ?? model.commandCatalogs.get(session.backend) ?? { commands: [], supported: false, notice: "" };
+        const error = model.commandError;
+        if (error) throw new Error(error);
         return catalog;
       },
       "Workbench.configureBackend": async (backendId: string, enabled: boolean, path: string, defaultModel: string, launchMode: string, magpieExecutable: string) => {
