@@ -16,6 +16,8 @@ export interface TeamGraph { nodes: TeamGraphNode[]; edges: TeamGraphEdge[] }
 const point = (horizontal: number, vertical: number) => `${horizontal.toFixed(2)},${vertical.toFixed(2)}`;
 
 export function teamGraph(state: CollaborationState): TeamGraph {
+  const agents = new Map<string, CollaborationAgent>();
+  for (const agent of state.agents) if (!agents.has(agent.id)) agents.set(agent.id, agent);
   const identities: { id: string; name: string; agent?: CollaborationAgent; lead: boolean }[] = [
     { id: state.root, name: "lead", lead: true },
     ...state.agents.filter((agent) => agent.member).map((agent) => ({ id: agent.id, name: agent.name, agent, lead: false })),
@@ -25,7 +27,7 @@ export function teamGraph(state: CollaborationState): TeamGraph {
     for (const id of [message.from, message.to]) {
       if (known.has(id)) continue;
       known.add(id);
-      const agent = state.agents.find((item) => item.id === id);
+      const agent = agents.get(id);
       identities.push({ id, name: agent?.name ?? id, agent, lead: false });
     }
   }

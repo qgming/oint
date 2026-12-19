@@ -126,17 +126,25 @@ export function activeDelegation(status: string): boolean {
   return ["queued", "dispatching", "running", "waiting"].includes(status);
 }
 
+function descendantOwners(state: CollaborationState | null | undefined, sessionId: string): Set<string> {
+  const children = new Map<string, string[]>();
+  for (const agent of state?.agents ?? []) {
+    const parent = agent.parent;
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(agent.id);
+    else children.set(parent, [agent.id]);
+  }
+  const owners = new Set([sessionId]);
+  for (const owner of owners) for (const child of children.get(owner) ?? []) owners.add(child);
+  return owners;
+}
+
 export function descendantAgents(state: CollaborationState | null | undefined, sessionId: string): CollaborationAgent[] {
   if (!state) return [];
-  const owners = new Set([sessionId]);
-  for (const owner of owners) {
-    for (const agent of state.agents) {
-      if (agent.parent === owner) owners.add(agent.id);
-    }
-  }
+  const owners = descendantOwners(state, sessionId);
   return state.agents.filter((agent) => agent.id !== sessionId && owners.has(agent.id));
 }
 export function descendantNativeAgents(state: CollaborationState | null | undefined, sessionId: string): NativeAgent[] {
-  const owners = new Set([sessionId, ...descendantAgents(state, sessionId).map((agent) => agent.id)]);
+  const owners = descendantOwners(state, sessionId);
   return (state?.nativeAgents ?? []).filter((agent) => owners.has(agent.owner));
 }

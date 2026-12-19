@@ -15,6 +15,7 @@ import type { Message, Project, Session } from "../workbench";
 import { backendLabel } from "../configuration";
 import { QUIET_BUTTON, ROW } from "../design/controls";
 import { AgentIcon, Icon } from "../design/icons";
+import { listSnapshot, type ListSnapshot } from "../list-source";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -90,6 +91,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   const messageItems = computed(() => timeline.page()?.items ?? EMPTY_MESSAGES);
   const activeTurnId = computed(() => timeline.page()?.activeTurnId);
   const conversation = computed((previous: ConversationRow[] | undefined) => conversationRows(messageItems(), activeTurnId(), collaboration(), agent()?.id ?? "", previous));
+  const conversationList = computed((previous: ListSnapshot<ConversationRow> | undefined) => listSnapshot(conversation(), previous));
 
   return <View testID="agents-surface" class="min-h-0 min-w-0 flex-1">
     {!!view.error() && <Text role="alert" accessibilityLiveRegion="polite" class="shrink-0 border-b border-border px-3 py-2 text-xs leading-5 text-destructive">{view.error()}</Text>}
@@ -129,7 +131,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
             </Collapsible>}</Each>
           </Scroll>
           {!!timeline.error() && <Text role="alert" class="px-3 py-2 text-xs text-destructive">{timeline.error()}</Text>}
-          <List testID="agent-messages" class="min-h-0 min-w-0 flex-1" contentClass="gap-5 py-4" each={conversation()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }}
+          <List testID="agent-messages" class="min-h-0 min-w-0 flex-1" contentClass="gap-5 py-4" each={conversationList()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }}
             header={() => <View class="items-center">{timeline.page()?.nextBefore != null && <Button testID="agent-older-messages" class={QUIET_BUTTON} disabled={timeline.loading()} onPress={() => { void timeline.loadOlder(); }}>{text().older}</Button>}</View>}
             empty={() => <Text class="px-4 py-3 text-xs text-muted-foreground">{timeline.loading() ? text().loading : text().noHistory}</Text>}>
             {(row) => <ConversationMessageRow row={row()} embedded projectId={props.session?.projectId} projectPath={project()?.path} collaboration={collaboration()} onInspectAgent={(id) => selected.set(id)} />}

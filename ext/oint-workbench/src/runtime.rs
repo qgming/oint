@@ -34,6 +34,8 @@ mod fixture;
 mod native_tools;
 #[path = "runtime/policy.rs"]
 mod policy;
+#[path = "runtime/stream.rs"]
+mod stream;
 use connection::Connection;
 pub(crate) use discovery::resolve as resolve_launcher;
 use discovery::*;
@@ -98,6 +100,10 @@ pub(crate) enum Command {
         name: String,
         icon: String,
         reply: Reply<ProjectView>,
+    },
+    ProjectImage {
+        icon: String,
+        reply: Reply<String>,
     },
     RenameSession {
         session: String,
@@ -387,33 +393,46 @@ impl Actor {
         self.changes.send_replace(stamp);
     }
     fn run(mut self, rx: Receiver<Command>, controls: Receiver<Command>, stopped: Arc<AtomicBool>) {
-        while !stopped.load(Ordering::Acquire) {
+        'running: while !stopped.load(Ordering::Acquire) {
             // Bound work per tick so a noisy CLI cannot starve cancel/approval.
-            let command = match controls.try_recv() {
-                Ok(command) => Some(command),
-                Err(_) => match rx.try_recv() {
+            let started = Instant::now();
+            for _ in 0..8 {
+                let command = match controls.try_recv() {
                     Ok(command) => Some(command),
-                    Err(TryRecvError::Disconnected) => break,
-                    Err(TryRecvError::Empty) => None,
-                },
-            };
-            if let Some(command) = command {
-                if let Command::Shutdown(reply) = command {
-                    let result = self.shutdown();
-                    let ok = result.is_ok();
-                    let _ = reply.send(result.map(|_| true));
-                    if ok {
-                        stopped.store(true, Ordering::Release);
-                        break;
+                    Err(_) => match rx.try_recv() {
+                        Ok(command) => Some(command),
+                        Err(TryRecvError::Disconnected) => break 'running,
+                        Err(TryRecvError::Empty) => None,
+                    },
+                };
+                if let Some(command) = command {
+                    if let Command::Shutdown(reply) = command {
+                        let result = self.shutdown();
+                        let ok = result.is_ok();
+                        let _ = reply.send(result.map(|_| true));
+                        if ok {
+                            stopped.store(true, Ordering::Release);
+                            break 'running;
+                        }
+                    } else {
+                        self.handle(command);
                     }
                 } else {
-                    self.handle(command);
+                    break;
+                }
+                if started.elapsed() >= Duration::from_millis(2) {
+                    break;
                 }
             }
             self.pump();
             self.pump_collaboration();
             self.pump_native_tools();
-            thread::sleep(Duration::from_millis(4));
+            let active = self.connections.values().any(|connection| {
+                connection.turn.is_some()
+                    || connection.pending.is_some()
+                    || connection.deadline.is_some()
+            });
+            thread::sleep(Duration::from_millis(if active { 4 } else { 16 }));
         }
         // Covers window disposal/VM teardown too. A Job handle is never global.
         let _ = self.shutdown();
@@ -474,10 +493,13 @@ impl Actor {
                 let _ = reply.send(self.overview());
             }
             Command::ProjectRoot { project, reply } => {
-                let result = self.store.project_path(&project).map_err(|error| match error {
-                    oint_core::Error::NotFound(_) => "项目不存在".into(),
-                    error => error.to_string(),
-                });
+                let result = self
+                    .store
+                    .project_path(&project)
+                    .map_err(|error| match error {
+                        oint_core::Error::NotFound(_) => "项目不存在".into(),
+                        error => error.to_string(),
+                    });
                 let _ = reply.send(result);
             }
             Command::AddProject { path, reply } => {
@@ -596,15 +618,20 @@ impl Actor {
                 icon,
                 reply,
             } => {
-                let result = self
-                    .store
-                    .update_project(&project, &name, &icon)
-                    .map(Into::into)
-                    .map_err(|e| e.to_string());
+                let result =
+                    crate::project_images::save(&self.store, &project, &icon).and_then(|icon| {
+                        self.store
+                            .update_project(&project, &name, &icon)
+                            .map(Into::into)
+                            .map_err(|error| error.to_string())
+                    });
                 if result.is_ok() {
                     self.changed();
                 }
                 let _ = reply.send(result);
+            }
+            Command::ProjectImage { icon, reply } => {
+                let _ = reply.send(crate::project_images::source(&self.store, &icon));
             }
             Command::RenameSession {
                 session,
@@ -790,7 +817,11 @@ impl Actor {
         let session_index: HashMap<_, _> = if roots.is_empty() {
             HashMap::new()
         } else {
-            sessions.iter().enumerate().map(|(position, session)| (session.id.clone(), position)).collect()
+            sessions
+                .iter()
+                .enumerate()
+                .map(|(position, session)| (session.id.clone(), position))
+                .collect()
         };
         for root_id in roots {
             let Some(group) = self.groups.get(&root_id) else {

@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { QUIET_BUTTON } from "../../design/controls";
 import { AgentIcon, Icon, type IconName } from "../../design/icons";
@@ -10,6 +10,7 @@ import { CopyButton } from "./code-block";
 import { MarkdownView } from "./markdown-view";
 import { ToolDetails } from "./tool-details";
 import { presentTool } from "./tool-presentation";
+import { conversationRunStatus } from "./run-status";
 import {
   SubagentTrace,
   Trace,
@@ -109,7 +110,7 @@ function ToolStep(props: {
   collaboration?: CollaborationState | null;
   onInspectAgent?(id: string): void;
 }) {
-  const details = () => presentTool(props.message);
+  const details = computed(() => presentTool(props.message));
   const baseStatus = () => details().statusLabel ? { label: details().statusLabel, status: details().status } : toolStatus(props.message, props.streaming);
   const agentId = () => props.message.collaborationAgentId || details().agent?.childSessionId;
   const selected = () => props.collaboration?.agents.find((agent) => agent.id === agentId());
@@ -145,7 +146,7 @@ function ToolStep(props: {
       ? `消息来自@${targetName()}`
       : kind() === "delegation" || details().kind === "agent" ? `派遣@${targetName()}` : targetName());
   const backend = () => selected()?.backend || (details().kind === "agent" ? props.message.backend : "");
-  const collaborationOpen = () => expanded() ?? (kind() === "delegation" && traceStatus().status !== "completed");
+  const collaborationOpen = () => expanded() ?? (kind() === "delegation" && ["running", "pending"].includes(traceStatus().status));
   const bodyText = () => kind() === "received" || kind() === "message"
     ? props.message.text
     : (delegation()?.task || details().agent?.task || props.message.text);
@@ -164,11 +165,10 @@ function ToolStep(props: {
     return info.title || props.message.toolName || "工具调用";
   };
 
-  const defaultOpen = () =>
+  const defaultOpen = () => traceStatus().status !== "error" && (
     (props.streaming && traceStatus().status === "running") ||
-    traceStatus().status === "error" ||
     details().kind === "image" ||
-    details().kind === "plan";
+    details().kind === "plan");
   const open = () => expanded() ?? defaultOpen();
   const status = () => traceStatus();
   const badge = () => statusBadgeIcon(status().status);
@@ -360,7 +360,7 @@ function TimelineSteps(props: {
   collaboration?: CollaborationState | null;
   onInspectAgent?(id: string): void;
 }) {
-  const groups = () => groupTimeline(props.steps);
+  const groups = computed(() => groupTimeline(props.steps));
   return (
     <Trace class="gap-3">
       <Each of={groups()} key={(group) => group.kind + ":" + (group.kind === "reasoning" || group.kind === "tools" ? group.messages[0]!.id : group.message.id)}>{(group, index) => {
@@ -398,33 +398,18 @@ function messageDuration(row: ConversationRow) {
     : "处理过程";
 }
 
-function ConversationRunStatus(props: { message: Message; processing: boolean }) {
-  const waiting = () => props.message.turnStatus === "awaitingApproval";
-  const stopped = () => ["cancelled", "interrupted", "failed"].includes(props.message.turnStatus);
-  const title = () => waiting()
-    ? "等待权限确认"
-    : stopped()
-      ? (props.message.turnStatus === "failed" ? "处理未完成" : "处理已停止")
-      : props.processing
-        ? "正在回复…"
-        : "思考中…";
-  const status = (): TraceLineStatus => waiting() ? "pending" : stopped() ? "error" : "running";
-  const icon = (): IconName => waiting()
-    ? "terminal"
-    : stopped()
-      ? (props.message.turnStatus === "failed" ? "circleAlert" : "interrupted")
-      : "loader";
-
+function ConversationRunStatus(props: { row: ConversationRow }) {
+  const activity = computed(() => conversationRunStatus(props.row));
   return (
-    <TraceLine testID="run-status" live status={status()}>
+    <TraceLine testID="run-status" live status={activity().status}>
       <TraceIcon>
         <Icon
-          name={icon()}
+          name={activity().icon}
           size={16}
-          class={!waiting() && !stopped() ? "animate-spin motion-reduce:animate-none" : ""}
+          class={activity().icon === "loader" ? "animate-spin motion-reduce:animate-none" : ""}
         />
       </TraceIcon>
-      <TraceTitle running={!waiting() && !stopped()}>{title()}</TraceTitle>
+      <TraceTitle running={activity().status === "running"}>{activity().label}</TraceTitle>
     </TraceLine>
   );
 }
@@ -523,8 +508,7 @@ export function TraceRow(props: {
   const processOwnsStatus = () => {
     const tail = props.row.timeline.at(-1);
     if (!tail || message().text.trim()) return false;
-    if (tail.role === "reasoning") return true;
-    return tail.role === "tool" && toolStatus(tail, true).status === "running";
+    return tail.role === "reasoning" && !terminal() && message().turnStatus !== "awaitingApproval";
   };
 
   const containerPadding = () => props.embedded ? "w-full px-4" : "mx-auto w-full max-w-3xl px-8";
@@ -564,7 +548,7 @@ export function TraceRow(props: {
           <If when={showFinalProcess()} else={
             <TimelineSteps
               steps={props.row.timeline}
-              streaming={streaming()}
+              streaming={streaming() && !message().text && !message().textBytes}
               projectId={props.projectId}
               projectPath={props.projectPath}
               collaboration={props.collaboration}
@@ -589,10 +573,10 @@ export function TraceRow(props: {
         </If>
 
         {streaming() && !processOwnsStatus() && (
-          <ConversationRunStatus message={message()} processing={!!message().text} />
+          <ConversationRunStatus row={props.row} />
         )}
         {!streaming() && !terminal() && props.row.process.length > 0 && !message().text && (
-          <ConversationRunStatus message={message()} processing={false} />
+          <ConversationRunStatus row={props.row} />
         )}
 
         {!streaming() && !error() && own() && !!body.text().trim() && (

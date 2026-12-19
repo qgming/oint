@@ -18,6 +18,7 @@ import { imageLightboxOpen } from "./src/design/image-lightbox-state";
 import { Welcome, WorkbenchHeader } from "./src/workspace/header";
 import { createWorkspace } from "./src/workspace/controller";
 import { parseCollaborationState } from "./src/collaboration/types";
+import { listSnapshot, type ListSnapshot } from "./src/list-source";
 import {
   agentCatalog, answerApproval, archiveSession, backendVersion, cancelTurn, configureBackend, preferences,
   refreshAgents, renameSession, setDefaults, setPreference, updateProject, type Message,
@@ -68,6 +69,7 @@ function App() {
   const messageItems = computed(() => page()?.items ?? EMPTY_MESSAGES);
   const activeTurnId = computed(() => page()?.activeTurnId);
   const rows = computed((previous: ConversationRow[] | undefined) => conversationRows(messageItems(), activeTurnId(), collaboration(), selectedSession(), previous));
+  const list = computed((previous: ListSnapshot<ConversationRow> | undefined) => listSnapshot(rows(), previous));
   const showLatestButton = () => Boolean(page() && !followingLatest());
 
   return <Window id="main" title="Oint" titleBar={{ style: "hidden", height: TITLE_HEIGHT, controlsOffset: { x: 8, y: 3 }, controls: imageLightboxOpen() ? "app" : "system" }}>
@@ -163,7 +165,7 @@ function App() {
               onOpenAgents: inspector.inspectAgent, onOpenTeam: () => showSurface("team") }} />
           <If when={!!selected()} else={<Welcome catalog={catalog()} onAdd={addProjectFromPicker} />}>
             <View class="relative min-h-0 min-w-0 flex-1">
-              <List each={rows()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} testID="message-list" class="min-h-0 min-w-0 flex-1" contentClass="gap-6 pt-6 pb-8" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }} loadMoreAtStartThreshold={0.25}
+              <List each={list()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} testID="message-list" class="min-h-0 min-w-0 flex-1" contentClass="gap-6 pt-6 pb-8" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }} loadMoreAtStartThreshold={0.25}
                 onLoadMoreAtStart={() => { if (page()?.nextBefore != null && !olderLoading()) void loadOlderMessages(); }}
                 onScrollDragStart={() => { draggingMessages = true; }}
                 onScrollDragEnd={() => { draggingMessages = false; }}

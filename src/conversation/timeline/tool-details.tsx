@@ -1,4 +1,4 @@
-import { cleanup, Image, effect, openUrl, signal, Text, View } from "nsh";
+import { cleanup, computed, Image, effect, openUrl, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { FOCUS, QUIET_BUTTON } from "../../design/controls";
 import { Icon } from "../../design/icons";
@@ -271,16 +271,16 @@ export function ToolDetails(props: {
 }) {
   const input = useMessageBody(() => props.message, true);
   const output = useMessageBody(() => props.message, false, () => props.streaming);
-  const presentation = () => presentTool({ ...props.message, toolInput: input.text(), text: output.text() });
+  const presentation = computed(() => presentTool({ ...props.message, toolInput: input.text(), text: output.text() }));
   const detail = () => presentation();
   const openReference = (url: string) => { const target = safeUrl(url); if (target) void openUrl(target); };
   const imageItems = () => detail().images.length ? detail().images : detail().imagePath ? [{ source: "", name: detail().imagePath! }] : [];
-  const formattedInput = () => {
+  const formattedInput = computed(() => {
     const raw = input.text();
     if (!raw) return "";
     if (typeof detail().input === "string") return raw;
     try { return JSON.stringify(detail().input, null, 2) ?? raw; } catch { return raw; }
-  };
+  });
   const special = () => Boolean(
     detail().shell ||
     detail().diffs.length ||

@@ -17,6 +17,20 @@ test("collaboration agents are scoped to the selected conversation and its desce
   expect(descendantAgents(null, "root")).toEqual([]);
 });
 
+test("deep collaboration chains traverse each parent once and tolerate cycles", () => {
+  let parentReads = 0;
+  const agents: CollaborationAgent[] = Array.from({ length: 4_000 }, (_, index) => ({
+    id: "child-" + index,
+    get parent() { parentReads += 1; return index === 0 ? "root" : "child-" + (index - 1); },
+    name: "child", backend: "codex", model: "", member: false, stopped: false, cwd: "D:/work", status: "idle",
+  })).reverse();
+  const state = { ...empty, agents };
+  const descendants = descendantAgents(state, "root");
+  expect(parentReads).toBe(agents.length);
+  expect(descendants.map((agent) => agent.id)).toEqual(agents.map((agent) => agent.id));
+  expect(descendantAgents({ ...empty, agents: [{ ...agents[0]!, id: "root", parent: "child" }, { ...agents[0]!, id: "child", parent: "root" }] }, "root").map((agent) => agent.id)).toEqual(["child"]);
+});
+
 test("collaboration state validates real workspace and execution metadata", () => {
   const parsed = parseCollaborationState(JSON.stringify({
     ...empty,

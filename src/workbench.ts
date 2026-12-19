@@ -113,6 +113,18 @@ export function readImage(projectId: string, path: string): Promise<string> {
 export function readLocalImage(projectId: string, path: string): Promise<string> {
   return Workbench.readLocalImage(projectId, path);
 }
+const projectImages = new Map<string, Promise<string>>();
+export function projectImage(icon: string): Promise<string> {
+  const saved = projectImages.get(icon);
+  if (saved) { projectImages.delete(icon); projectImages.set(icon, saved); return saved; }
+  const request = readLocalImage("", icon).catch((error) => {
+    if (projectImages.get(icon) === request) projectImages.delete(icon);
+    throw error;
+  });
+  projectImages.set(icon, request);
+  if (projectImages.size > 64) projectImages.delete(projectImages.keys().next().value!);
+  return request;
+}
 export function openLocalImage(projectId: string, path: string): Promise<boolean> {
   return Workbench.openLocalImage(projectId, path);
 }

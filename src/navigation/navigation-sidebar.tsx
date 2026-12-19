@@ -159,7 +159,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                   <View class="group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 hover:bg-accent focus-within:bg-accent">
                     <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium focus-visible:bg-accent ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={project().path} expanded={expanded()} onPress={() => toggleProject(project().id)}>
                       <View class="h-5 w-7 shrink-0 items-center justify-center">
-                        <ProjectIcon icon={project().icon} expanded={expanded()} size={14} />
+                        <ProjectIcon icon={project().icon} name={project().name} projectId={project().id} size={20} />
                       </View>
                       <Text class="min-w-0 flex-1 pr-1 line-clamp-1">{project().name}</Text>
                     </Button>

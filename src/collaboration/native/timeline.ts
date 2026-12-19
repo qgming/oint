@@ -1,7 +1,8 @@
 import { cleanup, effect, signal, untracked } from "nsh";
 import { nativeTranscriptPage, watch, type Message } from "../../workbench";
 import { nativeTranscriptMessageId, nativeSelection, type NativeAgent } from "./types";
-import { fillLatestGap } from "../../conversation/message-window";
+import { fillLatestGap, mergeMessages } from "../../conversation/message-window";
+import { reuseRows } from "../../records";
 import { activeDelegation } from "../types";
 
 export function createNativeTimeline(agent: () => NativeAgent) {
@@ -71,13 +72,13 @@ export function createNativeTimeline(agent: () => NativeAgent) {
         contentVersion: message.contentVersion, text: message.text, textBytes: message.textBytes,
         textTruncated: message.textTruncated,
       }));
-      const merged = new Map(messages().map((message) => [message.sequence, message]));
-      for (const message of incoming) merged.set(message.sequence, message);
       let turn = identity;
-      messages.set([...merged.values()].sort((first, second) => first.sequence - second.sequence).map((message) => {
+      const previous = messages();
+      const merged = mergeMessages(previous, incoming).map((message) => {
         if (message.role === "user") turn = `${identity}:instruction:${message.sequence}`;
-        return { ...message, turnId: turn };
-      }));
+        return message.turnId === turn ? message : { ...message, turnId: turn };
+      });
+      messages.set(reuseRows(previous, merged, (message) => message.id));
       if (older || existing.length === 0 || page.items[0] != null && existing[0] != null && page.items[0].sequence < existing[0].sequence) nextBefore.set(page.nextBefore ?? null);
       error.set("");
     } catch (reason) {

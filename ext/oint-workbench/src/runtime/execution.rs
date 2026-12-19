@@ -98,7 +98,13 @@ impl Actor {
         self.pump_bridge();
         let sessions: Vec<_> = self.connections.keys().cloned().collect();
         for session in sessions {
-            for _ in 0..16 {
+            let started = Instant::now();
+            let mut buffered = Vec::new();
+            let mut failure = None;
+            for frame_index in 0..64 {
+                if frame_index > 0 && started.elapsed() >= Duration::from_millis(2) {
+                    break;
+                }
                 let (broken, expired) = match self.connections.get(&session) {
                     Some(connection) => (
                         connection.broken,
@@ -111,8 +117,7 @@ impl Actor {
                 }
                 if expired {
                     let waiting = self.connections[&session].pending.is_some();
-                    self.fail(
-                        &session,
+                    failure = Some(
                         if waiting {
                             "CLI 初始化超时"
                         } else {
@@ -130,8 +135,8 @@ impl Actor {
                     .recv_timeout(Duration::ZERO);
                 match event {
                     Ok(ProcessEvent::Frame(value)) => {
-                        if let Err(error) = self.frame(&session, value) {
-                            self.fail(&session, error);
+                        if let Err(error) = self.frame(&session, value, &mut buffered) {
+                            failure = Some(error);
                             break;
                         }
                     }
@@ -144,22 +149,41 @@ impl Actor {
                             .chars()
                             .take(320)
                             .collect::<String>();
-                        self.fail(&session, format!("CLI 连接关闭。{detail}"));
+                        failure = Some(format!("CLI 连接关闭。{detail}"));
                         break;
                     }
                     Err(ProcessError::Timeout) => break,
                     Err(error) => {
-                        self.fail(&session, format!("本地协议错误: {error}"));
+                        failure = Some(format!("本地协议错误: {error}"));
                         break;
                     }
                 }
             }
+            if !buffered.is_empty() {
+                if let Err(error) = self.events(&session, buffered) {
+                    failure = Some(error);
+                }
+            }
+            if let Some(error) = failure {
+                self.fail(&session, error);
+            }
         }
     }
-    fn frame(&mut self, session: &str, value: Value) -> Result<(), String> {
+    fn frame(
+        &mut self,
+        session: &str,
+        value: Value,
+        buffered: &mut Vec<NativeEvent>,
+    ) -> Result<(), String> {
         let connection = self.connections.get_mut(session).ok_or("会话连接已关闭")?;
         let events = connection.frame(value)?;
-        self.events(session, events)?;
+        super::stream::extend(buffered, events);
+        let retained = usize::from(buffered.last().is_some_and(super::stream::is_stream));
+        let flush = buffered.len().saturating_sub(retained);
+        if flush > 0 {
+            let ready = buffered.drain(..flush).collect();
+            self.events(session, ready)?;
+        }
         self.connections
             .get_mut(session)
             .ok_or("会话连接已关闭")?
@@ -167,6 +191,7 @@ impl Actor {
     }
 
     pub(super) fn events(&mut self, session: &str, events: Vec<NativeEvent>) -> Result<(), String> {
+        let events = super::stream::coalesce(events);
         let (events, host_tools) = super::native_tools::take_host_tools(events);
         let connection = self.connections.get_mut(session).ok_or("连接不存在")?;
         let mut changed = false;

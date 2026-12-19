@@ -61,6 +61,7 @@ export function createWorkspace() {
   let catalogRequest = 0;
   let errorClearTimer: ReturnType<typeof setTimeout> | undefined;
   let activityRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let workbenchRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let lastActivityRefresh = 0;
   let persistChain: Promise<void> = Promise.resolve();
   const touchedPreferences = new Set<string>();
@@ -179,6 +180,11 @@ export function createWorkspace() {
 
   // Coalesce watcher notifications into one reader and discard stale message pages.
   const refresh = (readOverview = true): Promise<void> => {
+    if (workbenchRefreshTimer) {
+      clearTimeout(workbenchRefreshTimer);
+      workbenchRefreshTimer = undefined;
+      readOverview = true;
+    }
     refreshQueued = true;
     overviewQueued ||= readOverview;
     if (refreshTask) return refreshTask;
@@ -265,6 +271,13 @@ export function createWorkspace() {
     });
     return refreshTask;
   };
+  const scheduleWorkbenchRefresh = () => {
+    if (disposed || workbenchRefreshTimer) return;
+    workbenchRefreshTimer = setTimeout(() => {
+      workbenchRefreshTimer = undefined;
+      if (!disposed) void refresh();
+    }, 16);
+  };
 
   effect(() => {
     let stop: (() => void) | undefined;
@@ -279,7 +292,7 @@ export function createWorkspace() {
         const workspaceChanged = hasWorkbenchChange(stamp, lastStamp);
         const catalogChanged = hasWorkbenchChange(stamp, lastStamp, "catalog");
         lastStamp = stamp;
-        if (workspaceChanged) void refresh();
+        if (workspaceChanged) scheduleWorkbenchRefresh();
         if (catalogChanged) void loadCatalog();
       }, "all");
       void loadCatalog();
@@ -322,6 +335,7 @@ export function createWorkspace() {
       disposed = true;
       if (errorClearTimer) clearTimeout(errorClearTimer);
       if (activityRefreshTimer) clearTimeout(activityRefreshTimer);
+      if (workbenchRefreshTimer) clearTimeout(workbenchRefreshTimer);
       stop?.();
     };
   });

@@ -1,4 +1,4 @@
-import { Image } from "nsh";
+import { computed, effect, Image, signal, Text, View } from "nsh";
 import { Icon as NativeIcon } from "nsh-icon";
 import {
   Archive, ArchiveRestore, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ArrowUpFromLine, ArrowUpRight, Bot, Brain, BriefcaseBusiness, Check, ChevronDown, ChevronLeft, ChevronRight,
@@ -12,6 +12,13 @@ import codex from "../../assets/icons/agent/codex.svg";
 import pi from "../../assets/icons/agent/pi.svg";
 import antigravity from "../../assets/icons/agent/antigravity.svg";
 import opencode from "../../assets/icons/agent/opencode.svg";
+import oint from "../../assets/branding/oint.png";
+import code from "../../assets/icons/code.svg";
+import terminal from "../../assets/icons/terminal.svg";
+import git from "../../assets/icons/git.svg";
+import briefcase from "../../assets/icons/briefcase.svg";
+import { projectAvatarColor, projectInitials } from "./project-avatar";
+import { projectImage } from "../workbench";
 
 const controls = {
   panelLeft: PanelLeft, panelLeftClose: PanelLeftClose, panelLeftOpen: PanelLeftOpen,
@@ -47,16 +54,44 @@ export function AgentIcon(props: { backend: string; size?: number }) {
 }
 
 export const PROJECT_ICONS = [
-  { id: "folder", label: "文件夹", name: "folder" },
+  { id: "folder", label: "文字头像", name: "code" },
+  { id: "oint", label: "Oint", name: "sparkles" },
+  { id: "claude", label: "Claude", name: "sparkles" },
+  { id: "codex", label: "Codex", name: "code" },
+  { id: "pi", label: "Pi", name: "terminal" },
+  { id: "antigravity", label: "Antigravity", name: "sparkles" },
+  { id: "opencode", label: "OpenCode", name: "code" },
   { id: "code", label: "代码", name: "code" },
   { id: "terminal", label: "终端", name: "terminal" },
   { id: "git", label: "Git 仓库", name: "git" },
   { id: "briefcase", label: "工作项目", name: "briefcase" },
 ] as const;
 
-export function ProjectIcon(props: { icon: string; expanded?: boolean; size?: number }) {
-  const name = (): IconName => props.icon === "folder" && props.expanded
-    ? "folderOpen"
-    : PROJECT_ICONS.find((item) => item.id === props.icon)?.name ?? "folder";
-  return <Icon name={name()} size={props.size} />;
+const projectArtwork = { oint, ...brands, code, terminal, git, briefcase };
+
+export function ProjectIcon(props: { icon: string; name?: string; projectId?: string; size?: number }) {
+  const loaded = signal<{ icon: string; source: string } | null>(null);
+  const failed = signal("");
+  effect(() => {
+    const icon = props.icon;
+    let active = true;
+    failed.set("");
+    if (icon.startsWith("image:")) {
+      void projectImage(icon).then((source) => { if (active) loaded.set({ icon, source }); }).catch(() => {});
+    }
+    return () => { active = false; };
+  });
+  const source = computed(() => Object.hasOwn(projectArtwork, props.icon) ? projectArtwork[props.icon as keyof typeof projectArtwork]
+    : props.icon.startsWith("data:image/") ? props.icon
+    : loaded()?.icon === props.icon ? loaded()!.source : undefined);
+  const hasImage = () => !!source() && failed() !== props.icon;
+  const size = () => props.size ?? 20;
+  const initials = computed(() => projectInitials(props.name ?? "Oint"));
+  const color = computed(() => projectAvatarColor(props.projectId || props.name || "Oint"));
+  return <View accessibilityElementsHidden class={`shrink-0 items-center justify-center overflow-hidden ${hasImage() ? "" : color()}`}
+    style={{ width: size(), height: size(), borderRadius: Math.max(4, Math.round(size() * 0.22)) }}>
+    <If when={hasImage()} else={<Text class="font-semibold" style={{ fontSize: Math.max(9, Math.round(size() * 0.38)) }}>{initials()}</Text>}>
+      <Image src={source()} fadeDuration={0} class="h-full w-full object-cover" onError={() => failed.set(props.icon)} />
+    </If>
+  </View>;
 }

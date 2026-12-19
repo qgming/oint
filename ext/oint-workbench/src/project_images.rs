@@ -1,0 +1,93 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use oint_core::Workbench;
+
+const MAX_IMAGE_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_ICON_INPUT: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4 + 64;
+
+fn image_type(bytes: &[u8]) -> Result<&'static str, String> {
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return Err("项目图片不能为空或超过 512 KiB".into());
+    }
+    let mime = if bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
+        "image/png"
+    } else if bytes.starts_with(&[255, 216, 255]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        return Err("项目图片仅支持 PNG、JPEG、GIF 或 WebP".into());
+    };
+    let dimensions = imagesize::blob_size(bytes).map_err(|_| "项目图片格式无效或数据不完整")?;
+    if dimensions.width == 0
+        || dimensions.height == 0
+        || dimensions.width > 512
+        || dimensions.height > 512
+    {
+        return Err("项目图片尺寸必须在 512 × 512 像素以内".into());
+    }
+    Ok(mime)
+}
+
+pub(crate) fn save(store: &Workbench, project: &str, icon: &str) -> Result<String, String> {
+    if !icon.starts_with("data:") {
+        return Ok(icon.into());
+    }
+    if icon.len() > MAX_ICON_INPUT {
+        return Err("项目图片超过大小限制".into());
+    }
+    store
+        .project_path(project)
+        .map_err(|error| error.to_string())?;
+    let (header, encoded) = icon.split_once(',').ok_or("项目图片数据无效")?;
+    if !matches!(
+        header,
+        "data:image/png;base64"
+            | "data:image/jpeg;base64"
+            | "data:image/gif;base64"
+            | "data:image/webp;base64"
+    ) {
+        return Err("项目图片格式不受支持".into());
+    }
+    let bytes = STANDARD.decode(encoded).map_err(|_| "项目图片编码无效")?;
+    let mime = image_type(&bytes)?;
+    if header != format!("data:{mime};base64") {
+        return Err("项目图片类型与内容不匹配".into());
+    }
+    store
+        .put_blob(&bytes)
+        .map(|hash| format!("image:{hash}"))
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn source(store: &Workbench, icon: &str) -> Result<String, String> {
+    let hash = icon.strip_prefix("image:").ok_or("项目图片引用无效")?;
+    let bytes = store
+        .read_blob(hash, 0, MAX_IMAGE_BYTES + 1)
+        .map_err(|error| error.to_string())?;
+    let mime = image_type(&bytes)?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_raster_image_format_dimensions_and_size() {
+        let png = STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZV8AAAAASUVORK5CYII=")
+            .unwrap();
+        assert_eq!(image_type(&png).unwrap(), "image/png");
+        assert!(image_type(&[]).is_err());
+        assert!(image_type(&vec![0; MAX_IMAGE_BYTES + 1]).is_err());
+        assert!(image_type(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").is_err());
+        let mut oversized = png.clone();
+        oversized[16..20].copy_from_slice(&513_u32.to_be_bytes());
+        assert!(image_type(&oversized).is_err());
+        let mut empty = png;
+        empty[20..24].copy_from_slice(&0_u32.to_be_bytes());
+        assert!(image_type(&empty).is_err());
+    }
+}

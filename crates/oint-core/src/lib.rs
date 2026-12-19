@@ -31,6 +31,7 @@ mod collaboration;
 pub use collaboration::Participant;
 mod native_context;
 mod native_transcript;
+mod project_icons;
 mod timeline;
 
 pub use timeline::ToolUpdate;
@@ -203,8 +204,11 @@ impl Workbench {
             })?
             .parse::<u64>()
             .map_err(|error| Error::Integrity(format!("invalid revision: {error}")))?;
-        let mut projects_stmt = connection
-            .prepare("SELECT id, name, path, icon FROM projects ORDER BY created_at ASC, id ASC")?;
+        let mut projects_stmt = connection.prepare(
+            "SELECT projects.id, projects.name, projects.path, COALESCE(project_icons.icon, projects.icon)
+             FROM projects LEFT JOIN project_icons ON project_icons.project_id = projects.id
+             ORDER BY projects.created_at ASC, projects.id ASC",
+        )?;
         let projects = projects_stmt
             .query_map([], |row| {
                 Ok(Project {
@@ -291,14 +295,14 @@ impl Workbench {
     pub fn update_project(&self, id: &str, name: &str, icon: &str) -> Result<Project> {
         validate_id(id, "project id")?;
         validate_display_name(name, "project name", 512)?;
-        if !matches!(icon, "folder" | "code" | "terminal" | "git" | "briefcase") {
-            return Err(Error::InvalidInput("unsupported project icon".into()));
-        }
+        project_icons::validate(icon)?;
         let mut connection = self.lock_connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut project = transaction
             .query_row(
-                "SELECT id, name, path, icon FROM projects WHERE id = ?1",
+                "SELECT projects.id, projects.name, projects.path, COALESCE(project_icons.icon, projects.icon)
+                 FROM projects LEFT JOIN project_icons ON project_icons.project_id = projects.id
+                 WHERE projects.id = ?1",
                 [id],
                 |row| {
                     Ok(Project {
@@ -312,10 +316,25 @@ impl Workbench {
             .optional()?
             .ok_or_else(|| Error::NotFound(format!("project {id}")))?;
         if project.name != name || project.icon != icon {
+            project_icons::validate_image(&transaction, icon)?;
+            let legacy_icon = if project_icons::is_legacy(icon) {
+                icon
+            } else {
+                "folder"
+            };
             transaction.execute(
                 "UPDATE projects SET name = ?2, icon = ?3 WHERE id = ?1",
-                params![id, name, icon],
+                params![id, name, legacy_icon],
             )?;
+            if project_icons::is_legacy(icon) {
+                transaction.execute("DELETE FROM project_icons WHERE project_id = ?1", [id])?;
+            } else {
+                transaction.execute(
+                    "INSERT INTO project_icons(project_id, icon) VALUES (?1, ?2)
+                     ON CONFLICT(project_id) DO UPDATE SET icon = excluded.icon",
+                    params![id, icon],
+                )?;
+            }
             project.name = name.to_owned();
             project.icon = icon.to_owned();
             bump_revision(&transaction)?;
@@ -1371,6 +1390,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
              INSERT INTO agent_defaults(id, default_backend, default_permission_mode)
                  VALUES (1, 'claude', 'ask-for-approval');",
         )?;
+        project_icons::create_schema(&transaction)?;
         timeline::create_schema(&transaction)?;
         collaboration::create_schema(&transaction)?;
         native_transcript::create_schema(&transaction)?;
@@ -1398,6 +1418,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
             found: version,
         });
     }
+    project_icons::create_schema(connection)?;
     native_transcript::create_schema(connection)?;
     Ok(())
 }
@@ -1791,14 +1812,31 @@ mod tests {
     fn project_path_queries_track_metadata_and_removal_without_mutating_state() {
         let (_directory, workbench, project, _session) = setup();
         let revision = workbench.overview().unwrap().revision;
-        assert_eq!(workbench.project_path(&project.id).unwrap(), PathBuf::from(&project.path));
-        assert_eq!(workbench.first_project_path().unwrap(), Some(PathBuf::from(&project.path)));
+        assert_eq!(
+            workbench.project_path(&project.id).unwrap(),
+            PathBuf::from(&project.path)
+        );
+        assert_eq!(
+            workbench.first_project_path().unwrap(),
+            Some(PathBuf::from(&project.path))
+        );
         assert_eq!(workbench.overview().unwrap().revision, revision);
-        workbench.update_project(&project.id, "Renamed", "code").unwrap();
-        assert_eq!(workbench.project_path(&project.id).unwrap(), PathBuf::from(&project.path));
-        assert!(matches!(workbench.project_path(""), Err(Error::InvalidInput(_))));
+        workbench
+            .update_project(&project.id, "Renamed", "code")
+            .unwrap();
+        assert_eq!(
+            workbench.project_path(&project.id).unwrap(),
+            PathBuf::from(&project.path)
+        );
+        assert!(matches!(
+            workbench.project_path(""),
+            Err(Error::InvalidInput(_))
+        ));
         workbench.remove_project(&project.id).unwrap();
-        assert!(matches!(workbench.project_path(&project.id), Err(Error::NotFound(_))));
+        assert!(matches!(
+            workbench.project_path(&project.id),
+            Err(Error::NotFound(_))
+        ));
         assert_eq!(workbench.first_project_path().unwrap(), None);
     }
 
@@ -2046,6 +2084,71 @@ mod tests {
         reopened
             .start_turn(&session.id, "restored", "hello again")
             .unwrap();
+    }
+
+    #[test]
+    fn project_image_avatars_persist_and_can_return_to_initials() {
+        let (directory, workbench, project, _session) = setup();
+        let builtin = workbench
+            .update_project(&project.id, "Avatar project", "oint")
+            .unwrap();
+        assert_eq!(builtin.icon, "oint");
+        assert_eq!(builtin.path, project.path);
+        let bytes = b"project avatar image bytes";
+        let hash = workbench.put_blob(bytes).unwrap();
+        let icon = format!("image:{hash}");
+        let saved = workbench
+            .update_project(&project.id, "Avatar project", &icon)
+            .unwrap();
+        let overview = workbench.overview().unwrap();
+        assert_eq!(overview.projects, vec![saved]);
+        workbench
+            .update_project(&project.id, "Avatar project", &icon)
+            .unwrap();
+        assert_eq!(workbench.overview().unwrap(), overview);
+        drop(workbench);
+
+        let reopened = Workbench::open(&directory.0).unwrap();
+        assert_eq!(reopened.overview().unwrap(), overview);
+        assert_eq!(
+            reopened.read_blob(&hash, 0, bytes.len()).unwrap(),
+            bytes.to_vec()
+        );
+        let restored = reopened
+            .update_project(&project.id, "Avatar project", "folder")
+            .unwrap();
+        assert_eq!(restored.path, project.path);
+        assert_eq!(reopened.overview().unwrap().projects, vec![restored]);
+        let icon_count: i64 = reopened
+            .lock_connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM project_icons", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(icon_count, 0);
+    }
+
+    #[test]
+    fn project_image_avatars_reject_missing_empty_and_oversized_blobs() {
+        let (_directory, workbench, project, _session) = setup();
+        let before = workbench.overview().unwrap();
+        assert!(matches!(
+            workbench.update_project(
+                &project.id,
+                "Avatar project",
+                &format!("image:{}", "0".repeat(64))
+            ),
+            Err(Error::BlobMissing(_))
+        ));
+        assert_eq!(workbench.overview().unwrap(), before);
+        for bytes in [Vec::new(), vec![0; project_icons::MAX_IMAGE_BYTES + 1]] {
+            let hash = workbench.put_blob(&bytes).unwrap();
+            let before = workbench.overview().unwrap();
+            assert!(matches!(
+                workbench.update_project(&project.id, "Avatar project", &format!("image:{hash}")),
+                Err(Error::LimitExceeded(_))
+            ));
+            assert_eq!(workbench.overview().unwrap(), before);
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod files;
 #[path = "git/mod.rs"]
 mod git;
 mod model_catalog;
+mod project_images;
 #[path = "runtime.rs"]
 mod runtime;
 #[path = "terminal.rs"]
@@ -77,10 +78,12 @@ fn absolute_home(sys: &System, home: Option<String>) -> Result<PathBuf, String> 
 
 async fn project_root(sys: &System, project_id: &str) -> Result<PathBuf, String> {
     bounded(project_id, 256, "项目 ID")?;
-    current(sys)?.call(false, |reply| Command::ProjectRoot {
-        project: project_id.into(),
-        reply,
-    }).await
+    current(sys)?
+        .call(false, |reply| Command::ProjectRoot {
+            project: project_id.into(),
+            reply,
+        })
+        .await
 }
 
 fn bounded(value: &str, max: usize, label: &str) -> Result<(), String> {
@@ -326,6 +329,12 @@ impl Workbench {
         project_id: String,
         path: String,
     ) -> Result<String, String> {
+        if path.starts_with("image:") {
+            bounded(&path, 96, "项目图片引用")?;
+            return current(&sys)?
+                .call(false, |reply| Command::ProjectImage { icon: path, reply })
+                .await;
+        }
         let root = if project_id.is_empty() {
             None
         } else {
@@ -688,7 +697,7 @@ impl Workbench {
         if name.trim().is_empty() || name.len() > 512 {
             return Err("项目名称为空或超过长度限制".into());
         }
-        bounded(&icon, 32, "项目图标")?;
+        bounded(&icon, project_images::MAX_ICON_INPUT, "项目图标")?;
         current(&sys)?
             .call(false, |reply| Command::UpdateProject {
                 project: project_id,

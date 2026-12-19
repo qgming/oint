@@ -1,15 +1,5 @@
 import type { Overview } from "../workbench";
-import { sameItems, sameRecord } from "../records";
-
-function reuseRows<Row extends object>(previous: Row[], incoming: Row[], key: (row: Row) => string): Row[] {
-  if (previous === incoming || previous.length === 0) return incoming;
-  const index = new Map(previous.map((row) => [key(row), row]));
-  const rows = incoming.map((row) => {
-    const saved = index.get(key(row));
-    return saved && sameRecord(saved, row) ? saved : row;
-  });
-  return sameItems(previous, rows) ? previous : rows;
-}
+import { reuseRows } from "../records";
 
 export function reconcileOverview(previous: Overview, incoming: Overview): Overview {
   if (previous.runtimeId !== incoming.runtimeId) return incoming;

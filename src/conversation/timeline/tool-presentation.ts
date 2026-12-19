@@ -345,7 +345,20 @@ function statusFor(message: Message, output: unknown, shell?: ToolPresentation["
   return { status: "pending", label: "状态未知" };
 }
 
+type ToolSnapshot = Pick<Message, "toolName" | "toolInput" | "text" | "role" | "toolStatus" | "turnStatus"> & { presentation: ToolPresentation };
+const presentations = new WeakMap<Message, ToolSnapshot>();
+
 export function presentTool(message: Message): ToolPresentation {
+  const { toolName, toolInput, text, role, toolStatus, turnStatus } = message;
+  const previous = presentations.get(message);
+  if (previous && previous.toolName === toolName && previous.toolInput === toolInput && previous.text === text
+    && previous.role === role && previous.toolStatus === toolStatus && previous.turnStatus === turnStatus) return previous.presentation;
+  const presentation = createToolPresentation(message);
+  presentations.set(message, { toolName, toolInput, text, role, toolStatus, turnStatus, presentation });
+  return presentation;
+}
+
+function createToolPresentation(message: Message): ToolPresentation {
   const input = parse(message.toolInput);
   const output = parse(message.text);
   const shell = shellDetails(message.toolName, input, output);

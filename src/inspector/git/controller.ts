@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, untracked } from "nsh";
+import { cleanup, computed, effect, signal, untracked } from "nsh";
 import {
   gitCommit, gitOverview, gitPatch, gitStage, gitStageAll,
   type GitOverview,
@@ -13,7 +13,7 @@ export function createGitView(project: () => string, grouped: () => boolean) {
   const busy = signal(false);
   const commitMessage = signal("");
   const amend = signal(false);
-  const rows = () => changeRows(summary()?.files ?? [], grouped());
+  const rows = computed(() => changeRows(summary()?.files ?? [], grouped()));
   let request = 0;
   cleanup(() => { request += 1; });
 

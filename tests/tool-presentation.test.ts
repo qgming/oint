@@ -20,6 +20,29 @@ test("presents command streams and nonzero exit without losing status", () => {
   expect(result).toMatchObject({ kind: "terminal", label: "运行命令", title: "cargo test", subtitle: "退出代码 101", shell: { command: "cargo test", cwd: "C:/repo", output: "passed\nwarning: unused", exitCode: 101 } });
 });
 
+test("reuses parsed tool presentations and invalidates every presentation input", () => {
+  const message = tool("read_file", { path: "one.txt" }, "first");
+  const first = presentTool(message);
+  expect(presentTool(message)).toBe(first);
+  message.text = "updated";
+  const updated = presentTool(message);
+  expect(updated).not.toBe(first);
+  expect(updated.outputText).toBe("updated");
+  expect(presentTool(message)).toBe(updated);
+  message.toolInput = JSON.stringify({ path: "two.txt" });
+  expect(presentTool(message).title).toBe("two.txt");
+  message.toolName = "write_file";
+  expect(presentTool(message).kind).toBe("write");
+  message.toolStatus = "running";
+  expect(presentTool(message).status).toBe("running");
+  message.role = "error";
+  expect(presentTool(message).status).toBe("error");
+  message.role = "tool";
+  message.toolStatus = "";
+  message.turnStatus = "cancelled";
+  expect(presentTool(message).status).toBe("stopped");
+});
+
 test("presents apply_patch and empty-string replacement additions and deletions", () => {
   const patch = "*** Begin Patch\n*** Add File: src/new.ts\n+export const answer = 42;\n*** Delete File: old.ts\n-export const answer = 0;\n*** End Patch";
   const add = presentTool(tool("apply_patch", { patch }, "ok"));

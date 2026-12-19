@@ -1,6 +1,8 @@
 import { expect, test } from "nsh/test";
 import type { Message } from "../src/workbench";
 import { conversationRows } from "../src/conversation/conversation-rows";
+import { conversationRunStatus } from "../src/conversation/timeline/run-status";
+import type { CollaborationState } from "../src/collaboration/types";
 
 function message(id: string, role: string, overrides: Partial<Message> = {}): Message {
   return {
@@ -63,6 +65,73 @@ test("preserves earlier assistant and error blocks alongside their tool activity
   expect(rows[1]?.message.id).toBe("answer");
   expect(rows[1]?.process.map((item) => item.id)).toEqual(["progress", "read", "error"]);
   expect(rows[1]?.process.map((item) => item.text)).toEqual(["First partial answer", "Read completed", "A recoverable issue"]);
+});
+
+test("keeps earlier assistant text at its actual position while a later tool runs", () => {
+  const ongoing = { turnStatus: "running", turnFinishedAt: null };
+  const rows = conversationRows([
+    message("user", "user", ongoing),
+    message("progress", "assistant", { ...ongoing, text: "先查看最新文档。" }),
+    message("search", "tool", { ...ongoing, toolName: "web_search", toolStatus: "running", toolInput: '{"query":"NSH"}', text: "", textBytes: 0 }),
+  ], "turn-1");
+  const response = rows[1]!;
+  expect(response.message).toMatchObject({ id: "activity-turn-1", text: "", textBytes: 0 });
+  expect(response.timeline.map((item) => item.id)).toEqual(["progress", "search"]);
+  expect(response.timeline.filter((item) => item.text === "先查看最新文档。")).toHaveLength(1);
+  expect(conversationRunStatus(response).label).toBe("搜索中…");
+});
+
+test("returns the latest real assistant block to the response without duplicating earlier text", () => {
+  const ongoing = { turnStatus: "running", turnFinishedAt: null };
+  const rows = conversationRows([
+    message("user", "user", ongoing),
+    message("progress", "assistant", { ...ongoing, text: "阶段性回复。" }),
+    message("search", "tool", { ...ongoing, toolName: "web_search", toolStatus: "completed" }),
+    message("answer", "assistant", { ...ongoing, text: "新的正文。" }),
+  ], "turn-1");
+  const response = rows[1]!;
+  expect(response.message).toMatchObject({ id: "answer", text: "新的正文。" });
+  expect(response.timeline.map((item) => item.id)).toEqual(["progress", "search"]);
+  expect(conversationRunStatus(response).label).toBe("正在回复…");
+});
+
+test("run status follows the current tool operation and editing target", () => {
+  for (const [toolName, toolInput, label] of [
+    ["web_search", '{"query":"NSH"}', "搜索中…"],
+    ["Edit", '{"file_path":"src/App.tsx","old_string":"before","new_string":"after"}', "正在编辑 App.tsx…"],
+    ["shell", '{"command":"git status"}', "正在运行命令…"],
+  ]) {
+    const row = conversationRows([
+      message("tool", "tool", { toolName, toolInput, toolStatus: "running", text: "", textBytes: 0, turnStatus: "running", turnFinishedAt: null }),
+    ], "turn-1")[0]!;
+    expect(conversationRunStatus(row)).toMatchObject({ label, status: "running" });
+  }
+});
+
+test("new reasoning and approval states do not reuse a previous tool activity label", () => {
+  const ongoing = { turnStatus: "running", turnFinishedAt: null };
+  const thinking = conversationRows([
+    message("search", "tool", { ...ongoing, toolName: "web_search", toolStatus: "completed" }),
+    message("reason", "reasoning", ongoing),
+  ], "turn-1")[0]!;
+  expect(conversationRunStatus(thinking).label).toBe("思考中…");
+  const waiting = conversationRows([message("user", "user", { turnStatus: "awaitingApproval", turnFinishedAt: null })], "turn-1")[1]!;
+  expect(conversationRunStatus(waiting)).toMatchObject({ label: "等待权限确认", status: "pending" });
+});
+
+test("synthetic delegation activity preserves the parent turn's approval state", () => {
+  const collaboration: CollaborationState = {
+    root: "root", agents: [], mailbox: [], board: [], receipts: [],
+    tasks: [{
+      taskId: "task", parent: "root", childSessionId: "child", requestId: "request",
+      task: "Inspect", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,
+      notify: false, prompt: "Inspect", fingerprint: "", freshContext: false, restart: false,
+    }],
+  };
+  const row = conversationRows([message("user", "user", { createdAt: 100, turnStartedAt: 100, turnStatus: "awaitingApproval", turnFinishedAt: null })], "turn-1", collaboration)[1]!;
+  expect(row.message.turnStatus).toBe("awaitingApproval");
+  expect(row.timeline.map((item) => item.id)).toEqual(["delegation-task"]);
+  expect(conversationRunStatus(row).label).toBe("等待权限确认");
 });
 
 test("keeps completed and failed status blocks visible as final output", () => {
@@ -160,4 +229,132 @@ test("keeps delegation in its parent turn and displays delivered receipt as an i
   expect(rows.some((row) => row.message.id === "internal-user" || row.message.id === "internal-answer")).toBe(false);
   expect(rows[1]?.process.map((item) => item.id)).toEqual(["delegation-task-1"]);
   expect(rows[2]?.process.map((item) => item.id)).toEqual(["collaboration-receipt-1"]);
+});
+
+test("indexes mailbox turns once instead of scanning the transcript per letter", () => {
+  let turnReads = 0;
+  const messages = Array.from({ length: 4_000 }, (_, index) => ({
+    ...message(String(index), "assistant", { createdAt: index, turnStartedAt: index, turnFinishedAt: index + 1 }),
+    get turnId() { turnReads += 1; return "turn-" + index; },
+  }));
+  const collaboration: CollaborationState = {
+    root: "root", agents: [], tasks: [], board: [], receipts: [],
+    mailbox: Array.from({ length: 800 }, (_, index) => ({
+      id: "letter-" + index, from: "child", to: "root", text: "Finding", kind: "text",
+      createdAt: 3_999, delivered: true, turn: "turn-3999", error: "",
+    })),
+  };
+  const rows = conversationRows(messages, null, collaboration);
+  expect(rows.at(-1)!.process).toHaveLength(collaboration.mailbox.length);
+  expect(turnReads < messages.length * 20 + collaboration.mailbox.length * 10).toBe(true);
+});
+
+test("associates synthetic tasks with the latest enclosing turn and respects closed intervals", () => {
+  const collaboration: CollaborationState = {
+    root: "root", agents: [], mailbox: [], board: [], receipts: [],
+    tasks: [200, 300, 600, 601].map((createdAt) => ({
+      taskId: "task-" + createdAt, parent: "root", childSessionId: "child", requestId: "request-" + createdAt,
+      task: "Inspect " + createdAt, status: "completed", result: "", turn: "child-turn", createdAt, finishedAt: 800,
+      notify: false, prompt: "Inspect", fingerprint: "", freshContext: false, restart: false,
+    })),
+  };
+  const rows = conversationRows([
+    message("first", "assistant", { turnId: "first", createdAt: 100, turnStartedAt: 100, turnFinishedAt: 600 }),
+    message("second", "assistant", { turnId: "second", createdAt: 200, turnStartedAt: 200, turnFinishedAt: 250 }),
+  ], null, collaboration);
+  const tasks = rows.flatMap((row) => row.process).filter((item) => item.id.startsWith("delegation-"));
+  expect(tasks.find((item) => item.id === "delegation-task-200")!.turnId).toBe("second");
+  expect(tasks.find((item) => item.id === "delegation-task-300")!.turnId).toBe("first");
+  expect(tasks.find((item) => item.id === "delegation-task-600")!.turnId).toBe("first");
+  expect(tasks.find((item) => item.id === "delegation-task-601")!.turnId).toBe("");
+});
+
+test("matches repeated child delegations by task or a later wildcard trace", () => {
+  const collaboration: CollaborationState = {
+    root: "root", agents: [], mailbox: [], board: [], receipts: [],
+    tasks: ["Another task", "Other child"].map((task, index) => ({
+      taskId: "task-" + index, parent: "root", childSessionId: "child", requestId: "request-" + index,
+      task, status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,
+      notify: false, prompt: task, fingerprint: "", freshContext: false, restart: false,
+    })),
+  };
+  const traces = [
+    message("first", "tool", { toolName: "spawn_agent", toolInput: JSON.stringify({ task: "Unrelated task" }), text: JSON.stringify({ childSessionId: "child", taskId: "unrelated" }) }),
+    message("wildcard", "tool", { toolName: "spawn_agent", toolInput: "{}", text: JSON.stringify({ childSessionId: "child", taskId: "wildcard" }) }),
+  ];
+  const rows = conversationRows(traces, "turn-1", collaboration);
+  expect(rows.flatMap((row) => row.process).map((item) => item.id)).toEqual(["first", "wildcard"]);
+});
+
+test("unrelated child tool traces do not move a synthetic task into the wrong turn", () => {
+  const collaboration: CollaborationState = {
+    root: "root", agents: [], mailbox: [], board: [], receipts: [],
+    tasks: [{
+      taskId: "actual-task", parent: "root", childSessionId: "child", requestId: "actual-request",
+      task: "Inspect", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,
+      notify: false, prompt: "Inspect", fingerprint: "", freshContext: false, restart: false,
+    }],
+  };
+  const rows = conversationRows([
+    message("answer", "assistant", { turnId: "parent", createdAt: 500 }),
+    message("unrelated", "tool", {
+      turnId: "other", createdAt: 850, turnStartedAt: 800, turnFinishedAt: 900,
+      toolName: "spawn_agent", toolInput: JSON.stringify({ task: "Other work" }),
+      text: JSON.stringify({ childSessionId: "child", taskId: "unrelated-task" }),
+    }),
+  ], null, collaboration);
+  expect(rows.flatMap((row) => row.process).find((item) => item.id === "delegation-actual-task")?.turnId).toBe("parent");
+});
+
+test("retains unchanged messages and rows while updating only the changed turn", () => {
+  const messages = [
+    message("first-tool", "tool", { turnId: "first" }),
+    message("first-answer", "assistant", { turnId: "first" }),
+    message("second-tool", "tool", { turnId: "second" }),
+    message("second-answer", "assistant", { turnId: "second" }),
+  ];
+  const previous = conversationRows(messages);
+  const incoming = messages.map((item) => ({ ...item }));
+  expect(conversationRows(incoming, null, null, "", previous)).toBe(previous);
+  incoming[2]!.text = "Updated output";
+  const next = conversationRows(incoming, null, null, "", previous);
+  expect(next[0]).toBe(previous[0]);
+  expect(next[1]).not.toBe(previous[1]);
+  expect(next[1]!.message).toBe(previous[1]!.message);
+  expect(next[1]!.process[0]!.text).toBe("Updated output");
+  expect(previous[1]!.process[0]!.text).toBe("second-tool");
+  expect(next[1]!.timeline).toBe(next[1]!.process);
+});
+
+test("reuses synthetic collaboration rows until their task or letter actually changes", () => {
+  const collaboration: CollaborationState = {
+    root: "root", agents: [], board: [], receipts: [],
+    tasks: [{
+      taskId: "task", parent: "root", childSessionId: "child", requestId: "request",
+      task: "Inspect", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,
+      notify: false, prompt: "Inspect", fingerprint: "", freshContext: false, restart: false,
+    }],
+    mailbox: ["first", "second"].map((id, index) => ({
+      id, from: "child", to: "root", text: id, kind: "text", createdAt: 600 + index,
+      delivered: true, turn: "", error: "",
+    })),
+  };
+  const messages = [message("user", "user", { createdAt: 100 }), message("answer", "assistant", { createdAt: 500 })];
+  const previous = conversationRows(messages, null, collaboration);
+  expect(conversationRows(messages, null, collaboration, "root", previous)).toBe(previous);
+  const incoming: CollaborationState = JSON.parse(JSON.stringify(collaboration));
+  expect(conversationRows(messages, null, incoming, "root", previous)).toBe(previous);
+  incoming.mailbox[1]!.text = "Updated finding";
+  const next = conversationRows(messages, null, incoming, "root", previous);
+  expect(next.slice(0, 3).every((row, index) => row === previous[index])).toBe(true);
+  expect(next[3]).not.toBe(previous[3]);
+  expect(next[3]!.process[0]!.text).toBe("Updated finding");
+  incoming.tasks[0]!.status = "completed";
+  const completed = conversationRows(messages, null, incoming, "root", next);
+  expect(completed[0]).toBe(next[0]);
+  expect(completed[1]).not.toBe(next[1]);
+  expect(completed[1]!.message).toBe(next[1]!.message);
+  expect(completed[1]!.process[0]!.toolStatus).toBe("completed");
+  expect(completed[2]).toBe(next[2]);
+  expect(completed[3]).toBe(next[3]);
 });

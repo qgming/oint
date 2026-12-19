@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子代理。
 
 <p>
-  <img alt="Version 0.1.2" src="https://img.shields.io/badge/version-0.1.2-171717?style=flat-square" />
+  <img alt="Version 0.1.3" src="https://img.shields.io/badge/version-0.1.3-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -58,7 +58,7 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 ### 准备工具链
 
 - Windows 10/11 x64
-- NSH CLI 0.10.0
+- NSH CLI 0.10.1
 - Rust / Cargo 与 Windows MSVC 工具链
 - 需要连接的本机 Agent CLI，以及其官方要求的认证或 runtime
 
@@ -110,11 +110,11 @@ ext/oint-workbench             Rust 工作台、状态、权限与执行编排
 将要发布的代码提交并推送到 GitHub 后，推送一个新的 SemVer Tag：
 
 ```powershell
-git tag -a v0.1.2 -m "Oint v0.1.2"
-git push origin v0.1.2
+git tag -a v0.1.3 -m "Oint v0.1.3"
+git push origin v0.1.3
 ```
 
-`.github/workflows/release.yml` 在 Windows runner 上固定使用 NSH 0.10.0，检查和测试通过后构建 Windows x64 应用并创建 GitHub Release：
+`.github/workflows/release.yml` 在 Windows runner 上固定使用 NSH 0.10.1，检查和测试通过后构建 Windows x64 应用并创建 GitHub Release：
 
 - 应用版本取自 Tag（移除 `v`），构建号取自 GitHub Actions run number；只修改本次构建的 `nsh.json`，不会自动提交或改动仓库版本。
 - Release 正文优先使用 `changelogs/<版本号>.md`，未提供时使用 GitHub 自动生成的说明，并附上提交记录；相同说明也写入更新清单，在关于页展示。
@@ -135,6 +135,20 @@ git push origin v0.1.2
 - 所有新版代码、配置、资源、依赖锁与测试都位于本仓库根目录。
 - 修改前先确认对应范围和测试；报告实际运行过的命令，不把历史记录说成当前验证结果。
 - 回归覆盖协议、领域存储、工作台视图与协作行为；真实 CLI、UI 细节和打包窗口需要在本机验证。
+
+### 项目与会话展示
+
+- 项目编辑按头像、显示名称纵向排列，不修改项目目录；默认头像使用名称前两个字符和稳定配色，内置图像与外部图片统一使用圆角裁切。外部图片由系统选择器压缩后按内容哈希持久保存。
+- 会话正文保留实际输出顺序，不将较早正文重复移到活动提示下方；错误工具默认收起，活动提示随思考、搜索、文件编辑、命令执行和权限等待切换。
+
+### 性能回归
+
+- 主会话、Agent/原生转录、Git 与团队邮件列表使用 NSH 的不可变 `ReadonlyListSource` 快照，只按索引读取可见范围，并报告追加、前插、替换与删除的变化跨度。
+- 未变化的消息、协作行与工作区记录保留对象身份；工具展示使用随消息释放的缓存，输入、正文或状态变化时重新计算。
+- 邮箱轮次、原生委派与 Agent 父子关系通过索引查询，避免逐封邮件或逐层代理重复扫描；Git 衍生数据使用 `computed`。
+- 外部 CLI 合并相邻同源文本与同一工具的增量输出，不跨生命周期或权限边界合并；每连接按时间及帧数限制处理预算，命令按批处理，空闲轮询降频，工作区变更在 16 ms 窗口内合并刷新。
+- `nsh test` 覆盖一万行原生列表的局部读取和更新、四千条消息与八百封邮件、深层/循环代理关系以及协作行缓存失效等回归。
+- 性能收益需在相同运行环境和样本下测量；单一热点的加速倍数不代表整个应用，真实 CLI、磁盘、网络及图形渲染仍需独立采样。
 
 ## 许可
 

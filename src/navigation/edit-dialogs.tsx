@@ -1,9 +1,8 @@
 import { Button, Input, Menu, MenuItem } from "nsh/base";
-import { cleanup, effect, signal, Text, View, type InputRef, type ViewRef } from "nsh";
+import { cleanup, effect, Picker, signal, Text, View, type InputRef, type ViewRef } from "nsh";
 import { MENU } from "../design/controls";
 import { Icon, ProjectIcon, PROJECT_ICONS } from "../design/icons";
 import { ModalDialog as EditDialogFrame } from "../design/modal-dialog";
-import { ActionMenuItem } from "../design/action-menu";
 import { renameSession, updateProject, type Project, type Session } from "../workbench";
 
 /**
@@ -45,13 +44,14 @@ export interface ConfirmationDialogProps {
 
 const COPY = {
   editProject: "编辑项目",
-  projectName: "项目名称",
+  projectName: "显示名称",
   projectNamePlaceholder: "为项目起个名字",
-  projectDirectory: "项目目录",
-  projectDirectoryFixed: "会话继续使用此目录。",
-  chooseProjectIcon: "选择项目图标",
-  changeProjectIcon: "更换项目图标",
-  resetProjectIcon: "恢复文件夹图标",
+  projectAvatar: "项目头像",
+  avatarDescription: "在 Oint 中显示的项目头像",
+  chooseProjectIcon: "选择内置头像",
+  changeProjectIcon: "更换内置头像",
+  externalProjectIcon: "选择外部图片",
+  resetProjectIcon: "恢复文字头像",
   rename: "重命名会话",
   sessionTitle: "会话名称",
   delete: "删除会话",
@@ -126,9 +126,13 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
   const name = signal("");
   const icon = signal("folder");
   const iconMenuOpen = signal(false);
+  const picking = signal(false);
+  let imagePickVersion = 0;
   let nameInput: InputRef | undefined;
   let composing = false;
   const state = dialogState(props.project, (project) => project.id, (project) => {
+    imagePickVersion += 1;
+    picking.set(false);
     name.set(project.name);
     icon.set(project.icon);
     iconMenuOpen.set(false);
@@ -136,8 +140,30 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
     nameInput?.focus();
     nameInput?.setSelection(0, project.name.length);
   });
+  cleanup(() => { imagePickVersion += 1; });
+  const locked = () => state.saving() || picking();
   const dirty = () => name().trim() !== state.target()?.name || icon() !== state.target()?.icon;
-  const canSave = () => !!name().trim() && dirty();
+  const canSave = () => !!name().trim() && dirty() && !picking();
+  const pickImage = async () => {
+    const target = state.target();
+    if (!target || locked()) return;
+    const request = ++imagePickVersion;
+    const current = () => imagePickVersion === request && state.target()?.id === target.id;
+    picking.set(true);
+    state.error.set("");
+    try {
+      const [image] = await Picker.pickImages({ multiple: false, maxDimension: 256, quality: 0.85, format: "compatible" });
+      if (!current() || !image) return;
+      if (!image.file.size || image.file.size > 512 * 1024) throw new Error("请选择 512 KiB 以内的项目图片");
+      if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.file.type)) throw new Error("请选择 PNG、JPEG、GIF 或 WebP 图片");
+      const encoded = Buffer.from(await image.file.arrayBuffer()).toString("base64");
+      if (current()) icon.set(`data:${image.file.type};base64,${encoded}`);
+    } catch (error) {
+      if (current()) state.error.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (current()) picking.set(false);
+    }
+  };
   const save = () => {
     if (!canSave() || composing) return;
     const nextName = name().trim();
@@ -153,79 +179,71 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
       testID="project-edit-dialog"
       open={() => state.target() != null}
       title={() => COPY.editProject}
-      state={state}
+      state={{ saving: locked, error: state.error }}
       onClose={props.onClose}
       onOpen={() => { nameInput?.focus(); nameInput?.setSelection(0, name().length); }}
       confirmLabel={() => COPY.save}
       confirmDisabled={() => !canSave()}
       onConfirm={save}
     >
-      <View class="flex-row items-end gap-3.5">
-        <View class="w-14 shrink-0">
+      <View class="gap-2">
+        <Text class="text-xs font-medium">{COPY.projectAvatar}</Text>
+        <View class="flex-row items-center gap-4">
           <Menu
-            open={iconMenuOpen() && !state.saving() && state.target() != null}
+            open={iconMenuOpen() && !locked() && state.target() != null}
             presentation="popover"
-            popupClass={MENU}
-            onOpenChange={({ open }) => iconMenuOpen.set(open && !state.saving())}
+            popupClass={`${MENU} w-[256px]`}
+            onOpenChange={({ open }) => iconMenuOpen.set(open && !locked())}
             trigger={<Button
               testID="project-edit-icon"
-              class="relative h-14 w-14 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              class="relative h-16 w-16 shrink-0 items-center justify-center rounded-[14px] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
               accessibilityLabel={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon}
               tooltip={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon}
-              disabled={state.saving()}
+              disabled={locked()}
             >
-              <ProjectIcon icon={icon()} size={28} />
+              <ProjectIcon icon={icon()} name={name()} projectId={state.target()?.id} size={64} />
               <View accessibilityElementsHidden class="absolute -bottom-1 -right-1 h-5 w-5 items-center justify-center rounded-md border border-border bg-sidebar"><Icon name="plus" size={12} /></View>
             </Button>}
           >
-            {PROJECT_ICONS.map((item) => <ActionMenuItem
-              testID={`project-edit-icon-${item.id}`}
-              disabled={state.saving()}
-              presentation={{ label: item.label, icon: item.name, radio: true, checked: icon() === item.id }}
-              onSelect={() => { if (!state.saving()) { icon.set(item.id); state.error.set(""); } }}
-            />)}
+            <View class="flex-row flex-wrap gap-1.5 p-1">
+              {PROJECT_ICONS.map((item) => <MenuItem
+                testID={`project-edit-icon-${item.id}`} role="menuitemradio" checked={icon() === item.id}
+                class={`h-[52px] w-[52px] items-center justify-center rounded-lg focus:bg-accent hover:bg-accent ${icon() === item.id ? "bg-accent" : ""}`}
+                accessibilityLabel={item.label} tooltip={item.label} disabled={locked()}
+                onSelect={() => { if (!locked()) { icon.set(item.id); state.error.set(""); } }}
+              ><ProjectIcon icon={item.id} name={name()} projectId={state.target()?.id} size={40} /></MenuItem>)}
+            </View>
           </Menu>
-        </View>
-        <View class="min-w-0 flex-1 gap-2">
-          <Text class="text-xs font-medium">{COPY.projectName}</Text>
-          <Input
-            ref={(value) => { nameInput = value; }}
-            testID="project-edit-name"
-            class={INPUT}
-            accessibilityLabel={COPY.projectName}
-            autoFocus
-            selectTextOnFocus
-            autoComplete="off"
-            autoCorrect={false}
-            maxLength={160}
-            submitBehavior="submit"
-            placeholder={COPY.projectNamePlaceholder}
-            value={name()}
-            disabled={state.saving()}
-            onChange={({ value }) => { name.set(value); state.error.set(""); }}
-            onCompositionChange={({ composing: value }) => { composing = value; }}
-            onSubmit={save}
-          />
+          <View class="min-w-0 flex-1 gap-1.5">
+            <Text class="text-xs text-muted-foreground">{COPY.avatarDescription}</Text>
+            <Button testID="project-edit-external-icon" class="self-start rounded-md px-2 py-1.5 text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              disabled={locked()} onPress={() => { void pickImage(); }}>{COPY.externalProjectIcon}</Button>
+            {icon() !== "folder" && <Button testID="project-edit-reset-icon"
+              class="self-start rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              disabled={locked()} onPress={() => { icon.set("folder"); state.error.set(""); }}>{COPY.resetProjectIcon}</Button>}
+          </View>
         </View>
       </View>
-      {icon() !== "folder" && <Button
-        testID="project-edit-reset-icon"
-        class="self-start rounded px-1 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-        disabled={state.saving()}
-        onPress={() => { icon.set("folder"); state.error.set(""); }}
-      >{COPY.resetProjectIcon}</Button>}
-      <View class="gap-2">
-        <Text class="text-xs font-medium">{COPY.projectDirectory}</Text>
+      <View class="min-w-0 gap-2">
+        <Text class="text-xs font-medium">{COPY.projectName}</Text>
         <Input
-          testID="project-edit-directory"
-          class={`${INPUT} text-muted-foreground`}
-          accessibilityLabel={COPY.projectDirectory}
-          accessibilityDescription={COPY.projectDirectoryFixed}
-          readonly
-          value={state.target()?.path ?? ""}
-          tooltip={state.target()?.path ?? ""}
+          ref={(value) => { nameInput = value; }}
+          testID="project-edit-name"
+          class={INPUT}
+          accessibilityLabel={COPY.projectName}
+          autoFocus
+          selectTextOnFocus
+          autoComplete="off"
+          autoCorrect={false}
+          maxLength={160}
+          submitBehavior="submit"
+          placeholder={COPY.projectNamePlaceholder}
+          value={name()}
+          disabled={locked()}
+          onChange={({ value }) => { name.set(value); state.error.set(""); }}
+          onCompositionChange={({ composing: value }) => { composing = value; }}
+          onSubmit={save}
         />
-        <Text class="text-xs text-muted-foreground">{COPY.projectDirectoryFixed}</Text>
       </View>
     </EditDialogFrame>
   );

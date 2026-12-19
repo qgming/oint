@@ -8,7 +8,7 @@ function orderedMessages(messages: Message[]): Message[] {
     : [...new Map(messages.map((message) => [message.sequence, message])).values()].sort((first, second) => first.sequence - second.sequence);
 }
 
-function mergeMessages(current: Message[], incoming: Message[]): Message[] {
+export function mergeMessages(current: Message[], incoming: Message[]): Message[] {
   if (incoming.length === 0) return current;
   const previous = orderedMessages(current);
   const latest = orderedMessages(incoming);

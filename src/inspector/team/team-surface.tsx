@@ -1,4 +1,4 @@
-import { effect, List, Scroll, signal, Text, untracked, View, type ListRef } from "nsh";
+import { computed, effect, List, Scroll, signal, Text, untracked, View, type ListRef } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { createCollaborationView } from "../../collaboration/controller";
 import { collaborationCopy } from "../../collaboration/copy";
@@ -9,6 +9,9 @@ import { Icon } from "../../design/icons";
 import type { TeamSurfaceProps } from "./team-types";
 import { TeamMessage } from "./team-messages";
 import { TeamGraphView } from "./team-graph";
+import type { TeamLetter } from "../../collaboration/types";
+import { listSnapshot, type ListSnapshot } from "../../list-source";
+import { reuseRows } from "../../records";
 
 export function TeamSurface(props: TeamSurfaceProps) {
   const text = () => collaborationCopy(props.language);
@@ -21,7 +24,8 @@ export function TeamSurface(props: TeamSurfaceProps) {
   const closed = () => snapshot()?.team?.status === "closed";
   const disabled = () => view.busy() || !props.session || props.session.archived || closed();
   const lead = () => props.sessions?.find((item) => item.id === snapshot()?.root) ?? (props.session?.id === snapshot()?.root ? props.session ?? undefined : undefined);
-  const letters = () => snapshot()?.mailbox ?? [];
+  const letters = computed((previous: TeamLetter[] | undefined) => reuseRows(previous ?? [], snapshot()?.mailbox ?? [], (letter) => letter.id));
+  const lettersList = computed((previous: ListSnapshot<TeamLetter> | undefined) => listSnapshot(letters(), previous));
   let previous = "";
   effect(() => {
     const id = props.session?.id ?? "";
@@ -49,7 +53,7 @@ export function TeamSurface(props: TeamSurfaceProps) {
         <If when={creating()}><Scroll class="max-h-[440px] shrink-0"><SpawnForm session={props.session!} catalog={props.catalog} team text={text()} disabled={disabled()} onCancel={() => creating.set(false)} onSubmit={async (input) => !!await view.run("oint_team", { action: "spawn", cli: input.backend, model: input.model, reasoningEffort: input.reasoningEffort, name: input.name, prompt: input.task, workspace: input.workspace })} /></Scroll></If>
         <View class="min-h-full items-center justify-center p-5"><View class="max-w-[300px] items-center gap-3"><Icon name="briefcase" size={24} class="text-muted-foreground" /><Text class="text-center text-xs leading-5 text-muted-foreground">{view.loading() ? text().loading : text().noTeam}</Text><If when={canManage()}><Button testID="team-empty-create" class={OUTLINE_BUTTON} disabled={disabled()} onPress={createMember}><Icon name="plus" size={13} /><Text>{text().createMember}</Text></Button></If></View></View>
       </Scroll>}>
-        <List testID="team-messages" class="min-h-0 flex-1" contentClass="pb-4" each={letters()} keyExtractor={(letter) => letter.id} ref={(value) => mailbox.set(value)} header={teamHeader}
+        <List testID="team-messages" class="min-h-0 flex-1" contentClass="pb-4" each={lettersList()} keyExtractor={(letter) => letter.id} ref={(value) => mailbox.set(value)} header={teamHeader}
           empty={() => <Text testID="team-message-empty" class="p-4 text-xs text-muted-foreground">{text().noMessages}</Text>}>
           {(letter) => <TeamMessage message={letter()} state={snapshot()!} selected={selected() === letter().id} text={text()} language={props.language ?? "zh"} onSelect={(id) => selected.set(id)} />}
         </List>

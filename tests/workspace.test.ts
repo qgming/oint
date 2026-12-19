@@ -651,6 +651,46 @@ test("project icon edits persist and reopen with the saved choice checked", asyn
   expect(app.accessibility("id:project-edit-icon-code")?.checked).toBe("true");
 });
 
+test("project avatars use the native image picker and save without changing the directory", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  const originalPath = model.overview.projects[0]!.path;
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZV8AAAAASUVORK5CYII=";
+  app.onPick((pick) => {
+    expect(pick.kind).toBe("images");
+    expect(pick.multiple).toBe(false);
+    expect(pick.maxDimension).toBe(256);
+    expect(pick.format).toBe("compatible");
+    return [{ name: "avatar.png", type: "image/png", data: new Uint8Array(Buffer.from(png, "base64")) }];
+  });
+  await app.press("id:navigation-project-menu-project-1");
+  await app.press("id:project-edit");
+  expect(app.layout("id:project-edit-icon")!.y).toBeLessThan(app.layout("id:project-edit-name")!.y);
+  await app.press("id:project-edit-external-icon");
+  await app.waitUntil(() => app.enabled("id:project-edit-dialog-confirm"));
+  await app.press("id:project-edit-dialog-confirm");
+  await app.waitUntil(() => model.overview.projects[0]!.icon === "data:image/png;base64," + png);
+  expect(model.overview.projects[0]!.path).toBe(originalPath);
+  await app.press("id:navigation-project-menu-project-1");
+  await app.press("id:project-edit");
+  await app.press("id:project-edit-reset-icon");
+  await app.press("id:project-edit-dialog-confirm");
+  await app.waitUntil(() => model.overview.projects[0]!.icon === "folder");
+  expect(model.overview.projects[0]!.path).toBe(originalPath);
+});
+
+test("cancelling an external avatar pick keeps the draft unchanged", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  app.onPick(() => null);
+  await app.press("id:navigation-project-menu-project-1");
+  await app.press("id:project-edit");
+  await app.press("id:project-edit-external-icon");
+  await app.waitUntil(() => app.enabled("id:project-edit-external-icon"));
+  expect(app.enabled("id:project-edit-dialog-confirm")).toBe(false);
+  expect(model.overview.projects[0]!.icon).toBe("folder");
+});
+
 test("catalog failures are visible and can be retried without changing saved defaults", async () => {
   const { app, model } = await openApp();
   model.catalogError = "passive discovery failed";

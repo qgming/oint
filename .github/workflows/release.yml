@@ -17,7 +17,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      NSH_VERSION: v0.10.0
+      NSH_VERSION: v0.10.1
     defaults:
       run:
         shell: pwsh
@@ -47,7 +47,8 @@ jobs:
           irm https://nsh.dev/install.ps1 | iex
           $bin = Join-Path $env:LOCALAPPDATA 'nsh/bin'
           $version = & (Join-Path $bin 'nsh.exe') --version
-          if ($version -notmatch '^nsh 0\.10\.0(?:\s|$)') { throw "Unexpected NSH version: $version" }
+          $expected = $env:NSH_VERSION -replace '^v', ''
+          if ($version -notmatch ('^nsh ' + [regex]::Escape($expected) + '(?:\s|$)')) { throw "Unexpected NSH version: $version" }
           $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Check and test application

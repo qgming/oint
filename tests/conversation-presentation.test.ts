@@ -138,6 +138,10 @@ test("tool trace changes presentation when collaboration metadata arrives for th
 
 test("new assistant output preserves a failed native tool read until the user retries", async () => {
   const { app, reads } = await openTraceRow("process");
+  const step = "id:trace-step-" + longToolIds.native;
+  await app.waitFor(step);
+  expect(app.accessibility(step)?.expanded).toBe(false);
+  await app.press(step);
   await app.waitFor("text:Trace detail read failed once.");
   expect(reads).toHaveLength(1);
   await app.press("id:trace-advance");
@@ -292,10 +296,14 @@ test("failed turns keep process steps directly visible and render clean destruct
   // Failed turns do not fold tools behind FinalProcess.
   expect(app.shows("id:process-turn-1")).toBe(false);
   expect(app.shows("id:trace-step-t1")).toBe(true);
+  expect(app.accessibility("id:trace-step-t1")?.expanded).toBe(false);
   expect(app.texts()).toContain("退出码: 1");
   expect(app.texts()).toContain("编译失败，请先修复语法错误。");
   // No redundant "处理未完成" header on error banners.
   expect(app.texts()).not.toContain("处理未完成");
+  await app.press("id:trace-step-t1");
+  await app.waitFor("id:trace-content-t1");
+  expect(app.accessibility("id:trace-step-t1")?.expanded).toBe(true);
 });
 
 test("left and right animated sidebars toggle cleanly, resize conversation width, and stay aligned", async () => {

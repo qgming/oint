@@ -1,10 +1,12 @@
-import { List, signal, Text, View } from "nsh";
+import { computed, List, signal, Text, View } from "nsh";
 import { Button, Checkbox, DiffView, Input } from "nsh/base";
 import { IconButton, PRIMARY_BUTTON, ROW } from "../../design/controls";
 import { Icon } from "../../design/icons";
 import type { ChangeStats, Project } from "../../workbench";
 import { GitBranchMenu } from "./branch-menu";
 import { createGitView } from "./controller";
+import type { ChangeRow } from "./changes";
+import { listSnapshot, type ListSnapshot } from "../../list-source";
 
 function Counts(props: { value?: ChangeStats | null }) {
   return <View class="shrink-0 flex-row gap-1.5 text-[11px]">
@@ -32,10 +34,11 @@ function statusTone(code: string) {
 export function GitSurface(props: { project?: Project | null; grouped: boolean }) {
   const view = createGitView(() => props.project?.id ?? "", () => props.grouped);
   const { selected, busy, summary, error, patch, rows, commitMessage, amend } = view;
+  const list = computed((previous: ListSnapshot<ChangeRow> | undefined) => listSnapshot(rows(), previous));
   const split = signal(false);
   const caption = () => selected()?.file.path ?? summary()?.branch ?? props.project?.name ?? "Git";
-  const stagedCount = () => (summary()?.files ?? []).filter((file) => !file.conflicted && ![" ", "?"].includes(file.index)).length;
-  const totals = () => {
+  const stagedCount = computed(() => (summary()?.files ?? []).filter((file) => !file.conflicted && ![" ", "?"].includes(file.index)).length);
+  const totals = computed(() => {
     const files = summary()?.files ?? [];
     let added = 0;
     let removed = 0;
@@ -47,7 +50,7 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
       }
     }
     return { added, removed };
-  };
+  });
   const canCommit = () => !!props.project && !busy() && commitMessage().trim().length > 0 && (stagedCount() > 0 || amend());
   const notice = () => {
     if (!props.project) return "请先选择项目。";
@@ -100,7 +103,7 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
 
     {!!notice() && <Text testID="git-notice" accessibilityLiveRegion="polite" class={"px-3 py-3 text-xs " + (error() ? "text-destructive" : "text-muted-foreground")}>{notice()}</Text>}
     {selected() ? !notice() && <DiffView testID="git-patch" class="min-h-0 flex-1" patch={patch()} language={selected()!.file.path} layout={split() ? "split" : "unified"} fontSize={12} lineHeight={19} softWrap />
-      : <List testID="git-files" class="min-h-0 flex-1" contentClass="px-2 pb-4" each={rows()} keyExtractor={(item) => item.mode + ":" + item.file.path}>
+      : <List testID="git-files" class="min-h-0 flex-1" contentClass="px-2 pb-4" each={list()} keyExtractor={(item) => item.mode + ":" + item.file.path}>
         {(item) => {
           const parts = splitPath(item().file.path);
           return <View class="min-w-0">
