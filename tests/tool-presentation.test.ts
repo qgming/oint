@@ -20,6 +20,62 @@ test("presents command streams and nonzero exit without losing status", () => {
   expect(result).toMatchObject({ kind: "terminal", label: "运行命令", title: "cargo test", subtitle: "退出代码 101", shell: { command: "cargo test", cwd: "C:/repo", output: "passed\nwarning: unused", exitCode: 101 } });
 });
 
+test("recognizes command payload aliases as the command text", () => {
+  expect(presentTool(tool("exec_command", { script: "cargo test" })).title).toBe("cargo test");
+  expect(presentTool(tool("shell", { code: "git status" })).title).toBe("git status");
+});
+
+test("recognizes shell argv arrays without changing the working directory", () => {
+  const cases = [
+    [{ command: ["pwsh", "-NoProfile", "-Command", "git status --short"], cwd: "C:/repo" }, "git status --short", "pwsh -NoProfile -Command \"git status --short\""],
+    [{ cmd: ["bash", "-lc", "cargo test --locked"], workdir: "C:/repo" }, "cargo test --locked", "bash -lc \"cargo test --locked\""],
+    [{ CommandLine: ["cmd.exe", "/d", "/s", "/c", "echo hello"], Cwd: "C:/repo" }, "echo hello", "cmd.exe /d /s /c \"echo hello\""],
+    [{ script: ["zsh", "-c", "git status"] }, "git status", "zsh -c \"git status\""],
+    [{ code: ["sh", "-c", "pwd"] }, "pwd", "sh -c pwd"],
+    [{ argv: ["pwsh", "-Command", "git status"], cwd: "C:/repo" }, "git status", "pwsh -Command \"git status\""],
+    [{ args: ["bash", "-lc", "cargo test"] }, "cargo test", "bash -lc \"cargo test\""],
+  ] as const;
+
+  for (const [input, title, command] of cases) {
+    const result = presentTool(tool("shell", input));
+    expect(result.kind).toBe("terminal");
+    expect(result.title).toBe(title);
+    expect(result.shell?.command).toBe(command);
+    if ("cwd" in input) expect(result.shell?.cwd).toBe(input.cwd);
+    if ("workdir" in input) expect(result.shell?.cwd).toBe(input.workdir);
+  }
+});
+
+test("command titles unwrap known shells while preserving the full executable and command", () => {
+  const cases = [
+    ['"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoLogo -NoProfile -Command "git status --short"', "git status --short"],
+    ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -Command 'Get-Content README.md'", "Get-Content README.md"],
+    ["cmd.exe /d /s /c echo hello", "echo hello"],
+    ["/bin/bash -lc 'cargo test --locked'", "cargo test --locked"],
+    ["pwsh -NoProfile -Command & { Get-ChildItem }", "Get-ChildItem"],
+  ];
+  for (const [command, title] of cases) {
+    const result = presentTool(tool("shell", { command, cwd: "C:/repo" }));
+    expect(result.title).toBe(title);
+    expect(result.shell?.command).toBe(command);
+  }
+});
+
+test("command titles preserve scripts, payload arguments, and encoded shell input", () => {
+  for (const command of [
+    "C:/tools/git.exe status --short",
+    '"C:/tools/notpwsh.exe" -command something',
+    "pwsh -EncodedCommand YQ==",
+    "pwsh -File audit.ps1 -Command benign",
+    "powershell -File audit.ps1 -c benign",
+    "bash audit.sh -c benign",
+    "echo -command something",
+    "bash script.sh",
+  ]) {
+    expect(presentTool(tool("shell", { command })).title).toBe(command);
+  }
+});
+
 test("reuses parsed tool presentations and invalidates every presentation input", () => {
   const message = tool("read_file", { path: "one.txt" }, "first");
   const first = presentTool(message);
@@ -80,6 +136,15 @@ test("presents plan explanation and status without assuming active work is compl
   const result = presentTool(tool("update_plan", {}, { plan: [{ step: "Read", status: "completed" }, { step: "Patch", status: "in_progress" }], explanation: "Start with the data model." }, { toolStatus: "running" }));
   expect(result).toMatchObject({ kind: "plan", planExplanation: "Start with the data model.", subtitle: "1/2" });
   expect(result.plan?.[1]).toMatchObject({ text: "Patch", status: "in_progress" });
+});
+
+test("presents context compaction lifecycle and preserves its summary", () => {
+  const running = presentTool(tool("context_compaction", {}, "", { toolStatus: "running" }));
+  expect(running).toMatchObject({ kind: "compaction", title: "上下文压缩中", status: "running" });
+  const completed = presentTool(tool("context_compaction", {}, "保留用户目标和当前实现约束。", { toolStatus: "completed" }));
+  expect(completed).toMatchObject({ kind: "compaction", title: "压缩已完成", status: "completed", outputText: "保留用户目标和当前实现约束。" });
+  expect(presentTool(tool("context_compaction", {}, "", { toolStatus: "failed" })).title).toBe("上下文压缩失败");
+  expect(presentTool(tool("context_compaction", {}, "", { toolStatus: "cancelled" })).title).toBe("上下文压缩已停止");
 });
 
 test("handles delegation, mailbox messages, and MCP using distinct labels", () => {
@@ -162,6 +227,16 @@ test("Codex collaboration send calls display the new instruction instead of a pr
   const input = { type: "collabAgentToolCall", tool: "send_input", receiverThreadIds: ["child"], prompt: "Also cover interrupted agents." };
   const result = presentTool(tool("send_input", input, { ...input, agentsStates: { child: { status: "running", message: "Previous assistant reply." } } }));
   expect(result).toMatchObject({ kind: "agent", outputText: "Also cover interrupted agents.", agent: { action: "sent", childSessionId: "child", content: "Also cover interrupted agents." } });
+});
+
+test("Claude SendMessage tool is a sent child-agent message", () => {
+  const result = presentTool(tool("SendMessage", {
+    type: "message", recipient: "reviewer", content: "Check recovery handling.", summary: "Recovery followup",
+  }));
+  expect(result).toMatchObject({
+    kind: "agent",
+    agent: { action: "sent", name: "reviewer", content: "Check recovery handling." },
+  });
 });
 
 test("Codex collaboration wait calls use the final agent state message rather than an echoed prompt", () => {

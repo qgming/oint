@@ -8,27 +8,27 @@ export function createStatusView(open: () => boolean, session: () => Session) {
   const gitError = signal("");
   const groupError = signal("");
   const loading = signal(false);
-  const sessionId = computed(() => session().id);
-  const projectId = computed(() => session().projectId);
+  const sessionId = computed(() => open() ? session().id : "");
+  const projectId = computed(() => open() ? session().projectId : "");
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => { generation++; if (timer) clearTimeout(timer); });
   effect(() => {
     const visible = open();
     if (!visible) return;
-    const currentSession = sessionId();
-    const currentProject = projectId();
+    const currentSessionId = sessionId();
+    const currentProjectId = projectId();
     const token = ++generation;
     let active = true;
     async function refresh() {
       if (!active) return;
       loading.set(true);
       await Promise.all([
-        gitOverview(currentProject).then(
+        gitOverview(currentProjectId).then(
           (value) => { if (active && token === generation) { git.set(value); gitError.set(""); } },
           (error) => { if (active && token === generation) { git.set(null); gitError.set(String(error)); } },
         ),
-        collaborationState(currentSession).then(
+        collaborationState(currentSessionId).then(
           (value) => { if (active && token === generation) { group.set(value); groupError.set(""); } },
           (error) => { if (active && token === generation) { group.set(null); groupError.set(String(error)); } },
         ),

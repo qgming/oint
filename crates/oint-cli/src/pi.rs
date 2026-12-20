@@ -27,6 +27,42 @@ impl Protocol {
     pub(super) fn ingest_pi(&mut self, value: Value) -> Result<ProtocolOutput, ProtocolError> {
         let mut out = ProtocolOutput::default();
         match string(&value, "type").unwrap_or_default() {
+            "compaction_start" => {
+                let id = self
+                    .active
+                    .as_ref()
+                    .and_then(|active| active.compaction_id.clone())
+                    .unwrap_or_else(|| self.id());
+                if let Some(active) = self.active.as_mut() {
+                    active.compaction_id = Some(id.clone());
+                }
+                self.compaction(&id, Some("running"), None, false, &mut out);
+            }
+            "compaction_end" => {
+                let id = self
+                    .active
+                    .as_mut()
+                    .and_then(|active| active.compaction_id.take())
+                    .unwrap_or_else(|| self.id());
+                let aborted = value.get("aborted").and_then(Value::as_bool) == Some(true);
+                let result = value.get("result").filter(|result| result.is_object());
+                self.compaction(
+                    &id,
+                    Some(if aborted {
+                        "cancelled"
+                    } else if result.is_some() {
+                        "completed"
+                    } else {
+                        "error"
+                    }),
+                    result
+                        .and_then(|result| string(result, "summary"))
+                        .or_else(|| string(&value, "errorMessage"))
+                        .map(str::to_owned),
+                    false,
+                    &mut out,
+                );
+            }
             "response" => {
                 let request = self.take_response(&value["id"])?;
                 if value.get("success") == Some(&Value::Bool(false)) {

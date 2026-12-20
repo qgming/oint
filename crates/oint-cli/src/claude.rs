@@ -99,6 +99,34 @@ impl Protocol {
                 }
             }
             "system" => {
+                if string(&value, "subtype") == Some("status")
+                    && string(&value, "status") == Some("compacting")
+                {
+                    let id = self
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.compaction_id.clone())
+                        .unwrap_or_else(|| self.id());
+                    if let Some(active) = self.active.as_mut() {
+                        if active.compaction_id.is_none() {
+                            active.compaction_completed_id = None;
+                        }
+                        active.compaction_id = Some(id.clone());
+                    }
+                    self.compaction(&id, Some("running"), None, false, &mut out);
+                }
+                if string(&value, "subtype") == Some("compact_boundary") {
+                    let id = self
+                        .active
+                        .as_mut()
+                        .and_then(|active| active.compaction_id.take())
+                        .or_else(|| string(&value, "uuid").map(str::to_owned))
+                        .unwrap_or_else(|| self.id());
+                    if let Some(active) = self.active.as_mut() {
+                        active.compaction_completed_id = Some(id.clone());
+                    }
+                    self.compaction(&id, Some("completed"), None, false, &mut out);
+                }
                 if matches!(string(&value, "subtype"), Some("init" | "commands_changed"))
                     && string(&value, "session_id").is_none_or(|session| {
                         self.session_id().is_none_or(|current| current == session)
@@ -282,6 +310,45 @@ impl Protocol {
                 }
             }
             "user" => {
+                if ["isCompactSummary", "is_compact_summary"]
+                    .iter()
+                    .any(|key| value.get(key).and_then(Value::as_bool) == Some(true))
+                {
+                    let content = value.pointer("/message/content");
+                    let summary = match content {
+                        Some(Value::String(text)) => Some(text.clone()),
+                        Some(Value::Array(blocks)) => {
+                            let texts: Vec<_> = blocks
+                                .iter()
+                                .filter(|block| string(block, "type") == Some("text"))
+                                .filter_map(|block| string(block, "text"))
+                                .collect();
+                            (!texts.is_empty()).then(|| texts.join("\n"))
+                        }
+                        _ => None,
+                    };
+                    if let Some(summary) = summary {
+                        let id = self
+                            .active
+                            .as_ref()
+                            .and_then(|active| {
+                                active
+                                    .compaction_id
+                                    .clone()
+                                    .or_else(|| active.compaction_completed_id.clone())
+                            })
+                            .or_else(|| string(&value, "uuid").map(str::to_owned))
+                            .unwrap_or_else(|| self.id());
+                        if let Some(active) = self.active.as_mut() {
+                            if active.compaction_completed_id.is_none() {
+                                active.compaction_id = Some(id.clone());
+                            }
+                            active.compaction_completed_id = Some(id.clone());
+                        }
+                        self.compaction(&id, Some("completed"), Some(summary), false, &mut out);
+                    }
+                    return Ok(out);
+                }
                 if let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) {
                     for block in blocks {
                         if string(block, "type") == Some("tool_result") {

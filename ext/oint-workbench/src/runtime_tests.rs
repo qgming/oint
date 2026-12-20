@@ -1506,6 +1506,217 @@ fn delayed_cancel_reaches_terminal_state_without_late_output() {
 }
 
 #[test]
+fn cancelling_root_turn_does_not_stop_running_child_sessions() {
+    let mut case = setup();
+    let root = case.session_id.clone();
+    let project = case.actor.store.overview().unwrap().projects[0].clone();
+    let child = case
+        .actor
+        .store
+        .create_session(&project.id, "fixture", "Running child")
+        .expect("create child fixture session");
+    let grandchild = case
+        .actor
+        .store
+        .create_session(&project.id, "fixture", "Running nested child")
+        .expect("create nested child fixture session");
+    let teammate = case
+        .actor
+        .store
+        .create_session(&project.id, "fixture", "Running teammate")
+        .expect("create teammate fixture session");
+    let group: collaboration::Group = serde_json::from_value(json!({
+        "root": root,
+        "agents": [{
+            "id": child.id,
+            "parent": root,
+            "name": "child",
+            "backend": "fixture",
+            "model": "",
+            "member": false,
+            "stopped": false,
+            "cwd": project.path,
+            "status": "running"
+        }, {
+            "id": grandchild.id,
+            "parent": child.id,
+            "name": "nested-child",
+            "backend": "fixture",
+            "model": "",
+            "member": false,
+            "stopped": false,
+            "cwd": project.path,
+            "status": "running"
+        }, {
+            "id": teammate.id,
+            "parent": root,
+            "name": "teammate",
+            "backend": "fixture",
+            "model": "",
+            "member": true,
+            "stopped": false,
+            "cwd": project.path,
+            "status": "running"
+        }],
+        "nativeAgents": [{
+            "id": "root-native",
+            "owner": root,
+            "backend": "codex",
+            "model": "",
+            "parentId": "",
+            "parentToolId": "tool-1",
+            "name": "root-native-child",
+            "instruction": "Keep working",
+            "status": "running",
+            "startedAt": 1,
+            "updatedAt": 1,
+            "truncated": false
+        }],
+        "tasks": [],
+        "team": {"id": "team-1", "name": "fixture-team", "status": "active", "minutes": ""},
+        "mailbox": [],
+        "board": [],
+        "receipts": []
+    }))
+    .expect("build fixture collaboration group");
+    case.actor
+        .groups
+        .commit(&case.actor.store, group, None)
+        .expect("persist fixture child group");
+
+    let running_sessions = [
+        child.id.as_str(),
+        grandchild.id.as_str(),
+        teammate.id.as_str(),
+    ];
+    let running_turns: Vec<_> = running_sessions
+        .iter()
+        .enumerate()
+        .map(|(index, session)| {
+            case.actor
+                .start(
+                    session,
+                    &format!("child-command-{index}"),
+                    "keep working",
+                    false,
+                    false,
+                )
+                .expect("start independent child fixture turn")
+                .id
+        })
+        .collect();
+    let root_turn = case
+        .actor
+        .start(&root, "root-command", "interrupt me", false, true)
+        .expect("start root turn");
+
+    assert!(
+        case.actor
+            .cancel(&root, &root_turn.id)
+            .expect("cancel root turn")
+    );
+    for (session, turn) in running_sessions.iter().zip(running_turns.iter()) {
+        assert_eq!(
+            case.actor.connections[*session].turn.as_deref(),
+            Some(turn.as_str()),
+            "cancelling the root turn must leave child, nested-child, and teammate turns active"
+        );
+    }
+    let group = case.actor.groups.get(&root).unwrap();
+    assert!(
+        running_sessions
+            .iter()
+            .all(|session| !group.find(session).unwrap().stopped)
+    );
+    let group = serde_json::to_value(group).unwrap();
+    assert_eq!(group["team"]["status"], "active");
+    assert_eq!(group["nativeAgents"][0]["status"], "running");
+
+    pump_until(&mut case.actor, |actor| {
+        running_sessions.iter().all(|session| {
+            actor
+                .last
+                .get(*session)
+                .is_some_and(|status| status == "completed")
+                && actor.connections[*session].turn.is_none()
+        })
+    });
+}
+
+#[test]
+fn failed_root_cancellation_only_interrupts_its_own_native_agents() {
+    let mut case = setup();
+    let root = case.session_id.clone();
+    let project = case.actor.store.overview().unwrap().projects[0].clone();
+    let child = case
+        .actor
+        .store
+        .create_session(&project.id, "fixture", "Independent child")
+        .expect("create independent child fixture session");
+    let native_agents: Vec<_> = [root.as_str(), child.id.as_str()]
+        .into_iter()
+        .map(|owner| {
+            json!({
+                "id": format!("native-{owner}"), "owner": owner, "backend": "codex",
+                "model": "", "parentId": "", "parentToolId": "native-tool",
+                "name": "native worker", "instruction": "Keep working",
+                "status": "running", "startedAt": 1, "updatedAt": 1, "truncated": false
+            })
+        })
+        .collect();
+    let group: collaboration::Group = serde_json::from_value(json!({
+        "root": root,
+        "agents": [{
+            "id": child.id, "parent": root, "name": "child", "backend": "fixture",
+            "model": "", "member": false, "stopped": false, "cwd": project.path, "status": "running"
+        }],
+        "nativeAgents": native_agents, "tasks": [], "team": null,
+        "mailbox": [], "board": [], "receipts": []
+    }))
+    .expect("build independent native agents");
+    case.actor
+        .groups
+        .commit(&case.actor.store, group, None)
+        .expect("persist independent native agents");
+    let child_turn = case
+        .actor
+        .start(&child.id, "child-command", "keep working", false, false)
+        .expect("start child fixture turn");
+    let root_turn = case
+        .actor
+        .start(&root, "root-command", "interrupt me", false, true)
+        .expect("start root fixture turn");
+    case.actor
+        .connections
+        .get_mut(&root)
+        .unwrap()
+        .process
+        .dispose()
+        .unwrap();
+
+    assert!(case.actor.cancel(&root, &root_turn.id).is_err());
+    assert_eq!(
+        case.actor.last.get(&root).map(String::as_str),
+        Some("interrupted")
+    );
+    assert_eq!(
+        case.actor.connections[&child.id].turn.as_deref(),
+        Some(child_turn.id.as_str())
+    );
+    let group = serde_json::to_value(case.actor.groups.get(&root).unwrap()).unwrap();
+    assert_eq!(group["agents"][0]["stopped"], false);
+    assert_eq!(group["nativeAgents"][0]["status"], "interrupted");
+    assert_eq!(group["nativeAgents"][1]["status"], "running");
+    pump_until(&mut case.actor, |actor| {
+        actor
+            .last
+            .get(&child.id)
+            .is_some_and(|status| status == "completed")
+            && actor.connections[&child.id].turn.is_none()
+    });
+}
+
+#[test]
 fn reopen_recovers_unfinished_turn_as_interrupted_without_fixture_resend() {
     let mut case = setup();
     let session = case.session_id.clone();

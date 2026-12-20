@@ -154,3 +154,62 @@ test("native received rows read the complete Unicode result across pages and chu
   expect(model.nativeTranscriptRequests.some((request) => request.before != null)).toBe(true);
   expect(model.nativeTranscriptReads.some((request) => request.message === "completion" && request.offset > 16_380 && !request.toolInput)).toBe(true);
 });
+
+test("Codex send_input rows show the transmitted prompt instead of an earlier agent reply", async () => {
+  const input = { type: "collabAgentToolCall", tool: "send_input", receiverThreadIds: ["native-worker"], prompt: "中途发送的实际提示词" };
+  const output = { ...input, agentsStates: { "native-worker": { status: "running", message: "之前的子代理回复不能替代发送正文" } } };
+  const { app, model } = await openApp((model) => {
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent()] });
+  });
+  await createProjectAndSession(app);
+  model.messages.set("session-2", [
+    message("sent-user", 1, "user", 200, "sent-turn", "继续向子代理传递任务"),
+    message("sent-tool", 2, "tool", 201, "sent-turn", JSON.stringify(output), "send_input", JSON.stringify(input)),
+    message("sent-answer", 3, "assistant", 220, "sent-turn", "已发送补充任务"),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:process-sent-turn");
+  await app.press("id:process-sent-turn");
+  await app.waitFor("id:trace-step-sent-tool");
+  expect(app.accessibility("id:trace-step-sent-tool")?.label).toBe("发送给@reviewer");
+  await app.press("id:trace-step-sent-tool");
+  await app.waitFor("text:中途发送的实际提示词");
+  expect(app.texts()).not.toContain("之前的子代理回复不能替代发送正文");
+  expect(app.texts()).not.toContain("尚未收到子代理消息正文。");
+  expect(app.texts()).not.toContain("尚未读取到发送的消息正文。");
+  expect(app.texts()).not.toContain(JSON.stringify(output));
+  expect(model.nativeTranscriptRequests).toHaveLength(0);
+});
+
+test("Codex interacted rows retrieve the sent prompt for the exact event", async () => {
+  const agent = nativeAgent();
+  agent.messages = [
+    agent.messages![0]!,
+    { ...agent.messages![0]!, id: "interacted-user", source: "interacted-call", createdAt: 210, text: "原生记录中保存的中途发送提示词" },
+    ...agent.messages!.slice(1),
+  ];
+  const { app, model } = await openApp((model) => {
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+  });
+  await createProjectAndSession(app);
+  const activity = JSON.stringify({ type: "subAgentActivity", kind: "interacted", id: "interacted-call", agentThreadId: agent.id, agentPath: "/root/reviewer" });
+  model.messages.set("session-2", [
+    message("interacted-main-user", 1, "user", 200, "interacted-turn", "检查中途任务的原生记录"),
+    message("interacted-tool", 2, "tool", 201, "interacted-turn", activity, "send_input", "{}"),
+    message("interacted-answer", 3, "assistant", 220, "interacted-turn", "已传递新要求"),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:process-interacted-turn");
+  await app.press("id:process-interacted-turn");
+  await app.waitFor("id:trace-step-interacted-tool");
+  expect(app.accessibility("id:trace-step-interacted-tool")?.label).toBe("发送给@reviewer");
+  await app.press("id:trace-step-interacted-tool");
+  await app.waitFor("text:原生记录中保存的中途发送提示词");
+  expect(app.texts()).not.toContain("实际派遣任务提示词");
+  expect(app.texts()).not.toContain("子代理最后返回的完整正文");
+  expect(app.texts()).not.toContain("未来的新任务");
+  expect(app.texts()).not.toContain("尚未收到子代理消息正文。");
+  expect(app.texts()).not.toContain("尚未读取到发送的消息正文。");
+  expect(model.nativeTranscriptRequests.length).toBeGreaterThan(0);
+  expect(model.nativeTranscriptRequests.every((request) => request.owner === "session-2" && request.backend === "codex" && request.agent === agent.id)).toBe(true);
+});

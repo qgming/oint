@@ -202,6 +202,23 @@ impl Protocol {
             if method == "item/started" || method == "item/completed" {
                 let item = params.get("item").unwrap_or(&params);
                 let item_type = string(item, "type").unwrap_or_default();
+                if item_type == "contextCompaction" {
+                    let Some(id) = string(item, "id").filter(|id| !id.is_empty()) else {
+                        return Ok(out);
+                    };
+                    self.compaction(
+                        id,
+                        Some(if method == "item/completed" {
+                            "completed"
+                        } else {
+                            "running"
+                        }),
+                        None,
+                        false,
+                        &mut out,
+                    );
+                    return Ok(out);
+                }
                 if item_type == "reasoning" && method == "item/completed" {
                     let parts = self
                         .active
@@ -393,7 +410,17 @@ fn tool_name(item: &Value) -> String {
 fn tool_input(item: &Value) -> String {
     match string(item, "type").unwrap_or_default() {
         "commandExecution" => json!({"command":item["command"],"cwd":item["cwd"]}).to_string(),
-        "collabAgentToolCall" => item.to_string(),
+        "collabAgentToolCall" => {
+            let mut input = item.clone();
+            let content = super::children::instruction_text(
+                item,
+                &["message", "prompt", "task", "content", "text"],
+            );
+            if !content.is_empty() {
+                input["content"] = json!(content);
+            }
+            input.to_string()
+        }
         "subAgentActivity" => {
             let name = string(item, "agentPath")
                 .or_else(|| string(item, "name"))
@@ -401,13 +428,21 @@ fn tool_input(item: &Value) -> String {
             let kind = string(item, "kind").unwrap_or_default();
             let content = match kind {
                 "started" => ["prompt", "task", "description", "content"].as_slice(),
-                "interacted" => ["message", "summary", "content"].as_slice(),
+                "interacted" => {
+                    ["message", "prompt", "task", "summary", "content", "text"].as_slice()
+                }
                 "completed" => ["result", "message", "content", "summary"].as_slice(),
                 _ => ["message", "content"].as_slice(),
             }
             .iter()
             .find_map(|field| string(item, field).filter(|text| !text.is_empty()))
-            .unwrap_or_default();
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                super::children::instruction_text(
+                    item,
+                    &["message", "prompt", "task", "content", "text"],
+                )
+            });
             let mut input = item.clone();
             input["name"] = json!(name);
             input["content"] = json!(content);

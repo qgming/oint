@@ -29,6 +29,8 @@ pub(super) struct Child {
     pending_input: Option<ChildInput>,
     input_sequence: u64,
     prompt_read_attempts: u8,
+    prompt_read_interaction: String,
+    parent_prompt_checked: bool,
     confirmed_prompt_reads: HashSet<String>,
 }
 
@@ -72,6 +74,8 @@ impl Protocol {
                 pending_input: None,
                 input_sequence: 0,
                 prompt_read_attempts: 0,
+                prompt_read_interaction: String::new(),
+                parent_prompt_checked: false,
                 confirmed_prompt_reads: HashSet::new(),
             }
         });
@@ -283,7 +287,10 @@ impl Protocol {
             string(value, "type"),
             Some("stream_event" | "assistant" | "user" | "result")
         ) && !(value["type"] == "system"
-            && matches!(string(value, "subtype"), Some("init" | "commands_changed")))
+            && matches!(
+                string(value, "subtype"),
+                Some("init" | "commands_changed" | "status" | "compact_boundary")
+            ))
         {
             return false;
         }
@@ -334,7 +341,11 @@ impl Protocol {
             },
             ..ChildUpdate::default()
         };
-        if value["type"] == "user" {
+        if value["type"] == "user"
+            && !["isCompactSummary", "is_compact_summary"]
+                .iter()
+                .any(|key| value.get(key).and_then(Value::as_bool) == Some(true))
+        {
             let text = child_text(&value["message"]["content"]);
             if !text.is_empty() {
                 self.child(&id, info, out);
@@ -409,21 +420,32 @@ impl Protocol {
         }
     }
 
-    pub(in crate::protocol) fn read_child_prompt(&mut self, id: &str, out: &mut ProtocolOutput) {
+    pub(in crate::protocol) fn read_child_prompt(
+        &mut self,
+        id: &str,
+        interaction: Option<&str>,
+        out: &mut ProtocolOutput,
+    ) {
         if self.backend != Backend::Codex {
             return;
         }
-        let Some(child) = self.children.get(id) else {
+        if self.pending.values().any(|request| match request {
+            Request::ChildRead(child) | Request::ChildParentRead { id: child, .. } => child == id,
+            _ => false,
+        }) {
+            return;
+        }
+        let Some(child) = self.children.get_mut(id) else {
             return;
         };
-        if child.prompt_read_attempts >= 2
-            || self.pending.values().any(|request| match request {
-                Request::ChildRead(child) | Request::ChildParentRead { id: child, .. } => {
-                    child == id
-                }
-                _ => false,
-            })
+        if let Some(interaction) = interaction.filter(|source| !source.is_empty())
+            && child.prompt_read_interaction != interaction
         {
+            child.prompt_read_interaction = interaction.into();
+            child.prompt_read_attempts = 0;
+            child.parent_prompt_checked = false;
+        }
+        if child.prompt_read_attempts >= 2 {
             return;
         }
         if let Ok(request) = self.request(Request::ChildRead(id.into())) {
@@ -511,9 +533,20 @@ impl Protocol {
                 let inputs: Vec<_> = codex_prompt_items(thread)
                     .filter(|(source, _)| !child.confirmed_prompt_reads.contains(source))
                     .collect();
-                if !inputs.is_empty()
-                    && let Ok(request) = self.request(Request::ChildParentRead { id, inputs })
+                let missing_parent_instruction = !child.info.parent_tool_id.is_empty()
+                    && !child.parent_prompt_checked
+                    && !child
+                        .parent_instruction_sources
+                        .contains(&child.info.parent_tool_id);
+                if (!inputs.is_empty() || missing_parent_instruction)
+                    && let Ok(request) = self.request(Request::ChildParentRead {
+                        id: id.clone(),
+                        inputs,
+                    })
                 {
+                    if let Some(child) = self.children.get_mut(&id) {
+                        child.parent_prompt_checked = true;
+                    }
                     out.outbound.push(json!({"id":request,"method":"thread/read","params":{"threadId":parent,"includeTurns":true}}));
                 }
             }
@@ -548,6 +581,37 @@ impl Protocol {
                         out,
                     );
                 }
+                let sent_prompts = observed::codex_child_send_prompts(thread, &id);
+                let mut sent_input_counts = HashMap::new();
+                for (source, prompt) in &sent_prompts {
+                    if !self
+                        .children
+                        .get(&id)
+                        .expect("known child")
+                        .confirmed_prompt_reads
+                        .contains(source)
+                    {
+                        *sent_input_counts.entry(prompt.clone()).or_insert(0_usize) += 1;
+                    }
+                }
+                for (source, prompt) in &sent_prompts {
+                    let child = self.children.get_mut(&id).expect("known child");
+                    if !child.confirmed_prompt_reads.insert(source.clone())
+                        || child.parent_instruction_sources.contains(source)
+                    {
+                        continue;
+                    }
+                    self.child(
+                        &id,
+                        ChildUpdate {
+                            instruction: prompt.clone(),
+                            instruction_source_id: source.clone(),
+                            parent_tool_id: source.clone(),
+                            ..ChildUpdate::default()
+                        },
+                        out,
+                    );
+                }
                 for (source, content) in inputs {
                     if inherited.contains(&(source.clone(), content.clone()))
                         || !self
@@ -557,6 +621,12 @@ impl Protocol {
                             .confirmed_prompt_reads
                             .insert(source.clone())
                     {
+                        continue;
+                    }
+                    if let Some(remaining) = sent_input_counts.get_mut(&content)
+                        && *remaining > 0
+                    {
+                        *remaining -= 1;
                         continue;
                     }
                     if let Some((dispatch_source, _)) =
@@ -762,6 +832,39 @@ fn child_text(content: &Value) -> String {
         .is_none_or(|kind| matches!(kind, "text" | "inputText" | "input_text"))
     {
         return string(content, "text").unwrap_or_default().into();
+    }
+    String::new()
+}
+
+pub(in crate::protocol) fn instruction_text(value: &Value, fields: &[&str]) -> String {
+    let read = |value: &Value| {
+        fields
+            .iter()
+            .filter_map(|field| value.get(field))
+            .map(child_text)
+            .find(|text| !text.is_empty())
+    };
+    if let Some(text) = read(value) {
+        return text;
+    }
+    for field in ["input", "arguments"] {
+        let Some(input) = value.get(field) else {
+            continue;
+        };
+        let parsed = input
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        if let Some(text) = read(parsed.as_ref().unwrap_or(input)) {
+            return text;
+        }
+        let text = if parsed.is_some() {
+            String::new()
+        } else {
+            child_text(input)
+        };
+        if !text.is_empty() {
+            return text;
+        }
     }
     String::new()
 }

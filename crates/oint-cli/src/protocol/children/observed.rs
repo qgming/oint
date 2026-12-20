@@ -21,7 +21,7 @@ impl Protocol {
             || self.backend == Backend::Claude
                 && name
                     .as_deref()
-                    .is_some_and(|tool| !matches!(tool, "Agent" | "Task"))
+                    .is_some_and(|tool| !matches!(tool, "Agent" | "Task" | "SendMessage"))
         {
             return;
         }
@@ -41,22 +41,58 @@ impl Protocol {
             .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default();
         let tool = name.as_deref().unwrap_or_default();
+        if self.backend == Backend::Claude && tool == "SendMessage" {
+            let kind = string(&args, "type").unwrap_or("message");
+            let instruction = instruction_text(&args, &["content", "message", "prompt", "text"]);
+            let recipient = string(&args, "recipient").unwrap_or_default();
+            let recipients = self
+                .children
+                .iter()
+                .filter(|&(id, child)| {
+                    (matches!(kind, "message" | "broadcast")
+                        && !instruction.is_empty()
+                        && (kind == "broadcast"
+                            || !recipient.is_empty()
+                                && (id == recipient
+                                    || child.info.title == recipient
+                                    || child.claude_agent_id == recipient
+                                    || child.protocol.session_id() == Some(recipient))))
+                })
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            for id in recipients {
+                if let Some(child) = self.children.get_mut(&id)
+                    && child.parent_instruction_sources.insert(call_id.clone())
+                {
+                    child.pending_instruction_echo = Some(instruction.clone());
+                }
+                self.child(
+                    &id,
+                    ChildUpdate {
+                        instruction: instruction.clone(),
+                        instruction_source_id: call_id.clone(),
+                        ..ChildUpdate::default()
+                    },
+                    out,
+                );
+            }
+        }
         if self.backend == Backend::Claude
             && matches!(tool, "Agent" | "Task")
             && args["subagent_type"] != "main-session"
         {
-            let instruction = string(&args, "prompt")
-                .or_else(|| string(&args, "description"))
-                .unwrap_or_default();
+            let instruction = instruction_text(&args, &["prompt", "description"]);
             if !instruction.is_empty() {
                 self.child(
                     call_id,
                     ChildUpdate {
-                        title: string(&args, "description")
+                        title: string(&args, "name")
+                            .filter(|text| !text.is_empty())
+                            .or_else(|| string(&args, "description"))
                             .or_else(|| string(&args, "subagent_type"))
                             .unwrap_or_default()
                             .into(),
-                        instruction: instruction.into(),
+                        instruction,
                         initial_instruction: string(&args, "prompt")
                             .is_some_and(|text| !text.is_empty())
                             && !string(&args, "resume").is_some_and(|text| !text.is_empty()),
@@ -120,22 +156,55 @@ impl Protocol {
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
                 .or_else(|| string(&args, "sessionID").filter(|id| !id.is_empty()))
-                .or_else(|| string(&args, "task_id").filter(|id| !id.is_empty()));
+                .or_else(|| string(&args, "sessionId").filter(|id| !id.is_empty()))
+                .or_else(|| string(&args, "session_id").filter(|id| !id.is_empty()))
+                .or_else(|| string(&args, "childSessionId").filter(|id| !id.is_empty()))
+                .or_else(|| string(&args, "task_id").filter(|id| !id.is_empty()))
+                .or_else(|| string(&args, "taskId").filter(|id| !id.is_empty()));
+            let instruction = instruction_text(
+                &args,
+                &["prompt", "message", "content", "task", "description"],
+            );
+            let send_tool = matches!(
+                tool.rsplit(['.', '/'])
+                    .next()
+                    .unwrap_or(tool)
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "send_message"
+                    | "sendmessage"
+                    | "send_input"
+                    | "sendinput"
+                    | "followup_task"
+                    | "followuptask"
+            ) && child_id.is_some_and(|id| self.children.contains_key(id));
             if (known.is_some()
+                || send_tool
                 || (child_tool || !agent.is_empty())
-                    && (!agent.is_empty() || string(&args, "prompt").is_some()))
+                    && (!agent.is_empty() || !instruction.is_empty()))
                 && let Some(id) = child_id.or(known.as_deref())
             {
-                let initial_instruction = !self.children.contains_key(id)
-                    && string(&args, "prompt").is_some_and(|text| !text.is_empty());
-                let child_status = result
-                    .pointer("/metadata/status")
-                    .and_then(Value::as_str)
-                    .and_then(child_status)
-                    .or_else(|| child_status(status));
+                let initial_instruction =
+                    !self.children.contains_key(id) && !instruction.is_empty();
+                let child_status = (!send_tool)
+                    .then(|| {
+                        result
+                            .pointer("/metadata/status")
+                            .and_then(Value::as_str)
+                            .and_then(child_status)
+                            .or_else(|| child_status(status))
+                    })
+                    .flatten();
                 let completed = child_status
                     .as_deref()
                     .is_some_and(|status| !matches!(status, "running" | "starting"));
+                if send_tool
+                    && !instruction.is_empty()
+                    && let Some(child) = self.children.get_mut(id)
+                    && child.parent_instruction_sources.insert(call_id.clone())
+                {
+                    child.pending_instruction_echo = Some(instruction.clone());
+                }
                 self.child(
                     id,
                     ChildUpdate {
@@ -144,13 +213,14 @@ impl Protocol {
                             .or_else(|| (!agent.is_empty()).then_some(agent))
                             .unwrap_or_default()
                             .into(),
-                        instruction: string(&args, "prompt")
-                            .filter(|text| !text.is_empty())
-                            .or_else(|| string(&args, "description"))
-                            .unwrap_or_default()
-                            .into(),
+                        instruction,
                         initial_instruction,
-                        parent_tool_id: call_id.clone(),
+                        instruction_source_id: call_id.clone(),
+                        parent_tool_id: if send_tool {
+                            String::new()
+                        } else {
+                            call_id.clone()
+                        },
                         status: child_status,
                         events: if completed {
                             child_report_events(&result, call_id)
@@ -185,14 +255,14 @@ impl Protocol {
             && let Some(id) = string(item, "agentThreadId")
         {
             let kind = string(item, "kind").unwrap_or_default();
-            let instruction = match kind {
-                "started" => ["prompt", "task", "description", "content"].as_slice(),
-                "interacted" => ["message", "content"].as_slice(),
-                _ => [].as_slice(),
-            }
-            .iter()
-            .find_map(|field| string(item, field).filter(|text| !text.is_empty()))
-            .unwrap_or_default();
+            let instruction = instruction_text(
+                item,
+                match kind {
+                    "started" => ["prompt", "task", "description", "content"].as_slice(),
+                    "interacted" => ["message", "prompt", "task", "content", "text"].as_slice(),
+                    _ => [].as_slice(),
+                },
+            );
             let report = if result["type"] == "subAgentActivity" {
                 &result
             } else {
@@ -213,7 +283,7 @@ impl Protocol {
                         .or_else(|| string(item, "name"))
                         .unwrap_or_default()
                         .into(),
-                    instruction: instruction.into(),
+                    instruction: instruction.clone(),
                     initial_instruction: kind == "started" && !instruction.is_empty(),
                     instruction_source_id: if !instruction.is_empty() {
                         call_id.clone()
@@ -242,7 +312,7 @@ impl Protocol {
                 out,
             );
             if matches!(kind, "started" | "completed" | "interacted") {
-                self.read_child_prompt(id, out);
+                self.read_child_prompt(id, (kind == "interacted").then_some(call_id), out);
             }
         }
         if item["type"] == "collabAgentToolCall" {
@@ -266,11 +336,9 @@ impl Protocol {
                 self.child(
                     id,
                     ChildUpdate {
-                        instruction: codex_child_spawn_prompt(item, id)
-                            .or_else(|| string(item, "prompt"))
-                            .or_else(|| string(item, "message"))
-                            .unwrap_or_default()
-                            .into(),
+                        instruction: codex_child_spawn_prompt(item, id).unwrap_or_else(|| {
+                            instruction_text(item, &["prompt", "message", "content", "task"])
+                        }),
                         initial_instruction,
                         parent_tool_id: call_id.clone(),
                         status: child_status(string(state, "status").unwrap_or("running")),
@@ -286,7 +354,11 @@ impl Protocol {
                     },
                     out,
                 );
-                self.read_child_prompt(id, out);
+                self.read_child_prompt(
+                    id,
+                    codex_is_send_tool(string(item, "tool").unwrap_or_default()).then_some(call_id),
+                    out,
+                );
             }
         }
     }
@@ -393,12 +465,43 @@ pub(super) fn codex_child_spawn_prompts(thread: &Value, child_id: &str) -> Vec<(
                 _ => return None,
             };
             let source = string(item, "id").filter(|id| !id.is_empty() && id.len() <= 512)?;
-            Some((source.into(), prompt.into()))
+            Some((source.into(), prompt))
         })
         .collect()
 }
 
-fn codex_child_spawn_prompt<'a>(item: &'a Value, child_id: &str) -> Option<&'a str> {
+pub(super) fn codex_child_send_prompts(thread: &Value, child_id: &str) -> Vec<(String, String)> {
+    thread["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
+        .filter_map(|item| {
+            let kind = string(item, "type")?;
+            let matched = match kind {
+                "subAgentActivity" => {
+                    string(item, "kind") == Some("interacted")
+                        && string(item, "agentThreadId") == Some(child_id)
+                }
+                "collabAgentToolCall" => {
+                    codex_is_send_tool(string(item, "tool").unwrap_or_default())
+                        && item["receiverThreadIds"]
+                            .as_array()
+                            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(child_id)))
+                }
+                _ => false,
+            };
+            if !matched {
+                return None;
+            }
+            let prompt = instruction_text(item, &["message", "prompt", "task", "content", "text"]);
+            let source = string(item, "id").filter(|id| !id.is_empty() && id.len() <= 512)?;
+            (!prompt.is_empty()).then(|| (source.into(), prompt))
+        })
+        .collect()
+}
+
+fn codex_child_spawn_prompt(item: &Value, child_id: &str) -> Option<String> {
     if item["type"] != "collabAgentToolCall"
         || !codex_is_spawn_tool(string(item, "tool").unwrap_or_default())
         || !item["receiverThreadIds"]
@@ -417,10 +520,21 @@ fn codex_is_spawn_tool(tool: &str) -> bool {
     )
 }
 
-fn codex_spawn_prompt(item: &Value) -> Option<&str> {
-    ["prompt", "task", "description", "content"]
-        .iter()
-        .find_map(|field| string(item, field).filter(|text| !text.is_empty()))
+fn codex_is_send_tool(tool: &str) -> bool {
+    matches!(
+        tool.rsplit(['.', '/']).next().unwrap_or(tool),
+        "send_input"
+            | "sendInput"
+            | "send_message"
+            | "sendMessage"
+            | "followup_task"
+            | "followupTask"
+    )
+}
+
+fn codex_spawn_prompt(item: &Value) -> Option<String> {
+    let prompt = instruction_text(item, &["prompt", "task", "description", "content"]);
+    (!prompt.is_empty()).then_some(prompt)
 }
 
 fn child_report_events(result: &Value, call_id: &str) -> Vec<NativeEvent> {

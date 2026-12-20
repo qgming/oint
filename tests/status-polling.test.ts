@@ -18,6 +18,25 @@ test("session status loads Git and collaboration only after opening the menu", a
   expect(app.shows("id:session-status-panel")).toBe(true);
 });
 
+test("session status stays open and refreshes the latest session snapshot", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-panel");
+
+  const index = model.overview.sessions.findIndex((item) => item.id === "session-2");
+  model.overview = {
+    ...model.overview,
+    sessions: model.overview.sessions.map((session, sessionIndex) => sessionIndex === index
+      ? { ...session, status: "running", title: "运行中的最新会话快照" }
+      : session),
+  };
+  changed("workspace", "session-2");
+  await app.waitUntil(() => app.texts().includes("运行中的最新会话快照") && app.texts().includes("执行中"));
+
+  expect(app.shows("id:session-status-panel")).toBe(true);
+});
+
 test("session status formats real Git branch upstream counts and combined changes", async () => {
   const { app } = await openApp((model) => {
     Object.assign(model.git, { branch: "feature/native", upstream: "origin/feature/native", ahead: 2, behind: 3, files: [{ path: "src/main.rs", oldPath: "", index: "M", worktree: "M", conflicted: false, combined: { added: 12, removed: 4, binary: false } }] });

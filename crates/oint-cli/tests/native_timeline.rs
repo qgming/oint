@@ -313,6 +313,163 @@ fn codex_interaction_is_recorded_as_a_distinct_child_user_message() {
 }
 
 #[test]
+fn codex_send_agent_tool_preserves_the_sent_prompt_as_tool_content() {
+    for (tool, payload) in [
+        (
+            "functions.send_input",
+            json!({"prompt":"Check interruption handling."}),
+        ),
+        (
+            "functions.send_message",
+            json!({"message":"Check permission handling."}),
+        ),
+        (
+            "functions.followup_task",
+            json!({"input":"{\"task\":\"Check recovery handling.\"}"}),
+        ),
+    ] {
+        let mut native = protocol(Backend::Codex);
+        native
+            .ingest(json!({"method":"item/completed","params":{"threadId":"root","item":{
+                "id":"dispatch","type":"subAgentActivity","kind":"started",
+                "agentThreadId":"child","agentPath":"workers/reviewer","prompt":"Review the parser."
+            }}}))
+            .unwrap();
+        let mut item = json!({"id":"send-42","type":"collabAgentToolCall","tool":tool,"receiverThreadIds":["child"],"agentsStates":{"child":{"status":"running"}}});
+        item.as_object_mut()
+            .unwrap()
+            .extend(payload.as_object().unwrap().clone());
+        let output = native
+            .ingest(json!({"method":"item/completed","params":{"threadId":"root","item":item}}))
+            .unwrap();
+        assert!(output.events.iter().any(|event| matches!(event,
+            NativeEvent::ChildSessionUpdate { session_id, update }
+                if session_id == "child" && update.instruction.starts_with("Check ") && update.instruction_source_id == "send-42"
+        )));
+        let input = output
+            .events
+            .iter()
+            .find_map(|event| match event {
+                NativeEvent::ToolUpdate { name, input, .. } if name.as_deref() == Some(tool) => {
+                    input.as_deref()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let input: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(
+            input["content"],
+            if tool.ends_with("followup_task") {
+                "Check recovery handling."
+            } else if tool.ends_with("send_message") {
+                "Check permission handling."
+            } else {
+                "Check interruption handling."
+            }
+        );
+    }
+}
+
+#[test]
+fn codex_interacted_activity_accepts_prompt_and_nested_content_payloads() {
+    let mut native = protocol(Backend::Codex);
+    let output = native
+        .ingest(
+            json!({"method":"item/completed","params":{"threadId":"root","item":{
+                "id":"send-42","type":"subAgentActivity","kind":"interacted",
+                "agentThreadId":"child","agentPath":"workers/reviewer",
+                "input":{"content":[{"type":"inputText","text":"Verify recovery."}]}
+            }}}),
+        )
+        .unwrap();
+    assert!(output.events.iter().any(|event| matches!(event,
+        NativeEvent::ChildSessionUpdate { session_id, update }
+            if session_id == "child" && update.instruction == "Verify recovery." && update.instruction_source_id == "send-42"
+    )));
+    let input = output
+        .events
+        .iter()
+        .find_map(|event| match event {
+            NativeEvent::ToolUpdate { name, input, .. }
+                if name.as_deref() == Some("send_message") =>
+            {
+                input.as_deref()
+            }
+            _ => None,
+        })
+        .unwrap();
+    let input: Value = serde_json::from_str(input).unwrap();
+    assert_eq!(input["content"], "Verify recovery.");
+}
+
+#[test]
+fn claude_send_message_records_the_instruction_for_the_known_child() {
+    let mut native = protocol(Backend::Claude);
+    native
+        .ingest(json!({"type":"assistant","message":{"id":"dispatch-message","content":[{
+            "type":"tool_use","id":"dispatch","name":"Agent","input":{
+                "name":"reviewer","subagent_type":"general-purpose","prompt":"Review the parser."
+            }
+        }]}}))
+        .unwrap();
+    let sent = native
+        .ingest(json!({"type":"assistant","message":{"id":"send-message","content":[{
+            "type":"tool_use","id":"send-42","name":"SendMessage","input":{
+                "type":"message","recipient":"reviewer","content":"Check recovery handling.","summary":"Recovery followup"
+            }
+        }]}}))
+        .unwrap();
+    assert!(sent.events.iter().any(|event| matches!(event,
+        NativeEvent::ChildSessionUpdate { session_id, update }
+            if session_id == "dispatch" && update.instruction == "Check recovery handling." && update.instruction_source_id == "send-42" && !update.initial_instruction
+    )));
+    let acknowledgement = native
+        .ingest(json!({"type":"user","message":{"content":[{
+            "type":"tool_result","tool_use_id":"send-42","content":"Message sent."
+        }]}}))
+        .unwrap();
+    assert!(!acknowledgement.events.iter().any(|event| matches!(event,
+        NativeEvent::ChildSessionUpdate { update, .. } if update.status.as_deref() == Some("completed")
+    )));
+    let unknown = native
+        .ingest(
+            json!({"type":"assistant","message":{"id":"foreign-message","content":[{
+                "type":"tool_use","id":"send-foreign","name":"SendMessage","input":{
+                    "type":"message","recipient":"foreign","content":"Do not consume."
+                }
+            }]}}),
+        )
+        .unwrap();
+    assert!(
+        !unknown
+            .events
+            .iter()
+            .any(|event| matches!(event, NativeEvent::ChildSessionUpdate { .. }))
+    );
+}
+
+#[test]
+fn acp_send_tool_retains_content_and_does_not_complete_its_child() {
+    for backend in [Backend::OpenCode, Backend::Antigravity] {
+        let mut native = protocol(backend);
+        native
+            .ingest(acp(json!({"sessionUpdate":"tool_call","toolCallId":"dispatch","name":"task","rawInput":{
+                "subagent_type":"reviewer","sessionID":"child","prompt":"Review the parser."
+            },"status":"in_progress"})))
+            .unwrap();
+        let sent = native
+            .ingest(acp(json!({"sessionUpdate":"tool_call","toolCallId":"send-42","name":"send_message","rawInput":{
+                "sessionId":"child","content":[{"type":"text","text":"Check recovery handling."}]
+            },"status":"completed"})))
+            .unwrap();
+        assert!(sent.events.iter().any(|event| matches!(event,
+            NativeEvent::ChildSessionUpdate { session_id, update }
+                if session_id == "child" && update.instruction == "Check recovery handling." && update.instruction_source_id == "send-42" && update.status.is_none() && !update.initial_instruction
+        )));
+    }
+}
+
+#[test]
 fn codex_start_activity_preserves_the_task_and_child_identity() {
     for field in ["prompt", "task", "description"] {
         let mut native = protocol(Backend::Codex);

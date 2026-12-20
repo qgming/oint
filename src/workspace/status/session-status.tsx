@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { effect, Scroll, signal, Text, untracked, View, type Signal } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { collaborationCopy, collaborationStatus } from "../../collaboration/copy";
 import { backendLabel } from "../../configuration";
@@ -13,6 +13,7 @@ import { Hint } from "../../design/hint";
 export interface SessionStatusProps {
   session: Session;
   status?: string | null;
+  open: Signal<boolean>;
   project?: Project;
   onOpenWorkspace(): void;
   onOpenDiff(): void;
@@ -23,7 +24,7 @@ export interface SessionStatusProps {
 
 export function SessionStatus(props: SessionStatusProps) {
   const text = collaborationCopy("zh");
-  const open = signal(false);
+  const open = props.open;
   const view = createStatusView(open, () => props.session);
   const group = view.group;
   const agents = () => statusAgents(group(), props.session.id);

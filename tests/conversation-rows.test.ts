@@ -150,6 +150,7 @@ test("run status follows the current tool operation and editing target", () => {
     ["Write", '{"file_path":"src/new.ts","content":"export {}"}', "正在写入 new.ts…"],
     ["delete_file", '{"path":"src/old.ts"}', "正在删除 old.ts…"],
     ["shell", '{"command":"git status"}', "正在运行命令…"],
+    ["context_compaction", "{}", "上下文压缩中…"],
   ]) {
     const row = conversationRows([
       message("tool", "tool", { toolName, toolInput, toolStatus: "running", text: "", textBytes: 0, turnStatus: "running", turnFinishedAt: null }),

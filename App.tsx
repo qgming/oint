@@ -51,6 +51,7 @@ function App() {
     hasActiveWork: () => busy() || state().sessions.some((session) => ["running", "awaitingApproval"].includes(session.status)),
   });
   const sessionNoticeRegistry = createNavNoticeRegistry();
+  const sessionStatusOpen = signal(false);
   const sessionNotices = signal(sessionNoticeRegistry.update(state().sessions, selectedSession()));
   effect(() => {
     sessionNotices.set(sessionNoticeRegistry.update(state().sessions, selectedSession()));
@@ -176,6 +177,7 @@ function App() {
       >
         <View class="relative min-h-0 min-w-0 flex-1">
           <WorkbenchHeader projectName={currentProject()?.name} session={selected()} status={page()?.lastStatus}
+            statusOpen={sessionStatusOpen}
             sidebarOpen={sidebarOpen()} inspectorOpen={inspectorOpen()}
             showSidebar={() => setSidebarOpen(true)}
             showInspector={() => setInspectorOpen(true)}

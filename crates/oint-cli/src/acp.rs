@@ -292,7 +292,48 @@ impl Protocol {
         let kind = string(update, "sessionUpdate")
             .or_else(|| string(update, "type"))
             .unwrap_or_default();
-        if let Some(catalog) = crate::commands::acp(update) {
+        if kind == "compaction_update" {
+            let Some(id) = string(update, "compactionId").filter(|id| !id.is_empty()) else {
+                return;
+            };
+            let summary = match update.get("summary") {
+                Some(Value::Array(parts)) => {
+                    let texts: Vec<_> = parts
+                        .iter()
+                        .filter(|part| string(part, "type") == Some("text"))
+                        .filter_map(|part| string(part, "text"))
+                        .collect();
+                    Some(texts.join(""))
+                }
+                Some(Value::Null) => Some(String::new()),
+                _ => None,
+            };
+            self.compaction(
+                id,
+                if update.get("status") == Some(&Value::Null) {
+                    Some("running")
+                } else {
+                    string(update, "status")
+                },
+                summary.or_else(|| string(update, "error").map(str::to_owned)),
+                false,
+                out,
+            );
+        } else if kind == "compaction_summary_chunk" {
+            let Some(id) = string(update, "compactionId").filter(|id| !id.is_empty()) else {
+                return;
+            };
+            let content = update.get("content").unwrap_or(&Value::Null);
+            self.compaction(
+                id,
+                None,
+                (string(content, "type") == Some("text"))
+                    .then(|| string(content, "text").map(str::to_owned))
+                    .flatten(),
+                true,
+                out,
+            );
+        } else if let Some(catalog) = crate::commands::acp(update) {
             self.commands_changed(catalog, out);
         } else if kind == "agent_message_chunk" {
             let content = update.get("content").unwrap_or(update);
@@ -325,6 +366,10 @@ impl Protocol {
             let mut input = update
                 .get("rawInput")
                 .or_else(|| update.get("input"))
+                .filter(|value| {
+                    !value.is_null()
+                        && !(value.is_string() && value.as_str().unwrap_or_default().is_empty())
+                })
                 .map(Value::to_string);
             let status = tools::status(string(update, "status").unwrap_or("running"));
             if let Some(active) = self.active.as_mut() {
@@ -339,7 +384,12 @@ impl Protocol {
                 if let Some(value) = &input {
                     if active.tool_inputs.contains_key(id) || active.tool_inputs.len() < MAX_PENDING
                     {
-                        active.tool_inputs.insert(id.into(), value.clone());
+                        let merged = merge_prompt_inputs(
+                            active.tool_inputs.get(id).map(String::as_str),
+                            value,
+                        );
+                        active.tool_inputs.insert(id.into(), merged.clone());
+                        input = Some(merged);
                     }
                 } else {
                     input = active.tool_inputs.get(id).cloned();
@@ -375,6 +425,31 @@ impl Protocol {
             );
         }
     }
+}
+
+fn merge_prompt_inputs(previous: Option<&str>, incoming: &str) -> String {
+    let Some(previous) = previous.and_then(|value| serde_json::from_str::<Value>(value).ok())
+    else {
+        return incoming.to_owned();
+    };
+    let Ok(mut incoming_value) = serde_json::from_str::<Value>(incoming) else {
+        return incoming.to_owned();
+    };
+    let (Some(previous_fields), Some(incoming_fields)) =
+        (previous.as_object(), incoming_value.as_object_mut())
+    else {
+        return incoming.to_owned();
+    };
+    for (key, value) in previous_fields {
+        if incoming_fields
+            .get(key)
+            .is_none_or(|candidate| candidate.is_null() || candidate.as_str() == Some(""))
+            && matches!(key.as_str(), "prompt" | "task" | "message" | "content")
+        {
+            incoming_fields.insert(key.clone(), value.clone());
+        }
+    }
+    incoming_value.to_string()
 }
 
 fn acp_contains(options: &Value, value: &str) -> bool {

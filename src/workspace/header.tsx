@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { Text, View, type Signal } from "nsh";
 import { Button, TitleBar } from "nsh/base";
 import { AgentIcon, Icon } from "../design/icons";
 import { IconButton } from "../design/controls";
@@ -14,7 +14,8 @@ export function WorkbenchHeader(props: {
   inspectorOpen: boolean;
   showSidebar(): void;
   showInspector(): void;
-  statusActions?: Omit<SessionStatusProps, "session" | "status">;
+  statusOpen: Signal<boolean>;
+  statusActions?: Omit<SessionStatusProps, "session" | "status" | "open">;
 }) {
   return <TitleBar class="relative h-11 min-w-0 shrink-0"><View class={`min-w-0 flex-1 flex-row items-center gap-2 pr-2 ${props.sidebarOpen ? "pl-4" : "pl-10"}`}>
     <Text class="max-w-[38%] text-[13px] font-medium line-clamp-1">{props.projectName ?? "Oint"}</Text>
@@ -22,7 +23,7 @@ export function WorkbenchHeader(props: {
       <Icon name="chevronRight" size={13} class="text-muted-foreground" />
       <Text class="min-w-0 flex-1 text-[13px] font-medium line-clamp-1">{props.session.title}</Text>
       {props.session.archived && <Text class="text-xs text-muted-foreground">已归档会话为只读</Text>}
-      {props.statusActions && <SessionStatus {...props.statusActions} session={props.session} status={props.status} />}
+      {props.statusActions && <SessionStatus {...props.statusActions} session={props.session} status={props.status} open={props.statusOpen} />}
     </>}
     {!props.session && <View class="flex-1" />}
     {!props.inspectorOpen && <IconButton testID="toggle-inspector" label="展开右侧栏" expanded={false} icon="panelRightOpen" onPress={props.showInspector} />}

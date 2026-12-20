@@ -280,7 +280,9 @@ impl Actor {
         if connection.turn.as_deref() != Some(turn) {
             return Err("取消请求已过期，不属于当前轮次".into());
         }
-        self.cancel_collaboration(session)?;
+        if self.groups.root_of(session) != session {
+            self.cancel_collaboration(session)?;
+        }
         let connection = self.connections.get_mut(session).ok_or("无活动连接")?;
         let result = connection
             .cancel()

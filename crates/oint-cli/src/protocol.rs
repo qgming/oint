@@ -251,6 +251,9 @@ struct Active {
     tool_inputs: HashMap<String, String>,
     tool_outputs: HashMap<String, String>,
     finished_tools: HashSet<String>,
+    compaction_id: Option<String>,
+    compaction_completed_id: Option<String>,
+    compaction_statuses: HashMap<String, String>,
     reasoning: reasoning::ReasoningState,
 }
 #[derive(Clone)]
@@ -848,6 +851,48 @@ impl Protocol {
             self.track_child_tool(&event, out);
             out.events.push(event);
         }
+    }
+
+    fn compaction(
+        &mut self,
+        id: &str,
+        status: Option<&str>,
+        summary: Option<String>,
+        append_output: bool,
+        out: &mut ProtocolOutput,
+    ) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if !active.compaction_statuses.contains_key(id)
+            && active.compaction_statuses.len() >= MAX_PENDING
+        {
+            return;
+        }
+        let previous = active.compaction_statuses.get(id).map(String::as_str);
+        let status = match status {
+            Some("in_progress" | "pending" | "running" | "started") => "running",
+            Some("failed" | "error") => "error",
+            Some("cancelled" | "canceled") => "cancelled",
+            Some(status) => status,
+            None => previous.unwrap_or("running"),
+        };
+        let status = previous
+            .filter(|status| matches!(*status, "completed" | "error" | "cancelled"))
+            .unwrap_or(status)
+            .to_owned();
+        active.compaction_statuses.insert(id.into(), status.clone());
+        self.tool(
+            NativeEvent::ToolUpdate {
+                call_id: format!("context-compaction:{id}"),
+                name: Some("context_compaction".into()),
+                input: None,
+                output: summary,
+                status,
+                append_output,
+            },
+            out,
+        );
     }
 }
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

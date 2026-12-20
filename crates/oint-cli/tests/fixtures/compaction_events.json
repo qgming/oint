@@ -1,0 +1,20 @@
+{
+  "codex": [
+    { "method": "item/started", "params": { "threadId": "root", "turnId": "turn", "item": { "type": "contextCompaction", "id": "compact-1" } } },
+    { "method": "item/completed", "params": { "threadId": "root", "turnId": "turn", "item": { "type": "contextCompaction", "id": "compact-1" } } }
+  ],
+  "claude": [
+    { "type": "system", "subtype": "status", "status": "compacting", "uuid": "status-1", "session_id": "root" },
+    { "type": "system", "subtype": "compact_boundary", "uuid": "boundary-1", "session_id": "root", "compact_metadata": { "trigger": "auto", "pre_tokens": 150000 } }
+  ],
+  "pi": [
+    { "type": "compaction_start", "reason": "threshold" },
+    { "type": "compaction_end", "reason": "threshold", "result": { "summary": "Retained context.", "firstKeptEntryId": "entry-1", "tokensBefore": 150000, "estimatedTokensAfter": 32000, "details": {} }, "aborted": false, "willRetry": false }
+  ],
+  "acp": [
+    { "method": "session/update", "params": { "sessionId": "root", "update": { "sessionUpdate": "compaction_update", "compactionId": "compact-1", "status": "in_progress" } } },
+    { "method": "session/update", "params": { "sessionId": "root", "update": { "sessionUpdate": "compaction_summary_chunk", "compactionId": "compact-1", "content": { "type": "text", "text": "Partial context." } } } },
+    { "method": "session/update", "params": { "sessionId": "root", "update": { "sessionUpdate": "compaction_update", "compactionId": "compact-1", "status": "completed", "summary": [{ "type": "text", "text": "## Retained context\n\n" }, { "type": "text", "text": "Authoritative summary." }] } } },
+    { "method": "session/update", "params": { "sessionId": "root", "update": { "sessionUpdate": "compaction_summary_chunk", "compactionId": "compact-1", "content": { "type": "text", "text": "\nAdditional retained detail." } } } }
+  ]
+}

@@ -1,0 +1,17 @@
+import { expect, open, test } from "nsh/test";
+import { fakeWorkbench } from "./workbench";
+
+test("context compaction stays standalone and exposes a collapsible completion summary", async () => {
+  const workbench = fakeWorkbench();
+  const app = await open("./fixtures/compaction-card.tsx", { width: 1_000, height: 720, platform: "windows", modules: workbench.modules });
+  await app.waitFor("id:trace-step-compaction-card");
+  expect(app.accessibility("id:trace-step-compaction-card")?.label).toBe("上下文压缩中");
+  expect(app.texts()).not.toContain("3 次工具调用");
+  await app.press("id:complete-compaction");
+  await app.waitUntil(() => app.accessibility("id:trace-step-compaction-card")?.label === "压缩已完成");
+  await app.press("id:trace-step-compaction-card");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("保留用户目标和当前实现约束。")));
+  expect(app.accessibility("id:trace-step-compaction-card")?.expanded).toBe(true);
+  await app.press("id:trace-step-compaction-card");
+  expect(app.accessibility("id:trace-step-compaction-card")?.expanded).toBe(false);
+});

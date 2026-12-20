@@ -1,7 +1,7 @@
 import type { IconName } from "../../design/icons";
 import type { Message } from "../../workbench";
 
-export type ToolKind = "terminal" | "read" | "write" | "edit" | "delete" | "search" | "web" | "fetch" | "agent" | "image" | "plan" | "message" | "mcp" | "tool";
+export type ToolKind = "terminal" | "read" | "write" | "edit" | "delete" | "search" | "web" | "fetch" | "agent" | "image" | "plan" | "message" | "mcp" | "compaction" | "tool";
 export type ToolDiff = { path: string; lines: { kind: "context" | "added" | "removed"; text: string }[]; additions: number; deletions: number };
 export type ToolPlan = { text: string; status: string }[];
 export type ToolSearchResult = { url: string; title: string; snippet: string };
@@ -18,12 +18,12 @@ export interface ToolPresentation {
 const icons: Record<ToolKind, IconName> = {
   terminal: "terminal", read: "fileText", write: "write", edit: "edit", delete: "trash",
   search: "search", web: "globe", fetch: "link", agent: "inspectorAgents",
-  image: "images", plan: "plan", message: "messageSquare", mcp: "plug", tool: "wrench",
+  image: "images", plan: "plan", message: "messageSquare", mcp: "plug", compaction: "brain", tool: "wrench",
 };
 const labels: Record<ToolKind, string> = {
   terminal: "运行命令", read: "读取文件", write: "新增文件", edit: "编辑文件", delete: "删除文件",
   search: "搜索文件", web: "网页搜索", fetch: "读取网页", agent: "派遣子代理", image: "查看图片",
-  plan: "执行计划", message: "协作消息", mcp: "外部工具", tool: "工具调用",
+  plan: "执行计划", message: "协作消息", mcp: "外部工具", compaction: "上下文压缩", tool: "工具调用",
 };
 const rasterTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
 const imageExtensions = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i;
@@ -108,7 +108,7 @@ function outputBody(value: unknown): string {
 
 function shellDetails(name: string, input: unknown, output: unknown) {
   if (!/^(?:bash|shell|exec_command|terminal|run_command|local_shell|execute_command)$/i.test(name.replace(/^functions\./i, ""))) return undefined;
-  const command = typeof input === "string" ? input : field(input, "command", "cmd", "CommandLine");
+  const command = typeof input === "string" ? input : shellCommand(input);
   if (!command) return undefined;
   const fields = record(output);
   const stdout = field(fields, "stdout", "standardOutput", "standard_output");
@@ -117,6 +117,50 @@ function shellDetails(name: string, input: unknown, output: unknown) {
   const exitCode = numberField(fields, "exitCode", "exit_code", "code", "returnCode", "return_code");
   const outputText = field(fields, "aggregatedOutput", "aggregated_output", "output") || [stdout, stderr].filter((part) => part !== "").join("\n") || resultText;
   return { command, cwd: field(input, "cwd", "workdir", "workingDirectory", "Cwd"), output: outputText, ...(exitCode === undefined ? {} : { exitCode }) };
+}
+
+function shellArguments(value: unknown): string {
+  if (!Array.isArray(value) || !value.length || !value.every((item) => typeof item === "string")) return "";
+  return value.map((item: string) => /[\s\"'`]/.test(item) ? JSON.stringify(item) : item).join(" ");
+}
+
+function shellCommand(input: unknown): string {
+  const fields = record(input);
+  if (!fields) return "";
+  for (const name of ["command", "cmd", "CommandLine", "script", "code"]) {
+    if (typeof fields[name] === "string" && fields[name]) return fields[name];
+    const command = shellArguments(fields[name]);
+    if (command) return command;
+  }
+  return shellArguments(fields.argv) || shellArguments(fields.args);
+}
+
+function displayShellCommand(command: string): string {
+  const invocation = command.match(/^\s*(?:&\s+)?(?:"([^"]+)"|'([^']+)'|(\S+))\s+([\s\S]+)$/);
+  const executable = (invocation?.[1] || invocation?.[2] || invocation?.[3] || "").split(/[\\/]/).at(-1);
+  if (!/^(?:pwsh|powershell|cmd|bash|zsh|sh)(?:\.exe)?$/i.test(executable ?? "")) return command;
+  const args = invocation?.[4] ?? "";
+  const shell = executable?.replace(/\.exe$/i, "").toLowerCase();
+  const powershell = shell === "pwsh" || shell === "powershell";
+  const commandOption = powershell
+    ? args.match(/^(?:(?:-NoLogo|-NoProfile|-NonInteractive|-NoExit)\s+|(?:-ExecutionPolicy|-InputFormat|-OutputFormat)\s+(?:"[^"]*"|'[^']*'|\S+)\s+)*-(?:command|c)\s+([\s\S]*)$/i)
+    : shell === "cmd"
+      ? args.match(/^(?:(?:\/d|\/s|\/q)\s+)*\/c\s+([\s\S]*)$/i)
+      : args.match(/^(?:(?:-l|-i|--login)\s+)*-(?:[il]*c)\s+([\s\S]*)$/i);
+  const payload = commandOption?.[1];
+  if (!payload) return command;
+  let inner = payload.trim();
+  if (inner.startsWith('"') || inner.startsWith("'")) {
+    const quote = inner[0];
+    let end = 1;
+    for (; end < inner.length; end += 1) {
+      if (inner[end] === quote && inner[end - 1] !== "\\") break;
+    }
+    if (end !== inner.length - 1) return command;
+    inner = inner.slice(1, end);
+  }
+  inner = inner.replace(/^\s*&\s*\{([\s\S]*)\}\s*$/, "$1").trim();
+  return inner || command;
 }
 
 function diff(path: string, lines: ToolDiff["lines"]): ToolDiff | null {
@@ -322,6 +366,7 @@ function searchResults(name: string, input: unknown, output: unknown) {
 function kindFor(name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], plan: ReturnType<typeof planSteps>, search: ReturnType<typeof searchResults>, images: ToolImage[], imagePath?: string): ToolKind {
   const lowered = name.toLowerCase().replace(/^functions\./, "");
   const action = field(input, "action").toLowerCase();
+  if (lowered === "context_compaction" || lowered === "contextcompaction") return "compaction";
   if (images.length || imagePath || /^(?:image|imageview|imagegeneration|view_image|read_image)$/.test(lowered)) return "image";
   if (shell) return "terminal";
   if (/^(?:delete|delete_file|remove|remove_file|unlink|trash)$/.test(lowered)) return "delete";
@@ -334,18 +379,19 @@ function kindFor(name: string, input: unknown, output: unknown, shell: ToolPrese
   if (/^(?:read|read_file|readfile|read_text_file|view_file|open_file)$/.test(lowered)) return "read";
   if (/^(?:glob|grep|search|find|codebase_search|search_files|file_search|ripgrep)$/.test(lowered)) return "search";
   if (managedTool(name) === "team" && ["spawn", "respawn", "send"].includes(action) || lowered === "think" && !!field(input, "agent")) return "agent";
-  if (/delegate|sub.?agent|spawn.?agent|send_message|send_input|followup_task|wait_agent|collabagent|\bagent\b|^(?:task|wait)$/i.test(lowered) || field(outputRecord(output), "childSessionId", "child_session_id", "taskId") || ["collabAgentToolCall", "subAgentActivity"].includes(field(input, "type")) || ["collabAgentToolCall", "subAgentActivity"].includes(field(outputRecord(output), "type"))) return "agent";
+  if (/delegate|sub.?agent|spawn.?agent|send.?message|send.?input|follow.?up.?task|wait.?agent|collabagent|\bagent\b|^(?:task|wait)$/i.test(lowered) || field(outputRecord(output), "childSessionId", "child_session_id", "taskId") || ["collabAgentToolCall", "subAgentActivity"].includes(field(input, "type")) || ["collabAgentToolCall", "subAgentActivity"].includes(field(outputRecord(output), "type"))) return "agent";
   if (/team.*send|message|send.*agent|receive.*agent/i.test(name) || /^(?:send|broadcast|message|receive|reply)$/.test(action)) return "message";
   if (lowered.startsWith("mcp__") || lowered.includes("mcp")) return "mcp";
   if (/file|read|view/i.test(name) && field(input, "path", "file_path", "filePath")) return "read";
   return "tool";
 }
 
-function titleFor(kind: ToolKind, name: string, input: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], search: ReturnType<typeof searchResults>, agentTask: string, rawPath: string): string {
+function titleFor(kind: ToolKind, name: string, input: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], search: ReturnType<typeof searchResults>, agentTask: string, rawPath: string, status: ToolStatus): string {
   const item = record(input);
   const file = field(item, "file_path", "filePath", "target_file", "notebook_path", "path", "file");
   const simple = (value: string) => (value.split(/\r?\n/, 1)[0] ?? "").trim().slice(0, 240);
-  if (kind === "terminal") return simple(shell?.command ?? "");
+  if (kind === "compaction") return status === "completed" ? "压缩已完成" : status === "error" ? "上下文压缩失败" : status === "stopped" ? "上下文压缩已停止" : "上下文压缩中";
+  if (kind === "terminal") return simple(displayShellCommand(shell?.command ?? ""));
   if (kind === "edit" || kind === "write" || kind === "delete" || kind === "read") return file || diffs[0]?.path || name;
   if (kind === "web" || kind === "search") return search.queries[0] || search.page || search.files[0]?.path || field(item, "pattern", "glob", "regex") || name;
   if (kind === "fetch") return safeUrl(field(item, "url", "uri")) || name;
@@ -414,7 +460,7 @@ function createToolPresentation(message: Message): ToolPresentation {
         : /(?:subagentresult|waitagent|wait)$/.test(agentOperation) || managed === "delegate" && ["read", "status"].includes(agentOperation) ? "received" as const : "other" as const;
   const agent = kind === "agent" ? {
     action: agentAction,
-    name: nonEmptyField(item, "agentName", "agent_name", "agentPath", "agent_path", "name") || nonEmptyField(agentValue, "agentName", "agent_name", "agentPath", "agent_path", "name") || nonEmptyField(member, "name") || nonEmptyField(item, "agent", "subagent_type") || (managed === "team" && agentAction === "sent" ? field(item, "to") : ""),
+    name: nonEmptyField(item, "agentName", "agent_name", "agentPath", "agent_path", "name", "recipient") || nonEmptyField(agentValue, "agentName", "agent_name", "agentPath", "agent_path", "name") || nonEmptyField(member, "name") || nonEmptyField(item, "agent", "subagent_type") || (managed === "team" && agentAction === "sent" ? field(item, "to") : ""),
     content: agentAction === "dispatch" || agentAction === "sent"
       ? nonEmptyField(item, "message", "prompt", "content", "task") || nonEmptyField(agentActivity, "message", "prompt", "content", "task") || nonEmptyField(agentValue, "message", "prompt", "content", "task")
       : nonEmptyField(agentActivity, "message", "content", "summary") || nonEmptyField(agentValue, "message", "content", "summary") || field(agentState, "message") || nonEmptyField(item, "message", "content"),
@@ -430,7 +476,7 @@ function createToolPresentation(message: Message): ToolPresentation {
     || ["subAgentActivity", "collabAgentToolCall"].includes(field(item, "type")) && (typeof output !== "string" || /^\s*[\[{]/.test(output))
     || kind === "agent" && message.textTruncated && /^\s*[\[{]/.test(message.text);
   const outputText = nativeAgentOutput ? agent?.action === "dispatch" ? agent.task : agent?.action === "received" ? agent.result || agent.content : agent?.content || agent?.result || "" : outputBody(output);
-  const title = titleFor(kind, message.toolName, input, shell, diffs, search, agent?.task ?? "", rawPath);
+  const title = titleFor(kind, message.toolName, input, shell, diffs, search, agent?.task ?? "", rawPath, status.status);
   const additions = diffs.reduce((sum, value) => sum + value.additions, 0);
   const deletions = diffs.reduce((sum, value) => sum + value.deletions, 0);
   const planExplanation = planResult?.explanation ?? "";

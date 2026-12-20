@@ -288,6 +288,7 @@ export function ToolDetails(props: {
     try { return JSON.stringify(detail().input, null, 2) ?? raw; } catch { return raw; }
   });
   const special = () => Boolean(
+    detail().kind === "compaction" ||
     detail().shell ||
     detail().diffs.length ||
     detail().plan?.length ||
@@ -301,20 +302,25 @@ export function ToolDetails(props: {
   const showRawInput = () => !special() && !!formattedInput() && (detail().kind === "tool" || detail().kind === "mcp" || detail().status === "error");
   const showOutputHeader = () => detail().kind === "tool" || detail().kind === "mcp";
   const showRawOutput = () => !special() && !!detail().outputText;
-  const multilineShellCommand = () => !!detail().shell?.command && detail().shell!.command.includes("\n");
 
   return (
     <View class="min-w-0 gap-3">
       {detail().shell && (
         <View testID={`tool-command-${props.message.id}`} class="min-w-0 gap-2.5">
-          {multilineShellCommand() && <CodeBlock code={detail().shell!.command} language="bash" />}
-          {!!detail().shell!.cwd && <Text class="font-mono text-xs text-muted-foreground">{detail().shell!.cwd}</Text>}
-          {!!detail().shell!.output && <CodeBlock code={detail().shell!.output} language="text" />}
+          <View class="min-w-0 gap-1.5">
+            {!!detail().shell!.cwd && <View class="min-w-0 flex-row items-center gap-1.5 px-0.5"><Icon name="folderOpen" size={13} class="shrink-0 text-muted-foreground" /><Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">{detail().shell!.cwd}</Text></View>}
+            <CodeBlock code={detail().shell!.command} language="bash" title="完整命令" />
+          </View>
+          {!!detail().shell!.output && <CodeBlock code={detail().shell!.output} language="text" title="输出" />}
         </View>
       )}
 
       {!!detail().plan?.length && (
         <PlanDetails id={props.message.id} steps={detail().plan!} explanation={detail().planExplanation} streaming={props.streaming} />
+      )}
+
+      {detail().kind === "compaction" && !!detail().outputText && (
+        <MarkdownView markdown={detail().outputText} muted />
       )}
 
       {(detail().queries.length > 0 || detail().results.length > 0 || detail().files.length > 0 || !!detail().page) && (

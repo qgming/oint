@@ -69,7 +69,7 @@ export function CodeBlock(props: {
       class="group relative w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30"
     >
       {props.title ? (
-        <View class="flex-row items-center gap-2 px-2.5 pt-2.5">
+        <View class="flex-row items-center gap-2 px-2.5 pt-2.5 pb-1.5">
           <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{props.title}</Text>
           <CopyButton value={props.code} class="-my-1 -mr-1" />
         </View>
@@ -80,7 +80,7 @@ export function CodeBlock(props: {
       )}
       <Scroll
         class={props.maxHeightClass ?? "max-h-64"}
-        contentClass={props.title ? "px-2.5 pt-1.5 pb-2.5" : "px-2.5 py-2.5"}
+        contentClass={props.title ? "px-2.5 pb-2.5" : "px-2.5 py-2.5"}
       >
         <TextView
           document={document()}

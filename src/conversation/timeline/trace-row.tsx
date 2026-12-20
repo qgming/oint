@@ -234,6 +234,11 @@ function ToolStep(props: {
     if (agent?.action === "sent") return agent.content || agent.task || nativeContent() || outputText;
     return delegation()?.task || agent?.task || outputText;
   };
+  const missingBodyText = () => details().agent?.action === "sent"
+    ? "尚未读取到发送的消息正文。"
+    : details().agent?.action === "dispatch"
+      ? "原生记录中暂无任务提示词。"
+      : "尚未收到子代理消息正文。";
   const icon = () => backend()
     ? <AgentIcon backend={backend()} size={16} />
     : <Icon name={kind() === "received" || kind() === "message" ? "messageSquare" : "inspectorAgents"} size={16} />;
@@ -286,7 +291,7 @@ function ToolStep(props: {
           {(parentLoading() || nativeLoading()) && !bodyText() && <Text class="text-xs text-muted-foreground">{details().agent?.action === "dispatch" ? "正在读取任务提示词…" : "正在读取子代理消息…"}</Text>}
           {!!parentError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{parentError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} disabled={parentLoading()} onPress={() => { if (input.remaining()) void input.loadMore(); if (output.remaining()) void output.loadMore(); }}>重试读取工具正文</Button></View>}
           {!!nativeError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{nativeError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} onPress={() => nativeRetry.update((value) => value + 1)}>重试读取子代理消息</Button></View>}
-          {!bodyText() && !parentPending() && !parentError() && !nativeLoading() && !nativeError() && details().agent?.action !== "other" && <Text class="text-xs text-muted-foreground">{details().agent?.action === "dispatch" ? "原生记录中暂无任务提示词。" : "尚未收到子代理消息正文。"}</Text>}
+          {!bodyText() && !parentPending() && !parentError() && !nativeLoading() && !nativeError() && details().agent?.action !== "other" && <Text class="text-xs text-muted-foreground">{missingBodyText()}</Text>}
         </View>
       </SubagentTrace>
     </If>
@@ -409,7 +414,7 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
       continue;
     }
     const isStandalone = (item: ConversationMessage) =>
-      Boolean(item.collaborationKind) || ["image", "agent"].includes(presentTool(item).kind);
+      Boolean(item.collaborationKind) || ["image", "agent", "compaction"].includes(presentTool(item).kind);
     if (isStandalone(step)) {
       groups.push({ kind: "single", message: step });
       continue;

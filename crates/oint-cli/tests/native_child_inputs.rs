@@ -371,6 +371,65 @@ fn codex_thread_reads_recover_only_explicit_child_spawn_prompts() {
 }
 
 #[test]
+fn codex_parent_thread_read_recovers_sent_prompt_using_parent_tool_source() {
+    let (mut native, read) = codex_missing_prompt();
+    let child = codex_child_thread(vec![
+        json!({"id":"initial","type":"userMessage","text":"Review the parser"}),
+        json!({"id":"followup-user","type":"userMessage","text":"Check recovery handling"}),
+    ]);
+    let output = native
+        .ingest(json!({"id":read["id"],"result":{"thread":child}}))
+        .unwrap();
+    let parent_read = output
+        .outbound
+        .iter()
+        .find(|frame| frame["params"]["threadId"] == "root")
+        .unwrap();
+    let parent = json!({"id":"root","turns":[{"id":"root-turn","items":[
+        {"id":"dispatch","type":"subAgentActivity","kind":"started","agentThreadId":"child","prompt":"Review the parser"},
+        {"id":"send-42","type":"collabAgentToolCall","tool":"functions.send_input","receiverThreadIds":["child"],"prompt":"Check recovery handling"}
+    ]}]});
+    let recovered = native
+        .ingest(json!({"id":parent_read["id"],"result":{"thread":parent}}))
+        .unwrap();
+    assert!(recovered.events.iter().any(|event| matches!(event,
+        NativeEvent::ChildSessionUpdate { session_id, update }
+            if session_id == "child" && update.instruction == "Check recovery handling" && update.instruction_source_id == "send-42"
+    )));
+    assert!(recovered.events.iter().all(|event| !matches!(event,
+        NativeEvent::ChildSessionUpdate { update, .. } if update.instruction_source_id == "followup-user"
+    )));
+}
+
+#[test]
+fn codex_empty_sent_prompt_can_retry_parent_read_for_a_later_interaction() {
+    let (mut native, first) = codex_missing_prompt();
+    let child = codex_child_thread(vec![
+        json!({"id":"initial","type":"userMessage","text":"Review the parser"}),
+    ]);
+    let output = native
+        .ingest(json!({"id":first["id"],"result":{"thread":child}}))
+        .unwrap();
+    let parent_read = output.outbound.first().unwrap();
+    native
+        .ingest(json!({"id":parent_read["id"],"result":{"thread":{"id":"root","turns":[]}}}))
+        .unwrap();
+    let sent = native
+        .ingest(
+            json!({"method":"item/completed","params":{"threadId":"root","item":{
+                "id":"send-42","type":"collabAgentToolCall","tool":"send_input",
+                "receiverThreadIds":["child"],"prompt":"Check recovery handling."
+            }}}),
+        )
+        .unwrap();
+    assert!(
+        sent.outbound
+            .iter()
+            .any(|frame| frame["params"]["threadId"] == "child")
+    );
+}
+
+#[test]
 fn codex_thread_reads_do_not_guess_initial_from_first_user_or_wrong_child_spawn() {
     for spawn in [
         json!({"id":"dispatch","type":"collabAgentToolCall","tool":"wait","receiverThreadIds":["child"],"prompt":"not a spawn"}),
@@ -456,8 +515,12 @@ fn codex_thread_prompt_reads_are_deduplicated_and_bounded_per_child() {
     let second = native.ingest(activity("completion", "completed")).unwrap();
     assert_eq!(second.outbound.len(), 1);
     native.ingest(json!({"id":second.outbound[0]["id"],"error":{"code":-32000,"message":"Not persisted yet"}})).unwrap();
-    let exhausted = native.ingest(activity("retry", "interacted")).unwrap();
-    assert!(exhausted.outbound.is_empty());
+    let next_interaction = native.ingest(activity("retry", "interacted")).unwrap();
+    assert_eq!(next_interaction.outbound.len(), 1);
+    let pending_interaction = native
+        .ingest(activity("pending-send", "interacted"))
+        .unwrap();
+    assert!(pending_interaction.outbound.is_empty());
 }
 
 #[test]
