@@ -1,16 +1,16 @@
-use super::{Attributes, ProcessError, launch, non_inherit, pipe, raw};
+use super::{Attributes, Owner, ProcessError, launch, non_inherit, pipe, raw};
 use std::{
     fs::File,
     io::{Read, Write},
     mem::{size_of, zeroed},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::System::{
     Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole},
@@ -41,6 +41,7 @@ pub struct Terminal {
     sizes: SyncSender<COORD>,
     closed: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
+    owner: Arc<Mutex<Owner>>,
 }
 
 impl Terminal {
@@ -90,14 +91,14 @@ impl Terminal {
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = windows_sys::Win32::System::Threading::STARTF_USESTDHANDLES;
         startup.lpAttributeList = attributes.ptr();
-        let mut owner = launch(
+        let owner = Arc::new(Mutex::new(launch(
             &shell,
             &["-NoLogo".into(), "-NoProfile".into()],
             root,
             &startup,
             false,
             &[],
-        )?;
+        )?));
         let closed = Arc::new(AtomicBool::new(false));
         let (output, events) = sync_channel(64);
         let stop = closed.clone();
@@ -113,8 +114,17 @@ impl Terminal {
         });
         let (sizes, changes) = sync_channel(32);
         let stop = closed.clone();
+        let process = owner.clone();
         let supervisor = thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) && matches!(owner.poll_exit(), Ok(None)) {
+            while !stop.load(Ordering::Acquire)
+                && matches!(
+                    process
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .poll_exit(),
+                    Ok(None)
+                )
+            {
                 match changes.recv_timeout(Duration::from_millis(100)) {
                     Ok(size) => {
                         let latest = changes.try_iter().last().unwrap_or(size);
@@ -126,8 +136,11 @@ impl Terminal {
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
-            let _ = owner.terminate();
-            owner.release();
+            {
+                let mut owner = process.lock().unwrap_or_else(|error| error.into_inner());
+                let _ = owner.terminate();
+                owner.release();
+            }
             drop(console);
         });
         Ok((
@@ -136,6 +149,7 @@ impl Terminal {
                 sizes,
                 closed,
                 workers: vec![supervisor, writer, reader],
+                owner,
             },
             events,
         ))
@@ -170,8 +184,18 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Release);
         self.input.take();
+        {
+            let mut owner = self.owner.lock().unwrap_or_else(|error| error.into_inner());
+            let _ = owner.terminate();
+        }
+        let deadline = Instant::now() + Duration::from_millis(500);
         for worker in self.workers.drain(..) {
-            let _ = worker.join();
+            while !worker.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(2));
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -225,7 +249,9 @@ mod tests {
             }
         }
         assert!(buffer.contains("oint-pty-ok"), "{buffer:?}");
+        let started = Instant::now();
         drop(shell);
+        assert!(started.elapsed() < Duration::from_secs(1));
         while stream.try_recv().is_ok() {}
         assert_eq!(
             stream.recv_timeout(Duration::from_secs(1)),

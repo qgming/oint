@@ -84,3 +84,25 @@ fn root_exit_does_not_release_job_owned_descendant() {
     assert!(report.forced);
     assert_eq!(report.active_processes, 0);
 }
+
+#[cfg(windows)]
+#[test]
+fn retained_stop_handle_terminates_only_its_owned_process_tree() {
+    let cwd = std::env::current_dir().expect("current directory");
+    let mut process = ManagedProcess::spawn(fixture(), &["--fixture-root".to_owned()], &cwd)
+        .expect("spawn owned process tree");
+    let mut unrelated =
+        ManagedProcess::spawn(fixture(), &[], &cwd).expect("spawn unrelated fixture");
+    let stop = process.stop_handle();
+    assert_eq!(frame(&process, "owned root")["type"], "root_spawned");
+    stop.terminate().expect("terminate exact retained Job");
+    let report = process.dispose().expect("confirm owned tree cleanup");
+    assert_eq!(report.active_processes, 0);
+    unrelated
+        .send(json!({"type":"init","id":"unrelated"}))
+        .expect("unrelated fixture remains live");
+    assert_eq!(frame(&unrelated, "unrelated fixture")["id"], "unrelated");
+    unrelated.dispose().expect("release unrelated fixture");
+    drop(process);
+    stop.terminate().expect("late stop handle is harmless");
+}

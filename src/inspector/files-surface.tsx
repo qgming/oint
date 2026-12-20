@@ -145,7 +145,9 @@ export function FilesSurface(props: SurfaceProps) {
   const imageBusy = signal(false);
   const lightboxOpen = signal(false);
   let imageRequest = 0;
-  cleanup(() => { imageRequest += 1; });
+  let imageLease: { source: string; release(): void } | undefined;
+  const releaseImage = () => { imageLease?.release(); imageLease = undefined; };
+  cleanup(() => { imageRequest += 1; releaseImage(); });
   let imageProject = p.project()?.id ?? "";
   effect(() => {
     const projectId = p.project()?.id ?? "";
@@ -153,6 +155,7 @@ export function FilesSurface(props: SurfaceProps) {
     imageProject = projectId;
     imageRequest += 1;
     queueMicrotask(() => {
+      releaseImage();
       imagePath.set("");
       imageSource.set("");
       imageError.set("");
@@ -182,6 +185,7 @@ export function FilesSurface(props: SurfaceProps) {
   };
   const clearImage = () => {
     imageRequest += 1;
+    releaseImage();
     imagePath.set("");
     imageSource.set("");
     imageError.set("");
@@ -190,13 +194,17 @@ export function FilesSurface(props: SurfaceProps) {
   };
   const loadImage = async (projectId: string, path: string) => {
     const request = ++imageRequest;
+    releaseImage();
     imagePath.set(path);
     imageSource.set("");
     imageError.set("");
     imageBusy.set(true);
     try {
-      const source = await readImage(projectId, path);
-      if (request === imageRequest) imageSource.set(source);
+      const lease = await readImage(projectId, path);
+      if (request === imageRequest) {
+        imageLease = lease;
+        imageSource.set(lease.source);
+      } else lease.release();
     } catch (reason) {
       if (request === imageRequest) imageError.set(reason instanceof Error ? reason.message : String(reason));
     } finally {

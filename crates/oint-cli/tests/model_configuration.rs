@@ -28,6 +28,19 @@ fn session(model: &str) -> Value {
 }
 
 #[test]
+fn acp_empty_configuration_preserves_the_cli_model_and_current_effort() {
+    let (mut protocol, start) = acp(ProtocolOptions::default());
+    let mut defaults = session("first");
+    defaults["configOptions"][1]["options"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"value":"default","name":"Default"}));
+    let output = protocol.ingest(response(&start, defaults)).unwrap();
+    assert!(protocol.started());
+    assert!(output.outbound.is_empty());
+}
+
+#[test]
 fn acp_applies_effort_after_selected_models_configuration() {
     let (mut protocol, start) = acp(ProtocolOptions {
         model: "second".into(),

@@ -1,4 +1,5 @@
-import { cleanup, PanResponder, reduceMotion, signal, View, type JSX } from "nsh";
+import { cleanup, reduceMotion, signal, View, type JSX } from "nsh";
+import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { drawerShellStyle, SIDEBAR_DURATION_MS } from "./motion";
 
 export interface DrawerAnimator {
@@ -42,93 +43,6 @@ export function createDrawerAnimator(open: () => boolean): DrawerAnimator {
   };
 }
 
-interface ResizeHandleProps {
-  side: "left" | "right";
-  label: string;
-  min: number;
-  max: number;
-  value: number;
-  onChange(size: number, commit: boolean): void;
-  onReset(): void;
-}
-
-function ResizeHandle(props: ResizeHandleProps) {
-  const dragging = signal(false);
-  let startWidth = 0;
-  let lastWidth = 0;
-  let lastTapAt = 0;
-
-  const clamp = (width: number) => Math.round(Math.min(props.max, Math.max(props.min, width)));
-
-  const responder = PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: () => true,
-    onPanResponderGrant: () => {
-      const now = Date.now();
-      if (now - lastTapAt <= 320) {
-        lastTapAt = 0;
-        dragging.set(false);
-        props.onReset();
-        return;
-      }
-      lastTapAt = now;
-      startWidth = props.value;
-      lastWidth = props.value;
-      dragging.set(true);
-    },
-    onPanResponderMove: (_event, gesture) => {
-      if (!dragging()) return;
-      const delta = props.side === "left" ? gesture.dx : -gesture.dx;
-      const next = clamp(startWidth + delta);
-      if (next !== lastWidth) {
-        lastWidth = next;
-        props.onChange(next, false);
-      }
-    },
-    onPanResponderRelease: () => {
-      if (!dragging()) return;
-      dragging.set(false);
-      props.onChange(lastWidth, true);
-    },
-    onPanResponderTerminate: () => {
-      if (!dragging()) return;
-      dragging.set(false);
-      props.onChange(startWidth, false);
-    },
-  });
-
-  return (
-    <View
-      role="adjustable"
-      focusable
-      accessibilityLabel={props.label}
-      accessibilityHint="拖动或按左右方向键调整宽度，双击恢复默认宽度"
-      accessibilityValue={{ min: props.min, max: props.max, now: Math.round(props.value) }}
-      class={`group absolute top-0 bottom-0 z-20 w-[9px] items-center justify-center focus-visible:outline-none ${props.side === "left" ? "-left-[4px]" : "-right-[4px]"}`}
-      style={{ cursor: "col-resize" }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && dragging()) {
-          dragging.set(false);
-          props.onChange(startWidth, false);
-          return;
-        }
-        const step = event.modifiers.shift ? 40 : 10;
-        let next: number | null = null;
-        if (event.key === "Home") next = props.min;
-        else if (event.key === "End") next = props.max;
-        else if (event.key === "ArrowLeft") next = props.value + (props.side === "left" ? -step : step);
-        else if (event.key === "ArrowRight") next = props.value + (props.side === "left" ? step : -step);
-        if (next !== null) props.onChange(clamp(next), true);
-      }}
-      {...responder.panHandlers}
-    >
-      <View
-        class={`h-full w-px transition-colors ${dragging() ? "bg-primary" : "bg-transparent group-hover:bg-muted-foreground/50 group-focus-visible:bg-muted-foreground"}`}
-      />
-    </View>
-  );
-}
-
 export interface AnimatedWorkbenchPanelsProps {
   sidebarOpen: boolean;
   sidebarSize: number;
@@ -159,65 +73,57 @@ export interface AnimatedWorkbenchPanelsProps {
  * - Instant drag resizing with double-click reset and keyboard support
  */
 export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
+  const height = signal(0);
   return (
-    <View testID="workbench-panels" class="min-h-0 flex-1 flex-row overflow-hidden">
-      <View
-        style={{ width: props.sidebarOpen ? props.sidebarSize : 0 }}
-        class="relative z-20 h-full shrink-0 bg-sidebar"
-        accessibilityElementsHidden={!props.sidebarOpen}
-        importantForAccessibility={props.sidebarOpen ? "auto" : "no-hide-descendants"}
-      >
+    <ResizablePanelGroup testID="workbench-panels" axis="horizontal" class="min-h-0 flex-1 overflow-hidden"
+      onLayout={({ bounds }) => height.set(bounds.size.height)}
+      handleClass="bg-transparent group-hover:bg-muted-foreground/50 group-active:bg-primary group-focus-visible:bg-muted-foreground"
+      handleAccessibilityLabel="调整工作区侧边栏宽度"
+      renderHandle={({ index }) => <View
+        testID={`workbench-resize-${props.sidebarAnimator.visible() && index === 0 ? "sidebar" : "inspector"}`}
+        focusable={false}
+        class="relative -left-[4px] w-[9px]"
+        style={{ height: height() }}
+        onPress={({ clickCount }) => {
+          if (clickCount !== 2) return;
+          if (props.sidebarAnimator.visible() && index === 0) {
+            if (props.sidebarOpen) props.onSidebarReset();
+          } else if (props.inspectorOpen) props.onInspectorReset();
+        }}
+      />}>
+      <ResizablePanel fixed visible={props.sidebarAnimator.visible()} size={props.sidebarOpen ? props.sidebarSize : 0}
+        minSize={props.sidebarOpen ? props.sidebarMin : 0} maxSize={props.sidebarOpen ? props.sidebarMax : 0}
+        onResize={({ size }) => { if (props.sidebarOpen) props.onSidebarResize(size, true); }}
+        class="relative z-20 h-full shrink-0 overflow-visible bg-sidebar"
+        accessibilityElementsHidden={!props.sidebarOpen} importantForAccessibility={props.sidebarOpen ? "auto" : "no-hide-descendants"}>
         <View
-          style={drawerShellStyle("left", props.sidebarOpen, props.sidebarSize)}
+          style={{ ...drawerShellStyle("left", props.sidebarOpen, props.sidebarSize), width: props.sidebarOpen ? "100%" : props.sidebarSize }}
           class="absolute top-0 bottom-0 left-0 shrink-0 border-r border-border bg-sidebar"
         >
           <View style={{ display: props.sidebarAnimator.visible() ? undefined : "none" }} class="min-h-0 flex-1">
             {props.sidebarAnimator.mounted() && props.sidebar}
           </View>
         </View>
-      </View>
+      </ResizablePanel>
 
-      <View class="relative min-h-0 min-w-0 flex-1">
+      <ResizablePanel minSize={360} class="relative min-h-0 min-w-0 flex-1">
         {props.children}
-        {props.sidebarOpen && (
-          <ResizeHandle
-            side="left"
-            label="调整项目栏宽度"
-            min={props.sidebarMin}
-            max={props.sidebarMax}
-            value={props.sidebarSize}
-            onChange={props.onSidebarResize}
-            onReset={props.onSidebarReset}
-          />
-        )}
-        {props.inspectorOpen && (
-          <ResizeHandle
-            side="right"
-            label="调整右侧栏宽度"
-            min={props.inspectorMin}
-            max={props.inspectorMax}
-            value={props.inspectorSize}
-            onChange={props.onInspectorResize}
-            onReset={props.onInspectorReset}
-          />
-        )}
-      </View>
+      </ResizablePanel>
 
-      <View
-        style={{ width: props.inspectorOpen ? props.inspectorSize : 0 }}
-        class="relative z-20 h-full shrink-0 bg-background"
-        accessibilityElementsHidden={!props.inspectorOpen}
-        importantForAccessibility={props.inspectorOpen ? "auto" : "no-hide-descendants"}
-      >
+      <ResizablePanel fixed visible={props.inspectorAnimator.visible()} size={props.inspectorOpen ? props.inspectorSize : 0}
+        minSize={props.inspectorOpen ? props.inspectorMin : 0} maxSize={props.inspectorOpen ? props.inspectorMax : 0}
+        onResize={({ size }) => { if (props.inspectorOpen) props.onInspectorResize(size, true); }}
+        class="relative z-20 h-full shrink-0 overflow-visible bg-background"
+        accessibilityElementsHidden={!props.inspectorOpen} importantForAccessibility={props.inspectorOpen ? "auto" : "no-hide-descendants"}>
         <View
-          style={drawerShellStyle("right", props.inspectorOpen, props.inspectorSize)}
+          style={{ ...drawerShellStyle("right", props.inspectorOpen, props.inspectorSize), width: props.inspectorOpen ? "100%" : props.inspectorSize }}
           class="absolute top-0 right-0 bottom-0 shrink-0 border-l border-border bg-background"
         >
           <View style={{ display: props.inspectorAnimator.visible() ? undefined : "none" }} class="min-h-0 flex-1">
             {props.inspectorAnimator.mounted() && props.inspector}
           </View>
         </View>
-      </View>
-    </View>
+      </ResizablePanel>
+    </ResizablePanelGroup>
   );
 }

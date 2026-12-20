@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use oint_cli::{ManagedProcess, ProcessError, ProcessEvent};
+use oint_cli::{ManagedProcess, ProcessError, ProcessEvent, process::ProcessStop};
 use oint_core::{TurnStatus, Workbench};
 use serde_json::Value;
 #[cfg(test)]
@@ -42,12 +42,14 @@ pub(crate) use discovery::resolve as resolve_launcher;
 use discovery::*;
 use tokio::sync::{oneshot, watch};
 
+use crate::collaboration_dto::CollaborationStateView;
 use crate::dto::*;
 
 type Reply<T> = oneshot::Sender<Result<T, String>>;
 const MAX_CONNECTIONS: usize = 8;
 const MAX_INPUT: usize = 64 * 1024;
 const MAX_TURN_INPUT: usize = oint_core::MAX_INPUT_BYTES;
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct SessionCommandContext {
     pub root: PathBuf,
@@ -116,7 +118,7 @@ pub(crate) enum Command {
     },
     ProjectImage {
         icon: String,
-        reply: Reply<String>,
+        reply: Reply<crate::files::VerifiedImage>,
     },
     RenameSession {
         session: String,
@@ -192,7 +194,7 @@ pub(crate) enum Command {
     },
     CollaborationState {
         session: String,
-        reply: Reply<String>,
+        reply: Reply<CollaborationStateView>,
     },
     CollaborationAction {
         session: String,
@@ -205,7 +207,6 @@ pub(crate) enum Command {
         identity: String,
         catalog: ModelCatalogView,
     },
-    Shutdown(Reply<bool>),
 }
 
 /// The handle owns a single actor, bounded queues and coalesced change notifications.
@@ -217,11 +218,15 @@ pub(crate) struct Client {
     changes: watch::Receiver<ChangeStamp>,
     model_cache: Arc<crate::model_catalog::CatalogCache>,
     home: PathBuf,
-    worker: Mutex<Option<thread::JoinHandle<()>>>,
+    worker: Mutex<Option<thread::JoinHandle<Result<(), String>>>>,
+    process_stops: Arc<Mutex<Vec<ProcessStop>>>,
+    shutdown_timed_out: AtomicBool,
 }
 impl Drop for Client {
     fn drop(&mut self) {
-        self.stop_and_join();
+        if !self.shutdown_timed_out.load(Ordering::Acquire) {
+            let _ = self.stop_and_join();
+        }
     }
 }
 impl Client {
@@ -244,8 +249,11 @@ impl Client {
             sequence: 1,
             workspace_sequence: 1,
             catalog_sequence: 1,
+            global_sequence: 1,
+            session_sequences: vec![],
         });
         let groups = collaboration::GroupStore::load(&store)?;
+        let process_stops = Arc::new(Mutex::new(Vec::new()));
         let mut actor = Actor {
             store,
             #[cfg(test)]
@@ -255,12 +263,14 @@ impl Client {
             last: HashMap::new(),
             failures: HashMap::new(),
             catalog: None,
+            native_defaults: HashMap::new(),
             model_cache: model_cache.clone(),
             error: None,
             changes,
             runtime_id: runtime_id.clone(),
             groups,
             native_tools: Vec::new(),
+            process_stops: process_stops.clone(),
         };
         // Client::open is called on a blocking worker, never from the UI thread.
         let initial_catalog = actor.refresh_catalog()?;
@@ -285,6 +295,8 @@ impl Client {
             model_cache,
             home: home_dir,
             worker: Mutex::new(Some(worker)),
+            process_stops,
+            shutdown_timed_out: AtomicBool::new(false),
         });
         client.prewarm_models(initial_catalog, Some(prewarm_root));
         Ok(client)
@@ -331,10 +343,7 @@ impl Client {
                     if stopped.load(Ordering::Acquire) {
                         break;
                     }
-                    if cache.is_fresh(&entry) {
-                        continue;
-                    }
-                    if let Ok(catalog) = cache.load(&entry, &root, "", false)
+                    if let Ok(catalog) = cache.load(&entry, &root, "", true)
                         && let Ok(models) = catalog.models
                         && !stopped.load(Ordering::Acquire)
                     {
@@ -358,12 +367,42 @@ impl Client {
         subscription
     }
 
-    pub(crate) fn stop_and_join(&self) {
+    pub(crate) fn stop_and_join(&self) -> Result<(), String> {
         self.stopped.store(true, Ordering::Release);
-        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(worker) = worker {
-            let _ = worker.join();
+        let mut worker_slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(worker) = worker_slot.as_ref() {
+            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+            let grace = Instant::now() + Duration::from_millis(100);
+            while !worker.is_finished() && Instant::now() < grace {
+                thread::sleep(Duration::from_millis(2));
+            }
+            if !worker.is_finished() {
+                let processes = self
+                    .process_stops
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
+                for process in processes {
+                    let _ = process.terminate();
+                }
+            }
+            while !worker.is_finished() {
+                if Instant::now() >= deadline {
+                    self.shutdown_timed_out.store(true, Ordering::Release);
+                    return Err(
+                        "工作台关闭超时；已请求终止所属进程，持久化将在后台完成或下次启动恢复"
+                            .into(),
+                    );
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            worker_slot
+                .take()
+                .expect("checked worker handle")
+                .join()
+                .map_err(|_| "工作台关闭线程异常终止".to_owned())??;
         }
+        Ok(())
     }
 
     pub(crate) async fn call<T>(
@@ -391,6 +430,56 @@ impl Client {
     }
 }
 
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn blocking_actor_commands_cannot_hold_shutdown_forever() {
+        let processes = Arc::new(Mutex::new(Vec::new()));
+        let worker = thread::spawn(|| {
+            thread::sleep(SHUTDOWN_TIMEOUT + Duration::from_millis(100));
+            Ok(())
+        });
+        let client = Client {
+            normal: mpsc::sync_channel(1).0,
+            control: mpsc::sync_channel(1).0,
+            stopped: Arc::new(AtomicBool::new(false)),
+            changes: watch::channel(ChangeStamp {
+                runtime_id: "test".into(),
+                sequence: 1,
+                workspace_sequence: 1,
+                catalog_sequence: 1,
+                global_sequence: 1,
+                session_sequences: vec![],
+            })
+            .1,
+            model_cache: Arc::new(crate::model_catalog::CatalogCache::open(
+                &std::env::temp_dir(),
+            )),
+            home: std::env::temp_dir(),
+            worker: Mutex::new(Some(worker)),
+            process_stops: processes,
+            shutdown_timed_out: AtomicBool::new(false),
+        };
+        let started = Instant::now();
+        let result = client.stop_and_join();
+        assert!(result.is_err());
+        assert!(started.elapsed() < SHUTDOWN_TIMEOUT + Duration::from_millis(500));
+        let worker = client
+            .worker
+            .lock()
+            .unwrap()
+            .take()
+            .expect("timed-out worker remains owned");
+        worker
+            .join()
+            .expect("test worker exits after deadline")
+            .expect("test worker completed");
+    }
+}
+
 struct Actor {
     store: Workbench,
     #[cfg(test)]
@@ -400,14 +489,73 @@ struct Actor {
     last: HashMap<String, String>,
     failures: HashMap<String, String>,
     catalog: Option<AgentCatalog>,
+    native_defaults: HashMap<String, NativeDefaults>,
     model_cache: Arc<crate::model_catalog::CatalogCache>,
     error: Option<String>,
     changes: watch::Sender<ChangeStamp>,
     runtime_id: String,
     groups: collaboration::GroupStore,
     native_tools: Vec<native_tools::PendingTool>,
+    process_stops: Arc<Mutex<Vec<ProcessStop>>>,
 }
+
+#[derive(Clone, Default)]
+struct NativeDefaults {
+    identity: String,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+}
+
 impl Actor {
+    fn remember_native_defaults(
+        &mut self,
+        backend: &str,
+        identity: &str,
+        model: Option<String>,
+        reasoning_effort: Option<String>,
+    ) {
+        let Some(entry) = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.backends.iter().find(|entry| entry.id == backend))
+        else {
+            return;
+        };
+        if crate::model_catalog::backend_identity(entry) != identity {
+            return;
+        }
+        let defaults = self.native_defaults.entry(backend.into()).or_default();
+        if defaults.identity != identity {
+            *defaults = NativeDefaults {
+                identity: identity.into(),
+                ..NativeDefaults::default()
+            };
+        }
+        if model.is_some() {
+            defaults.model = model;
+        }
+        if reasoning_effort.is_some() {
+            defaults.reasoning_effort = reasoning_effort;
+        }
+        if let Some(entry) = self.catalog.as_mut().and_then(|catalog| {
+            catalog
+                .backends
+                .iter_mut()
+                .find(|entry| entry.id == backend)
+        }) {
+            apply_native_defaults(entry, defaults);
+        }
+    }
+
+    fn track_process(&self, process: &ManagedProcess) {
+        let mut handles = self
+            .process_stops
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        handles.retain(ProcessStop::is_active);
+        handles.push(process.stop_handle());
+    }
+
     fn changed(&self) {
         self.publish_change(true, false);
     }
@@ -416,18 +564,56 @@ impl Actor {
         self.publish_change(false, true);
     }
 
+    fn session_changed(&self, session: &str) {
+        if self.groups.get(&self.groups.root_of(session)).is_some() {
+            self.changed();
+        } else {
+            self.publish_scoped_change(true, false, Some(session));
+        }
+    }
+
     fn publish_change(&self, workspace: bool, catalog: bool) {
+        self.publish_scoped_change(workspace, catalog, None);
+    }
+
+    fn publish_scoped_change(&self, workspace: bool, catalog: bool, session: Option<&str>) {
+        const MAX_SESSION_STAMPS: usize = 256;
         let mut stamp = self.changes.borrow().clone();
         stamp.sequence = stamp.sequence.wrapping_add(1);
         if workspace {
             stamp.workspace_sequence = stamp.workspace_sequence.wrapping_add(1);
+            if let Some(session) = session {
+                if let Some(index) = stamp
+                    .session_sequences
+                    .iter()
+                    .position(|entry| entry.session_id == session)
+                {
+                    stamp.session_sequences.remove(index);
+                }
+                if stamp.session_sequences.len() >= MAX_SESSION_STAMPS {
+                    stamp.session_sequences.remove(0);
+                    stamp.global_sequence = stamp.global_sequence.wrapping_add(1);
+                }
+                let sequence = stamp.workspace_sequence;
+                stamp.session_sequences.push(SessionChangeStamp {
+                    session_id: session.into(),
+                    sequence,
+                });
+            } else {
+                stamp.global_sequence = stamp.global_sequence.wrapping_add(1);
+            }
         }
         if catalog {
             stamp.catalog_sequence = stamp.catalog_sequence.wrapping_add(1);
         }
         self.changes.send_replace(stamp);
     }
-    fn run(mut self, rx: Receiver<Command>, controls: Receiver<Command>, stopped: Arc<AtomicBool>) {
+    fn run(
+        mut self,
+        rx: Receiver<Command>,
+        controls: Receiver<Command>,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<(), String> {
         'running: while !stopped.load(Ordering::Acquire) {
             // Bound work per tick so a noisy CLI cannot starve cancel/approval.
             let started = Instant::now();
@@ -441,17 +627,7 @@ impl Actor {
                     },
                 };
                 if let Some(command) = command {
-                    if let Command::Shutdown(reply) = command {
-                        let result = self.shutdown();
-                        let ok = result.is_ok();
-                        let _ = reply.send(result.map(|_| true));
-                        if ok {
-                            stopped.store(true, Ordering::Release);
-                            break 'running;
-                        }
-                    } else {
-                        self.handle(command);
-                    }
+                    self.handle(command);
                 } else {
                     break;
                 }
@@ -471,7 +647,7 @@ impl Actor {
             thread::sleep(Duration::from_millis(if active { 4 } else { 16 }));
         }
         // Covers window disposal/VM teardown too. A Job handle is never global.
-        let _ = self.shutdown();
+        self.shutdown()
     }
 
     fn handle(&mut self, command: Command) {
@@ -813,16 +989,14 @@ impl Actor {
                     && crate::model_catalog::backend_identity(entry) == identity
                 {
                     entry.models = catalog.models;
-                    if entry.default_model.is_empty() {
-                        entry.default_model = catalog.default_model;
-                    }
-                    if entry.default_reasoning_effort.is_empty() {
-                        entry.default_reasoning_effort = catalog.default_reasoning_effort;
+                    entry.default_model = catalog.default_model;
+                    entry.default_reasoning_effort = catalog.default_reasoning_effort;
+                    if let Some(defaults) = self.native_defaults.get(&backend) {
+                        apply_native_defaults(entry, defaults);
                     }
                     self.catalog_changed();
                 }
             }
-            Command::Shutdown(_) => unreachable!(),
         }
     }
 
@@ -900,6 +1074,9 @@ impl Actor {
                         let target = launcher.script.as_ref().unwrap_or(&launcher.executable);
                         backend.executable_path = target.to_string_lossy().into_owned();
                         self.model_cache.populate(backend);
+                        if let Some(defaults) = self.native_defaults.get(&backend.id) {
+                            apply_native_defaults(backend, defaults);
+                        }
                     }
                     Err(error) => {
                         backend.available = false;
@@ -1136,7 +1313,7 @@ impl Actor {
         &self,
         session: &str,
         root: &str,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<CollaborationStateView>, String> {
         let Some(group) = self.groups.snapshot(root) else {
             return Ok(None);
         };
@@ -1144,9 +1321,19 @@ impl Actor {
             serde_json::to_value(group).map_err(|error| error.to_string())?,
             session,
         );
-        serde_json::to_string(&value)
-            .map(Some)
-            .map_err(|error| error.to_string())
+        CollaborationStateView::from_value(value).map(Some)
+    }
+}
+
+fn apply_native_defaults(entry: &mut BackendView, defaults: &NativeDefaults) {
+    if crate::model_catalog::backend_identity(entry) != defaults.identity {
+        return;
+    }
+    if let Some(model) = &defaults.model {
+        entry.default_model.clone_from(model);
+    }
+    if let Some(effort) = &defaults.reasoning_effort {
+        entry.default_reasoning_effort.clone_from(effort);
     }
 }
 

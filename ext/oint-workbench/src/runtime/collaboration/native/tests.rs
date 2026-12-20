@@ -218,7 +218,7 @@ fn native_tools_retain_inputs_outputs_errors_without_truncating_long_history() {
             status: status.into(),
             append_output: false,
         };
-    agent.update(ChildUpdate {
+    agent.update(&ChildUpdate {
         events: vec![
             update(Some(r#"{"path":"main.rs"}"#.into()), None, "running"),
             update(None, Some("Read failed".into()), "error"),
@@ -905,6 +905,258 @@ fn native_cached_instructions_do_not_fabricate_turns_after_output() {
 }
 
 #[test]
+fn native_long_requests_survive_status_replays_without_duplicate_prompts() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Codex,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    let instruction = "检查完整提示词与工具结果🙂".repeat(8_000);
+    for _ in 0..3 {
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "codex",
+                "child",
+                ChildUpdate {
+                    instruction: instruction.clone(),
+                    instruction_source_id: "long-request".into(),
+                    status: Some("running".into()),
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "codex",
+                "child",
+                ChildUpdate {
+                    events: vec![NativeEvent::TextDelta {
+                        text: "完整验证结果".into(),
+                        source_id: Some("long-request:result".into()),
+                    }],
+                    status: Some("completed".into()),
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+        groups = GroupStore::load(&store).unwrap();
+    }
+    let group = groups.snapshot(&owner.id).unwrap();
+    assert!(group.native_agents[0].instruction.len() <= 16_384);
+    assert!(instruction.starts_with(&group.native_agents[0].instruction));
+    assert_eq!(group.native_agents[0].status, "completed");
+    let page = store
+        .read_native_transcript(&owner.id, "codex", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].role, "user");
+    assert_eq!(page.items[0].text_bytes, instruction.len() as u64);
+    assert_eq!(page.items[1].text, "完整验证结果");
+    assert_eq!(
+        store
+            .read_native_transcript_text(
+                &owner.id,
+                "codex",
+                "child",
+                &page.items[0].id,
+                0,
+                1024 * 1024,
+                false,
+            )
+            .unwrap(),
+        instruction.as_bytes()
+    );
+}
+
+#[test]
+fn native_pending_interaction_snapshots_retain_one_reminder() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    for status in ["waiting", "awaitingApproval", "paused"] {
+        for _ in 0..3 {
+            groups
+                .record_native(
+                    &store,
+                    &owner.id,
+                    "claude",
+                    "child",
+                    ChildUpdate {
+                        instruction: "检查需审批的工具".into(),
+                        instruction_source_id: "approval-request".into(),
+                        status: Some(status.into()),
+                        events: vec![NativeEvent::PermissionRequested {
+                            request_id: "tool-permission".into(),
+                            kind: "tool".into(),
+                            title: "Read".into(),
+                            input: serde_json::json!({ "path": "main.rs" }),
+                            options: Vec::new(),
+                        }],
+                        ..ChildUpdate::default()
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            groups.snapshot(&owner.id).unwrap().native_agents[0].status,
+            status
+        );
+        groups = GroupStore::load(&store).unwrap();
+    }
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].role, "user");
+    assert_eq!(page.items[1].role, "assistant");
+    assert_eq!(page.items[1].source, "interaction-required");
+    assert_eq!(page.items[1].text, "子代理正在等待用户交互。");
+    assert_eq!(
+        groups.snapshot(&owner.id).unwrap().native_agents[0].status,
+        "interrupted"
+    );
+}
+
+#[test]
+fn native_abnormal_status_snapshots_retain_one_error_reminder() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    for status in ["failed", "error", "interrupted"] {
+        for _ in 0..3 {
+            groups
+                .record_native(
+                    &store,
+                    &owner.id,
+                    "claude",
+                    "child",
+                    ChildUpdate {
+                        status: Some(status.into()),
+                        ..ChildUpdate::default()
+                    },
+                )
+                .unwrap();
+        }
+        groups = GroupStore::load(&store).unwrap();
+    }
+    for _ in 0..3 {
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "claude",
+                "child",
+                ChildUpdate {
+                    status: Some("running".into()),
+                    events: vec![NativeEvent::TurnCompleted {
+                        status: oint_cli::TurnStatus::Interrupted,
+                        detail: None,
+                    }],
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+    }
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].role, "error");
+    assert_eq!(page.items[0].source, "abnormal-stop");
+    assert_eq!(page.items[0].text, "子代理异常终止，未能正常完成。");
+    assert_eq!(
+        groups.snapshot(&owner.id).unwrap().native_agents[0].status,
+        "interrupted"
+    );
+}
+
+#[test]
+fn native_repeated_abnormal_completion_reports_preserve_detail_once() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Claude,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    for _ in 0..3 {
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "claude",
+                "child",
+                ChildUpdate {
+                    status: Some("running".into()),
+                    events: vec![NativeEvent::TurnCompleted {
+                        status: oint_cli::TurnStatus::Error,
+                        detail: Some("Native failure".into()),
+                    }],
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+        groups = GroupStore::load(&store).unwrap();
+    }
+    let page = store
+        .read_native_transcript(&owner.id, "claude", "child", None, 40)
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].role, "error");
+    assert_eq!(page.items[0].text, "Native failure");
+    assert_eq!(
+        groups.snapshot(&owner.id).unwrap().native_agents[0].status,
+        "failed"
+    );
+}
+
+#[test]
 fn native_tool_call_ids_are_scoped_to_the_current_instruction() {
     let directory = Directory::new();
     let store = Workbench::open(&directory.0).unwrap();
@@ -986,4 +1238,248 @@ fn native_tool_call_ids_are_scoped_to_the_current_instruction() {
         assert_eq!(tool.text, output);
         assert_eq!(tool.content_version, 2);
     }
+}
+
+#[test]
+fn native_missing_initial_instruction_does_not_reorder_a_real_followup() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Codex,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    let tool = |output: &str| NativeEvent::ToolUpdate {
+        call_id: "read".into(),
+        name: Some("Read".into()),
+        input: Some(r#"{"path":"main.rs"}"#.into()),
+        output: Some(output.into()),
+        status: "completed".into(),
+        append_output: false,
+    };
+    groups
+        .record_native(
+            &store,
+            &owner.id,
+            "codex",
+            "child",
+            ChildUpdate {
+                status: Some("completed".into()),
+                events: vec![tool("早期工具结果"), text("assistant", "早期真实输出")],
+                ..ChildUpdate::default()
+            },
+        )
+        .unwrap();
+    let early = store
+        .read_native_transcript(&owner.id, "codex", "child", None, 40)
+        .unwrap();
+    assert_eq!(early.items.len(), 2);
+    for _ in 0..3 {
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "codex",
+                "child",
+                ChildUpdate {
+                    instruction: "这是后续真实用户输入".into(),
+                    instruction_source_id: "followup-request".into(),
+                    status: Some("completed".into()),
+                    events: vec![tool("后续工具结果")],
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+        groups = GroupStore::load(&store).unwrap();
+    }
+    let followup = store
+        .read_native_transcript(&owner.id, "codex", "child", None, 40)
+        .unwrap();
+    assert_eq!(followup.items.len(), 4);
+    assert_eq!(followup.items[0].id, early.items[0].id);
+    assert_eq!(followup.items[0].sequence, early.items[0].sequence);
+    assert_eq!(followup.items[0].text, "早期工具结果");
+    assert_eq!(followup.items[1].id, early.items[1].id);
+    assert_eq!(followup.items[1].text, "早期真实输出");
+    assert_eq!(followup.items[2].role, "user");
+    assert_eq!(followup.items[2].text, "这是后续真实用户输入");
+    assert!(followup.items[2].sequence > early.items[1].sequence);
+    assert_eq!(followup.items[3].role, "tool");
+    assert_ne!(followup.items[3].id, early.items[0].id);
+    assert_eq!(followup.items[3].text, "后续工具结果");
+}
+
+#[test]
+fn native_late_initial_instruction_preserves_running_tools_and_early_reports() {
+    let directory = Directory::new();
+    let store = Workbench::open(&directory.0).unwrap();
+    let project = store
+        .add_project(directory.0.to_str().unwrap(), "Project")
+        .unwrap();
+    let owner = store
+        .create_session_with_configuration(
+            &project.id,
+            BackendId::Codex,
+            "",
+            PermissionMode::AskForApproval,
+            "Parent",
+        )
+        .unwrap();
+    let mut groups = GroupStore::load(&store).unwrap();
+    let input = r#"{"path":"main.rs"}"#;
+    let tool = |output: &str, status: &str, append_output| NativeEvent::ToolUpdate {
+        call_id: "read".into(),
+        name: Some("Read".into()),
+        input: Some(input.into()),
+        output: Some(output.into()),
+        status: status.into(),
+        append_output,
+    };
+    groups
+        .record_native(
+            &store,
+            &owner.id,
+            "codex",
+            "child",
+            ChildUpdate {
+                events: vec![tool("开始", "running", false), text("assistant", "已检查")],
+                ..ChildUpdate::default()
+            },
+        )
+        .unwrap();
+    let early = store
+        .read_native_transcript(&owner.id, "codex", "child", None, 40)
+        .unwrap();
+    assert_eq!(early.items.len(), 2);
+    let instruction = "完整初始提示词🙂".repeat(8_000);
+    groups
+        .record_native(
+            &store,
+            &owner.id,
+            "codex",
+            "child",
+            ChildUpdate {
+                instruction: instruction.clone(),
+                instruction_source_id: "initial-request".into(),
+                initial_instruction: true,
+                ..ChildUpdate::default()
+            },
+        )
+        .unwrap();
+    let latest = store
+        .read_native_transcript(&owner.id, "codex", "child", None, 1)
+        .unwrap();
+    assert_eq!(latest.items[0].id, early.items[1].id);
+    assert_eq!(latest.next_before, Some(early.items[1].sequence));
+    let initial = store
+        .read_native_transcript(&owner.id, "codex", "child", latest.next_before, 40)
+        .unwrap();
+    assert_eq!(initial.items.len(), 2);
+    assert_eq!(initial.items[0].role, "user");
+    assert!(initial.items[0].sequence < early.items[0].sequence);
+    assert!(initial.items[0].created_at <= early.items[0].created_at);
+    assert_eq!(initial.items[1].id, early.items[0].id);
+    assert_eq!(initial.items[1].sequence, early.items[0].sequence);
+    assert_eq!(
+        store
+            .read_native_transcript_text(
+                &owner.id,
+                "codex",
+                "child",
+                &initial.items[0].id,
+                0,
+                1024 * 1024,
+                false,
+            )
+            .unwrap(),
+        instruction.as_bytes()
+    );
+    groups
+        .record_native(
+            &store,
+            &owner.id,
+            "codex",
+            "child",
+            ChildUpdate {
+                events: vec![tool("完成", "running", true)],
+                ..ChildUpdate::default()
+            },
+        )
+        .unwrap();
+    for _ in 0..3 {
+        groups
+            .record_native(
+                &store,
+                &owner.id,
+                "codex",
+                "child",
+                ChildUpdate {
+                    instruction: instruction.clone(),
+                    instruction_source_id: "initial-request".into(),
+                    initial_instruction: true,
+                    status: Some("completed".into()),
+                    events: vec![
+                        tool("开始完成", "completed", false),
+                        NativeEvent::TextDelta {
+                            text: "已检查".into(),
+                            source_id: Some("read:result".into()),
+                        },
+                    ],
+                    ..ChildUpdate::default()
+                },
+            )
+            .unwrap();
+        groups = GroupStore::load(&store).unwrap();
+    }
+    let completed = store
+        .read_native_transcript(&owner.id, "codex", "child", None, 40)
+        .unwrap();
+    assert_eq!(completed.items.len(), 3);
+    assert_eq!(completed.items[0].id, initial.items[0].id);
+    assert_eq!(completed.items[1].id, early.items[0].id);
+    assert_eq!(completed.items[1].sequence, early.items[0].sequence);
+    assert_eq!(completed.items[1].text, "开始完成");
+    assert_eq!(completed.items[1].tool_input, input);
+    assert_eq!(completed.items[1].tool_status, "completed");
+    assert_eq!(completed.items[2].id, early.items[1].id);
+    assert_eq!(completed.items[2].text, "已检查");
+    assert_eq!(
+        groups.snapshot(&owner.id).unwrap().native_agents[0].status,
+        "completed"
+    );
+    groups
+        .record_native(
+            &store,
+            &owner.id,
+            "codex",
+            "child",
+            ChildUpdate {
+                instruction: "再次读取相同文件".into(),
+                instruction_source_id: "followup-request".into(),
+                status: Some("running".into()),
+                events: vec![tool("后续结果", "completed", false)],
+                ..ChildUpdate::default()
+            },
+        )
+        .unwrap();
+    let followup = store
+        .read_native_transcript(&owner.id, "codex", "child", None, 40)
+        .unwrap();
+    assert_eq!(followup.items.len(), 5);
+    assert_eq!(followup.items[1].id, early.items[0].id);
+    assert_eq!(followup.items[1].text, "开始完成");
+    assert_eq!(followup.items[3].role, "user");
+    assert_eq!(followup.items[3].text, "再次读取相同文件");
+    assert_eq!(followup.items[4].role, "tool");
+    assert_eq!(followup.items[4].source, "read");
+    assert_ne!(followup.items[4].id, early.items[0].id);
+    assert_eq!(followup.items[4].text, "后续结果");
 }

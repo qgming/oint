@@ -57,6 +57,9 @@ impl Protocol {
                             .unwrap_or_default()
                             .into(),
                         instruction: instruction.into(),
+                        initial_instruction: string(&args, "prompt")
+                            .is_some_and(|text| !text.is_empty())
+                            && !string(&args, "resume").is_some_and(|text| !text.is_empty()),
                         parent_tool_id: call_id.clone(),
                         model: string(&args, "model").unwrap_or_default().into(),
                         status: Some(
@@ -123,6 +126,8 @@ impl Protocol {
                     && (!agent.is_empty() || string(&args, "prompt").is_some()))
                 && let Some(id) = child_id.or(known.as_deref())
             {
+                let initial_instruction = !self.children.contains_key(id)
+                    && string(&args, "prompt").is_some_and(|text| !text.is_empty());
                 let child_status = result
                     .pointer("/metadata/status")
                     .and_then(Value::as_str)
@@ -144,6 +149,7 @@ impl Protocol {
                             .or_else(|| string(&args, "description"))
                             .unwrap_or_default()
                             .into(),
+                        initial_instruction,
                         parent_tool_id: call_id.clone(),
                         status: child_status,
                         events: if completed {
@@ -157,8 +163,18 @@ impl Protocol {
                 );
             }
         }
+        let mut merged = result.clone();
         let item = if result["type"].is_string() {
-            &result
+            for field in ["prompt", "task", "message", "content", "model"] {
+                if merged
+                    .get(field)
+                    .is_none_or(|value| value.is_null() || value.as_str() == Some(""))
+                    && let Some(value) = args.get(field)
+                {
+                    merged[field] = value.clone();
+                }
+            }
+            &merged
         } else {
             &args
         };
@@ -177,10 +193,15 @@ impl Protocol {
             .iter()
             .find_map(|field| string(item, field).filter(|text| !text.is_empty()))
             .unwrap_or_default();
+            let report = if result["type"] == "subAgentActivity" {
+                &result
+            } else {
+                item
+            };
             let message = if kind == "completed" {
                 ["result", "message", "content"]
                     .iter()
-                    .find_map(|field| string(item, field).filter(|text| !text.is_empty()))
+                    .find_map(|field| string(report, field).filter(|text| !text.is_empty()))
                     .unwrap_or_default()
             } else {
                 ""
@@ -193,6 +214,7 @@ impl Protocol {
                         .unwrap_or_default()
                         .into(),
                     instruction: instruction.into(),
+                    initial_instruction: kind == "started" && !instruction.is_empty(),
                     instruction_source_id: if !instruction.is_empty() {
                         call_id.clone()
                     } else {
@@ -219,6 +241,9 @@ impl Protocol {
                 },
                 out,
             );
+            if matches!(kind, "started" | "completed" | "interacted") {
+                self.read_child_prompt(id, out);
+            }
         }
         if item["type"] == "collabAgentToolCall" {
             let states = item["agentsStates"].as_object();
@@ -232,6 +257,8 @@ impl Protocol {
                 ids.extend(states.keys().map(String::as_str));
             }
             for id in ids {
+                let initial_instruction =
+                    !self.children.contains_key(id) && codex_child_spawn_prompt(item, id).is_some();
                 let state = states
                     .and_then(|states| states.get(id))
                     .unwrap_or(&Value::Null);
@@ -239,10 +266,12 @@ impl Protocol {
                 self.child(
                     id,
                     ChildUpdate {
-                        instruction: string(item, "prompt")
+                        instruction: codex_child_spawn_prompt(item, id)
+                            .or_else(|| string(item, "prompt"))
                             .or_else(|| string(item, "message"))
                             .unwrap_or_default()
                             .into(),
+                        initial_instruction,
                         parent_tool_id: call_id.clone(),
                         status: child_status(string(state, "status").unwrap_or("running")),
                         events: if message.is_empty() {
@@ -257,6 +286,7 @@ impl Protocol {
                     },
                     out,
                 );
+                self.read_child_prompt(id, out);
             }
         }
     }
@@ -316,6 +346,8 @@ impl Protocol {
                     .unwrap_or_default()
                     .into(),
                 instruction: string(task, "prompt").unwrap_or_default().into(),
+                initial_instruction: subtype == "task_started"
+                    && string(task, "prompt").is_some_and(|text| !text.is_empty()),
                 parent_tool_id: parent.into(),
                 parent_id: string(task, "parent_task_id").unwrap_or_default().into(),
                 status,
@@ -333,6 +365,62 @@ impl Protocol {
         );
         true
     }
+}
+
+pub(super) fn codex_child_spawn_prompts(thread: &Value, child_id: &str) -> Vec<(String, String)> {
+    thread["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
+        .filter_map(|item| {
+            let kind = string(item, "type")?;
+            let prompt = match kind {
+                "subAgentActivity"
+                    if string(item, "kind") == Some("started")
+                        && string(item, "agentThreadId") == Some(child_id) =>
+                {
+                    codex_spawn_prompt(item)?
+                }
+                "collabAgentToolCall"
+                    if codex_is_spawn_tool(string(item, "tool").unwrap_or_default())
+                        && item["receiverThreadIds"].as_array().is_some_and(|ids| {
+                            ids.iter().any(|id| id.as_str() == Some(child_id))
+                        }) =>
+                {
+                    codex_spawn_prompt(item)?
+                }
+                _ => return None,
+            };
+            let source = string(item, "id").filter(|id| !id.is_empty() && id.len() <= 512)?;
+            Some((source.into(), prompt.into()))
+        })
+        .collect()
+}
+
+fn codex_child_spawn_prompt<'a>(item: &'a Value, child_id: &str) -> Option<&'a str> {
+    if item["type"] != "collabAgentToolCall"
+        || !codex_is_spawn_tool(string(item, "tool").unwrap_or_default())
+        || !item["receiverThreadIds"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(child_id)))
+    {
+        return None;
+    }
+    codex_spawn_prompt(item)
+}
+
+fn codex_is_spawn_tool(tool: &str) -> bool {
+    matches!(
+        tool.rsplit(['.', '/']).next().unwrap_or(tool),
+        "spawn_agent" | "spawnAgent"
+    )
+}
+
+fn codex_spawn_prompt(item: &Value) -> Option<&str> {
+    ["prompt", "task", "description", "content"]
+        .iter()
+        .find_map(|field| string(item, field).filter(|text| !text.is_empty()))
 }
 
 fn child_report_events(result: &Value, call_id: &str) -> Vec<NativeEvent> {

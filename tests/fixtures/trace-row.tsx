@@ -6,7 +6,7 @@ import { TraceRow } from "../../src/conversation/timeline/trace-row";
 import type { Message } from "../../src/workbench";
 import { longToolMessage } from "./long-tool-data";
 
-type TraceRowSample = "collaboration" | "classification" | "process" | "recycled";
+type TraceRowSample = "collaboration" | "classification" | "process" | "recycled" | "native";
 
 function message(id: string, sequence: number, role: string, text: string, overrides: Partial<Message> = {}): Message {
   return {
@@ -35,6 +35,21 @@ function delegation(id = "reactive-delegation"): ConversationMessage {
   };
 }
 
+function nativeCollaboration(id = "native-reviewer", updatedAt = 2_000): CollaborationState {
+  return {
+    ...collaboration(), agents: [], nativeAgents: [{
+      id, owner: "trace-session", backend: "codex", model: "", parentId: "", parentToolId: "native-tool-event", name: id,
+      instruction: "", status: "running", startedAt: 1_000, updatedAt, truncated: false,
+    }],
+  };
+}
+
+function nativeTool(id = "native-reviewer", fields: Record<string, string> = {}, output: Record<string, string> = {}): ConversationMessage {
+  const input = JSON.stringify({ type: "subAgentActivity", kind: "started", childSessionId: id, ...fields });
+  const text = Object.keys(output).length ? JSON.stringify({ type: "subAgentActivity", kind: "completed", childSessionId: id, ...output }) : "";
+  return message("native-tool-event", 1, "tool", text, { backend: "codex", toolName: "spawn_agent", toolStatus: "running", toolInput: input, toolInputBytes: input.length, textBytes: new TextEncoder().encode(text).length });
+}
+
 function completedRow(turn: string): ConversationRow {
   const process = [message(`${turn}-reasoning`, 1, "reasoning", `Reasoning for ${turn}.`, { turnId: turn, turnStatus: "completed" })];
   return {
@@ -48,6 +63,7 @@ function sampleRow(sample: TraceRowSample): ConversationRow {
   if (sample === "recycled") return completedRow("recycled-first");
   const process: ConversationMessage[] = sample === "collaboration" ? [delegation()]
     : sample === "classification" ? [message("classified-tool", 1, "tool", "Initial tool result.", { toolName: "lookup_metadata", toolStatus: "completed" })]
+    : sample === "native" ? [nativeTool()]
     : [{ ...longToolMessage("native"), toolStatus: "error" }];
   return {
     key: `response-${sample}`,
@@ -60,7 +76,12 @@ mount(() => {
   const sample = signal<TraceRowSample>("collaboration");
   const row = signal(sampleRow("collaboration"));
   const state = signal(collaboration());
+  const replaceNativeTool = (tool: ConversationMessage) => row.update((current) => ({ ...current, process: [tool], timeline: [tool] }));
   const advance = () => {
+    if (sample() === "native") {
+      state.update((current) => ({ ...current, nativeAgents: current.nativeAgents?.map((agent) => ({ ...agent, updatedAt: agent.updatedAt + 1 })) }));
+      return;
+    }
     if (sample() === "recycled") {
       row.set(completedRow(row().message.turnId === "recycled-first" ? "recycled-second" : "recycled-first"));
       return;
@@ -87,8 +108,11 @@ mount(() => {
   };
   return <View class="h-full w-full gap-3 bg-background p-4">
     <View class="flex-row gap-2">
-      {(["collaboration", "classification", "process", "recycled"] as TraceRowSample[]).map((choice) => <Button testID={`trace-select-${choice}`} onPress={() => { sample.set(choice); state.set(collaboration()); row.set(sampleRow(choice)); }}>{choice}</Button>)}
+      {(["collaboration", "classification", "process", "recycled", "native"] as TraceRowSample[]).map((choice) => <Button testID={`trace-select-${choice}`} onPress={() => { sample.set(choice); state.set(choice === "native" ? nativeCollaboration() : collaboration()); row.set(sampleRow(choice)); }}>{choice}</Button>)}
       <Button testID="trace-advance" onPress={advance}>Advance</Button>
+      {sample() === "native" && <Button testID="trace-native-switch" onPress={() => { state.set(nativeCollaboration("second-native-reviewer")); replaceNativeTool(nativeTool("second-native-reviewer")); }}>Switch</Button>}
+      {sample() === "native" && <Button testID="trace-native-inline" onPress={() => replaceNativeTool(nativeTool(state().nativeAgents![0]!.id, { prompt: "Inline event task takes priority." }))}>Inline task</Button>}
+      {sample() === "native" && <Button testID="trace-native-inline-result" onPress={() => replaceNativeTool(nativeTool(state().nativeAgents![0]!.id, {}, { result: "Inline event result takes priority." }))}>Inline result</Button>}
     </View>
     <Scroll class="min-h-0 flex-1" contentClass="gap-3">
       <TraceRow row={row()} collaboration={state()} embedded onInspectAgent={() => {}} />

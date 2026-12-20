@@ -61,24 +61,28 @@ impl NativeAgent {
         true
     }
 
-    fn update(&mut self, update: ChildUpdate) {
+    fn update(&mut self, update: &ChildUpdate) {
         self.updated_at = now();
         for (field, value, limit) in [
-            (&mut self.name, update.title, 1_024),
-            (&mut self.parent_tool_id, update.parent_tool_id, 512),
-            (&mut self.parent_id, update.parent_id, 512),
-            (&mut self.model, update.model, 512),
+            (&mut self.name, update.title.as_str(), 1_024),
+            (
+                &mut self.parent_tool_id,
+                update.parent_tool_id.as_str(),
+                512,
+            ),
+            (&mut self.parent_id, update.parent_id.as_str(), 512),
+            (&mut self.model, update.model.as_str(), 512),
         ] {
             if !value.is_empty() {
                 self.truncated |= value.len() > limit;
-                *field = bounded(&value, limit).into();
+                *field = bounded(value, limit).into();
             }
         }
         if !update.instruction.is_empty() {
             self.instruction = bounded(&update.instruction, 16_384).into();
         }
-        if let Some(status) = update.status {
-            self.status = status;
+        if let Some(status) = &update.status {
+            self.status.clone_from(status);
         }
     }
 
@@ -110,22 +114,69 @@ impl NativeAgent {
 
     fn record_update(&self, store: &Workbench, update: &ChildUpdate) -> Result<(), String> {
         if !update.instruction.is_empty() {
-            let explicit = !update.instruction_source_id.is_empty()
-                && update.instruction_source_id.len() <= 512;
+            let source = if !update.instruction_source_id.is_empty() {
+                update.instruction_source_id.as_str()
+            } else if self.instruction == update.instruction {
+                "initial-instruction"
+            } else {
+                "instruction"
+            };
+            let result = if update.initial_instruction {
+                store.append_native_initial_instruction(
+                    &self.owner,
+                    &self.backend,
+                    &self.id,
+                    source,
+                    &update.instruction,
+                    !update.instruction_source_id.is_empty(),
+                )
+            } else {
+                store.append_native_transcript(
+                    &self.owner,
+                    &self.backend,
+                    &self.id,
+                    source,
+                    "user",
+                    &update.instruction,
+                    false,
+                    !update.instruction_source_id.is_empty(),
+                )
+            };
+            result.map_err(|error| error.to_string())?;
+        }
+        if update
+            .events
+            .iter()
+            .any(|event| matches!(event, NativeEvent::PermissionRequested { .. }))
+        {
             store
                 .append_native_transcript(
                     &self.owner,
                     &self.backend,
                     &self.id,
-                    if explicit {
-                        &update.instruction_source_id
-                    } else {
-                        "instruction"
-                    },
-                    "user",
-                    &update.instruction,
+                    "interaction-required",
+                    "assistant",
+                    "需要主会话处理子代理权限或用户输入请求。",
                     false,
-                    explicit,
+                    true,
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        if update
+            .status
+            .as_deref()
+            .is_some_and(|status| matches!(status, "waiting" | "awaitingApproval" | "paused"))
+        {
+            store
+                .append_native_transcript(
+                    &self.owner,
+                    &self.backend,
+                    &self.id,
+                    "interaction-required",
+                    "assistant",
+                    "子代理正在等待用户交互。",
+                    false,
+                    true,
                 )
                 .map_err(|error| error.to_string())?;
         }
@@ -194,12 +245,44 @@ impl NativeAgent {
                         "",
                         "error",
                         error,
-                        true,
                         false,
+                        true,
                     )
                     .map_err(|error| error.to_string())?,
                 _ => {}
             }
+        }
+        let abnormal = update
+            .status
+            .as_deref()
+            .is_some_and(|status| matches!(status, "interrupted" | "failed" | "error"))
+            || update.events.iter().any(|event| {
+                matches!(
+                    event,
+                    NativeEvent::TurnCompleted {
+                        status: oint_cli::TurnStatus::Error
+                            | oint_cli::TurnStatus::Denied
+                            | oint_cli::TurnStatus::Interrupted,
+                        ..
+                    }
+                )
+            });
+        let has_error_detail = update.events.iter().any(|event| {
+            matches!(event, NativeEvent::TurnCompleted { detail: Some(error), .. } if !error.is_empty())
+        });
+        if abnormal && !has_error_detail {
+            store
+                .append_native_transcript(
+                    &self.owner,
+                    &self.backend,
+                    &self.id,
+                    "abnormal-stop",
+                    "error",
+                    "子代理异常终止，未能正常完成。",
+                    false,
+                    true,
+                )
+                .map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -254,7 +337,7 @@ impl GroupStore {
             }),
             _ => None,
         });
-        agents[position].update(update);
+        agents[position].update(&update);
         if let Some(status) = terminal_status {
             agents[position].status = status.into();
         }

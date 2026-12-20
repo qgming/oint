@@ -101,6 +101,7 @@ fn append_content(transaction: &Transaction<'_>, id: &str, text: &str, append: b
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn next_message(
     transaction: &Transaction<'_>,
     owner: &str,
@@ -109,12 +110,35 @@ fn next_message(
     source: &str,
     role: &str,
     created_at: i64,
+    initial_instruction: bool,
 ) -> Result<String> {
-    let sequence: i64 = transaction.query_row(
-        "SELECT COALESCE(MAX(sequence),0)+1 FROM native_transcript_messages WHERE owner_session_id=?1 AND backend=?2 AND agent_id=?3",
-        params![owner, backend, agent_id],
-        |row| row.get(0),
-    )?;
+    let initial_created_at = if initial_instruction
+        && role == "user"
+        && !exists(
+            transaction,
+            "SELECT 1 FROM native_transcript_messages WHERE owner_session_id=?1 AND backend=?2 AND agent_id=?3 AND role='user'",
+            params![owner, backend, agent_id],
+        )? {
+        transaction
+            .query_row(
+                "SELECT created_at FROM native_transcript_messages WHERE owner_session_id=?1 AND backend=?2 AND agent_id=?3 ORDER BY sequence LIMIT 1",
+                params![owner, backend, agent_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+    } else {
+        None
+    };
+    let sequence = if initial_created_at.is_some() {
+        0
+    } else {
+        transaction.query_row(
+            "SELECT COALESCE(MAX(sequence),0)+1 FROM native_transcript_messages WHERE owner_session_id=?1 AND backend=?2 AND agent_id=?3",
+            params![owner, backend, agent_id],
+            |row| row.get::<_, i64>(0),
+        )?
+    };
+    let created_at = initial_created_at.unwrap_or(created_at);
     let id = new_id();
     transaction.execute(
         "INSERT INTO native_transcript_messages(id,owner_session_id,backend,agent_id,sequence,source,role,created_at,text,text_bytes,tool_name,tool_status,tool_input,tool_input_bytes,content_version,dedupe_key) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'',0,'','','',0,0,'')",
@@ -195,6 +219,7 @@ fn same_native_text(
 }
 
 impl Workbench {
+    #[allow(clippy::too_many_arguments)]
     pub fn append_native_transcript(
         &self,
         owner: &str,
@@ -205,6 +230,54 @@ impl Workbench {
         text: &str,
         append_output: bool,
         deduplicate: bool,
+    ) -> Result<()> {
+        self.append_native_transcript_inner(
+            owner,
+            backend,
+            agent_id,
+            source,
+            role,
+            text,
+            append_output,
+            deduplicate,
+            false,
+        )
+    }
+
+    pub fn append_native_initial_instruction(
+        &self,
+        owner: &str,
+        backend: &str,
+        agent_id: &str,
+        source: &str,
+        text: &str,
+        deduplicate: bool,
+    ) -> Result<()> {
+        self.append_native_transcript_inner(
+            owner,
+            backend,
+            agent_id,
+            source,
+            "user",
+            text,
+            false,
+            deduplicate,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_native_transcript_inner(
+        &self,
+        owner: &str,
+        backend: &str,
+        agent_id: &str,
+        source: &str,
+        role: &str,
+        text: &str,
+        append_output: bool,
+        deduplicate: bool,
+        initial_instruction: bool,
     ) -> Result<()> {
         validate_id(owner, "owner session id")?;
         validate_text(backend, "native backend", 64)?;
@@ -273,6 +346,7 @@ impl Workbench {
                 source,
                 role,
                 now_millis(),
+                initial_instruction,
             )?,
         };
         append_content(&transaction, &id, text, append_output)?;
@@ -330,6 +404,7 @@ impl Workbench {
                 call_id,
                 "tool",
                 now_millis(),
+                false,
             )?,
         };
         if let Some(input) = input {
@@ -457,6 +532,7 @@ impl Workbench {
         Ok(NativeTranscriptPage { items, next_before })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn read_native_transcript_text(
         &self,
         owner: &str,

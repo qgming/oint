@@ -14,8 +14,8 @@ use std::{
 };
 
 const CACHE_FILE: &str = "model-catalog-cache.json";
-const CACHE_TTL_SECS: u64 = 12 * 60 * 60;
 const CACHE_MAX_ENTRIES: usize = 32;
+const CACHE_TTL_SECS: u64 = 5 * 60;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct CachedCatalogEntry {
@@ -142,7 +142,6 @@ impl CatalogCache {
         force: bool,
         reader: impl FnOnce() -> Result<CliCatalogView, String>,
     ) -> Result<CliCatalogView, String> {
-        let requested = Instant::now();
         let identity = backend_identity(entry);
         let path = root
             .to_str()
@@ -191,7 +190,7 @@ impl CatalogCache {
                     10
                 },
             );
-            if *completed >= requested || (!force && completed.elapsed() < ttl) {
+            if !force && completed.elapsed() < ttl {
                 return result.clone();
             }
         }
@@ -229,22 +228,13 @@ impl CatalogCache {
         let identity = backend_identity(entry);
         let guard = self.entries.lock().ok()?;
         let cached = guard.get(&entry.id)?;
-        if cached.identity != identity || cached.catalog.models.is_empty() {
+        if cached.identity != identity
+            || cached.catalog.models.is_empty()
+            || now_secs().saturating_sub(cached.updated_at) >= CACHE_TTL_SECS
+        {
             return None;
         }
         Some(cached.catalog.clone())
-    }
-
-    pub(crate) fn is_fresh(&self, entry: &BackendView) -> bool {
-        let identity = backend_identity(entry);
-        let Ok(guard) = self.entries.lock() else {
-            return false;
-        };
-        guard.get(&entry.id).is_some_and(|cached| {
-            cached.identity == identity
-                && !cached.catalog.models.is_empty()
-                && now_secs().saturating_sub(cached.updated_at) < CACHE_TTL_SECS
-        })
     }
 
     fn put(&self, backend: &str, identity: String, catalog: &ModelCatalogView) {
@@ -293,12 +283,8 @@ impl CatalogCache {
     pub(crate) fn populate(&self, backend: &mut BackendView) {
         if let Some(cached) = self.get(backend) {
             backend.models = cached.models;
-            if backend.default_model.is_empty() {
-                backend.default_model = cached.default_model;
-            }
-            if backend.default_reasoning_effort.is_empty() {
-                backend.default_reasoning_effort = cached.default_reasoning_effort;
-            }
+            backend.default_model = cached.default_model;
+            backend.default_reasoning_effort = cached.default_reasoning_effort;
         }
     }
 }

@@ -93,7 +93,7 @@ pub(super) fn start(
     cache: Arc<crate::model_catalog::CatalogCache>,
 ) -> Result<oneshot::Receiver<Result<String, String>>, String> {
     start_with(query, move |backend, cwd, selected| {
-        cache.load(backend, cwd, selected, false)?.models
+        cache.load(backend, cwd, selected, true)?.models
     })
 }
 

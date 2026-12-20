@@ -114,7 +114,7 @@ impl Actor {
             .map_err(|error| error.to_string())?;
         connection.bridge_approvals.insert(request_id, reply);
         connection.approvals.insert(approval.id, request);
-        self.changed();
+        self.session_changed(session);
         Ok(())
     }
 }

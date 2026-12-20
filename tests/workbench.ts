@@ -8,6 +8,8 @@ export function fakeWorkbench() {
   let sequence = 1;
   let workspaceSequence = 1;
   let catalogSequence = 1;
+  let globalSequence = 1;
+  const sessionSequences = new Map<string, number>();
   let nextId = 1;
   const savedPreferences = new Map<string, string>();
   const storedAttachments = new Map<string, Uint8Array>();
@@ -74,10 +76,14 @@ export function fakeWorkbench() {
     defaultChanges: [] as { backend: string; permissionMode: string }[],
     sessionChanges: [] as { sessionId: string; backend: string; model: string; permissionMode: string; reasoningEffort: string }[],
   };
-  const stamp = (): ChangeStamp => ({ runtimeId: model.overview.runtimeId, sequence, workspaceSequence, catalogSequence });
-  const changed = (scope: "workspace" | "catalog" | "preferences" = "workspace") => {
+  const stamp = (): ChangeStamp => ({ runtimeId: model.overview.runtimeId, sequence, workspaceSequence, catalogSequence, globalSequence, sessionSequences: [...sessionSequences].map(([sessionId, sequence]) => ({ sessionId, sequence })) });
+  const changed = (scope: "workspace" | "catalog" | "preferences" = "workspace", sessionId?: string) => {
     sequence += 1;
-    if (scope === "workspace") workspaceSequence += 1;
+    if (scope === "workspace") {
+      workspaceSequence += 1;
+      if (sessionId) sessionSequences.set(sessionId, workspaceSequence);
+      else globalSequence += 1;
+    }
     if (scope === "catalog") catalogSequence += 1;
     model.overview.sequence = sequence;
     model.overview.workspaceSequence = workspaceSequence;
@@ -91,6 +97,7 @@ export function fakeWorkbench() {
     const items = eligible.slice(-40);
     const hasOlder = eligible.length > items.length;
     const turn = model.turns.get(sessionId) ?? { activeTurnId: null, lastStatus: null };
+    const collaboration = model.collaborations.get(sessionId);
     return {
       runtimeId: model.overview.runtimeId,
       sequence,
@@ -101,7 +108,7 @@ export function fakeWorkbench() {
       activeTurnId: turn.activeTurnId,
       lastStatus: turn.lastStatus,
       error: null,
-      collaborationState: model.collaborations.has(sessionId) ? JSON.stringify(model.collaborations.get(sessionId)) : null,
+      collaborationState: collaboration ? { ...collaboration, nativeAgents: collaboration.nativeAgents ?? [] } : null,
     };
   };
   const append = (sessionId: string, role: string, text: string, attachments: Attachment[] = []) => {
@@ -407,7 +414,8 @@ export function fakeWorkbench() {
       "Workbench.collaborationState": async (sessionId: string) => {
         model.collaborationReads.push(sessionId);
         if (model.collaborationError) throw new Error(model.collaborationError);
-        return JSON.stringify(model.collaborations.get(sessionId) ?? { root: sessionId, agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [] });
+        const state = model.collaborations.get(sessionId) ?? { root: sessionId, agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [] };
+        return { ...state, nativeAgents: state.nativeAgents ?? [] };
       },
       "Workbench.collaborationAction": async (sessionId: string, tool: string, raw: string) => {
         model.collaborationRequests.push({ sessionId, tool, input: JSON.parse(raw) });

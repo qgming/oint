@@ -78,7 +78,7 @@ export function createAgentTimeline(session: () => string) {
     if (timer || disposed || !selected) return;
     timer = setTimeout(() => { timer = undefined; void load(); }, 200);
   }
-  const unsubscribe = watch(schedule);
+  const unsubscribe = watch(schedule, { sessionId: () => selected });
   cleanup(() => { disposed = true; request++; unsubscribe(); if (timer) clearTimeout(timer); if (activityTimer) clearTimeout(activityTimer); });
   effect(() => {
     const id = session();

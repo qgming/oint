@@ -176,11 +176,17 @@ export function ProjectIcon(props: { icon: string; name?: string; projectId?: st
   effect(() => {
     const icon = props.icon;
     let active = true;
+    let imageLease: { source: string; release(): void } | undefined;
     failed.set("");
     if (icon.startsWith("image:")) {
-      void projectImage(icon).then((source) => { if (active) loaded.set({ icon, source }); }).catch(() => {});
+      void projectImage(icon).then((lease) => {
+        if (active) {
+          imageLease = lease;
+          loaded.set({ icon, source: lease.source });
+        } else lease.release();
+      }).catch(() => {});
     }
-    return () => { active = false; };
+    return () => { active = false; imageLease?.release(); };
   });
   const source = computed(() => Object.hasOwn(projectArtwork, props.icon) ? projectArtwork[props.icon as keyof typeof projectArtwork]
     : props.icon.startsWith("data:image/") ? props.icon

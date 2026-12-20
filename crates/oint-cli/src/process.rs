@@ -119,6 +119,31 @@ struct Shared {
     stderr: Mutex<VecDeque<u8>>,
     root: Mutex<Option<Option<i32>>>,
 }
+
+#[derive(Clone)]
+pub struct ProcessStop {
+    shared: std::sync::Weak<Shared>,
+}
+
+impl ProcessStop {
+    pub fn is_active(&self) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| !shared.stopped.load(Ordering::Acquire))
+    }
+
+    pub fn terminate(&self) -> Result<(), ProcessError> {
+        let Some(shared) = self.shared.upgrade() else {
+            return Ok(());
+        };
+        shared.stopped.store(true, Ordering::Release);
+        let mut owner = shared
+            .owner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        owner.terminate()
+    }
+}
 impl Shared {
     fn fail(&self, error: ProcessError) {
         let mut fatal = self.fatal.lock().unwrap();
@@ -171,6 +196,12 @@ pub(crate) fn codex_version(exe: &Path) -> Result<String, String> {
 }
 
 impl ManagedProcess {
+    pub fn stop_handle(&self) -> ProcessStop {
+        ProcessStop {
+            shared: Arc::downgrade(&self.shared),
+        }
+    }
+
     pub fn spawn(
         exe: impl AsRef<Path>,
         argv: &[String],
@@ -414,7 +445,8 @@ impl ManagedProcess {
         }
         let forced = self.active_processes()? != 0;
         if forced {
-            self.shared.owner.lock().unwrap().terminate()?;
+            let mut owner = self.shared.owner.lock().unwrap();
+            owner.terminate()?;
         }
         while self.active_processes()? != 0 {
             if Instant::now() >= deadline {
@@ -423,10 +455,15 @@ impl ManagedProcess {
             thread::sleep(Duration::from_millis(2));
         }
         let code = self.shared.owner.lock().unwrap().poll_exit()?.flatten();
-        for thread in self.threads.drain(..) {
-            // All writers/readers have finite queues; Job zero guarantees owned
-            // pipe endpoints are closed. Do not claim cleanup if an I/O worker panics.
-            if thread.join().is_err() {
+        while let Some(worker) = self.threads.pop() {
+            while !worker.is_finished() {
+                if Instant::now() >= deadline {
+                    self.threads.push(worker);
+                    return Err(ProcessError::CleanupUnconfirmed);
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            if worker.join().is_err() {
                 return Err(ProcessError::CleanupUnconfirmed);
             }
         }

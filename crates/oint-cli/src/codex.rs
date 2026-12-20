@@ -31,6 +31,9 @@ impl Protocol {
     }
     pub(super) fn ingest_codex(&mut self, value: Value) -> Result<ProtocolOutput, ProtocolError> {
         let mut out = ProtocolOutput::default();
+        if self.child_prompt_response(&value, &mut out) {
+            return Ok(out);
+        }
         if let Some(error) = value.get("error") {
             return Err(remote_error(error));
         }
@@ -242,11 +245,44 @@ impl Protocol {
                     } else {
                         tool_output(item, None)
                     };
+                    let mut input = tool_input(item);
+                    if matches!(item_type, "collabAgentToolCall" | "subAgentActivity")
+                        && let Some(active) = self.active.as_mut()
+                    {
+                        let mut incoming: Value = serde_json::from_str(&input).unwrap_or_default();
+                        if let Some(previous) = active
+                            .tool_inputs
+                            .get(id)
+                            .and_then(|input| serde_json::from_str::<Value>(input).ok())
+                        {
+                            for field in [
+                                "prompt",
+                                "task",
+                                "message",
+                                "content",
+                                "model",
+                                "reasoningEffort",
+                            ] {
+                                if incoming.get(field).is_none_or(|value| {
+                                    value.is_null() || value.as_str() == Some("")
+                                }) && let Some(value) = previous.get(field)
+                                {
+                                    incoming[field] = value.clone();
+                                }
+                            }
+                        }
+                        input = incoming.to_string();
+                        if complete {
+                            active.tool_inputs.remove(id);
+                        } else {
+                            active.tool_inputs.insert(id.into(), input.clone());
+                        }
+                    }
                     self.tool(
                         NativeEvent::ToolUpdate {
                             call_id: id.into(),
                             name: Some(tool_name(item)),
-                            input: Some(tool_input(item)),
+                            input: Some(input),
                             output,
                             status: tool_status(item, complete).into(),
                             append_output: false,

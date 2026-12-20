@@ -94,7 +94,7 @@ export function createNativeTimeline(agent: () => NativeAgent) {
     if (timer || disposed) return;
     timer = setTimeout(() => { timer = undefined; void load(); }, 150);
   }
-  const unsubscribe = watch(schedule, "workspace", false);
+  const unsubscribe = watch(schedule, { sessionId: () => agent().owner }, false);
   cleanup(() => { disposed = true; generation++; if (typeof unsubscribe === "function") unsubscribe(); if (timer) clearTimeout(timer); if (activityTimer) clearTimeout(activityTimer); });
   effect(() => {
     const current = agent();

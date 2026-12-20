@@ -42,6 +42,9 @@ impl Protocol {
 
     pub(super) fn ingest_claude(&mut self, value: Value) -> Result<ProtocolOutput, ProtocolError> {
         let mut out = ProtocolOutput::default();
+        if self.claude_child_request(&value, &mut out) {
+            return Ok(out);
+        }
         if self.claude_child(&value, &mut out) {
             return Ok(out);
         }

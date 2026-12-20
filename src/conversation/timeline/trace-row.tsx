@@ -194,6 +194,7 @@ function ToolStep(props: {
   const nativeRetry = signal(0);
   let nativeRequest = 0;
   let nativeReadKey = "";
+  let nativeContentKey = "";
   cleanup(() => { nativeRequest += 1; });
   effect(() => {
     const native = selectedNative();
@@ -207,11 +208,17 @@ function ToolStep(props: {
     nativeReadKey = key;
     const request = ++nativeRequest;
     const action = agent?.action;
-    untracked(() => { nativeContent.set(""); nativeError.set(""); nativeLoading.set(false); });
+    const contentKey = JSON.stringify([native?.owner, native?.backend, native?.id, message.id, action]);
+    untracked(() => {
+      if (contentKey !== nativeContentKey) nativeContent.set("");
+      nativeError.set("");
+      nativeLoading.set(false);
+    });
+    nativeContentKey = contentKey;
     if (props.message.collaborationKind || pending || !native || !open || !action || action === "other" || action === "dispatch" && !!agent?.task || action === "received" && !!agent?.result || action === "sent" && !!(agent?.content || agent?.task)) return;
     untracked(() => nativeLoading.set(true));
     void readNativeToolContent(native, action, message).then((text) => {
-      if (request === nativeRequest) nativeContent.set(text);
+      if (request === nativeRequest && text) nativeContent.set(text);
     }).catch((reason) => {
       if (request === nativeRequest) nativeError.set(reason instanceof Error ? reason.message : String(reason));
     }).finally(() => {
@@ -220,12 +227,12 @@ function ToolStep(props: {
   });
   const bodyText = () => {
     if (kind() === "received" || kind() === "message") return props.message.text;
-    if (parentPending()) return "";
     const agent = details().agent;
-    if (agent?.action === "dispatch") return agent.task || delegation()?.task || nativeContent() || details().outputText;
-    if (agent?.action === "received") return agent.result || nativeContent() || agent.content || delegation()?.result || details().outputText;
-    if (agent?.action === "sent") return agent.content || agent.task || nativeContent() || details().outputText;
-    return delegation()?.task || agent?.task || details().outputText;
+    const outputText = parentPending() ? "" : details().outputText;
+    if (agent?.action === "dispatch") return agent.task || delegation()?.task || nativeContent() || outputText;
+    if (agent?.action === "received") return agent.result || nativeContent() || agent.content || delegation()?.result || outputText;
+    if (agent?.action === "sent") return agent.content || agent.task || nativeContent() || outputText;
+    return delegation()?.task || agent?.task || outputText;
   };
   const icon = () => backend()
     ? <AgentIcon backend={backend()} size={16} />

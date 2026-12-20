@@ -283,3 +283,41 @@ test("collaboration UI: switching selected children resets the transcript and in
   expect(app.shows("id:message-second-child-message")).toBe(false);
   expect(app.shows("id:message-first-child-message-1")).toBe(false);
 });
+
+test("collaboration UI: managed and native agents keep completed status dots after viewing", async () => {
+  const { app, model, changed } = await openApp((model) => {
+    model.collaborations.set("session-2", isolatedState({
+      agents: [isolatedAgent({ status: "running" })],
+      nativeAgents: [{ id: "native-status-child", owner: "session-2", backend: "codex", model: "", parentId: "", parentToolId: "", name: "native verifier", instruction: "", status: "running", startedAt: 1, updatedAt: 1, truncated: false }],
+    }));
+  });
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-agents");
+  const managedDot = "id:agent-status-isolated-child";
+  const nativeDot = "id:native-agent-status-native-status-child";
+  await app.waitFor(managedDot);
+  await app.waitFor(nativeDot);
+  const runningColor = app.viewStyle(managedDot)!.backgroundColor;
+  expect(runningColor).toBeTruthy();
+  expect(app.viewStyle(nativeDot)?.backgroundColor).toBe(runningColor);
+  const group = model.collaborations.get("session-2")!;
+  model.collaborations.set("session-2", {
+    ...group, agents: group.agents.map((agent) => ({ ...agent, status: "completed" })),
+    nativeAgents: group.nativeAgents!.map((agent) => ({ ...agent, status: "completed", updatedAt: 2 })),
+  });
+  changed();
+  await app.waitUntil(() => app.viewStyle(managedDot)?.backgroundColor !== runningColor);
+  const completedColor = app.viewStyle(managedDot)!.backgroundColor;
+  expect(completedColor).toBeTruthy();
+  expect(app.viewStyle(nativeDot)?.backgroundColor).toBe(completedColor);
+  await app.press("id:agent-row-isolated-child");
+  await app.waitFor("id:agent-messages");
+  await app.press("id:agents-back");
+  await app.waitFor(managedDot);
+  expect(app.viewStyle(managedDot)?.backgroundColor).toBe(completedColor);
+  await app.press("id:native-agent-row-native-status-child");
+  await app.waitFor("id:native-agent-transcript");
+  await app.press("id:agents-back");
+  await app.waitFor(nativeDot);
+  expect(app.viewStyle(nativeDot)?.backgroundColor).toBe(completedColor);
+});

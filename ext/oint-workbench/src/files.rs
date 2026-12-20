@@ -1,14 +1,18 @@
 //! Bounded, read-only project browsing. A caller supplies a registered project
 //! root, never an arbitrary UI-provided absolute path. No directory is scanned
 //! until the person opens it; files are read only after an explicit selection.
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     fs::{self, File},
     io::Read,
     path::{Component, Path, PathBuf},
 };
 
-use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use nsh_core::{
+    element::{JsHost, JsIn, JsOwned, JsValue, PropError, TsTypes},
+    file_dialog::OpenDialog,
+    image::ImageData,
+    prelude::*,
+};
 
 const MAX_ENTRIES: usize = 500;
 const MAX_PREVIEW: usize = 256 * 1024;
@@ -36,6 +40,44 @@ pub struct FilePreview {
     pub bytes: u64,
     pub kind: String,
     pub truncated: bool,
+}
+
+#[derive(Clone)]
+pub struct VerifiedImage {
+    data: ImageData,
+    pub(crate) mime: &'static str,
+}
+
+impl VerifiedImage {
+    fn new(data: Vec<u8>, mime: &'static str) -> Self {
+        Self {
+            data: ImageData::new(data),
+            mime,
+        }
+    }
+
+    pub(crate) fn from_verified_bytes(data: Vec<u8>, mime: &'static str) -> Self {
+        Self::new(data, mime)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.data.bytes()
+    }
+}
+
+impl JsValue for VerifiedImage {
+    fn ts_type(_types: &mut TsTypes) -> String {
+        "Blob".into()
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        Err(value.expected("a native image Blob"))
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        Ok(JsOwned::new(host, host.new_blob(&self.data, self.mime)?))
+    }
 }
 
 pub async fn choose_directory() -> Result<Option<String>, String> {
@@ -191,19 +233,19 @@ pub fn read_file(root: PathBuf, relative: String) -> Result<FilePreview, String>
     })
 }
 
-pub fn read_image(root: PathBuf, relative: String) -> Result<String, String> {
+pub fn read_image(root: PathBuf, relative: String) -> Result<VerifiedImage, String> {
     let target = resolve(&root, &relative)?;
     read_verified_image(&target)
 }
 
 /// Reads an image from either a relative project path or any verified local absolute path.
-/// Magic bytes, dimensions, and byte size are validated before encoding.
-pub fn read_local_image(root: Option<PathBuf>, path: String) -> Result<String, String> {
+/// Magic bytes, dimensions, and byte size are validated before creating a native Blob.
+pub fn read_local_image(root: Option<PathBuf>, path: String) -> Result<VerifiedImage, String> {
     let resolved = resolve_local_image_path(root, &path)?;
     read_verified_image(&resolved)
 }
 
-fn read_verified_image(target: &Path) -> Result<String, String> {
+fn read_verified_image(target: &Path) -> Result<VerifiedImage, String> {
     const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
     const MAX_IMAGE_PIXELS: usize = 100_000_000;
     let file = File::open(target).map_err(|e| format!("无法打开图片: {e}"))?;
@@ -267,7 +309,7 @@ fn read_verified_image(target: &Path) -> Result<String, String> {
     {
         return Err("图片尺寸无效或超过 100 百万像素预览限制".into());
     }
-    Ok(format!("data:{mime};base64,{}", STANDARD.encode(data)))
+    Ok(VerifiedImage::new(data, mime))
 }
 
 #[cfg(test)]
@@ -377,10 +419,9 @@ mod tests {
         .unwrap();
         fs::write(temp.0.join("fake.txt"), b"not an image").unwrap();
         fs::write(temp.0.join("fake.png"), b"not an image").unwrap();
-        assert!(
-            read_image(temp.0.clone(), "pixel.png".into())
-                .unwrap()
-                .starts_with("data:image/png;base64,")
+        assert_eq!(
+            read_image(temp.0.clone(), "pixel.png".into()).unwrap().mime,
+            "image/png"
         );
         assert!(read_image(temp.0.clone(), "fake.png".into()).is_err());
         assert!(read_image(temp.0.clone(), "fake.txt".into()).is_err());
@@ -416,7 +457,7 @@ mod tests {
             outside_png.to_string_lossy().into_owned(),
         )
         .unwrap();
-        assert!(result.starts_with("data:image/png;base64,"));
+        assert_eq!(result.mime, "image/png");
         let fake_outside = outside.0.join("bad.png");
         fs::write(&fake_outside, b"plain text").unwrap();
         assert!(

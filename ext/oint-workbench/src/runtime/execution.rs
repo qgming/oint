@@ -195,7 +195,7 @@ impl Actor {
                 .map_err(|error| error.to_string())?;
             return Err("会话配置在附件发送前已变化，请重试".into());
         }
-        self.changed();
+        self.session_changed(session);
         self.last.remove(session);
         self.failures.remove(session);
         let sent = self
@@ -214,7 +214,7 @@ impl Actor {
                 .map_err(|e| e.to_string())?;
             self.failures.insert(session.into(), error.clone());
             self.last.insert(session.into(), "interrupted".into());
-            self.changed();
+            self.session_changed(session);
             return Err(error);
         }
         Ok(turn.into())
@@ -241,7 +241,7 @@ impl Actor {
         if turn.replayed {
             return Ok(turn.into());
         }
-        self.changed();
+        self.session_changed(session);
         self.last.remove(session);
         let id = turn.id.clone();
         self.failures.remove(session);
@@ -259,7 +259,7 @@ impl Actor {
                 .map_err(|e| e.to_string())?;
             self.failures.insert(session.into(), error.clone());
             self.last.insert(session.into(), "interrupted".into());
-            self.changed();
+            self.session_changed(session);
             return Err(error);
         }
         Ok(turn.into())
@@ -315,7 +315,7 @@ impl Actor {
             .map_err(|e| e.to_string())?;
         connection.approvals.remove(approval);
         let result = connection.approve(&request_id, decision);
-        self.changed();
+        self.session_changed(session);
         if let Err(error) = result {
             self.fail(session, format!("审批发送结果未知: {error}"));
             return Err("审批发送结果未知；不会自动重放".into());
@@ -372,14 +372,38 @@ impl Actor {
                         }
                     }
                     Ok(ProcessEvent::Exited { .. } | ProcessEvent::StdoutClosed) => {
+                        if let Err(error) = self
+                            .connections
+                            .get_mut(&session)
+                            .expect("session exists")
+                            .process
+                            .dispose()
+                        {
+                            failure = Some(format!("CLI 连接关闭，回收进程失败：{error}"));
+                            break;
+                        }
                         let diagnostic = self.connections[&session].process.stderr_tail();
-                        let detail = diagnostic
-                            .lines()
-                            .last()
-                            .unwrap_or_default()
-                            .chars()
-                            .take(320)
-                            .collect::<String>();
+                        match self
+                            .connections
+                            .get_mut(&session)
+                            .expect("session exists")
+                            .retry_pi_startup(&diagnostic)
+                        {
+                            Ok(true) => {
+                                self.track_process(&self.connections[&session].process);
+                                break;
+                            }
+                            Ok(false) => {}
+                            Err(error) => {
+                                self.track_process(&self.connections[&session].process);
+                                failure = Some(format!(
+                                    "Pi 扩展恢复失败：{error}\n{}",
+                                    startup_diagnostic(&diagnostic)
+                                ));
+                                break;
+                            }
+                        }
+                        let detail = startup_diagnostic(&diagnostic);
                         failure = Some(format!("CLI 连接关闭。{detail}"));
                         break;
                     }
@@ -390,10 +414,10 @@ impl Actor {
                     }
                 }
             }
-            if !buffered.is_empty() {
-                if let Err(error) = self.events(&session, buffered) {
-                    failure = Some(error);
-                }
+            if !buffered.is_empty()
+                && let Err(error) = self.events(&session, buffered)
+            {
+                failure = Some(error);
             }
             if let Some(error) = failure {
                 self.fail(&session, error);
@@ -416,6 +440,17 @@ impl Actor {
             let ready = buffered.drain(..flush).collect();
             self.events(session, ready)?;
         }
+        let native_defaults = self.connections.get_mut(session).and_then(|connection| {
+            connection
+                .native_defaults
+                .take()
+                .map(|defaults| (connection.native_defaults_identity.clone(), defaults))
+        });
+        if let Some((Some(identity), (model, effort))) = native_defaults {
+            let backend = self.connections[session].configuration.backend.as_str();
+            self.remember_native_defaults(backend, &identity, model, effort);
+            self.catalog_changed();
+        }
         self.connections
             .get_mut(session)
             .ok_or("会话连接已关闭")?
@@ -428,6 +463,14 @@ impl Actor {
         let connection = self.connections.get_mut(session).ok_or("连接不存在")?;
         let mut changed = false;
         let mut catalog_changed = false;
+        if let Some(turn) = connection.turn.as_deref()
+            && let Some(notice) = connection.startup_notice.take()
+        {
+            self.store
+                .append_error(turn, &notice)
+                .map_err(|error| error.to_string())?;
+            changed = true;
+        }
         for event in events {
             let turn = connection.turn.as_deref().ok_or("CLI 事件缺少对应轮次");
             match event {
@@ -559,7 +602,7 @@ impl Actor {
             changed = true;
         }
         if changed {
-            self.changed();
+            self.session_changed(session);
         }
         if catalog_changed {
             self.catalog_changed();
@@ -597,7 +640,7 @@ impl Actor {
             if let Err(e) = self.store.finish_turn(turn, TurnStatus::Interrupted) {
                 self.failures
                     .insert(session.into(), format!("{error}；持久化中断失败: {e}"));
-                self.changed();
+                self.session_changed(session);
                 return;
             }
             self.last.insert(session.into(), "interrupted".into());
@@ -605,7 +648,7 @@ impl Actor {
         if turn.is_some() {
             self.failures.insert(session.into(), error);
         }
-        self.changed();
+        self.session_changed(session);
     }
     pub(super) fn shutdown(&mut self) -> Result<(), String> {
         for (_, pending) in self.attachment_starts.drain() {
@@ -613,17 +656,22 @@ impl Actor {
         }
         let mut errors = Vec::new();
         let sessions: Vec<_> = self.connections.keys().cloned().collect();
-        for session in sessions {
-            self.fail_attachment_start(&session, "工作台已关闭，附件尚未发送");
+        for session in &sessions {
+            self.fail_attachment_start(session, "工作台已关闭，附件尚未发送");
             let turn = self
                 .connections
-                .get_mut(&session)
+                .get_mut(session)
                 .and_then(|connection| connection.turn.take());
             if let Some(turn) = turn
                 && let Err(error) = self.store.finish_turn(&turn, TurnStatus::Interrupted)
             {
                 errors.push(error.to_string());
             }
+        }
+        if let Err(error) = self.groups.restore_and_persist(&self.store) {
+            errors.push(error);
+        }
+        for session in sessions {
             if let Some(connection) = self.connections.get_mut(&session) {
                 connection.approvals.clear();
                 connection.revoke_bridge_approvals();
@@ -638,7 +686,6 @@ impl Actor {
         }
         if errors.is_empty() {
             self.connections.clear();
-            self.groups.restore_and_persist(&self.store)?;
             Ok(())
         } else {
             self.error = Some(errors.join("\n"));
@@ -646,6 +693,20 @@ impl Actor {
             Err(errors.join("\n"))
         }
     }
+}
+
+pub(super) fn startup_diagnostic(diagnostic: &str) -> String {
+    diagnostic
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(12)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .filter(|character| !character.is_control() || *character == '\n')
+        .take(2048)
+        .collect()
 }
 
 fn validate_attachment_input(

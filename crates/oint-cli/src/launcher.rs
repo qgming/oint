@@ -218,7 +218,19 @@ impl Launcher {
         options: ProtocolOptions,
         native_dir: &Path,
     ) -> Result<(ManagedProcess, Protocol), String> {
-        self.launch_inner(cwd, options, Some(native_dir))
+        self.launch_inner(cwd, options, Some(native_dir), false)
+    }
+
+    pub fn launch_pi_without_extensions(
+        &self,
+        cwd: &Path,
+        options: ProtocolOptions,
+        native_dir: &Path,
+    ) -> Result<(ManagedProcess, Protocol), String> {
+        if self.backend != Backend::Pi || !options.restricted || options.bridge.is_none() {
+            return Err("Pi 扩展恢复必须保留 Oint 统一权限门控。".into());
+        }
+        self.launch_inner(cwd, options, Some(native_dir), true)
     }
 
     pub(crate) fn launch_catalog(
@@ -237,6 +249,7 @@ impl Launcher {
                 ..ProtocolOptions::default()
             },
             None,
+            false,
         )
     }
 
@@ -245,10 +258,17 @@ impl Launcher {
         cwd: &Path,
         mut options: ProtocolOptions,
         native_dir: Option<&Path>,
+        without_extensions: bool,
     ) -> Result<(ManagedProcess, Protocol), String> {
         let mut args = Vec::new();
         if let Some(script) = &self.script {
             args.push(script.to_str().ok_or("Pi 入口路径无效")?.to_owned());
+        }
+        if without_extensions {
+            if self.backend != Backend::Pi {
+                return Err("只有 Pi 支持扩展恢复。".into());
+            }
+            args.push("--no-extensions".into());
         }
         if options.model.starts_with('-') || options.model.chars().any(char::is_control) {
             return Err("模型 ID 无效".into());

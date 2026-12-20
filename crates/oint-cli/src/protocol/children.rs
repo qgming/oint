@@ -1,12 +1,15 @@
 use super::*;
 
 mod observed;
+mod requests;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildUpdate {
     pub title: String,
     pub instruction: String,
+    #[serde(default)]
+    pub initial_instruction: bool,
     #[serde(default)]
     pub instruction_source_id: String,
     pub parent_tool_id: String,
@@ -19,11 +22,14 @@ pub struct ChildUpdate {
 pub(super) struct Child {
     protocol: Box<Protocol>,
     info: ChildUpdate,
+    claude_agent_id: String,
     parent_instruction_sources: HashSet<String>,
     pending_instruction_echo: Option<String>,
     instruction_echo_ids: HashSet<String>,
     pending_input: Option<ChildInput>,
     input_sequence: u64,
+    prompt_read_attempts: u8,
+    confirmed_prompt_reads: HashSet<String>,
 }
 
 struct ChildInput {
@@ -39,6 +45,7 @@ impl Protocol {
         {
             return;
         }
+        update.initial_instruction &= !update.instruction.is_empty();
         if !update.instruction.is_empty()
             && update.instruction_source_id.is_empty()
             && !update.parent_tool_id.is_empty()
@@ -46,6 +53,9 @@ impl Protocol {
             update
                 .instruction_source_id
                 .clone_from(&update.parent_tool_id);
+        }
+        if update.initial_instruction && update.instruction_source_id.is_empty() {
+            update.instruction_source_id = "initial-instruction".into();
         }
         let backend = self.backend;
         let child = self.children.entry(id.into()).or_insert_with(|| {
@@ -55,14 +65,28 @@ impl Protocol {
             Child {
                 protocol: Box::new(protocol),
                 info: ChildUpdate::default(),
+                claude_agent_id: String::new(),
                 parent_instruction_sources: HashSet::new(),
                 pending_instruction_echo: None,
                 instruction_echo_ids: HashSet::new(),
                 pending_input: None,
                 input_sequence: 0,
+                prompt_read_attempts: 0,
+                confirmed_prompt_reads: HashSet::new(),
             }
         });
         if !update.instruction.is_empty() {
+            let initial_source = update.initial_instruction
+                && (update.instruction_source_id.is_empty()
+                    || !child
+                        .parent_instruction_sources
+                        .contains(&update.instruction_source_id));
+            if initial_source {
+                child
+                    .parent_instruction_sources
+                    .insert(update.instruction_source_id.clone());
+                child.pending_instruction_echo = Some(update.instruction.clone());
+            }
             if (update.instruction_source_id.is_empty()
                 || update.instruction_source_id == "initial-instruction"
                 || !update.parent_tool_id.is_empty()
@@ -73,6 +97,7 @@ impl Protocol {
             {
                 child.pending_instruction_echo = Some(update.instruction.clone());
             }
+            update.initial_instruction &= initial_source;
             child
                 .info
                 .instruction_source_id
@@ -257,14 +282,21 @@ impl Protocol {
         if !matches!(
             string(value, "type"),
             Some("stream_event" | "assistant" | "user" | "result")
-        ) {
+        ) && !(value["type"] == "system"
+            && matches!(string(value, "subtype"), Some("init" | "commands_changed")))
+        {
             return false;
         }
         let id = self
             .children
             .iter()
             .find_map(|(id, child)| {
-                (!parent.is_empty() && child.info.parent_tool_id == parent).then(|| id.clone())
+                (!parent.is_empty() && child.info.parent_tool_id == parent
+                    || !agent.is_empty()
+                        && (id == agent
+                            || child.claude_agent_id == agent
+                            || child.protocol.session_id() == Some(agent)))
+                .then(|| id.clone())
             })
             .unwrap_or_else(|| {
                 if agent.is_empty() {
@@ -278,7 +310,28 @@ impl Protocol {
                 .or_else(|| string(value, "subagent_type"))
                 .unwrap_or_default()
                 .into(),
+            instruction: if value["type"] == "system" && value["subtype"] == "init" {
+                string(value, "initial_prompt")
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| string(value, "task_prompt"))
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| string(value, "prompt"))
+                    .unwrap_or_default()
+                    .into()
+            } else {
+                String::new()
+            },
+            initial_instruction: value["type"] == "system"
+                && value["subtype"] == "init"
+                && ["initial_prompt", "task_prompt", "prompt"]
+                    .iter()
+                    .any(|field| string(value, field).is_some_and(|text| !text.is_empty())),
             parent_tool_id: parent.into(),
+            model: if value["type"] == "system" && value["subtype"] == "init" {
+                string(value, "model").unwrap_or_default().into()
+            } else {
+                String::new()
+            },
             ..ChildUpdate::default()
         };
         if value["type"] == "user" {
@@ -292,6 +345,12 @@ impl Protocol {
             }
         }
         self.child_frame(&id, value.clone(), info, out);
+        if !agent.is_empty()
+            && agent.len() <= 512
+            && let Some(child) = self.children.get_mut(&id)
+        {
+            child.claude_agent_id = agent.into();
+        }
         true
     }
 
@@ -337,11 +396,208 @@ impl Protocol {
                         update.instruction.clear();
                     } else {
                         update.instruction_source_id = source.into();
+                        if !source.is_empty()
+                            && source.len() <= 512
+                            && let Some(child) = self.children.get_mut(id)
+                        {
+                            child.confirmed_prompt_reads.insert(source.into());
+                        }
                     }
                 }
             }
             self.child_frame(id, value.clone(), update, out);
         }
+    }
+
+    pub(in crate::protocol) fn read_child_prompt(&mut self, id: &str, out: &mut ProtocolOutput) {
+        if self.backend != Backend::Codex {
+            return;
+        }
+        let Some(child) = self.children.get(id) else {
+            return;
+        };
+        if child.prompt_read_attempts >= 2
+            || self.pending.values().any(|request| match request {
+                Request::ChildRead(child) | Request::ChildParentRead { id: child, .. } => {
+                    child == id
+                }
+                _ => false,
+            })
+        {
+            return;
+        }
+        if let Ok(request) = self.request(Request::ChildRead(id.into())) {
+            self.children
+                .get_mut(id)
+                .expect("known child")
+                .prompt_read_attempts += 1;
+            out.outbound.push(json!({"id":request,"method":"thread/read","params":{"threadId":id,"includeTurns":true}}));
+        }
+    }
+
+    pub(in crate::protocol) fn child_prompt_response(
+        &mut self,
+        value: &Value,
+        out: &mut ProtocolOutput,
+    ) -> bool {
+        if value.get("method").is_some()
+            || value.get("result").is_none() && value.get("error").is_none()
+        {
+            return false;
+        }
+        let Some(request) = value.get("id").and_then(Value::as_str) else {
+            return false;
+        };
+        if !matches!(
+            self.pending.get(request),
+            Some(Request::ChildRead(_) | Request::ChildParentRead { .. })
+        ) {
+            return false;
+        }
+        let request = self.pending.remove(request).expect("known child read");
+        let thread = &value["result"]["thread"];
+        match request {
+            Request::ChildRead(id) => {
+                let Some(parent) = self.session_id().map(str::to_owned) else {
+                    return true;
+                };
+                if !self.children.contains_key(&id) {
+                    return true;
+                }
+                if value.get("error").is_some()
+                    || string(thread, "id") != Some(id.as_str())
+                    || spawned_child_parent(thread) != Some(parent.as_str())
+                    || string(thread, "parentThreadId").is_some_and(|id| id != parent)
+                {
+                    return true;
+                }
+                let initial_prompts = observed::codex_child_spawn_prompts(thread, &id);
+                let initial_texts: HashSet<_> = initial_prompts
+                    .iter()
+                    .map(|(_, prompt)| prompt.clone())
+                    .collect();
+                for (source, prompt) in initial_prompts {
+                    let already_confirmed = self
+                        .children
+                        .get(&id)
+                        .is_some_and(|child| child.confirmed_prompt_reads.contains(&source));
+                    if already_confirmed {
+                        continue;
+                    }
+                    if let Some(child) = self.children.get_mut(&id) {
+                        child.confirmed_prompt_reads.insert(source.clone());
+                    }
+                    self.child(
+                        &id,
+                        ChildUpdate {
+                            instruction: prompt,
+                            instruction_source_id: source,
+                            initial_instruction: true,
+                            ..ChildUpdate::default()
+                        },
+                        out,
+                    );
+                }
+                if let Some(child) = self.children.get_mut(&id) {
+                    for (source, prompt) in codex_prompt_items(thread) {
+                        if initial_texts.contains(&prompt) {
+                            child.confirmed_prompt_reads.insert(source);
+                        }
+                    }
+                }
+                let Some(child) = self.children.get(&id) else {
+                    return true;
+                };
+                let inputs: Vec<_> = codex_prompt_items(thread)
+                    .filter(|(source, _)| !child.confirmed_prompt_reads.contains(source))
+                    .collect();
+                if !inputs.is_empty()
+                    && let Ok(request) = self.request(Request::ChildParentRead { id, inputs })
+                {
+                    out.outbound.push(json!({"id":request,"method":"thread/read","params":{"threadId":parent,"includeTurns":true}}));
+                }
+            }
+            Request::ChildParentRead { id, inputs } => {
+                if value.get("error").is_some()
+                    || !self.children.contains_key(&id)
+                    || string(thread, "id") != self.session_id()
+                    || !thread["turns"].is_array()
+                {
+                    return true;
+                }
+                let inherited: HashSet<_> = codex_prompt_items(thread).collect();
+                let initial_prompts = observed::codex_child_spawn_prompts(thread, &id);
+                for (source, prompt) in initial_prompts {
+                    if !self
+                        .children
+                        .get_mut(&id)
+                        .expect("known child")
+                        .confirmed_prompt_reads
+                        .insert(source.clone())
+                    {
+                        continue;
+                    }
+                    self.child(
+                        &id,
+                        ChildUpdate {
+                            instruction: prompt,
+                            instruction_source_id: source,
+                            initial_instruction: true,
+                            ..ChildUpdate::default()
+                        },
+                        out,
+                    );
+                }
+                for (source, content) in inputs {
+                    if inherited.contains(&(source.clone(), content.clone()))
+                        || !self
+                            .children
+                            .get_mut(&id)
+                            .expect("known child")
+                            .confirmed_prompt_reads
+                            .insert(source.clone())
+                    {
+                        continue;
+                    }
+                    if let Some((dispatch_source, _)) =
+                        observed::codex_child_spawn_prompts(thread, &id)
+                            .into_iter()
+                            .find(|(_, prompt)| prompt == &content)
+                    {
+                        self.children
+                            .get_mut(&id)
+                            .expect("known child")
+                            .confirmed_prompt_reads
+                            .insert(source);
+                        if self
+                            .children
+                            .get_mut(&id)
+                            .expect("known child")
+                            .confirmed_prompt_reads
+                            .insert(dispatch_source.clone())
+                        {
+                            self.child(
+                                &id,
+                                ChildUpdate {
+                                    instruction: content,
+                                    instruction_source_id: dispatch_source,
+                                    initial_instruction: true,
+                                    ..ChildUpdate::default()
+                                },
+                                out,
+                            );
+                        }
+                        continue;
+                    }
+                    let update = self.child_input(&id, content, &source);
+                    if !update.instruction.is_empty() {
+                        self.child(&id, update, out);
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+        true
     }
 
     pub(super) fn acp_child(&mut self, value: &Value, out: &mut ProtocolOutput) -> bool {
@@ -401,6 +657,11 @@ impl Protocol {
                 .or_else(|| string(metadata, "prompt"))
                 .unwrap_or_default()
                 .into(),
+            initial_instruction: explicit
+                && matches!(string(params, "type"), Some("created" | "status"))
+                && string(params, "prompt")
+                    .or_else(|| string(metadata, "prompt"))
+                    .is_some_and(|text| !text.is_empty()),
             parent_tool_id: string(params, "parentToolId")
                 .or_else(|| string(metadata, "parentToolId"))
                 .unwrap_or_default()
@@ -450,6 +711,33 @@ impl Protocol {
         }
         true
     }
+}
+
+fn spawned_child_parent(thread: &Value) -> Option<&str> {
+    let source = &thread["source"];
+    ["subAgent", "subagent"].iter().find_map(|kind| {
+        ["thread_spawn", "threadSpawn"].iter().find_map(|spawn| {
+            let source = &source[*kind][*spawn];
+            string(source, "parent_thread_id").or_else(|| string(source, "parentThreadId"))
+        })
+    })
+}
+
+fn codex_prompt_items(thread: &Value) -> impl Iterator<Item = (String, String)> + '_ {
+    thread["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|turn| turn["items"].as_array().into_iter().flatten())
+        .filter(|item| item["type"] == "userMessage")
+        .filter_map(|item| {
+            let source = string(item, "id").filter(|id| !id.is_empty() && id.len() <= 512)?;
+            let text = string(item, "text")
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| child_text(&item["content"]));
+            (!text.is_empty()).then(|| (source.into(), text))
+        })
 }
 
 fn child_text(content: &Value) -> String {

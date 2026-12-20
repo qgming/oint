@@ -220,7 +220,7 @@ impl fmt::Display for ProtocolError {
     }
 }
 impl std::error::Error for ProtocolError {}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Request {
     Init,
     Authenticate,
@@ -232,6 +232,11 @@ enum Request {
     PiClear,
     PiAbort,
     Commands,
+    ChildRead(String),
+    ChildParentRead {
+        id: String,
+        inputs: Vec<(String, String)>,
+    },
 }
 #[derive(Default)]
 struct Active {

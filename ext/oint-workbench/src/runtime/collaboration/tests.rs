@@ -52,6 +52,37 @@ fn letter(delivered: bool, turn: &str) -> Letter {
 }
 
 #[test]
+fn collaboration_state_rpc_and_session_page_use_typed_objects() {
+    let mut case = support::setup();
+    let empty = case.actor.collaboration_state(&case.root).unwrap();
+    assert_eq!(empty.root, case.root);
+    assert!(empty.agents.is_empty());
+    let project = case.actor.store.overview().unwrap().projects[0].id.clone();
+    let child = case
+        .actor
+        .store
+        .create_session(&project, "fixture", "Typed bridge child")
+        .unwrap();
+    let group = Group {
+        root: case.root.clone(),
+        agents: vec![agent(&child.id, &case.root, false)],
+        ..Group::default()
+    };
+    case.actor
+        .groups
+        .commit(&case.actor.store, group, None)
+        .unwrap();
+    let state = case.actor.collaboration_state(&case.root).unwrap();
+    let page = case.actor.page(&case.root, None).unwrap();
+    let snapshot = page.collaboration_state.unwrap();
+    assert_eq!(state.root, case.root);
+    assert_eq!(state.agents[0].id, child.id);
+    assert_eq!(snapshot.root, state.root);
+    assert_eq!(snapshot.agents[0].id, state.agents[0].id);
+    assert!(snapshot.native_agents.is_empty());
+}
+
+#[test]
 fn restart_settles_every_unfinished_task_without_replay() {
     let mut group = Group {
         root: "lead".into(),

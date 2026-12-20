@@ -46,28 +46,34 @@ jobs:
           [System.IO.File]::WriteAllText($keyPath, $env:NSH_UPDATE_KEY.Trim(), [System.Text.Encoding]::ASCII)
           "UPDATE_KEY_PATH=$keyPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Download previous update archive
+      - name: Download previous update archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          try { $metadata = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" | ConvertFrom-Json } catch { $metadata = $null }
-          $archive = $metadata.assets | Where-Object { $_.name -match '-windows-x86_64.zip$' } | Select-Object -First 1
-          if ($archive) {
-            $downloadPath = Join-Path $env:RUNNER_TEMP $archive.name
-            gh release download $metadata.tag_name --repo $env:GITHUB_REPOSITORY --pattern $archive.name --dir $env:RUNNER_TEMP
-            if (-not (Test-Path -LiteralPath $downloadPath -PathType Leaf)) { throw 'The previous release archive was not downloaded.' }
-            "PREVIOUS_ARCHIVE=$downloadPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          } else {
-            'No previous stable Windows archive found; this release will contain a full update.' | Write-Output
-            'PREVIOUS_ARCHIVE=' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
+          $archives = @($releases | Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -ne $env:GITHUB_REF_NAME } |
+            ForEach-Object {
+              $release = $_
+              $asset = $release.assets | Where-Object { $_.name -match '-windows-x86_64.zip$' } | Select-Object -First 1
+              if ($asset) { [pscustomobject]@{ Tag = $release.tag_name; Name = $asset.name; Version = [regex]::Match($asset.name, '^.+-(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)-windows-x86_64\.zip$').Groups['version'].Value; PublishedAt = [datetime]$release.published_at } }
+            } | Where-Object { $_.Version } | Sort-Object -Property PublishedAt -Descending | Group-Object Version | ForEach-Object { $_.Group[0] } | Sort-Object -Property PublishedAt -Descending | Select-Object -First 3)
+          $previousArchives = @()
+          foreach ($archive in $archives) {
+            $downloadPath = Join-Path $env:RUNNER_TEMP $archive.Name
+            gh release download $archive.Tag --repo $env:GITHUB_REPOSITORY --pattern $archive.Name --dir $env:RUNNER_TEMP
+            if (-not (Test-Path -LiteralPath $downloadPath -PathType Leaf)) { throw "The previous release archive was not downloaded: $($archive.Name)" }
+            $previousArchives += $downloadPath
           }
+          if (-not $previousArchives.Count) { 'No previous stable Windows archive found; this release will contain a full update.' | Write-Output }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "PREVIOUS_ARCHIVES=$((ConvertTo-Json -InputObject @($previousArchives) -Compress))" -Encoding utf8
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.97.0
         with:
           targets: x86_64-pc-windows-msvc
+          components: clippy, rustfmt
 
       - name: Cache Rust build
         uses: actions/cache@v4
@@ -100,6 +106,15 @@ jobs:
       - name: Build Rust fixture
         run: cargo build --locked -p oint-cli --bin oint-fixture
 
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Rust tests
+        run: cargo test --locked --workspace --all-targets --no-fail-fast
+
+      - name: Run Rust lints
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
       - name: Run NSH tests
         run: nsh test --jobs 2 --junit .nsh/release-test-results.xml
 
@@ -117,7 +132,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $arguments = @{ OutputDirectory = $env:PACKAGE_OUT; NotesPath = $env:NOTES_PATH; ReleaseUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME"; UpdateKeyPath = $env:UPDATE_KEY_PATH }
-          if ($env:PREVIOUS_ARCHIVE) { $arguments.PreviousArchive = $env:PREVIOUS_ARCHIVE }
+          $previousArchives = @($env:PREVIOUS_ARCHIVES | ConvertFrom-Json)
+          if ($previousArchives.Count) { $arguments.PreviousArchive = $previousArchives }
           $package = ./scripts/release/package.ps1 @arguments
           @("PACKAGE_PATH=$($package.archivePath)", "UPDATE_MANIFEST_PATH=$($package.manifestPath)", "UPDATE_SIGNATURE_PATH=$($package.signaturePath)", "UPDATE_PATCH_PATHS=$(ConvertTo-Json -InputObject @($package.patchPaths) -Compress)") | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 

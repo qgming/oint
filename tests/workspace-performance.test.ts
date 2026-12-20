@@ -79,6 +79,35 @@ test("unchanged overview rows preserve identity and changed or removed rows rema
   expect(reconcileOverview(previous, restarted)).toBe(restarted);
 });
 
+test("background session changes refresh sidebar notices without rereading the selected transcript", async () => {
+  const fake = fakeWorkbench();
+  const bridge = fake.modules["oint-workbench"];
+  const project = await bridge["Workbench.addProject"]("C:/fixture/project");
+  const selected = await bridge["Workbench.createSession"](project.id);
+  const background = await bridge["Workbench.createSession"](project.id);
+  fake.model.preferences.set("selectedSession", selected.id);
+  fake.model.preferences.set("expandedProjects", JSON.stringify([project.id]));
+  const app = await open("../App.tsx", { width: 1180, height: 780, modules: fake.modules });
+  await app.waitFor("id:message-input");
+  await app.wait(220);
+  const messages = fake.model.messageRequests.length;
+  const overview = fake.model.overviewRequests;
+  const collaboration = fake.model.collaborationReads.length;
+  background.status = "running";
+  fake.changed("workspace", background.id);
+  await app.waitFor(`id:navigation-project-session-${background.id}-loading`);
+  background.status = "completed";
+  fake.changed("workspace", background.id);
+  await app.waitFor(`id:navigation-project-session-${background.id}-notice`);
+  await app.wait(300);
+  expect(fake.model.overviewRequests > overview).toBe(true);
+  expect(fake.model.messageRequests).toHaveLength(messages);
+  expect(fake.model.collaborationReads).toHaveLength(collaboration);
+  selected.status = "running";
+  fake.changed("workspace", selected.id);
+  await app.waitUntil(() => fake.model.messageRequests.length > messages);
+});
+
 test("sorted history grouping keeps the same calendar groups without sorting twice", async () => {
   const fake = fakeWorkbench();
   const bridge = fake.modules["oint-workbench"];

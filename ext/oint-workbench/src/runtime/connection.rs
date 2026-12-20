@@ -12,6 +12,15 @@ use std::sync::mpsc::Sender;
 
 #[path = "connection/bridge.rs"]
 mod bridge;
+#[path = "connection/configuration.rs"]
+mod native_configuration;
+#[path = "connection/pi_startup.rs"]
+mod pi_startup;
+use pi_startup::PiStartup;
+
+#[cfg(all(test, windows))]
+#[path = "connection/tests.rs"]
+mod tests;
 
 #[derive(Default)]
 pub(super) struct Dispatch {
@@ -46,6 +55,10 @@ pub(super) struct Connection {
     pub bridge: Option<Bridge>,
     pub bridge_approvals: HashMap<String, Sender<Result<Value, String>>>,
     permission_gate: Option<PermissionGate>,
+    pi_startup: Option<PiStartup>,
+    pub startup_notice: Option<String>,
+    pub native_defaults: Option<(Option<String>, Option<String>)>,
+    pub native_defaults_identity: Option<String>,
 }
 
 impl Connection {
@@ -55,6 +68,16 @@ impl Connection {
         configuration: &TurnConfiguration,
         entry: Option<Launcher>,
     ) -> Result<Self, String> {
+        let native_defaults_identity = actor
+            .catalog
+            .as_ref()
+            .and_then(|catalog| {
+                catalog
+                    .backends
+                    .iter()
+                    .find(|backend| backend.id == configuration.backend.as_str())
+            })
+            .map(crate::model_catalog::backend_identity);
         let view = actor.store.overview().map_err(|error| error.to_string())?;
         let target = view
             .sessions
@@ -73,6 +96,7 @@ impl Connection {
             .unwrap_or(project_path)
             .to_owned();
         let bridge = entry.as_ref().map(|_| Bridge::bind()).transpose()?;
+        let mut pi_startup = None;
         let (process, driver, permission_gate) = match entry {
             Some(launcher) => {
                 let context = actor
@@ -104,8 +128,12 @@ impl Connection {
                     .join("native")
                     .join(launcher.backend.as_str())
                     .join(session);
+                if launcher.backend == oint_cli::Backend::Pi {
+                    pi_startup = Some(PiStartup::new(options.clone(), native_dir.clone()));
+                }
                 let (process, mut protocol) =
                     launcher.launch(Path::new(&cwd), options, &native_dir)?;
+                actor.track_process(&process);
                 let permission_gate = protocol.take_permission_gate();
                 let init = protocol.initialize().map_err(|error| error.to_string())?;
                 Self::send(&process, init, false)?;
@@ -140,6 +168,10 @@ impl Connection {
             bridge,
             bridge_approvals: HashMap::new(),
             permission_gate,
+            pi_startup,
+            startup_notice: None,
+            native_defaults: None,
+            native_defaults_identity,
         })
     }
 
@@ -237,6 +269,7 @@ impl Connection {
                     let output = protocol
                         .prompt_with_attachments(text, &attachments)
                         .map_err(|error| error.to_string())?;
+                    self.pi_startup = None;
                     Self::send(&self.process, output, false)?;
                     self.deadline = None;
                 }
@@ -260,8 +293,26 @@ impl Connection {
                     }
                     return Ok(events);
                 }
+                let defaults = native_configuration::read(self.configuration.backend, &value);
+                let notification = native_configuration::notification(
+                    self.configuration.backend,
+                    &value,
+                    protocol.session_id(),
+                );
                 let output = protocol.ingest(value).map_err(|error| error.to_string())?;
+                let ready = output.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        NativeEvent::Ready { .. } | NativeEvent::SessionStarted { .. }
+                    )
+                });
                 let events = Self::send(&self.process, output, true)?;
+                if (ready || notification)
+                    && let Some(defaults) =
+                        native_configuration::defaults(&self.configuration, defaults)
+                {
+                    self.native_defaults = Some(defaults);
+                }
                 if let Some(gate) = &mut self.permission_gate {
                     for event in &events {
                         if let NativeEvent::SessionStarted { session_id } = event {

@@ -173,18 +173,19 @@ test("refreshes earlier tools in shared pages while preserving latest metadata a
   items[34] = { ...items[34]!, role: "tool", toolStatus: "queued", turnStatus: "running", text: "" };
   items[36] = { ...items[36]!, role: "tool", toolStatus: "running", turnStatus: "running", text: "" };
   const current: MessageWindow = { ...page(items, null), activeTurnId: "turn-1", atLatest: true };
-  const latest: SessionPage = { ...page(items.slice(80), 81), sequence: 9, activeTurnId: "turn-1", lastStatus: "running", collaborationState: "latest collaboration" };
+  const latestState = { root: "session", agents: [], nativeAgents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [] };
+  const latest: SessionPage = { ...page(items.slice(80), 81), sequence: 9, activeTurnId: "turn-1", lastStatus: "running", collaborationState: latestState };
   const cursors: number[] = [];
   const refreshed = await refreshCachedActivity(latest, current, async (before) => {
     cursors.push(before);
     const rows = items.filter((item) => item.sequence < before).slice(-40).map((item) => item.sequence === 5 ? { ...item, toolStatus: "completed", text: "Finished early tool output" } : item.sequence === 35 ? { ...item, toolStatus: "error", text: "Earlier tool failed" } : { ...item, toolStatus: "completed" });
-    return { ...page(rows, null), sequence: 10, activeTurnId: null, lastStatus: "completed", collaborationState: "older snapshot" };
+    return { ...page(rows, null), sequence: 10, activeTurnId: null, lastStatus: "completed", collaborationState: { ...latestState, root: "older" } };
   });
   expect(cursors).toEqual([38]);
   expect(refreshed.sequence).toBe(9);
   expect(refreshed.activeTurnId).toBe("turn-1");
   expect(refreshed.lastStatus).toBe("running");
-  expect(refreshed.collaborationState).toBe("latest collaboration");
+  expect(refreshed.collaborationState).toBe(latestState);
   const merged = latestWindow(refreshed, current);
   expect(merged.items).toHaveLength(120);
   expect(merged.items[4]).toMatchObject({ toolStatus: "completed", text: "Finished early tool output" });

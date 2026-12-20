@@ -13,6 +13,8 @@ fn make_actor(data: &Path) -> Actor {
         sequence: 1,
         workspace_sequence: 1,
         catalog_sequence: 1,
+        global_sequence: 1,
+        session_sequences: vec![],
     });
     Actor {
         store,
@@ -22,12 +24,14 @@ fn make_actor(data: &Path) -> Actor {
         last: HashMap::new(),
         failures: HashMap::new(),
         catalog: None,
+        native_defaults: HashMap::new(),
         model_cache: Arc::new(crate::model_catalog::CatalogCache::open(data)),
         error: None,
         changes,
         runtime_id,
         groups,
         native_tools: Vec::new(),
+        process_stops: Default::default(),
     }
 }
 

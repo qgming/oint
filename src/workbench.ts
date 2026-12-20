@@ -24,7 +24,8 @@ import {
   type TerminalChunk,
   type TurnView,
 } from "oint-workbench";
-import { parseCollaborationResult, parseCollaborationState, type CollaborationInput, type CollaborationTool } from "./collaboration/types";
+import { createImageUrlCache, type ImageUrlLease } from "./design/image-urls";
+import { parseCollaborationResult, type CollaborationInput, type CollaborationTool } from "./collaboration/types";
 import { watchWorkbench, type ChangeScope } from "./workbench-changes";
 export { hasWorkbenchChange } from "./workbench-changes";
 
@@ -116,23 +117,22 @@ export function listDirectory(projectId: string, path = ""): Promise<DirectoryPa
 export function readFile(projectId: string, path: string): Promise<FilePreview> {
   return Workbench.readFile(projectId, path);
 }
-export function readImage(projectId: string, path: string): Promise<string> {
-  return Workbench.readImage(projectId, path);
+const imageUrls = createImageUrlCache<Blob | string>({
+  maxBytes: 128 * 1024 * 1024,
+  maxEntries: 64,
+  sizeOf: (image) => image instanceof Blob ? image.size : Math.ceil(image.length * 3 / 4),
+  createUrl: (image) => image instanceof Blob ? URL.createObjectURL(image) : image,
+  revokeUrl: (source) => { if (source.startsWith("blob:")) URL.revokeObjectURL(source); },
+});
+
+export function readImage(projectId: string, path: string): Promise<ImageUrlLease> {
+  return imageUrls.acquire("project:" + projectId + ":" + path, () => Workbench.readImage(projectId, path), false);
 }
-export function readLocalImage(projectId: string, path: string): Promise<string> {
-  return Workbench.readLocalImage(projectId, path);
+export function readLocalImage(projectId: string, path: string): Promise<ImageUrlLease> {
+  return imageUrls.acquire("local:" + projectId + ":" + path, () => Workbench.readLocalImage(projectId, path), false);
 }
-const projectImages = new Map<string, Promise<string>>();
-export function projectImage(icon: string): Promise<string> {
-  const saved = projectImages.get(icon);
-  if (saved) { projectImages.delete(icon); projectImages.set(icon, saved); return saved; }
-  const request = readLocalImage("", icon).catch((error) => {
-    if (projectImages.get(icon) === request) projectImages.delete(icon);
-    throw error;
-  });
-  projectImages.set(icon, request);
-  if (projectImages.size > 64) projectImages.delete(projectImages.keys().next().value!);
-  return request;
+export function projectImage(icon: string): Promise<ImageUrlLease> {
+  return imageUrls.acquire("icon:" + icon, () => Workbench.readLocalImage("", icon));
 }
 export function openLocalImage(projectId: string, path: string): Promise<boolean> {
   return Workbench.openLocalImage(projectId, path);
@@ -211,7 +211,7 @@ export function toolInput(id: string, offset: number): Promise<string> {
   return Workbench.toolInput(id, offset);
 }
 export async function collaborationState(sessionId: string) {
-  return parseCollaborationState(await Workbench.collaborationState(sessionId));
+  return Workbench.collaborationState(sessionId);
 }
 export async function collaborationAction(sessionId: string, tool: CollaborationTool, input: CollaborationInput) {
   return parseCollaborationResult(await Workbench.collaborationAction(sessionId, tool, JSON.stringify(input)));

@@ -3,22 +3,12 @@ import { Button } from "nsh/base";
 import { collaborationCopy, collaborationStatus } from "../../collaboration/copy";
 import { backendLabel } from "../../configuration";
 import { AgentIcon, Icon, type IconName } from "../../design/icons";
-import { statusActive, statusElapsed, type StatusAgent } from "./agents";
+import { statusElapsed, type StatusAgent } from "./agents";
 import { Hint } from "../../design/hint";
+import { StatusDot } from "../../design/status-dot";
+export { StatusDot, statusColor } from "../../design/status-dot";
 
 export const STATUS_ROW = "min-h-[30px] min-w-0 w-full flex-row items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent focus-visible:bg-accent";
-
-export function statusColor(status: string) {
-  if (["failed", "error", "errored", "notFound"].includes(status)) return "bg-destructive";
-  if (["waiting", "waiting-approval", "awaitingApproval"].includes(status)) return "bg-amber-500";
-  if (statusActive(status)) return "bg-blue-500";
-  if (["completed", "active"].includes(status)) return "bg-emerald-500";
-  return "bg-muted-foreground/60";
-}
-
-export function StatusDot(props: { status: string }) {
-  return <View accessible={false} class={"h-[5px] w-[5px] shrink-0 rounded-full " + statusColor(props.status)} />;
-}
 
 export function StatusRow(props: { icon: IconName; label: string; value?: string; status?: string; tooltip?: string; testID: string; onPress(): void }) {
   return <Button testID={props.testID} class={STATUS_ROW} tooltip={<Hint text={props.tooltip} />} onPress={props.onPress}>

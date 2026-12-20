@@ -39,7 +39,7 @@ export function createCollaborationView(session: () => Session | null | undefine
     timer = setTimeout(() => { timer = undefined; void refresh(); }, 250);
   }
 
-  const unsubscribe = watch(schedule);
+  const unsubscribe = watch(schedule, { sessionId: () => selected });
   cleanup(() => { disposed = true; generation++; unsubscribe(); if (timer) clearTimeout(timer); });
   effect(() => {
     const id = session()?.id ?? "";

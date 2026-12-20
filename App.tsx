@@ -1,4 +1,4 @@
-import { appInfo, computed, effect, keymap, List, mount, Text, View, type ScrollEvent } from "nsh";
+import { appInfo, cleanup, computed, effect, keymap, List, mount, signal, Text, View, type ScrollEvent } from "nsh";
 import { Button } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { NavigationSidebar } from "./src/navigation/navigation-sidebar";
@@ -17,13 +17,15 @@ import { scrollerButtonStyle } from "./src/design/motion";
 import { imageLightboxOpen } from "./src/design/image-lightbox-state";
 import { Welcome, WorkbenchHeader } from "./src/workspace/header";
 import { createWorkspace } from "./src/workspace/controller";
-import { parseCollaborationState } from "./src/collaboration/types";
 import { createKeyedListSource } from "./src/list-source";
 import {
   agentCatalog, answerApproval, archiveSession, backendVersion, cancelTurn, configureBackend, preferences,
   refreshAgents, renameSession, setDefaults, setPreference, updateProject, type Message,
 } from "./src/workbench";
 import { Hint } from "./src/design/hint";
+import { AppErrorBoundary } from "./src/design/app-error-boundary";
+import { createNavNoticeRegistry } from "./src/navigation/notices";
+import { createUpdateController } from "./src/settings/update-controller";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -36,7 +38,7 @@ function App() {
     state, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded,
     inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
     sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, search, searchOpen, archivedView,
-    selectFileProject, saveExpanded, setArchivedView, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
+    selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
@@ -44,6 +46,17 @@ function App() {
     queued, queueMessage, editQueued, removeQueued, queuePaused, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
     busy, configurationBusy, error, act, refresh,
   } = createWorkspace();
+  const appUpdater = createUpdateController({
+    development: appInfo().development,
+    hasActiveWork: () => busy() || state().sessions.some((session) => ["running", "awaitingApproval"].includes(session.status)),
+  });
+  const sessionNoticeRegistry = createNavNoticeRegistry();
+  const sessionNotices = signal(sessionNoticeRegistry.update(state().sessions, selectedSession()));
+  effect(() => {
+    sessionNotices.set(sessionNoticeRegistry.update(state().sessions, selectedSession()));
+  });
+  cleanup(appUpdater.dispose);
+  appUpdater.start();
   const {
     inspectorOpen, setInspectorOpen, panel, surfaces, showSurface, openProjectFiles,
     directory, preview, fileBusy, fileError, openFiles, selectFile,
@@ -67,7 +80,7 @@ function App() {
   }, { when: "notEditing" });
 
   const collaborationState = computed(() => page()?.collaborationState);
-  const collaboration = computed(() => collaborationState() ? parseCollaborationState(collaborationState()!) : null);
+  const collaboration = computed(() => collaborationState() ?? null);
   const messageItems = computed(() => page()?.items ?? EMPTY_MESSAGES);
   const activeTurnId = computed(() => page()?.activeTurnId);
   const buildRows = createConversationRows();
@@ -102,10 +115,13 @@ function App() {
             expandedProjectIds={expanded()}
             settingsOpen={settingsOpen()}
             archivedView={archivedView()}
+            sessionNotices={sessionNotices()}
+            updateHint={appUpdater.update() ? { version: appUpdater.update()!.version, status: appUpdater.status() } : undefined}
+            onUpdatePress={() => { if (appUpdater.status() === "readyOnQuit") settingsOpen.set(true); else if (appUpdater.update()) void appUpdater.download(); }}
+            onAcknowledgeSession={(id) => { sessionNotices.set(sessionNoticeRegistry.acknowledge(id)); }}
             onSearchQueryChange={(value) => search.set(value)}
             onSearchOpenChange={(value) => searchOpen.set(value)}
             onExpandedProjectsChange={(value) => saveExpanded(new Set(value))}
-            onArchivedViewChange={setArchivedView}
             onSelectProject={(id) => { selectedProject.set(id); selectFileProject(id); }}
             onSelectSession={chooseSession}
             onRenameSession={openSessionRename}
@@ -280,10 +296,11 @@ function App() {
         onRestoreSession={async (id) => { await archiveSession(id, false); await refresh(); }}
         onOpenSession={(id) => { settingsOpen.set(false); chooseSession(id); }}
         version={appInfo().version ?? undefined}
+        updater={appUpdater}
       />
       <ConfirmationDialog confirmation={confirmation} onConfirm={remove} onClose={() => confirmation.set(null)} />
     </View>
   </Window>;
 }
 
-mount(() => <App />);
+mount(() => <AppErrorBoundary><App /></AppErrorBoundary>);

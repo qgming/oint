@@ -48,7 +48,7 @@ impl TerminalManager {
             if let Some(tx) = entry.stop.take() {
                 let _ = tx.send(());
             }
-            drop(entry);
+            dispose_entry(entry);
         }
     }
 
@@ -120,8 +120,8 @@ impl TerminalManager {
                                         data: String::new(),
                                         closed: true,
                                     });
-                                    let mut guard = sessions_ref.lock().unwrap_or_else(|e| e.into_inner());
-                                    guard.remove(&stream_id);
+                                    let entry = sessions_ref.lock().unwrap_or_else(|e| e.into_inner()).remove(&stream_id);
+                                    if let Some(entry) = entry { dispose_entry(entry); }
                                     break;
                                 }
                             }
@@ -178,10 +178,16 @@ impl TerminalManager {
             if let Some(tx) = entry.stop.take() {
                 let _ = tx.send(());
             }
-            drop(entry);
+            dispose_entry(entry);
             true
         } else {
             false
         }
     }
+}
+
+fn dispose_entry(entry: Entry) {
+    let _ = thread::Builder::new()
+        .name("oint-terminal-close".into())
+        .spawn(move || drop(entry));
 }

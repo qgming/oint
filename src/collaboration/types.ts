@@ -1,81 +1,15 @@
+import type { CollaborationAgentView, CollaborationCardView, CollaborationDelegationView, CollaborationLetterView, CollaborationReceiptView, CollaborationStateView, CollaborationTeamView } from "oint-workbench";
 import { isNativeAgent, type NativeAgent } from "./native/types";
 
-export interface CollaborationAgent {
-  id: string;
-  parent: string;
-  name: string;
-  backend: string;
-  model: string;
-  member: boolean;
-  stopped: boolean;
-  cwd: string;
-  workspace?: { mode: "worktree"; branch: string; baseCommit: string; gitRoot: string } | null;
-  status: string;
-}
+export type CollaborationAgent = CollaborationAgentView;
+export type Delegation = CollaborationDelegationView;
+export type CollaborationTeam = CollaborationTeamView;
+export type TeamLetter = CollaborationLetterView;
+export type TeamCard = CollaborationCardView;
+export type ActionReceipt = CollaborationReceiptView;
 
-export interface Delegation {
-  taskId: string;
-  parent: string;
-  childSessionId: string;
-  requestId: string;
-  task: string;
-  status: string;
-  result: string;
-  turn: string;
-  createdAt: number;
-  finishedAt?: number | null;
-  notify: boolean;
-  prompt: string;
-  fingerprint: string;
-  freshContext: boolean;
-  restart: boolean;
-}
-
-export interface CollaborationTeam {
-  id: string;
-  name: string;
-  status: string;
-  minutes: string;
-}
-
-export interface TeamLetter {
-  id: string;
-  from: string;
-  to: string;
-  text: string;
-  kind: string;
-  createdAt: number;
-  delivered: boolean;
-  turn: string;
-  error: string;
-}
-
-export interface TeamCard {
-  id: string;
-  subject: string;
-  description: string;
-  owner: string;
-  status: string;
-  result: string;
-  blockedBy: string[];
-}
-
-export interface ActionReceipt {
-  caller: string;
-  request: string;
-  fingerprint: string;
-  result: string;
-}
-
-export interface CollaborationState {
-  root: string;
-  agents: CollaborationAgent[];
+export interface CollaborationState extends Omit<CollaborationStateView, "nativeAgents"> {
   nativeAgents?: NativeAgent[];
-  tasks: Delegation[];
-  team?: CollaborationTeam | null;
-  mailbox: TeamLetter[];
-  board: TeamCard[];
-  receipts: ActionReceipt[];
 }
 
 export type CollaborationTool = "oint_delegate" | "oint_team";

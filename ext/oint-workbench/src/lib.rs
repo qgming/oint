@@ -1,5 +1,6 @@
 //! A typed, narrow business bridge. Durable state and process execution belong
 //! to the application runtime, never to a view or a message subscription.
+mod collaboration_dto;
 #[path = "dto.rs"]
 mod dto;
 #[path = "files.rs"]
@@ -20,6 +21,7 @@ use std::{
 
 use nsh_core::{element::Local, prelude::*};
 
+use collaboration_dto::CollaborationStateView;
 use dto::*;
 use files::{DirectoryPage, FilePreview};
 use git::{GitBranchesView, GitOverview};
@@ -49,7 +51,7 @@ impl Local for RuntimeLocal {
             slot.client.take()
         };
         if let Some(client) = client {
-            client.stop_and_join();
+            let _ = client.stop_and_join();
         }
     }
 }
@@ -317,7 +319,7 @@ impl Workbench {
         sys: System,
         project_id: String,
         path: String,
-    ) -> Result<String, String> {
+    ) -> Result<files::VerifiedImage, String> {
         let root = project_root(&sys, &project_id).await?;
         blocking(move || files::read_image(root, path))
             .await
@@ -329,12 +331,13 @@ impl Workbench {
         sys: System,
         project_id: String,
         path: String,
-    ) -> Result<String, String> {
+    ) -> Result<files::VerifiedImage, String> {
         if path.starts_with("image:") {
             bounded(&path, 96, "项目图片引用")?;
-            return current(&sys)?
+            let image = current(&sys)?
                 .call(false, |reply| Command::ProjectImage { icon: path, reply })
-                .await;
+                .await?;
+            return Ok(image);
         }
         let root = if project_id.is_empty() {
             None
@@ -1026,8 +1029,11 @@ impl Workbench {
             .await
     }
 
-    /// Returns the serialized collaboration state (subagents and team) for a session.
-    pub async fn collaboration_state(sys: System, session_id: String) -> Result<String, String> {
+    /// Returns the typed collaboration state (subagents and team) for a session.
+    pub async fn collaboration_state(
+        sys: System,
+        session_id: String,
+    ) -> Result<CollaborationStateView, String> {
         bounded(&session_id, 256, "会话 ID")?;
         current(&sys)?
             .call(false, |reply| Command::CollaborationState {
@@ -1064,14 +1070,20 @@ impl Workbench {
     /// Explicit shutdown waits off the engine thread. VM teardown has an
     /// independent synchronous cleanup path; it does not rely on a JS callback.
     pub async fn shutdown(sys: System) -> Result<bool, String> {
-        let client = current(&sys)?;
-        let result = client.call(true, Command::Shutdown).await;
-        if result.is_ok() {
-            blocking(move || client.stop_and_join())
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        result
+        let local = sys.locals.get::<RuntimeLocal>();
+        local.terminals.close_all();
+        let client = {
+            let mut slot = local.slot.lock().map_err(|_| "运行时锁已失效")?;
+            if slot.closed {
+                return Ok(true);
+            }
+            slot.closed = true;
+            slot.client.take().ok_or("工作台尚未初始化")?
+        };
+        blocking(move || client.stop_and_join())
+            .await
+            .map_err(|error| error.to_string())??;
+        Ok(true)
     }
 }
 

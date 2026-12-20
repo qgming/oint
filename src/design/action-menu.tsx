@@ -1,5 +1,5 @@
-import { Text, type JSX } from "nsh";
-import { Menu, MenuItem } from "nsh/base";
+import { signal, Text, type JSX } from "nsh";
+import { ContextMenu, Menu, MenuItem } from "nsh/base";
 import { MENU, MENU_ITEM } from "./controls";
 import { Icon, type IconName } from "./icons";
 import { Hint } from "./hint";
@@ -43,13 +43,26 @@ export function ActionMenuItem(props: {
 
 export function ActionMenu(props: {
   trigger: JSX.Element;
+  contextTrigger?(buttonMenu: JSX.Element): JSX.Element;
   items: readonly MenuAction[];
   open?: boolean;
   onOpenChange?(open: boolean): void;
 }) {
-  return <Menu open={props.open} onOpenChange={({ open }) => props.onOpenChange?.(open)}
+  const mode = signal<"button" | "context" | null>(null);
+  const controlled = props.open !== undefined;
+  const opened = (source: "button" | "context") => controlled ? props.open && (mode() == null || mode() === source) : mode() === source;
+  const changeOpen = (source: "button" | "context", open: boolean) => {
+    if (open) { mode.set(source); props.onOpenChange?.(true); }
+    else if (mode() === source || source === "button" && props.open) { mode.set(null); props.onOpenChange?.(false); }
+  };
+  const items = () => props.items.map((item) => <ActionMenuItem testID={item.testID} disabled={item.disabled} tooltip={item.tooltip}
+    presentation={item} onSelect={item.onSelect} />);
+  const buttonMenu = <Menu open={opened("button")} onOpenChange={({ open }) => changeOpen("button", open)}
     presentation="popover" placement="bottom" align="end" offset={6} popupClass={MENU} trigger={props.trigger}>
-    {props.items.map((item) => <ActionMenuItem testID={item.testID} disabled={item.disabled} tooltip={item.tooltip}
-      presentation={item} onSelect={item.onSelect} />)}
+    {items()}
   </Menu>;
+  return props.contextTrigger ? <ContextMenu open={opened("context")} onOpenChange={({ open }) => changeOpen("context", open)}
+    presentation="popover" offset={6} closeOnPressOutside={false} popupClass={MENU} trigger={props.contextTrigger(buttonMenu)}>
+    {items()}
+  </ContextMenu> : buttonMenu;
 }

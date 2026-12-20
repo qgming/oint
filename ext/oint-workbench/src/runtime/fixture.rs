@@ -23,6 +23,7 @@ impl Actor {
 pub(super) fn open(actor: &Actor, cwd: &str) -> Result<ManagedProcess, String> {
     let exe = actor.fixture.as_ref().ok_or("missing test fixture")?;
     let process = ManagedProcess::spawn(exe, &[], cwd).map_err(|error| error.to_string())?;
+    actor.track_process(&process);
     process
         .send(json!({"type":"init","id":"init"}))
         .map_err(|error| error.to_string())?;

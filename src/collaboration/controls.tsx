@@ -3,14 +3,8 @@ import { Button } from "nsh/base";
 import { OUTLINE_BUTTON } from "../design/controls";
 import type { CollaborationView } from "./controller";
 import { collaborationStatus, type CollaborationCopy } from "./copy";
-
-export function StatusDot(props: { status: string; size?: number }) {
-  const color = () => ["failed", "error", "errored"].includes(props.status) ? "bg-destructive"
-    : ["waiting", "awaitingApproval", "waiting-approval"].includes(props.status) ? "bg-amber-500"
-    : ["running", "queued", "dispatching", "starting", "in_progress"].includes(props.status) ? "bg-blue-500"
-    : props.status === "completed" || props.status === "active" || props.status === "idle" ? "bg-emerald-500" : "bg-muted-foreground/60";
-  return <View accessible={false} class={`shrink-0 rounded-full ${color()}`} style={{ width: props.size ?? 6, height: props.size ?? 6 }} />;
-}
+import { StatusDot } from "../design/status-dot";
+export { StatusDot } from "../design/status-dot";
 
 export function StatusLabel(props: { status: string; text: CollaborationCopy }) {
   return <View class="shrink-0 flex-row items-center gap-1.5"><StatusDot status={props.status} /><Text class="text-[11px] text-muted-foreground">{collaborationStatus(props.status, props.text)}</Text></View>;

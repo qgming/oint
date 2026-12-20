@@ -14,7 +14,9 @@ pub mod process;
 pub mod protocol;
 
 pub use jsonl::{DecodeError, JsonlDecoder};
-pub use process::{DisposeReport, ManagedProcess, ProcessError, ProcessEvent, ProcessOptions};
+pub use process::{
+    DisposeReport, ManagedProcess, ProcessError, ProcessEvent, ProcessOptions, ProcessStop,
+};
 pub use protocol::{
     ApprovalDecision, Backend, NativeEvent, PromptAttachment, Protocol, ProtocolError,
     ProtocolOptions, ProtocolOutput, TurnStatus,

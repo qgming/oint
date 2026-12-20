@@ -116,6 +116,8 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         sequence: 1,
         workspace_sequence: 1,
         catalog_sequence: 1,
+        global_sequence: 1,
+        session_sequences: vec![],
     });
     Actor {
         store,
@@ -125,6 +127,7 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         last: HashMap::new(),
         failures: HashMap::new(),
         catalog: None,
+        native_defaults: HashMap::new(),
         model_cache: Arc::new(crate::model_catalog::CatalogCache::open(
             &std::env::temp_dir().join("oint-test-cache-unused"),
         )),
@@ -133,6 +136,7 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         runtime_id,
         groups,
         native_tools: Vec::new(),
+        process_stops: Arc::new(Mutex::new(Vec::new())),
     }
 }
 
@@ -219,6 +223,215 @@ fn workspace_and_catalog_stamps_ignore_unrelated_preference_changes() {
     let workspace = case.actor.changes.borrow().clone();
     assert_eq!(workspace.workspace_sequence, catalog.workspace_sequence + 1);
     assert_eq!(workspace.catalog_sequence, catalog.catalog_sequence);
+}
+
+#[test]
+fn session_change_stamps_accumulate_and_fall_back_when_the_bounded_history_is_evicted() {
+    let case = setup();
+    let initial = case.actor.changes.borrow().clone();
+    case.actor.session_changed("first");
+    case.actor.session_changed("second");
+    case.actor.session_changed("first");
+    let scoped = case.actor.changes.borrow().clone();
+    assert_eq!(scoped.workspace_sequence, initial.workspace_sequence + 3);
+    assert_eq!(scoped.global_sequence, initial.global_sequence);
+    assert_eq!(scoped.catalog_sequence, initial.catalog_sequence);
+    assert_eq!(scoped.session_sequences.len(), 2);
+    assert_eq!(scoped.session_sequences[0].session_id, "second");
+    assert_eq!(scoped.session_sequences[1].session_id, "first");
+    assert_eq!(
+        scoped.session_sequences[1].sequence,
+        scoped.workspace_sequence
+    );
+    for index in 0..255 {
+        case.actor.session_changed(&format!("session-{index}"));
+    }
+    let evicted = case.actor.changes.borrow().clone();
+    assert_eq!(evicted.session_sequences.len(), 256);
+    assert_eq!(evicted.global_sequence, initial.global_sequence + 1);
+    assert!(
+        !evicted
+            .session_sequences
+            .iter()
+            .any(|entry| entry.session_id == "second")
+    );
+    case.actor.changed();
+    assert_eq!(
+        case.actor.changes.borrow().global_sequence,
+        evicted.global_sequence + 1
+    );
+}
+
+#[test]
+fn collaboration_session_changes_keep_a_global_fallback_for_related_views() {
+    let mut case = setup();
+    case.actor
+        .groups
+        .commit(
+            &case.actor.store,
+            collaboration::Group {
+                root: case.session_id.clone(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let initial = case.actor.changes.borrow().clone();
+    case.actor.session_changed(&case.session_id);
+    let changed = case.actor.changes.borrow().clone();
+    assert_eq!(changed.global_sequence, initial.global_sequence + 1);
+    assert_eq!(changed.workspace_sequence, initial.workspace_sequence + 1);
+}
+
+#[test]
+fn fresh_model_probes_replace_previously_cached_defaults() {
+    let mut case = setup();
+    let mut catalog: AgentCatalog = case.actor.store.agent_settings().unwrap().into();
+    let entry = &mut catalog.backends[0];
+    entry.default_model = "stale-default".into();
+    entry.default_reasoning_effort = "high".into();
+    let backend = entry.id.clone();
+    let identity = crate::model_catalog::backend_identity(entry);
+    case.actor.catalog = Some(catalog);
+    case.actor.handle(Command::ApplyModelCatalog {
+        backend,
+        identity,
+        catalog: ModelCatalogView {
+            models: vec![],
+            default_model: "fresh-default".into(),
+            default_reasoning_effort: "low".into(),
+        },
+    });
+    let entry = &case.actor.catalog.as_ref().unwrap().backends[0];
+    assert_eq!(entry.default_model, "fresh-default");
+    assert_eq!(entry.default_reasoning_effort, "low");
+}
+
+#[test]
+fn native_defaults_survive_late_probes_and_merge_only_observed_fields() {
+    let mut case = setup();
+    let mut catalog: AgentCatalog = case.actor.store.agent_settings().unwrap().into();
+    let backend = catalog.backends[0].id.clone();
+    let identity = crate::model_catalog::backend_identity(&catalog.backends[0]);
+    case.actor.catalog = Some(catalog.clone());
+    case.actor
+        .remember_native_defaults(&backend, &identity, Some("live-default".into()), None);
+    case.actor.handle(Command::ApplyModelCatalog {
+        backend: backend.clone(),
+        identity: identity.clone(),
+        catalog: ModelCatalogView {
+            models: vec![],
+            default_model: "stale-probe".into(),
+            default_reasoning_effort: "low".into(),
+        },
+    });
+    let entry = &case.actor.catalog.as_ref().unwrap().backends[0];
+    assert_eq!(entry.default_model, "live-default");
+    assert_eq!(entry.default_reasoning_effort, "low");
+    case.actor
+        .remember_native_defaults(&backend, &identity, None, Some("high".into()));
+    case.actor.handle(Command::ApplyModelCatalog {
+        backend: backend.clone(),
+        identity,
+        catalog: ModelCatalogView {
+            models: vec![],
+            default_model: "another-probe".into(),
+            default_reasoning_effort: "medium".into(),
+        },
+    });
+    let entry = &case.actor.catalog.as_ref().unwrap().backends[0];
+    assert_eq!(entry.default_model, "live-default");
+    assert_eq!(entry.default_reasoning_effort, "high");
+    catalog.backends[0].configured_path = "different-cli".into();
+    let identity = crate::model_catalog::backend_identity(&catalog.backends[0]);
+    case.actor.catalog = Some(catalog);
+    case.actor.handle(Command::ApplyModelCatalog {
+        backend,
+        identity,
+        catalog: ModelCatalogView {
+            models: vec![],
+            default_model: "replacement-default".into(),
+            default_reasoning_effort: "low".into(),
+        },
+    });
+    let entry = &case.actor.catalog.as_ref().unwrap().backends[0];
+    assert_eq!(entry.default_model, "replacement-default");
+    assert_eq!(entry.default_reasoning_effort, "low");
+}
+
+#[test]
+fn native_defaults_survive_discovery_without_leaking_to_replaced_clis() {
+    let mut case = setup();
+    let original = case.temp.path.join("original-agent.exe");
+    let replacement = case.temp.path.join("replacement-agent.exe");
+    fs::write(&original, b"fake CLI for passive discovery only").unwrap();
+    fs::write(
+        &replacement,
+        b"different fake CLI for passive discovery only",
+    )
+    .unwrap();
+    case.actor
+        .store
+        .configure_backend(
+            "codex",
+            true,
+            original.to_str().unwrap(),
+            "configured-default",
+        )
+        .unwrap();
+    case.actor.refresh_catalog().unwrap();
+    let identity = crate::model_catalog::backend_identity(
+        case.actor
+            .catalog
+            .as_ref()
+            .unwrap()
+            .backends
+            .iter()
+            .find(|entry| entry.id == "codex")
+            .unwrap(),
+    );
+    case.actor.remember_native_defaults(
+        "codex",
+        &identity,
+        Some("native-default".into()),
+        Some("high".into()),
+    );
+    let refreshed = case.actor.refresh_catalog().unwrap();
+    let entry = refreshed
+        .backends
+        .iter()
+        .find(|entry| entry.id == "codex")
+        .unwrap();
+    assert_eq!(entry.default_model, "native-default");
+    assert_eq!(entry.default_reasoning_effort, "high");
+    case.actor
+        .store
+        .configure_backend(
+            "codex",
+            true,
+            replacement.to_str().unwrap(),
+            "replacement-default",
+        )
+        .unwrap();
+    let refreshed = case.actor.refresh_catalog().unwrap();
+    let entry = refreshed
+        .backends
+        .iter()
+        .find(|entry| entry.id == "codex")
+        .unwrap();
+    assert_eq!(entry.default_model, "replacement-default");
+    assert!(entry.default_reasoning_effort.is_empty());
+    assert!(case.actor.connections.is_empty());
+}
+
+#[test]
+fn startup_diagnostics_preserve_extension_failure_not_just_the_hint() {
+    let diagnostic = "\nError: Failed to load extension rtk.ts: spawn UNKNOWN\nHint: Start without extensions using pi -ne\n";
+    let detail = execution::startup_diagnostic(diagnostic);
+    assert!(detail.starts_with("Error: Failed to load extension"));
+    assert!(detail.contains("spawn UNKNOWN"));
+    assert!(detail.contains("Hint:"));
+    assert!(execution::startup_diagnostic(&"a".repeat(5000)).len() <= 2048);
 }
 
 #[test]
@@ -1096,6 +1309,38 @@ fn active_archive_is_rejected_without_disrupting_turn_and_rename_is_allowed() {
     assert_eq!(archived.title, "Renamed while active");
     assert_eq!(case.actor.page(&session, None).unwrap().items.len(), 2);
     case.actor.shutdown().expect("release owned process");
+}
+
+#[test]
+fn shutdown_interrupts_all_live_turns_before_disposing_owned_processes() {
+    let mut case = setup();
+    let session = case.session_id.clone();
+    case.actor
+        .start(&session, "shutdown-live-turn", "still running", true, false)
+        .unwrap();
+    pump_until(&mut case.actor, |actor| {
+        !actor.connections[&session].approvals.is_empty()
+    });
+    let stop = case.actor.connections[&session].process.stop_handle();
+    let started = Instant::now();
+    case.actor.shutdown().expect("shutdown fixture actor");
+    assert!(started.elapsed() < SHUTDOWN_TIMEOUT);
+    assert!(!stop.is_active());
+    let replay = case
+        .actor
+        .store
+        .start_turn(&session, "shutdown-live-turn", "still running")
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.status, TurnStatus::Interrupted);
+    assert!(
+        case.actor
+            .store
+            .pending_approvals(&session)
+            .unwrap()
+            .is_empty()
+    );
+    case.actor.shutdown().expect("shutdown is idempotent");
 }
 
 #[test]

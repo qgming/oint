@@ -12,6 +12,7 @@ import { BackendEditor } from "./backend-editor";
 import { ThemePicker } from "./theme-picker";
 import { BuiltinTools } from "./builtin-tools";
 import { AboutSection } from "./about-section";
+import type { UpdateController } from "./update-controller";
 
 export type SettingsPage = "general" | "cli" | "tools" | "archive" | "about";
 export type SettingsAppearance = "system" | "light" | "dark";
@@ -45,6 +46,7 @@ export interface SettingsDialogProps {
   onOpenSession?: (sessionId: string) => void;
   /** Host's actual NSH build version. */
   version?: string;
+  updater?: UpdateController;
 }
 
 const EMPTY_CATALOG: AgentCatalog = {
@@ -363,7 +365,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
             </>}
           </View>
           <View class="flex-col" role="tabpanel" accessibilityLabel="关于" testID="settings-page-about" style={{ display: page() === "about" ? "flex" : "none" }}>
-            <AboutSection version={props.version} />
+            <AboutSection version={props.version} updater={props.updater} />
           </View>
         </Scroll>
         {(discardPrompt() || working() || dirty()) && <View class="min-h-11 shrink-0 justify-center px-5 py-2">

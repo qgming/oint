@@ -120,7 +120,7 @@ fn disk_catalog_cache_persists_and_populates_backends_immediately() {
     };
     let cache = CatalogCache::open(&dir);
     cache.put(&entry.id, backend_identity(&entry), &catalog);
-    assert!(cache.is_fresh(&entry));
+    assert!(cache.get(&entry).is_some());
 
     // Reopen from disk and confirm populate() hydrates BackendView instantly.
     let reopened = CatalogCache::open(&dir);
@@ -133,6 +133,37 @@ fn disk_catalog_cache_persists_and_populates_backends_immediately() {
     assert_eq!(fresh.default_model, "gpt-5.3-codex");
     assert_eq!(fresh.default_reasoning_effort, "high");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn disk_catalog_cache_rejects_expired_defaults() {
+    let cache = cache();
+    let entry = backend();
+    cache.put(
+        &entry.id,
+        backend_identity(&entry),
+        &ModelCatalogView {
+            default_model: "stale-model".into(),
+            default_reasoning_effort: "stale-effort".into(),
+            models: vec![crate::dto::ModelView {
+                id: "stale-model".into(),
+                label: "Stale model".into(),
+                description: String::new(),
+                aliases: vec![],
+                reasoning_efforts: vec![],
+                default_reasoning_effort: String::new(),
+            }],
+        },
+    );
+    cache
+        .entries
+        .lock()
+        .unwrap()
+        .get_mut(&entry.id)
+        .unwrap()
+        .updated_at -= CACHE_TTL_SECS;
+
+    assert!(cache.get(&entry).is_none());
 }
 
 fn cache() -> CatalogCache {
@@ -327,6 +358,80 @@ fn failed_refreshes_remove_stale_commands_and_retry_after_the_short_ttl() {
             .commands
             .is_ok()
     );
+}
+
+#[test]
+fn forced_capability_refresh_reads_current_defaults_even_when_the_probe_cache_is_fresh() {
+    let cache = cache();
+    let mut entry = backend();
+    entry.id = "opencode".into();
+    let root = Path::new("project");
+    cache
+        .load_with(&entry, root, "", false, || {
+            let mut catalog = probe_catalog();
+            catalog.models.as_mut().unwrap().default_model = "group/freegpt".into();
+            Ok(catalog)
+        })
+        .unwrap();
+    let fresh = cache
+        .load_with(&entry, root, "", true, || {
+            let mut catalog = probe_catalog();
+            catalog.models.as_mut().unwrap().default_model = "provider/actual".into();
+            Ok(catalog)
+        })
+        .unwrap();
+    assert_eq!(fresh.models.unwrap().default_model, "provider/actual");
+    let cached = cache
+        .load_with(&entry, root, "", false, || {
+            panic!("ordinary queries still reuse the fresh initialization result")
+        })
+        .unwrap();
+    assert_eq!(cached.models.unwrap().default_model, "provider/actual");
+}
+
+#[test]
+fn forced_refresh_does_not_reuse_a_probe_that_was_already_in_flight() {
+    let cache = Arc::new(cache());
+    let entry = backend();
+    let root = PathBuf::from("project");
+    let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
+    let (release_sender, release_receiver) = std::sync::mpsc::channel();
+
+    let first_cache = cache.clone();
+    let first_entry = entry.clone();
+    let first_root = root.clone();
+    let first = std::thread::spawn(move || {
+        first_cache
+            .load_with(&first_entry, &first_root, "", false, || {
+                entered_sender.send(()).unwrap();
+                release_receiver.recv().unwrap();
+                let mut catalog = probe_catalog();
+                catalog.models.as_mut().unwrap().default_model = "group/freegpt".into();
+                Ok(catalog)
+            })
+            .unwrap()
+    });
+    entered_receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+
+    let refresh_cache = cache.clone();
+    let refresh_entry = entry.clone();
+    let refresh_root = root.clone();
+    let refresh = std::thread::spawn(move || {
+        refresh_cache
+            .load_with(&refresh_entry, &refresh_root, "", true, || {
+                let mut catalog = probe_catalog();
+                catalog.models.as_mut().unwrap().default_model = "provider/actual".into();
+                Ok(catalog)
+            })
+            .unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(10));
+    release_sender.send(()).unwrap();
+    first.join().unwrap();
+    let refreshed = refresh.join().unwrap();
+    assert_eq!(refreshed.models.unwrap().default_model, "provider/actual");
 }
 
 #[test]

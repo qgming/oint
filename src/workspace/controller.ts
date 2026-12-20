@@ -60,6 +60,8 @@ export function createWorkspace() {
   let disposed = false;
   let refreshQueued = false;
   let overviewQueued = false;
+  let messagesQueued = false;
+  let workbenchMessagesPending = false;
   let refreshTask: Promise<void> | undefined;
   let refreshVersion = 0;
   const messageList = signal<ListRef | undefined>(undefined);
@@ -228,25 +230,30 @@ export function createWorkspace() {
   };
 
   // Coalesce watcher notifications into one reader and discard stale message pages.
-  const refresh = (readOverview = true): Promise<void> => {
+  const refresh = (readOverview = true, readMessages = true): Promise<void> => {
     if (workbenchRefreshTimer) {
       clearTimeout(workbenchRefreshTimer);
       workbenchRefreshTimer = undefined;
       readOverview = true;
+      readMessages ||= workbenchMessagesPending;
+      workbenchMessagesPending = false;
     }
     refreshQueued = true;
     overviewQueued ||= readOverview;
+    messagesQueued ||= readMessages;
     if (refreshTask) return refreshTask;
     refreshTask = (async () => {
       while (refreshQueued && !disposed) {
         refreshQueued = false;
         const needsOverview = overviewQueued;
+        const needsMessages = messagesQueued;
         overviewQueued = false;
+        messagesQueued = false;
         try {
           const requestedVersion = refreshVersion;
           const next = needsOverview ? await overview() : state();
           if (disposed) return;
-          if (refreshVersion !== requestedVersion) { refreshQueued = true; overviewQueued ||= needsOverview; continue; }
+          if (refreshVersion !== requestedVersion) { refreshQueued = true; overviewQueued ||= needsOverview; messagesQueued ||= needsMessages; continue; }
           batch(() => {
             if (needsOverview) state.set(reconcileOverview(state(), next));
             if (pendingSession() && next.sessions.some((item) => item.id === pendingSession()!.id)) pendingSession.set(null);
@@ -262,6 +269,10 @@ export function createWorkspace() {
               page.set(null);
               error.set(next.error || EMPTY);
             });
+            continue;
+          }
+          if (!needsMessages && page()?.sessionId === id && page()?.runtimeId === next.runtimeId) {
+            error.set(next.error || EMPTY);
             continue;
           }
           const version = refreshVersion;
@@ -308,9 +319,9 @@ export function createWorkspace() {
               }, 0);
             }
             scrollLatestOnRefresh = false;
-          } else refreshQueued = true;
+          } else { refreshQueued = true; messagesQueued = true; }
         } catch (reason) {
-          if (reason === STALE_REFRESH) { refreshQueued = true; continue; }
+          if (reason === STALE_REFRESH) { refreshQueued = true; messagesQueued = true; continue; }
           showError(reason);
         }
       }
@@ -320,11 +331,14 @@ export function createWorkspace() {
     });
     return refreshTask;
   };
-  const scheduleWorkbenchRefresh = () => {
+  const scheduleWorkbenchRefresh = (readMessages: boolean) => {
+    workbenchMessagesPending ||= readMessages;
     if (disposed || workbenchRefreshTimer) return;
     workbenchRefreshTimer = setTimeout(() => {
       workbenchRefreshTimer = undefined;
-      if (!disposed) void refresh();
+      const needsMessages = workbenchMessagesPending;
+      workbenchMessagesPending = false;
+      if (!disposed) void refresh(true, needsMessages);
     }, 16);
   };
 
@@ -333,15 +347,16 @@ export function createWorkspace() {
     initialize().then(async (initial) => {
       if (disposed) return;
       batch(() => { state.set(initial); ready.set(true); });
-      let lastStamp: ChangeStamp = { runtimeId: initial.runtimeId, sequence: initial.sequence, workspaceSequence: initial.workspaceSequence, catalogSequence: 0 };
+      let lastStamp: ChangeStamp = { runtimeId: initial.runtimeId, sequence: initial.sequence, workspaceSequence: initial.workspaceSequence, catalogSequence: 0, globalSequence: 0, sessionSequences: [] };
       try { lastStamp = { ...await Promise.resolve(changeStamp()), runtimeId: initial.runtimeId, workspaceSequence: initial.workspaceSequence }; } catch {}
       if (disposed) return;
       stop = watch((stamp) => {
         if (disposed) return;
         const workspaceChanged = hasWorkbenchChange(stamp, lastStamp);
         const catalogChanged = hasWorkbenchChange(stamp, lastStamp, "catalog");
+        const sessionChanged = hasWorkbenchChange(stamp, lastStamp, { sessionId: selectedSession() });
         lastStamp = stamp;
-        if (workspaceChanged) scheduleWorkbenchRefresh();
+        if (workspaceChanged) scheduleWorkbenchRefresh(sessionChanged);
         if (catalogChanged) void loadCatalog();
       }, "all");
       void loadCatalog();
@@ -461,16 +476,6 @@ export function createWorkspace() {
     if (!current || current.atLatest === following) return;
     page.set({ ...current, atLatest: following });
     if (following && changed) void refresh(false);
-  };
-  const setArchivedView = (value: boolean) => {
-    if (archivedView() === value) return;
-    saveSelectedDraft();
-    archivedView.set(value);
-    selectedSession.set(EMPTY);
-    invalidateMessageRequests();
-    page.set(null);
-    persist("selectedSession", EMPTY);
-    void refresh(false);
   };
   const archiveOrRestore = (session: Session) => {
     if (isActive(session.status)) return;
@@ -687,7 +692,7 @@ export function createWorkspace() {
     state, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded,
     inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
     sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, search, searchOpen, archivedView,
-    selectFileProject, saveExpanded, setArchivedView, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
+    selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,

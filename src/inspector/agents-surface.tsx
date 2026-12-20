@@ -9,7 +9,7 @@ import { agentDisplayName } from "../collaboration/agent-name";
 import { nativeSelection } from "../collaboration/native/types";
 import { collaborationCopy, collaborationStatus, type CollaborationCopy } from "../collaboration/copy";
 import { StatusDot } from "../collaboration/controls";
-import { activeDelegation, descendantAgents, descendantNativeAgents, participantName, parseCollaborationState, type CollaborationAgent, type CollaborationLanguage, type CollaborationState, type Delegation } from "../collaboration/types";
+import { activeDelegation, descendantAgents, descendantNativeAgents, participantName, type CollaborationAgent, type CollaborationLanguage, type CollaborationState, type Delegation } from "../collaboration/types";
 import { ConversationMessageRow } from "../conversation/message-row";
 import { createConversationRows, type ConversationRow } from "../conversation/conversation-rows";
 import type { Message, Project, Session } from "../workbench";
@@ -92,7 +92,7 @@ function AgentRow(props: { agent: CollaborationAgent; task?: Delegation; parent:
   const status = () => props.task?.status ?? props.agent.status;
   const details = () => [agentDisplayName(props.agent.name), backendLabel(props.agent.backend), props.agent.model, collaborationStatus(status(), props.text), props.parent !== "lead" ? agentDisplayName(props.parent) : "", props.agent.cwd, props.agent.workspace?.mode === "worktree" ? props.agent.workspace.branch : "", props.task?.task].filter(Boolean).join(" · ");
   return <Button testID={`agent-row-${props.agent.id}`} class={`${ROW} h-[38px] min-w-0 w-full gap-2.5`} tooltip={<Hint text={details()} />} accessibilityLabel={details()} onPress={props.onSelect}>
-    <View class="relative shrink-0"><AgentIcon backend={props.agent.backend} size={18} /><View class="absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-background"><StatusDot status={status()} size={7} /></View></View>
+    <View class="relative shrink-0"><AgentIcon backend={props.agent.backend} size={18} /><View class="absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-background"><StatusDot testID={`agent-status-${props.agent.id}`} status={status()} size={7} /></View></View>
     <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{agentDisplayName(props.agent.name)}</Text>
   </Button>;
 }
@@ -149,7 +149,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   });
   const toggleTask = (id: string) => expanded.update((previous) => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const collaborationState = computed(() => timeline.page()?.collaborationState);
-  const collaboration = computed(() => collaborationState() ? parseCollaborationState(collaborationState()!) : view.state());
+  const collaboration = computed(() => collaborationState() ?? view.state());
   const detailCollaboration = computed(() => {
     const state = collaboration();
     return state ? { ...state, mailbox: state.mailbox.filter((letter) => letter.to !== agent()?.id || letter.kind === "receipt") } : null;

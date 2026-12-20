@@ -161,14 +161,19 @@ impl Actor {
         Ok(())
     }
 
-    pub(crate) fn collaboration_state(&self, caller: &str) -> Result<String, String> {
+    pub(crate) fn collaboration_state(
+        &self,
+        caller: &str,
+    ) -> Result<CollaborationStateView, String> {
         session(self, caller)?;
         let root = self.groups.root_of(caller);
         let group = self.groups.snapshot(&root).unwrap_or_else(|| Group {
             root,
             ..Group::default()
         });
-        serde_json::to_string(&group).map_err(|error| error.to_string())
+        CollaborationStateView::from_value(
+            serde_json::to_value(group).map_err(|error| error.to_string())?,
+        )
     }
 
     pub(crate) fn collaboration_action(

@@ -61,7 +61,7 @@ pub(crate) fn save(store: &Workbench, project: &str, icon: &str) -> Result<Strin
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn source(store: &Workbench, icon: &str) -> Result<String, String> {
+pub(crate) fn source(store: &Workbench, icon: &str) -> Result<crate::files::VerifiedImage, String> {
     let hash = icon.strip_prefix("image:").ok_or("项目图片引用无效")?;
     let mut bytes = Vec::new();
     while bytes.len() < MAX_IMAGE_BYTES + 1 {
@@ -76,7 +76,9 @@ pub(crate) fn source(store: &Workbench, icon: &str) -> Result<String, String> {
         }
     }
     let mime = image_type(&bytes)?;
-    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+    Ok(crate::files::VerifiedImage::from_verified_bytes(
+        bytes, mime,
+    ))
 }
 
 #[cfg(test)]
@@ -130,10 +132,9 @@ mod tests {
         let icon = save(&store, &project.id, &data_url).expect("save project image");
 
         assert!(icon.starts_with("image:"));
-        assert_eq!(
-            source(&store, &icon).expect("read saved project image"),
-            data_url
-        );
+        let image = source(&store, &icon).expect("read saved project image");
+        assert_eq!(image.mime, "image/png");
+        assert_eq!(image.bytes(), png);
     }
 
     #[test]

@@ -313,7 +313,7 @@ test("immediate queued send cancels the active turn before dispatching the selec
   expect(app.shows("id:queued-messages")).toBe(false);
 });
 
-test("renames and archives a session, then restores it from history", async () => {
+test("renames and archives a session, then views and restores it through archive settings", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
   await app.press("id:navigation-history-session-session-2-menu");
@@ -325,18 +325,18 @@ test("renames and archives a session, then restores it from history", async () =
   await app.press("id:navigation-history-session-session-2-menu");
   await app.press("id:navigation-history-session-session-2-archive");
   await app.waitUntil(() => model.overview.sessions[0]?.archived === true);
-  await app.press("label:显示已归档会话");
-  await app.waitFor("text:Renamed session");
-  await app.press("id:navigation-history-session-session-2");
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-archive");
+  await app.waitFor("id:settings-archived-session-2");
+  await app.press("id:settings-open-archive-session-2");
   await app.waitFor("id:message-input");
   expect(app.enabled("id:message-input")).toBe(false);
   expect(app.enabled("id:send-message")).toBe(false);
   expect(app.texts()).toContain("已归档会话为只读");
-  await app.press("id:navigation-history-session-session-2-menu");
-  await app.press("id:navigation-history-session-session-2-archive");
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-archive");
+  await app.press("id:settings-restore-session-2");
   await app.waitUntil(() => model.overview.sessions[0]?.archived === false);
-  await app.press("label:显示最近会话");
-  await app.waitFor("text:Renamed session");
 });
 
 test("scrolling toward history loads an exclusive page without losing the latest reading anchor", async () => {

@@ -48,27 +48,6 @@ pub(super) fn prepare(actor: &mut Actor, group: &Group, input: &Value) -> Result
     if configuration.get("cli").is_none_or(Value::is_null) {
         configuration["cli"] = json!(current.backend.as_str());
     }
-    if configuration.get("model").is_none_or(Value::is_null) {
-        let model = if configuration["cli"] == current.backend.as_str() {
-            current.model.as_str()
-        } else {
-            ""
-        };
-        configuration["model"] = json!(model);
-    }
-    if configuration
-        .get("reasoningEffort")
-        .is_none_or(Value::is_null)
-    {
-        let effort = if configuration["cli"] == current.backend.as_str()
-            && configuration["model"] == current.model
-        {
-            current.reasoning_effort.as_str()
-        } else {
-            ""
-        };
-        configuration["reasoningEffort"] = json!(effort);
-    }
     if configuration.get("workspace").is_none_or(Value::is_null) {
         configuration["workspace"] = json!(
             old_agent

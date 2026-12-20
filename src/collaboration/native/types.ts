@@ -1,3 +1,4 @@
+import type { NativeCollaborationAgentView } from "oint-workbench";
 import { NATIVE_TRANSCRIPT_MESSAGE_PREFIX, type Message } from "../../workbench";
 
 export interface NativeMessage {
@@ -12,19 +13,7 @@ export interface NativeMessage {
   version: number;
 }
 
-export interface NativeAgent {
-  id: string;
-  owner: string;
-  backend: string;
-  model: string;
-  parentId: string;
-  parentToolId: string;
-  name: string;
-  instruction: string;
-  status: string;
-  startedAt: number;
-  updatedAt: number;
-  truncated: boolean;
+export interface NativeAgent extends NativeCollaborationAgentView {
   messages?: NativeMessage[];
 }
 

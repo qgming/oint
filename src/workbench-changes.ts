@@ -1,6 +1,6 @@
 import { Workbench, type ChangeStamp } from "oint-workbench";
 
-export type ChangeScope = "workspace" | "catalog" | "all";
+export type ChangeScope = "workspace" | "catalog" | "all" | { sessionId: string | (() => string) };
 type ChangeListener = { scope: ChangeScope; immediate: boolean };
 interface WorkbenchChangeBridge {
   changeStamp(): ChangeStamp | Promise<ChangeStamp>;
@@ -9,6 +9,15 @@ interface WorkbenchChangeBridge {
 
 export function hasWorkbenchChange(next: ChangeStamp, previous: ChangeStamp | undefined, scope: ChangeScope = "workspace") {
   if (!previous || next.runtimeId !== previous.runtimeId) return true;
+  if (typeof scope !== "string") {
+    if (!hasWorkbenchChange(next, previous, "workspace")) return false;
+    const sessionId = typeof scope.sessionId === "function" ? scope.sessionId() : scope.sessionId;
+    if (!sessionId) return false;
+    if (next.globalSequence == null || previous.globalSequence == null || !next.sessionSequences || !previous.sessionSequences) return true;
+    if (next.globalSequence !== previous.globalSequence) return true;
+    const version = (stamp: ChangeStamp) => stamp.sessionSequences.find((entry) => entry.sessionId === sessionId)?.sequence ?? 0;
+    return version(next) !== version(previous);
+  }
   const version = (stamp: ChangeStamp) => scope === "workspace" ? stamp.workspaceSequence ?? stamp.sequence
     : scope === "catalog" ? stamp.catalogSequence ?? stamp.sequence : stamp.sequence;
   return version(next) !== version(previous);

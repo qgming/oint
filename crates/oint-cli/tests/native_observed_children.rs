@@ -21,7 +21,7 @@ fn protocol(backend: Backend) -> Protocol {
     let started = native.start("D:/project").unwrap();
     if let Some(request) = started.outbound.first() {
         native
-            .ingest(json!({"id":request["id"],"result":{"sessionId":"root"}}))
+            .ingest(json!({"id":request["id"],"result":if backend == Backend::Codex { json!({"thread":{"id":"root"}}) } else { json!({"sessionId":"root"}) }}))
             .unwrap();
     }
     native.prompt("Run the parent task").unwrap();
@@ -37,7 +37,7 @@ fn child(events: Vec<NativeEvent>, expected: &str) -> ChildUpdate {
             }
             _ => None,
         })
-        .last()
+        .next_back()
         .expect("child session update")
 }
 

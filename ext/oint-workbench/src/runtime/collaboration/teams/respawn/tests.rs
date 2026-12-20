@@ -47,7 +47,7 @@ fn member(group: &mut Group, actor: &Actor) -> Agent {
 }
 
 #[test]
-fn respawn_inherits_worktree_and_matching_model_effort_and_creates_a_fresh_worktree() {
+fn respawn_inherits_worktree_and_cli_defaults_and_creates_a_fresh_worktree() {
     let mut case = setup();
     let mut group = Group {
         root: case.root.clone(),
@@ -72,7 +72,7 @@ fn respawn_inherits_worktree_and_matching_model_effort_and_creates_a_fresh_workt
 
     assert_ne!(prepared.agent.id, old.id);
     assert_eq!(prepared.agent.workspace.as_ref().unwrap().mode, "worktree");
-    assert_eq!(prepared.agent.model, "current-model");
+    assert_eq!(prepared.agent.model, "");
     assert!(Path::new(&prepared.agent.cwd).join("README.md").is_file());
     assert_ne!(prepared.agent.cwd, old.cwd);
     assert!(old_cwd.join("README.md").is_file());
@@ -99,12 +99,12 @@ fn respawn_inherits_worktree_and_matching_model_effort_and_creates_a_fresh_workt
         persisted.permission_mode,
         oint_core::PermissionMode::AskForApproval
     );
-    assert_eq!(prepared.participant.model, "current-model");
-    assert_eq!(prepared.participant.reasoning_effort, "low");
+    assert_eq!(prepared.participant.model, "");
+    assert_eq!(prepared.participant.reasoning_effort, "");
 }
 
 #[test]
-fn model_change_drops_inherited_effort_but_same_configuration_keeps_it() {
+fn respawn_explicit_model_or_cli_changes_keep_unspecified_effort_empty() {
     let mut case = setup();
     let mut group = Group {
         root: case.root.clone(),
@@ -126,7 +126,7 @@ fn model_change_drops_inherited_effort_but_same_configuration_keeps_it() {
         &json!({"name":"engineer","reasoningEffort":""}),
     )
     .unwrap();
-    assert_eq!(actual.participant.model, "teammate-model");
+    assert_eq!(actual.participant.model, "");
     assert_eq!(actual.participant.reasoning_effort, "");
     let actual = prepare(
         &mut case.actor,
@@ -137,6 +137,37 @@ fn model_change_drops_inherited_effort_but_same_configuration_keeps_it() {
     assert_eq!(actual.participant.backend, oint_core::BackendId::Claude);
     assert_eq!(actual.participant.model, "");
     assert_eq!(actual.participant.reasoning_effort, "");
+}
+
+#[test]
+fn respawn_keeps_the_members_cli_but_reads_its_defaults_instead_of_old_models() {
+    let mut case = setup();
+    let mut group = Group {
+        root: case.root.clone(),
+        ..Group::default()
+    };
+    let old = member(&mut group, &case.actor);
+    case.actor
+        .store
+        .configure_session_with_effort(
+            &old.id,
+            "opencode",
+            "group/freegpt",
+            "ask-for-approval",
+            "high",
+        )
+        .unwrap();
+    for input in [
+        json!({"name":"engineer"}),
+        json!({"name":"engineer","cli":null,"model":null,"reasoningEffort":null}),
+    ] {
+        let actual = prepare(&mut case.actor, &group, &input).unwrap();
+        assert_eq!(actual.agent.backend, "opencode");
+        assert_eq!(actual.participant.backend, oint_core::BackendId::OpenCode);
+        assert!(actual.agent.model.is_empty());
+        assert!(actual.participant.model.is_empty());
+        assert!(actual.participant.reasoning_effort.is_empty());
+    }
 }
 
 #[test]

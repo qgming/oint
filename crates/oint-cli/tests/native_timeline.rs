@@ -65,6 +65,34 @@ fn acp_statuses_normalize_and_statusless_updates_do_not_fabricate_completion() {
 }
 
 #[test]
+fn claude_child_command_initialization_never_changes_the_parent_catalog_or_session() {
+    let mut native = protocol(Backend::Claude);
+    native
+        .ingest(json!({"type":"system","subtype":"init","session_id":"root","slash_commands":["parent"]}))
+        .unwrap();
+    for subtype in ["init", "commands_changed"] {
+        let output = native
+            .ingest(json!({"type":"system","subtype":subtype,"agent_id":"child","session_id":"child-session","slash_commands":["child-only"]}))
+            .unwrap();
+        assert_eq!(native.session_id(), Some("root"));
+        assert!(!output.events.is_empty());
+        assert!(output.events.iter().all(|event| matches!(event,
+            NativeEvent::ChildSessionUpdate { session_id, .. } if session_id == "child"
+        )));
+        assert!(output.outbound.is_empty());
+    }
+    let parent = native
+        .ingest(json!({"type":"system","subtype":"commands_changed","session_id":"root","slash_commands":["parent-next"]}))
+        .unwrap();
+    assert!(
+        parent
+            .events
+            .iter()
+            .any(|event| matches!(event, NativeEvent::CommandsChanged { .. }))
+    );
+}
+
+#[test]
 fn claude_child_stream_isolated_from_parent_with_reasoning_and_tools() {
     let mut native = protocol(Backend::Claude);
     native.ingest(json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"parent-message"}}})).unwrap();

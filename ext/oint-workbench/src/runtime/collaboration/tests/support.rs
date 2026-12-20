@@ -81,6 +81,8 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         sequence: 1,
         workspace_sequence: 1,
         catalog_sequence: 1,
+        global_sequence: 1,
+        session_sequences: vec![],
     });
     let actor = Actor {
         store,
@@ -90,12 +92,14 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         last: HashMap::new(),
         failures: HashMap::new(),
         catalog: Some(catalog),
+        native_defaults: HashMap::new(),
         model_cache: Arc::new(crate::model_catalog::CatalogCache::open(&directory)),
         error: None,
         changes,
         runtime_id,
         groups,
         native_tools: vec![],
+        process_stops: Default::default(),
     };
     Case {
         actor,

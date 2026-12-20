@@ -169,6 +169,85 @@ test("a recycled response uses its own process expansion and restores the previo
   expect(app.accessibility("id:process-recycled-first")?.expanded).toBe(true);
 });
 
+async function openNativeTraceRow() {
+  const workbench = fakeWorkbench();
+  type NativePage = { items: { id: string; sequence: number; source: string; role: string; createdAt: number; text: string; textBytes: number; textTruncated: boolean }[]; nextBefore: null };
+  const reads: { agent: string; resolve(page: NativePage): void; reject(reason: Error): void }[] = [];
+  const app = await open("./fixtures/trace-row.tsx", {
+    width: 1_000, height: 720, platform: "windows", modules: {
+      ...workbench.modules,
+      "oint-workbench": {
+        ...workbench.modules["oint-workbench"],
+        "Workbench.nativeTranscriptPage": (_owner: string, _backend: string, agent: string) => new Promise<NativePage>((resolve, reject) => reads.push({ agent, resolve, reject })),
+      },
+    },
+  });
+  const selection = app.press("id:trace-select-native");
+  await app.waitUntil(() => reads.length === 1);
+  const page = (text: string): NativePage => ({ items: text ? [{ id: "native-task", sequence: 1, source: "native-tool-event", role: "user", createdAt: 1_000, text, textBytes: new TextEncoder().encode(text).length, textTruncated: false }] : [], nextBefore: null });
+  return { app, reads, page, selection };
+}
+
+test("native subagent trace retains its successful body during delayed empty and failed background refreshes", async () => {
+  const { app, reads, page, selection } = await openNativeTraceRow();
+  const task = "Successful native task stays visible.";
+  reads[0]!.resolve(page(task));
+  await selection;
+  await app.waitFor("text:" + task);
+  const refresh = app.press("id:trace-advance");
+  await app.waitUntil(() => reads.length === 2);
+  expect(app.texts()).toContain(task);
+  expect(app.texts()).not.toContain("正在读取任务提示词…");
+  reads[1]!.resolve(page(""));
+  await refresh;
+  await app.waitUntil(() => !app.texts().includes("正在读取任务提示词…"));
+  expect(app.texts()).toContain(task);
+  expect(app.texts()).not.toContain("原生记录中暂无任务提示词。");
+  const failedRefresh = app.press("id:trace-advance");
+  await app.waitUntil(() => reads.length === 3);
+  reads[2]!.reject(new Error("Background native read failed."));
+  await failedRefresh;
+  await app.waitFor("text:Background native read failed.");
+  expect(app.texts()).toContain(task);
+});
+
+test("native subagent trace clears the old body on identity changes and ignores stale requests", async () => {
+  const { app, reads, page, selection } = await openNativeTraceRow();
+  const previous = "Previous native task.";
+  reads[0]!.resolve(page(previous));
+  await selection;
+  await app.waitFor("text:" + previous);
+  const refresh = app.press("id:trace-advance");
+  await app.waitUntil(() => reads.length === 2);
+  const switched = app.press("id:trace-native-switch");
+  await app.waitUntil(() => reads.length === 3);
+  expect(reads[2]!.agent).toBe("second-native-reviewer");
+  expect(app.texts()).not.toContain(previous);
+  expect(app.texts()).toContain("正在读取任务提示词…");
+  reads[1]!.resolve(page("Stale native task must not return."));
+  reads[2]!.resolve(page("New native task."));
+  await Promise.all([refresh, switched]);
+  await app.waitFor("text:New native task.");
+  expect(app.texts()).not.toContain("Stale native task must not return.");
+  expect(app.texts()).not.toContain(previous);
+});
+
+test("native subagent trace prefers inline task and result records over the cached transcript", async () => {
+  const { app, reads, page, selection } = await openNativeTraceRow();
+  reads[0]!.resolve(page("Cached native task."));
+  await selection;
+  await app.waitFor("text:Cached native task.");
+  await app.press("id:trace-native-inline");
+  await app.waitFor("text:Inline event task takes priority.");
+  expect(app.texts()).not.toContain("Cached native task.");
+  expect(reads).toHaveLength(1);
+  await app.press("id:trace-native-inline-result");
+  await app.press("id:trace-step-native-tool-event");
+  await app.waitFor("text:Inline event result takes priority.");
+  expect(reads).toHaveLength(1);
+});
+
+
 test("model labels truncate after twenty Unicode code points", () => {
   expect(truncateModelLabel("Claude Opus 4.6 Thinking")).toBe("Claude Opus 4.6 Thin…");
   expect(truncateModelLabel("模型🙂".repeat(8))).toBe("模型🙂".repeat(6) + "模型…");

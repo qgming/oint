@@ -332,11 +332,19 @@ impl From<(String, String)> for PreferenceView {
 }
 
 #[derive(Clone, Debug, JsObject)]
+pub struct SessionChangeStamp {
+    pub session_id: String,
+    pub sequence: u32,
+}
+
+#[derive(Clone, Debug, JsObject)]
 pub struct ChangeStamp {
     pub runtime_id: String,
     pub sequence: u32,
     pub workspace_sequence: u32,
     pub catalog_sequence: u32,
+    pub global_sequence: u32,
+    pub session_sequences: Vec<SessionChangeStamp>,
 }
 
 #[derive(Clone, Debug, JsObject)]
@@ -373,7 +381,7 @@ pub struct SessionPage {
     pub active_turn_id: Option<String>,
     pub last_status: Option<String>,
     pub error: Option<String>,
-    pub collaboration_state: Option<String>,
+    pub collaboration_state: Option<crate::collaboration_dto::CollaborationStateView>,
 }
 
 #[derive(Clone, Debug, JsObject)]

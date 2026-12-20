@@ -25,12 +25,39 @@ function nsh {
         sha256 = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
         size = $archive.Length
     }
-    if ($Arguments -contains '--previous') {
-        $patchName = "$([System.IO.Path]::GetFileNameWithoutExtension($archive.Name)).from-0.1.4.patch"
-        if ($fixture.name -ne 'missing-patch') {
-            Set-Content -LiteralPath (Join-Path $outputDirectory $patchName) -Value 'Incremental patch fixture' -Encoding utf8NoBOM -NoNewline
+    $deltas = @()
+    for ($index = 0; $index -lt $Arguments.Count; $index += 1) {
+        if ($Arguments[$index] -ne '--previous') { continue }
+        $previousName = [System.IO.Path]::GetFileName($Arguments[$index + 1])
+        if ($previousName -notmatch '^Oint-(?<version>.+)-windows-x86_64.zip$') { throw "Invalid fixture archive: $previousName" }
+        $previousVersion = $Matches.version
+        $patchName = "$($archive.BaseName).from-$previousVersion.patch"
+        $patchPath = Join-Path $outputDirectory $patchName
+        $patchContent = "Incremental patch fixture $previousVersion"
+        if ($fixture.name -ne 'missing-patch') { Set-Content -LiteralPath $patchPath -Value $patchContent -Encoding utf8NoBOM -NoNewline }
+        $patchHash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($patchContent)))
+        $deltas += @{
+            from = $previousVersion
+            base = '1' * 64
+            result = '2' * 64
+            url = "$releaseUrl/$patchName"
+            sha256 = $patchHash
+            size = [System.Text.Encoding]::UTF8.GetByteCount($patchContent)
         }
-        $asset.deltas = @(@{ from = '0.1.4'; url = "$releaseUrl/$patchName" })
+    }
+    if ($deltas.Count) {
+        switch ($fixture.name) {
+            'invalid-delta-from' { $deltas[0].from = '0.1.3' }
+            'invalid-delta-size' { $deltas[0].size += 1 }
+            'invalid-delta-hash' { $deltas[0].sha256 = 'f' * 64 }
+            'invalid-delta-base' { $deltas[0].base = '' }
+            'invalid-delta-result' { $deltas[0].result = 'invalid' }
+            'invalid-delta-url' { $deltas[0].url = 'https://example.invalid/patch' }
+            'duplicate-delta' { $deltas += $deltas[0] }
+            'orphan-patch' { Set-Content -LiteralPath (Join-Path $outputDirectory "$($archive.BaseName).from-0.1.2.patch") -Value 'orphan patch' -Encoding utf8NoBOM }
+        }
+        if ($fixture.name -ne 'missing-delta') { $asset.deltas = $deltas }
+        if ($fixture.name -eq 'missing-delta') { $asset.deltas = @() }
     }
     if ($fixture.name -eq 'invalid-zip-size') { $asset.size += 1 }
     if ($fixture.name -eq 'invalid-zip-hash') { $asset.sha256 = 'invalid' }
@@ -56,18 +83,31 @@ try {
     Set-Content -LiteralPath $notesPath -Value 'Release notes fixture' -Encoding utf8NoBOM
     Set-Content -LiteralPath $keyPath -Value 'Signing key fixture' -Encoding utf8NoBOM
     $previousPath = Join-Path $sandbox 'Oint-0.1.4-windows-x86_64.zip'
+    $olderPreviousPath = Join-Path $sandbox 'Oint-0.1.3-windows-x86_64.zip'
     $invalidPreviousPath = Join-Path $sandbox 'Oint-0.1.4.zip'
     Set-Content -LiteralPath $previousPath -Value 'Previous package fixture' -Encoding utf8NoBOM
+    Set-Content -LiteralPath $olderPreviousPath -Value 'Older previous package fixture' -Encoding utf8NoBOM
     Set-Content -LiteralPath $invalidPreviousPath -Value 'Invalid previous package fixture' -Encoding utf8NoBOM
     $cases = @(
         @{ name = 'full'; previous = $false; failure = $null },
         @{ name = 'incremental'; previous = $true; failure = $null },
+        @{ name = 'multiple-previous'; previous = $true; failure = $null },
         @{ name = 'missing-patch'; previous = $true; failure = 'NSH generated no incremental patch' },
+        @{ name = 'missing-delta'; previous = $true; failure = 'one incremental patch per previous archive' },
+        @{ name = 'duplicate-delta'; previous = $true; failure = 'one incremental patch per previous archive' },
+        @{ name = 'orphan-patch'; previous = $true; failure = 'one incremental patch per previous archive' },
+        @{ name = 'invalid-delta-from'; previous = $true; failure = 'source version does not match' },
+        @{ name = 'invalid-delta-size'; previous = $true; failure = 'incremental patch size or hash' },
+        @{ name = 'invalid-delta-hash'; previous = $true; failure = 'incremental patch size or hash' },
+        @{ name = 'invalid-delta-base'; previous = $true; failure = 'incremental base or result hash is invalid' },
+        @{ name = 'invalid-delta-result'; previous = $true; failure = 'incremental base or result hash is invalid' },
+        @{ name = 'invalid-delta-url'; previous = $true; failure = 'incremental URL is not pinned' },
         @{ name = 'invalid-zip-size'; previous = $false; failure = 'Windows ZIP size or hash' },
         @{ name = 'invalid-zip-hash'; previous = $false; failure = 'Windows ZIP size or hash' },
         @{ name = 'invalid-url'; previous = $false; failure = 'URL is not pinned to this release' },
         @{ name = 'missing-signature'; previous = $false; failure = 'signature was not generated' },
-        @{ name = 'invalid-previous'; previous = $true; failure = 'not a Windows x64 NSH update archive' }
+        @{ name = 'invalid-previous'; previous = $true; failure = 'not a Windows x64 NSH update archive' },
+        @{ name = 'duplicate-previous'; previous = $true; failure = 'version is current or duplicated' }
     )
     foreach ($fixture in $cases) {
         $outputDirectory = Join-Path $sandbox $fixture.name
@@ -79,6 +119,8 @@ try {
         }
         if ($fixture.previous) {
             $arguments.PreviousArchive = if ($fixture.name -eq 'invalid-previous') { $invalidPreviousPath } else { $previousPath }
+            if ($fixture.name -eq 'multiple-previous') { $arguments.PreviousArchive = @($previousPath, $olderPreviousPath) }
+            if ($fixture.name -eq 'duplicate-previous') { $arguments.PreviousArchive = @($previousPath, $previousPath) }
         }
         $failure = $null
         $metadata = $null
@@ -94,7 +136,11 @@ try {
         Assert-Package ($metadata.signaturePath -ceq (Join-Path $outputDirectory 'latest.json.sig')) 'The update signature must be returned.'
         if ($fixture.previous) {
             $patchPath = Join-Path $outputDirectory 'Oint-0.1.5-windows-x86_64.from-0.1.4.patch'
-            Assert-Package ($metadata.patchPaths.Count -eq 1 -and $metadata.patchPaths[0] -ceq $patchPath) 'Incremental patch names must exclude the ZIP extension.'
+            $expectedCount = if ($fixture.name -eq 'multiple-previous') { 2 } else { 1 }
+            Assert-Package ($metadata.patchPaths.Count -eq $expectedCount -and $metadata.patchPaths -ccontains $patchPath) 'Incremental patch names must exclude the ZIP extension and cover each previous archive.'
+            if ($fixture.name -eq 'multiple-previous') {
+                Assert-Package ($metadata.patchPaths -ccontains (Join-Path $outputDirectory 'Oint-0.1.5-windows-x86_64.from-0.1.3.patch')) 'Every previous archive must have a generated patch.'
+            }
         } else {
             Assert-Package ($metadata.patchPaths.Count -eq 0) 'A full update must not require an incremental patch.'
         }

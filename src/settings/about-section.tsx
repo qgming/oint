@@ -1,54 +1,30 @@
 import { appInfo, cleanup, Image, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, TextView } from "nsh/base";
-import { checkForUpdate, downloadUpdate, installAndRestart, type AppUpdate, type UpdateProgress } from "nsh/updater";
 import logo from "../../assets/branding/oint.png";
 import { Icon } from "../design/icons";
 import { CARD_BUTTON, ICON_BUTTON, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from "../design/controls";
 import { downloadPercentage, downloadStatusText } from "./update-progress";
+import { createUpdateController, type UpdateController } from "./update-controller";
 
 interface AboutSectionProps {
   version?: string;
+  updater?: UpdateController;
 }
 
-type UpdateStatus = "idle" | "checking" | "current" | "available" | "downloading" | "installing" | "error";
 const AUTHOR_URL = "https://github.com/qgming";
 const REPOSITORY_URL = "https://github.com/qgming/oint";
 
 export function AboutSection(props: AboutSectionProps) {
   const application = appInfo();
-  const updateStatus = signal<UpdateStatus>("idle");
-  const update = signal<AppUpdate | null>(null);
-  const updateError = signal("");
-  const downloadProgress = signal<UpdateProgress | null>(null);
+  const updater = props.updater ?? createUpdateController({ development: application.development });
+  const { status: updateStatus, update, error: updateError, progress: downloadProgress } = updater;
   const notesOpen = signal(false);
   let disposed = false;
-  let downloadController: AbortController | undefined;
-  let startupCheck: number | undefined;
 
   cleanup(() => {
     disposed = true;
-    downloadController?.abort();
-    clearTimeout(startupCheck);
+    if (!props.updater) updater.dispose();
   });
-
-  const updateBusy = () => updateStatus() === "checking" || updateStatus() === "downloading" || updateStatus() === "installing";
-  const checkUpdates = async () => {
-    if (disposed || updateBusy()) return;
-    updateStatus.set("checking");
-    updateError.set("");
-    update.set(null);
-    downloadProgress.set(null);
-    try {
-      const available = await checkForUpdate({ locale: "zh-CN" });
-      if (disposed) return;
-      update.set(available);
-      updateStatus.set(available ? "available" : "current");
-    } catch (reason) {
-      if (disposed) return;
-      updateError.set(errorMessage(reason));
-      updateStatus.set("error");
-    }
-  };
 
   const openUrlSafely = async (url: string) => {
     if (disposed) return;
@@ -61,33 +37,6 @@ export function AboutSection(props: AboutSectionProps) {
     }
   };
 
-  const downloadAvailableUpdate = async () => {
-    const available = update();
-    if (disposed || !available || (updateStatus() !== "available" && updateStatus() !== "error")) return;
-    if (!available.canInstall) {
-      await openUrlSafely(available.url);
-      return;
-    }
-    updateStatus.set("downloading");
-    updateError.set("");
-    downloadProgress.set(null);
-    downloadController = new AbortController();
-    try {
-      await downloadUpdate((progress) => { if (!disposed) downloadProgress.set(progress); }, { signal: downloadController.signal });
-      if (disposed) return;
-      updateStatus.set("installing");
-      await installAndRestart();
-    } catch (reason) {
-      if (disposed) return;
-      updateError.set(errorMessage(reason));
-      updateStatus.set("error");
-    } finally {
-      downloadController = undefined;
-    }
-  };
-
-  startupCheck = setTimeout(() => { void checkUpdates(); }, 0);
-
   const currentVersion = () => {
     const version = application.version ?? props.version;
     return (version ? `版本 ${version}` : "版本信息不可用")
@@ -97,18 +46,21 @@ export function AboutSection(props: AboutSectionProps) {
   const versionText = () => (updateStatus() === "available" || updateStatus() === "error") && update()
     ? `发现新版本！${update()!.version}`
     : updateStatus() === "downloading" ? "正在下载更新"
-      : updateStatus() === "installing" ? "下载完成，正在准备重启安装…"
+      : updateStatus() === "installing" ? "正在准备更新…"
+        : updateStatus() === "readyOnQuit" ? `新版本 ${update()!.version} 已就绪`
         : currentVersion();
   const actionText = () => updateStatus() === "checking" ? "检查中…"
     : updateStatus() === "downloading" ? "下载中…"
       : updateStatus() === "installing" ? "安装中…"
-        : update() ? "下载更新" : "检查更新";
+        : updateStatus() === "readyOnQuit" ? "重启安装"
+          : update() ? "下载更新" : "检查更新";
   const statusText = () => {
     switch (updateStatus()) {
       case "checking": return "正在后台检查更新…";
       case "current": return application.development ? "开发运行不执行自动更新检查，请前往 GitHub 查看。" : "当前已是最新版本。";
       case "downloading": return downloadStatusText(downloadProgress());
-      case "installing": return "更新已下载，正在重启并安装…";
+      case "installing": return "更新已下载，正在准备安装…";
+      case "readyOnQuit": return updater.canRestart() ? "更新已就绪，退出软件后自动安装，也可立即重启。" : "更新已就绪，退出软件后自动安装；请先完成运行中的任务再重启。";
       default: return "";
     }
   };
@@ -127,9 +79,10 @@ export function AboutSection(props: AboutSectionProps) {
         {!!statusText() && <Text testID="settings-update-status" accessibilityLiveRegion="polite" class="text-[11px] leading-4 text-muted-foreground">{statusText()}</Text>}
         {!!updateError() && <Text role="alert" testID="settings-update-error" class="text-[11px] leading-4 text-destructive">{updateError()}</Text>}
       </View>
-      <Button testID="settings-update-action" class={update() ? PRIMARY_BUTTON + " shrink-0" : OUTLINE_BUTTON + " shrink-0"} disabled={updateBusy()} busy={updateStatus() === "checking" || updateStatus() === "downloading" || updateStatus() === "installing"} onPress={() => { if (update()) void downloadAvailableUpdate(); else void checkUpdates(); }}>
-        <Icon name={update() ? "download" : "refresh"} size={14} class={updateStatus() === "checking" ? "animate-spin motion-reduce:animate-none" : ""} />
-        <Text>{actionText()}</Text>
+      {updateStatus() === "downloading" && <Button testID="settings-update-cancel" class={QUIET_BUTTON + " shrink-0"} onPress={updater.cancel}>取消</Button>}
+      <Button testID="settings-update-action" class={(update() ? PRIMARY_BUTTON : OUTLINE_BUTTON) + " shrink-0 flex-row gap-2"} disabled={updater.busy() || (updateStatus() === "readyOnQuit" && !updater.canRestart())} onPress={() => { if (updateStatus() === "readyOnQuit") void updater.restart(); else if (update()) void updater.download(); else void updater.check(); }}>
+        <View testID="settings-update-action-icon"><Icon name={updater.busy() ? "loader" : updateStatus() === "readyOnQuit" ? "refresh" : update() ? "download" : "refresh"} size={14} class={updater.busy() ? "animate-spin motion-reduce:animate-none" : ""} /></View>
+        <Text testID="settings-update-action-label">{actionText()}</Text>
       </Button>
     </View>
 
@@ -154,8 +107,8 @@ export function AboutSection(props: AboutSectionProps) {
       {update()!.notes ? <Scroll testID="settings-update-notes-content" class="h-[320px] min-h-0 rounded-lg bg-muted/20" contentClass="p-3"><TextView markdown={update()!.notes!} links="open" selectable class="text-xs leading-5 text-muted-foreground" classes={{ root: "gap-2", heading1: "text-base font-semibold text-foreground", heading2: "text-sm font-semibold text-foreground", heading3: "text-[13px] font-semibold text-foreground", code: "rounded bg-muted px-1 font-mono", codeBlock: "rounded-md bg-muted p-2 font-mono text-[11px]", link: "text-primary underline" }} /></Scroll> : <Text class="text-xs leading-5 text-muted-foreground">此版本没有提供更新日志。</Text>}
       <View class="flex-row items-center justify-end gap-2">
         <Button class={QUIET_BUTTON} onPress={() => notesOpen.set(false)}>关闭</Button>
-        {update()!.canInstall && <Button testID="settings-install-update" class={PRIMARY_BUTTON} onPress={() => { notesOpen.set(false); void downloadAvailableUpdate(); }}><Icon name="download" size={14} /><Text>下载更新</Text></Button>}
-        {!update()!.canInstall && <Button testID="settings-install-update" class={PRIMARY_BUTTON} onPress={() => { notesOpen.set(false); void downloadAvailableUpdate(); }}><Icon name="external" size={14} /><Text>前往下载</Text></Button>}
+        {updateStatus() === "readyOnQuit" ? <Button testID="settings-install-update" class={PRIMARY_BUTTON + " flex-row gap-2"} disabled={!updater.canRestart()} onPress={() => { notesOpen.set(false); void updater.restart(); }}><Icon name="refresh" size={14} /><Text>重启安装</Text></Button>
+          : <Button testID="settings-install-update" class={PRIMARY_BUTTON + " flex-row gap-2"} disabled={updater.busy()} onPress={() => { notesOpen.set(false); void updater.download(); }}><Icon name={update()!.canInstall ? "download" : "external"} size={14} /><Text>{update()!.canInstall ? "下载更新" : "前往下载"}</Text></Button>}
       </View>
     </Dialog>}
   </View>;

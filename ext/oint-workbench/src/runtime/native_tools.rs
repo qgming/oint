@@ -180,7 +180,7 @@ impl Actor {
                             if let Err(error) = connection.process.send_control(frame) {
                                 self.failures
                                     .insert(session.into(), format!("协作结果投递未确认：{error}"));
-                                self.changed();
+                                self.session_changed(session);
                                 break;
                             }
                         }
@@ -191,7 +191,7 @@ impl Actor {
                             session.into(),
                             format!("协作结果不属于当前原生请求：{error}"),
                         );
-                        self.changed();
+                        self.session_changed(session);
                     }
                 }
             }

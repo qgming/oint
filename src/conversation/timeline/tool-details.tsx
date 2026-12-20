@@ -43,14 +43,18 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
   const lightboxOpen = signal(false);
   const natural = signal<{ width: number; height: number } | null>(null);
   let request = 0;
+  let imageLease: { source: string; release(): void } | undefined;
+  const releaseImage = () => { imageLease?.release(); imageLease = undefined; };
 
-  cleanup(() => { request += 1; });
+  cleanup(() => { request += 1; releaseImage(); });
 
   effect(() => {
     const current = props.src;
     const targetPath = props.path;
     const projectId = props.projectId;
     const id = ++request;
+    image.set("");
+    releaseImage();
     queueMicrotask(() => {
       if (id !== request) return;
       natural.set(null);
@@ -71,8 +75,9 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
       loading.set(true);
       readLocalImage(projectId, targetPath)
         .then((preview) => {
-          if (id !== request) return;
-          image.set(preview);
+          if (id !== request) { preview.release(); return; }
+          imageLease = preview;
+          image.set(preview.source);
           loading.set(false);
         })
         .catch((reason) => {
@@ -113,7 +118,7 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
               accessibilityLabel={label()}
               style={{ width: thumbSize().width, height: thumbSize().height, objectFit: "contain" }}
               onLoad={({ size }) => natural.set(size)}
-              onError={() => { error.set("无法解码此图片"); image.set(""); }}
+              onError={() => { error.set("无法解码此图片"); image.set(""); releaseImage(); }}
             />
           </Button>
           <ImageLightbox

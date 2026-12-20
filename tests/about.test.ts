@@ -9,7 +9,7 @@ const availableUpdate = {
   shell: false,
 };
 
-async function openAbout(modules: NonNullable<OpenOptions["modules"]> = {}, savedPreferences: Record<string, string> = {}) {
+async function openApplication(modules: NonNullable<OpenOptions["modules"]> = {}, savedPreferences: Record<string, string> = {}) {
   const workbench = fakeWorkbench();
   for (const [key, value] of Object.entries(savedPreferences)) workbench.model.preferences.set(key, value);
   const app = await open("../App.tsx", {
@@ -26,6 +26,11 @@ async function openAbout(modules: NonNullable<OpenOptions["modules"]> = {}, save
     },
   });
   await app.waitFor("id:empty-state");
+  return app;
+}
+
+async function openAbout(modules: NonNullable<OpenOptions["modules"]> = {}, savedPreferences: Record<string, string> = {}) {
+  const app = await openApplication(modules, savedPreferences);
   await app.press("id:navigation-settings");
   await app.waitFor("id:settings-dialog");
   await app.press("id:settings-tab-about");
@@ -151,4 +156,88 @@ test("opening and closing settings preserves the current conversation", async ()
   await app.press("id:settings-close");
   expect(app.shows("id:settings-dialog")).toBe(false);
   expect(app.shows("id:message-input")).toBe(true);
+});
+
+test("application startup checks once before settings and reopening settings does not recheck", async () => {
+  let checks = 0;
+  const app = await openApplication({
+    "nsh/updater": { checkForUpdate: () => { checks += 1; return availableUpdate; } },
+  });
+  await app.waitFor("id:navigation-update-hint");
+  expect(checks).toBe(1);
+  expect(app.shows("id:settings-dialog")).toBe(false);
+  expect(app.accessibility("id:navigation-update-hint")?.label).toBe("新版本 0.2.1");
+  const settings = app.layout("id:navigation-settings")!;
+  const update = app.layout("id:navigation-update-hint")!;
+  expect(update.x).toBeGreaterThan(settings.x + settings.width - 1);
+  for (let opening = 0; opening < 2; opening += 1) {
+    await app.press("id:navigation-settings");
+    await app.press("id:settings-tab-about");
+    await app.waitFor("id:settings-update-version");
+    await app.press("id:settings-tab-general");
+    await app.press("id:settings-tab-about");
+    expect(checks).toBe(1);
+    await app.press("id:settings-close");
+  }
+});
+
+test("standalone settings leaves update checks manual", async () => {
+  let checks = 0;
+  const app = await openStandaloneAbout({
+    "nsh/updater": { checkForUpdate: () => { checks += 1; return availableUpdate; } },
+  });
+  expect(checks).toBe(0);
+  await app.press("id:settings-update-action");
+  await app.waitFor("id:settings-update-version");
+  expect(checks).toBe(1);
+});
+
+test("sidebar download shares progress with settings and keeps the downloading icon on the left", async () => {
+  let downloads = 0;
+  let stages = 0;
+  let restarts = 0;
+  let finish: (() => void) | undefined;
+  const app = await openApplication({
+    "nsh/updater": {
+      checkForUpdate: availableUpdate,
+      downloadUpdate: () => { downloads += 1; return new Promise<void>((resolve) => { finish = resolve; }); },
+      installOnQuit: () => { stages += 1; },
+      installAndRestart: () => { restarts += 1; },
+    },
+  });
+  await app.waitFor("id:navigation-update-hint");
+  const download = app.press("id:navigation-update-hint");
+  await app.waitUntil(() => downloads === 1);
+  expect(app.accessibility("id:navigation-update-hint")?.label).toBe("下载中");
+  expect(app.enabled("id:navigation-update-hint")).toBe(false);
+  const settings = app.press("id:navigation-settings");
+  await app.waitFor("id:settings-dialog");
+  const about = app.press("id:settings-tab-about");
+  await app.waitFor("text:下载中…");
+  expect(app.enabled("id:settings-update-action")).toBe(false);
+  const icon = app.layout("id:settings-update-action-icon")!;
+  const label = app.layout("id:settings-update-action-label")!;
+  expect(icon.x + icon.width <= label.x).toBe(true);
+  finish?.();
+  await Promise.all([download, settings, about]);
+  await app.waitFor("text:重启安装");
+  expect(stages).toBe(1);
+  expect(restarts).toBe(0);
+});
+
+test("sidebar download retries a failed download without repeating the update check", async () => {
+  let checks = 0;
+  let downloads = 0;
+  const app = await openApplication({
+    "nsh/updater": {
+      checkForUpdate: () => { checks += 1; return availableUpdate; },
+      downloadUpdate: () => { downloads += 1; throw new Error("Retryable download failure."); },
+    },
+  });
+  await app.waitFor("id:navigation-update-hint");
+  await app.press("id:navigation-update-hint");
+  expect(app.accessibility("id:navigation-update-hint")?.label).toBe("重试更新");
+  await app.press("id:navigation-update-hint");
+  expect(downloads).toBe(2);
+  expect(checks).toBe(1);
 });

@@ -30,10 +30,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.97.0
         with:
           targets: x86_64-pc-windows-msvc
-          components: rustfmt
+          components: clippy, rustfmt
 
       - name: Cache Rust build
         uses: actions/cache@v4
@@ -67,6 +67,9 @@ jobs:
       - name: Test release preparation
         run: ./scripts/release/prepare.tests.ps1
 
+      - name: Test release packaging
+        run: ./scripts/release/package.tests.ps1
+
       - name: Check application
         run: nsh check
 
@@ -75,6 +78,9 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --locked --workspace --all-targets --no-fail-fast
+
+      - name: Run Rust lints
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run NSH tests
         run: nsh test --jobs 2 --junit .nsh/ci-test-results.xml

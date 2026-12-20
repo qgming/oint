@@ -152,12 +152,12 @@ pub(super) fn prepare_agent(
         backend
     };
     let catalog = actor.agent_catalog()?;
-    let available = catalog
+    catalog
         .backends
         .iter()
         .find(|item| item.id == backend && item.enabled && item.available)
         .ok_or("所选 CLI 当前不可用，请检查 Agent CLI 设置")?;
-    let (model, effort) = configuration::select(&parent, available, input)?;
+    let (model, effort) = configuration::select(input)?;
     if model.starts_with('-')
         || model.chars().any(char::is_control)
         || effort.starts_with('-')

@@ -238,7 +238,13 @@ mod tests {
     #[test]
     fn claude_pdf_and_acp_resources_keep_real_content_blocks() {
         let pdf = attachment("manual.pdf", "application/pdf", "C:/docs/manual.pdf");
-        let claude = prompt_content(Backend::Claude, &Value::Null, "", &[pdf.clone()]).unwrap();
+        let claude = prompt_content(
+            Backend::Claude,
+            &Value::Null,
+            "",
+            std::slice::from_ref(&pdf),
+        )
+        .unwrap();
         assert_eq!(claude[0]["type"], "document");
         assert_eq!(claude[0]["source"]["media_type"], "application/pdf");
 

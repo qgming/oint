@@ -71,8 +71,6 @@ impl Protocol {
             });
         let effort = if !self.options.reasoning_effort.is_empty() {
             self.options.reasoning_effort.clone()
-        } else if option.is_some_and(|option| acp_contains(&option["options"], "default")) {
-            "default".to_owned()
         } else {
             self.started = true;
             return Ok(());
@@ -132,6 +130,9 @@ impl Protocol {
         let mut out = ProtocolOutput::default();
         if let Some(method) = string(&value, "method") {
             let params = value.get("params").cloned().unwrap_or(Value::Null);
+            if self.acp_child_permission_request(&value, &mut out) {
+                return Ok(out);
+            }
             if method == "session/update"
                 && self.start_pending
                 && self.session_id().is_none()
@@ -273,6 +274,11 @@ impl Protocol {
                 Request::Commands => {
                     return Err(ProtocolError::InvalidState(
                         "command response routed to ACP backend",
+                    ));
+                }
+                Request::ChildRead(_) | Request::ChildParentRead { .. } => {
+                    return Err(ProtocolError::InvalidState(
+                        "child read response routed to ACP backend",
                     ));
                 }
             }
