@@ -35,7 +35,7 @@ if ([Uri]::UnescapeDataString($asset.url) -cne $expectedUrl) { throw 'Update man
 if (([string]$update.notes).TrimEnd() -cne $notes.TrimEnd()) { throw 'Update manifest does not include the release notes.' }
 $signaturePath = "$manifestPath.sig"
 if (-not (Test-Path -LiteralPath $signaturePath -PathType Leaf)) { throw 'Update manifest signature was not generated.' }
-$patches = @(Get-ChildItem -LiteralPath $OutputDirectory -Filter "$($archive.Name).from-*.patch" -File)
+$patches = @(Get-ChildItem -LiteralPath $OutputDirectory -Filter "$($archive.BaseName).from-*.patch" -File)
 if ($PreviousArchive -and $patches.Count -lt 1) { throw 'The previous update archive was provided, but NSH generated no incremental patch.' }
 
 [pscustomobject]@{
