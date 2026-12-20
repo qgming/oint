@@ -9,7 +9,7 @@ import { agentDisplayName } from "../collaboration/agent-name";
 import { nativeSelection } from "../collaboration/native/types";
 import { collaborationCopy, collaborationStatus, type CollaborationCopy } from "../collaboration/copy";
 import { StatusDot } from "../collaboration/controls";
-import { activeDelegation, descendantAgents, descendantNativeAgents, participantName, parseCollaborationState, type CollaborationAgent, type CollaborationLanguage, type Delegation } from "../collaboration/types";
+import { activeDelegation, descendantAgents, descendantNativeAgents, participantName, parseCollaborationState, type CollaborationAgent, type CollaborationLanguage, type CollaborationState, type Delegation } from "../collaboration/types";
 import { ConversationMessageRow } from "../conversation/message-row";
 import { createConversationRows, type ConversationRow } from "../conversation/conversation-rows";
 import type { Message, Project, Session } from "../workbench";
@@ -17,9 +17,68 @@ import { backendLabel } from "../configuration";
 import { QUIET_BUTTON, ROW } from "../design/controls";
 import { AgentIcon, Icon } from "../design/icons";
 import { createKeyedListSource } from "../list-source";
+import { reuseRows } from "../records";
 import { Hint } from "../design/hint";
 
 const EMPTY_MESSAGES: Message[] = [];
+
+function incomingBody(text: string, kind: string): string {
+  const lines = text.split("\n");
+  const instruction = "，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子代理；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。";
+  return kind === "task" && lines[0] === "[Oint 团队 / independent teammate]"
+    && lines[1]?.startsWith("你是团队成员 ") && lines[1].endsWith(instruction) && lines[2] === ""
+    ? lines.slice(3).join("\n") : text;
+}
+
+export function agentDetailMessages(messages: Message[], agentId: string, state: CollaborationState | null | undefined, completeHistory: boolean): Message[] {
+  const tasks = state?.tasks.filter((task) => task.childSessionId === agentId) ?? [];
+  const letters = state?.mailbox.filter((letter) => letter.to === agentId && letter.kind !== "receipt" && letter.delivered) ?? [];
+  const representedTasks = new Set<string>();
+  const representedLetters = new Set<string>();
+  const normalized = messages.flatMap((message): Message[] => {
+    if (message.role !== "user") return [message];
+    const task = tasks.find((item) => (!item.turn || item.turn === message.turnId) && (item.task === message.text || !!item.prompt && (item.prompt === message.text || message.textTruncated && !!message.text && item.prompt.startsWith(message.text))));
+    if (task) {
+      representedTasks.add(task.taskId);
+      return [task.task === message.text ? message : { ...message, text: task.task, textBytes: new TextEncoder().encode(task.task).length, textTruncated: false }];
+    }
+    const internal = /^\[Oint (?:团队消息|team messages)/.test(message.text);
+    const payload = internal ? message.text.split("\n").slice(1).join("\n") : message.text;
+    const body = internal ? payload.replace(/^(?:来自|from) [^\n]*\n/i, "") : payload;
+    const content = `\n${payload.replace(/\r\n/g, "\n")}\n`;
+    const matchingLetters = letters.filter((item) => !item.turn || item.turn === message.turnId);
+    const included = matchingLetters.filter((item) => item.text === body || incomingBody(item.text, item.kind) === body || internal && !!item.text && (content.includes(`\n${item.text.replace(/\r\n/g, "\n")}\n`) || message.textTruncated && !!body && item.text.startsWith(body)));
+    if (!included.length) return [message];
+    const available = included.filter((item) => !representedLetters.has(item.id));
+    if (!internal && !available.length) return [message];
+    return (internal ? available : available.slice(0, 1)).map((letter, index): Message => {
+      representedLetters.add(letter.id);
+      const text = incomingBody(letter.text, letter.kind);
+      return { ...message, id: index === 0 ? message.id : `${message.id}-letter-${letter.id}`, turnId: "", text, textBytes: new TextEncoder().encode(text).length, textTruncated: false };
+    });
+  });
+  if (!completeHistory) return normalized;
+  const missing = tasks.filter((task) => !representedTasks.has(task.taskId));
+  const synthetic = missing.map((task): Message => ({
+    id: `agent-task-prompt-${task.taskId}`, sequence: 0, role: "user", createdAt: task.createdAt,
+    turnId: task.turn && normalized.some((message) => message.role === "user" && message.turnId === task.turn) ? "" : task.turn || `agent-task-${task.taskId}`, turnStartedAt: null, turnFinishedAt: task.finishedAt ?? null,
+    backend: state?.agents.find((agent) => agent.id === agentId)?.backend ?? "", turnStatus: activeDelegation(task.status) ? "running" : task.status,
+    toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0,
+    text: task.task, textBytes: new TextEncoder().encode(task.task).length, textTruncated: false,
+  }));
+  for (const letter of letters) {
+    if (representedLetters.has(letter.id)) continue;
+    const text = incomingBody(letter.text, letter.kind);
+    synthetic.push({
+      id: `agent-incoming-message-${letter.id}`, sequence: 0, role: "user", createdAt: letter.createdAt,
+      turnId: "", turnStartedAt: null, turnFinishedAt: null,
+      backend: state?.agents.find((agent) => agent.id === agentId)?.backend ?? "", turnStatus: "completed",
+      toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0,
+      text, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
+    });
+  }
+  return synthetic.length ? [...synthetic, ...normalized].sort((first, second) => first.createdAt - second.createdAt || first.sequence - second.sequence) : normalized;
+}
 
 export interface AgentsSurfaceProps {
   session?: Session | null;
@@ -43,8 +102,9 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   const view = createCollaborationView(() => props.session);
   const selected = signal("");
   const expanded = signal<Set<string>>(new Set());
-  const agents = computed(() => descendantAgents(view.state(), props.session?.id ?? "").filter((agent) => !agent.member));
-  const agent = computed(() => agents().find((item) => item.id === selected()));
+  const descendants = computed(() => descendantAgents(view.state(), props.session?.id ?? ""));
+  const agents = computed(() => descendants().filter((agent) => !agent.member));
+  const agent = computed(() => descendants().find((item) => item.id === selected()));
   const nativeAgents = computed(() => descendantNativeAgents(view.state(), props.session?.id ?? ""));
   const nativeAgent = computed(() => nativeAgents().find((item) => nativeSelection(item) === selected() || item.id === selected()));
   const tasks = computed(() => view.state()?.tasks.filter((item) => item.childSessionId === selected()).sort((first, second) => second.createdAt - first.createdAt) ?? []);
@@ -89,11 +149,15 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   });
   const toggleTask = (id: string) => expanded.update((previous) => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const collaborationState = computed(() => timeline.page()?.collaborationState);
-  const collaboration = computed(() => collaborationState() ? parseCollaborationState(collaborationState()!) : null);
-  const messageItems = computed(() => timeline.page()?.items ?? EMPTY_MESSAGES);
+  const collaboration = computed(() => collaborationState() ? parseCollaborationState(collaborationState()!) : view.state());
+  const detailCollaboration = computed(() => {
+    const state = collaboration();
+    return state ? { ...state, mailbox: state.mailbox.filter((letter) => letter.to !== agent()?.id || letter.kind === "receipt") } : null;
+  });
+  const messageItems = computed((previous: Message[] | undefined) => reuseRows(previous ?? EMPTY_MESSAGES, agentDetailMessages(timeline.page()?.items ?? EMPTY_MESSAGES, agent()?.id ?? "", collaboration(), !!timeline.page() && timeline.page()?.nextBefore == null && !timeline.loading()), (message) => message.id));
   const activeTurnId = computed(() => timeline.page()?.activeTurnId);
   const buildRows = createConversationRows();
-  const conversation = computed(() => buildRows(messageItems(), activeTurnId(), collaboration(), agent()?.id ?? ""));
+  const conversation = computed(() => buildRows(messageItems(), activeTurnId(), detailCollaboration(), agent()?.id ?? ""));
   const snapshotRows = createKeyedListSource<ConversationRow>((row) => row.key);
   const conversationList = computed(() => snapshotRows(conversation()));
 
@@ -104,7 +168,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
       <If when={!!nativeAgent()}>
         <Each of={nativeAgent() ? [nativeAgent()!] : []} key={(item) => nativeSelection(item)}>{(item) => <View class="min-h-0 min-w-0 flex-1">
           <Button testID="agents-back" class={`${QUIET_BUTTON} mx-2 mt-1.5 self-start`} onPress={() => selected.set("")}><Icon name="chevronLeft" size={14} /><Text>{text().back}</Text></Button>
-          <NativeTranscript agent={item()} text={text()} english={props.language === "en"} />
+          <NativeTranscript agent={item()} text={text()} english={props.language === "en"} collaboration={view.state()} onInspectAgent={(id) => selected.set(id)} />
         </View>}</Each>
       </If>
       <If when={!nativeAgent() && !agent()}>
@@ -138,7 +202,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
           <List testID="agent-messages" class="min-h-0 min-w-0 flex-1" contentClass="gap-5 py-4" each={conversationList()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }}
             header={() => <View class="items-center">{timeline.page()?.nextBefore != null && <Button testID="agent-older-messages" class={QUIET_BUTTON} disabled={timeline.loading()} onPress={() => { void timeline.loadOlder(); }}>{text().older}</Button>}</View>}
             empty={() => <Text class="px-4 py-3 text-xs text-muted-foreground">{timeline.loading() ? text().loading : text().noHistory}</Text>}>
-            {(row) => <ConversationMessageRow row={row().value()} embedded projectId={props.session?.projectId} projectPath={project()?.path} collaboration={collaboration()} onInspectAgent={(id) => selected.set(id)} />}
+            {(row) => <ConversationMessageRow row={row().value()} sessionId={agent()?.id} embedded projectId={props.session?.projectId} projectPath={project()?.path} collaboration={collaboration()} onInspectAgent={(id) => selected.set(id)} />}
           </List>
         </>}</Each>
       </If>

@@ -36,7 +36,22 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function outputRecord(value: unknown): Record<string, unknown> | undefined { return record(value); }
+function outputRecord(value: unknown): Record<string, unknown> | undefined { return record(record(value)?.tool_use_result) ?? record(value); }
+
+function managedTool(name: string): "delegate" | "team" | undefined {
+  return /(?:^|__|\s*\/\s*|\.)oint_delegate$/i.test(name) ? "delegate" : /(?:^|__|\s*\/\s*|\.)oint_team$/i.test(name) ? "team" : undefined;
+}
+
+function managedOutput(value: unknown): Record<string, unknown> | undefined {
+  const fields = outputRecord(value);
+  const content = Array.isArray(value) ? value : fields?.content;
+  if (Array.isArray(content)) for (const item of content) {
+    if (field(item, "type") !== "text") continue;
+    const body = record(parse(field(item, "text")));
+    if (body) return body;
+  }
+  return fields;
+}
 
 function parse(value: string): unknown {
   if (value.length > MAX_PARSE_TEXT) return value;
@@ -48,6 +63,14 @@ function parse(value: string): unknown {
 function field(value: unknown, ...names: string[]): string {
   const fields = record(value);
   for (const name of names) if (typeof fields?.[name] === "string") return fields[name] as string;
+  return "";
+}
+
+function nonEmptyField(value: unknown, ...names: string[]): string {
+  for (const name of names) {
+    const content = field(value, name);
+    if (content.trim()) return content;
+  }
   return "";
 }
 
@@ -310,7 +333,8 @@ function kindFor(name: string, input: unknown, output: unknown, shell: ToolPrese
   if (/^(?:webfetch|web_fetch|fetch|read_url|browse|open_url)$/.test(lowered)) return "fetch";
   if (/^(?:read|read_file|readfile|read_text_file|view_file|open_file)$/.test(lowered)) return "read";
   if (/^(?:glob|grep|search|find|codebase_search|search_files|file_search|ripgrep)$/.test(lowered)) return "search";
-  if (/delegate|sub.?agent|spawn.?agent|send_message|collabagent|\bagent\b|^task$/i.test(lowered) || field(output, "childSessionId", "child_session_id", "taskId") || ["collabAgentToolCall", "subAgentActivity"].includes(field(input, "type")) || outputRecord(output)?.type === "subAgentActivity") return "agent";
+  if (managedTool(name) === "team" && ["spawn", "respawn", "send"].includes(action) || lowered === "think" && !!field(input, "agent")) return "agent";
+  if (/delegate|sub.?agent|spawn.?agent|send_message|send_input|followup_task|wait_agent|collabagent|\bagent\b|^(?:task|wait)$/i.test(lowered) || field(outputRecord(output), "childSessionId", "child_session_id", "taskId") || ["collabAgentToolCall", "subAgentActivity"].includes(field(input, "type")) || ["collabAgentToolCall", "subAgentActivity"].includes(field(outputRecord(output), "type"))) return "agent";
   if (/team.*send|message|send.*agent|receive.*agent/i.test(name) || /^(?:send|broadcast|message|receive|reply)$/.test(action)) return "message";
   if (lowered.startsWith("mcp__") || lowered.includes("mcp")) return "mcp";
   if (/file|read|view/i.test(name) && field(input, "path", "file_path", "filePath")) return "read";
@@ -345,16 +369,16 @@ function statusFor(message: Message, output: unknown, shell?: ToolPresentation["
   return { status: "pending", label: "状态未知" };
 }
 
-type ToolSnapshot = Pick<Message, "toolName" | "toolInput" | "text" | "role" | "toolStatus" | "turnStatus"> & { presentation: ToolPresentation };
+type ToolSnapshot = Pick<Message, "toolName" | "toolInput" | "text" | "textTruncated" | "role" | "toolStatus" | "turnStatus"> & { presentation: ToolPresentation };
 const presentations = new WeakMap<Message, ToolSnapshot>();
 
 export function presentTool(message: Message): ToolPresentation {
-  const { toolName, toolInput, text, role, toolStatus, turnStatus } = message;
+  const { toolName, toolInput, text, textTruncated, role, toolStatus, turnStatus } = message;
   const previous = presentations.get(message);
   if (previous && previous.toolName === toolName && previous.toolInput === toolInput && previous.text === text
-    && previous.role === role && previous.toolStatus === toolStatus && previous.turnStatus === turnStatus) return previous.presentation;
+    && previous.textTruncated === textTruncated && previous.role === role && previous.toolStatus === toolStatus && previous.turnStatus === turnStatus) return previous.presentation;
   const presentation = createToolPresentation(message);
-  presentations.set(message, { toolName, toolInput, text, role, toolStatus, turnStatus, presentation });
+  presentations.set(message, { toolName, toolInput, text, textTruncated, role, toolStatus, turnStatus, presentation });
   return presentation;
 }
 
@@ -374,29 +398,45 @@ function createToolPresentation(message: Message): ToolPresentation {
     : undefined;
   const kind = kindFor(message.toolName, input, output, shell, diffs, planResult, search, images, imagePath);
   const status = statusFor(message, output, shell);
-  const agentValue = record(resultFields?.tool_use_result) ?? resultFields;
-  const agentActivity = field(item, "type") === "subAgentActivity" ? item : record(resultFields?.type === "subAgentActivity" ? resultFields : undefined);
-  const agentAction = field(agentActivity, "kind");
+  const managed = managedTool(message.toolName);
+  const agentValue = managed ? managedOutput(output) : record(resultFields?.tool_use_result) ?? resultFields;
+  const member = record(agentValue?.member);
+  const agentActivity = field(agentValue, "type") === "subAgentActivity" ? agentValue : field(item, "type") === "subAgentActivity" ? item : undefined;
+  const activityKind = field(agentActivity, "kind");
+  const agentOperation = (nonEmptyField(item, "tool", "action") || nonEmptyField(agentValue, "tool", "action") || message.toolName).replace(/^functions\./i, "").replace(/[_-]/g, "").toLowerCase();
+  const receiverIds = [agentValue?.receiverThreadIds, item?.receiverThreadIds, ...(managed === "team" ? [agentValue?.to] : [])].find((value) => Array.isArray(value) && value.some((id: unknown) => typeof id === "string" && !!id));
+  const agentStates = record(agentValue?.agentsStates) ?? record(item?.agentsStates);
+  const childSessionId = nonEmptyField(agentValue, "childSessionId", "child_session_id", "sessionId", "agentThreadId", "agentId", "agent_id") || nonEmptyField(member, "id") || nonEmptyField(record(agentValue?.metadata), "sessionID", "sessionId") || nonEmptyField(item, "childSessionId", "child_session_id", "sessionId", "agentThreadId", "thread_id", "agent_id") || nonEmptyField(record(record(output)?.native_task), "session_id", "sessionId", "thread_id") || (Array.isArray(receiverIds) ? receiverIds.find((id): id is string => typeof id === "string" && !!id) ?? "" : "") || Object.keys(agentStates ?? {})[0] || "";
+  const agentState = record(agentStates?.[childSessionId]);
+  const agentAction = activityKind === "started" ? "dispatch" as const : activityKind === "interacted" ? "sent" as const : activityKind === "completed" ? "received" as const : activityKind ? "other" as const
+    : /(?:spawnagent|delegate)$|^(?:agent|task)$/.test(agentOperation) || managed === "team" && ["spawn", "respawn"].includes(agentOperation) || agentOperation === "think" && !!field(item, "agent") ? "dispatch" as const
+      : /(?:sendmessage|sendinput|followuptask|send)$/.test(agentOperation) ? "sent" as const
+        : /(?:subagentresult|waitagent|wait)$/.test(agentOperation) || managed === "delegate" && ["read", "status"].includes(agentOperation) ? "received" as const : "other" as const;
   const agent = kind === "agent" ? {
-    action: agentAction === "started" || message.toolName === "spawn_agent" || field(item, "type") === "collabAgentToolCall" ? "dispatch" as const
-      : agentAction === "interacted" || message.toolName === "send_message" ? "sent" as const
-        : agentAction === "completed" || message.toolName === "subagent_result" ? "received" as const : "other" as const,
-    name: field(item, "agentName", "agent_name", "agentPath", "agent_path", "name"),
-    content: field(agentActivity, "message", "summary", "content") || field(agentValue, "message", "summary", "content"),
-    task: field(item, "task", "prompt", "description") || (agentAction === "started" ? field(item, "content") : ""),
+    action: agentAction,
+    name: nonEmptyField(item, "agentName", "agent_name", "agentPath", "agent_path", "name") || nonEmptyField(agentValue, "agentName", "agent_name", "agentPath", "agent_path", "name") || nonEmptyField(member, "name") || nonEmptyField(item, "agent", "subagent_type") || (managed === "team" && agentAction === "sent" ? field(item, "to") : ""),
+    content: agentAction === "dispatch" || agentAction === "sent"
+      ? nonEmptyField(item, "message", "prompt", "content", "task") || nonEmptyField(agentActivity, "message", "prompt", "content", "task") || nonEmptyField(agentValue, "message", "prompt", "content", "task")
+      : nonEmptyField(agentActivity, "message", "content", "summary") || nonEmptyField(agentValue, "message", "content", "summary") || field(agentState, "message") || nonEmptyField(item, "message", "content"),
+    task: nonEmptyField(item, "task", "prompt") || (agentAction === "dispatch" || agentAction === "sent" ? nonEmptyField(item, "message", "content") : "") || field(item, "description") || (agentAction === "dispatch" ? nonEmptyField(agentValue, "task", "prompt", "message", "content", "description") : ""),
     taskId: field(agentValue, "taskId", "task_id") || field(item, "taskId", "task_id"),
     requestId: field(item, "requestId", "request_id"),
-    childSessionId: field(agentValue, "childSessionId", "child_session_id", "sessionId", "agentThreadId") || field(agentActivity, "agentThreadId") || field(item, "childSessionId", "child_session_id", "sessionId", "thread_id") || field(record(record(output)?.native_task), "session_id", "sessionId", "thread_id") || (Array.isArray(record(item)?.receiverThreadIds) ? String((record(item)?.receiverThreadIds as unknown[])[0] ?? "") : ""),
-    status: field(agentValue, "status", "kind") || agentAction,
-    result: field(agentValue, "result", "summary", "message"),
+    childSessionId,
+    status: nonEmptyField(agentValue, "status", "kind") || activityKind,
+    result: nonEmptyField(agentValue, "result", "message", "content") || field(agentState, "message"),
   } : undefined;
+  const nativeAgentOutput = !!managed && kind === "agent"
+    || ["subAgentActivity", "collabAgentToolCall"].includes(field(agentValue, "type"))
+    || ["subAgentActivity", "collabAgentToolCall"].includes(field(item, "type")) && (typeof output !== "string" || /^\s*[\[{]/.test(output))
+    || kind === "agent" && message.textTruncated && /^\s*[\[{]/.test(message.text);
+  const outputText = nativeAgentOutput ? agent?.action === "dispatch" ? agent.task : agent?.action === "received" ? agent.result || agent.content : agent?.content || agent?.result || "" : outputBody(output);
   const title = titleFor(kind, message.toolName, input, shell, diffs, search, agent?.task ?? "", rawPath);
   const additions = diffs.reduce((sum, value) => sum + value.additions, 0);
   const deletions = diffs.reduce((sum, value) => sum + value.deletions, 0);
   const planExplanation = planResult?.explanation ?? "";
   const completed = planResult?.steps.filter((step) => step.status === "completed").length ?? 0;
   const counts = additions + deletions ? "+" + additions + " / −" + deletions : planResult ? completed + "/" + planResult.steps.length : shell?.exitCode !== undefined ? "退出代码 " + shell.exitCode : "";
-  return { kind, icon: icons[kind], title, label: labels[kind], displayLabel: labels[kind], status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText: outputBody(output), shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
+  return { kind, icon: icons[kind], title, label: labels[kind], displayLabel: labels[kind], status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
 }
 
 export function relativeProjectPath(projectRoot: string, target: string): string | null {

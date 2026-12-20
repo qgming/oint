@@ -109,6 +109,133 @@ test("native Codex agent activities expose only dispatched, received, or sent co
   expect(sent.agent).toMatchObject({ action: "sent", name: "workers/reviewer", content: "Please check edge cases." });
 });
 
+test("native agent metadata never becomes dispatch, sent, or received body text", () => {
+  const activities = [
+    { toolName: "spawn_agent", kind: "started", action: "dispatch" },
+    { toolName: "send_message", kind: "interacted", action: "sent" },
+    { toolName: "subagent_result", kind: "completed", action: "received" },
+  ];
+  for (const activity of activities) {
+    const metadata = {
+      type: "subAgentActivity", kind: activity.kind, agentThreadId: "child", agentPath: "/root/reviewer",
+      id: "native-event", model: "group/model", reasoningEffort: "max", startedAtMs: 100, completedAtMs: 200,
+    };
+    const result = presentTool(tool(activity.toolName, { ...metadata, name: "", content: "" }, metadata));
+    expect(result).toMatchObject({ kind: "agent", outputText: "", agent: { action: activity.action, name: "/root/reviewer", childSessionId: "child" } });
+  }
+});
+
+test("native activities skip empty task aliases and prefer the explicit final result", () => {
+  const dispatched = presentTool(tool("spawn_agent", {
+    type: "subAgentActivity", kind: "started", agentThreadId: "child", agentName: "", agentPath: "/root/reviewer",
+    task: "", prompt: "Inspect the saved transcript.", description: "", content: "",
+  }, { type: "subAgentActivity", kind: "started", agentThreadId: "child" }));
+  expect(dispatched).toMatchObject({ outputText: "Inspect the saved transcript.", agent: { task: "Inspect the saved transcript.", name: "/root/reviewer" } });
+  const received = presentTool(tool("subagent_result", {
+    type: "subAgentActivity", kind: "completed", agentThreadId: "child",
+  }, { type: "subAgentActivity", kind: "completed", agentThreadId: "child", result: "Final assistant reply.", summary: "Older summary.", message: "", content: "" }));
+  expect(received).toMatchObject({ outputText: "Final assistant reply.", agent: { action: "received", result: "Final assistant reply." } });
+  const fallback = presentTool(tool("subagent_result", {
+    type: "subAgentActivity", kind: "completed", agentThreadId: "child",
+  }, { type: "subAgentActivity", kind: "completed", agentThreadId: "child", result: "", summary: "", message: "Fallback assistant reply.", content: "" }));
+  expect(fallback).toMatchObject({ outputText: "Fallback assistant reply.", agent: { result: "Fallback assistant reply." } });
+});
+
+test("native completion body fields take precedence over a separate summary", () => {
+  for (const field of ["result", "message", "content"]) {
+    const received = presentTool(tool("subagent_result", { type: "subAgentActivity", kind: "completed", agentThreadId: "child" }, {
+      type: "subAgentActivity", kind: "completed", agentThreadId: "child", summary: "Brief completion summary.", [field]: "Complete final assistant body.",
+    }));
+    expect(received).toMatchObject({ outputText: "Complete final assistant body.", agent: { action: "received", result: "Complete final assistant body." } });
+  }
+  const summary = presentTool(tool("subagent_result", {}, { type: "subAgentActivity", kind: "completed", agentThreadId: "child", summary: "Brief completion summary." }));
+  expect(summary.agent).toMatchObject({ result: "", content: "Brief completion summary." });
+});
+
+test("Codex collaboration spawn calls display the prompt and skip empty receiver identifiers", () => {
+  const input = { type: "collabAgentToolCall", tool: "functions.spawn_agent", receiverThreadIds: ["", "child"], prompt: "Review the timeline data path." };
+  const result = presentTool(tool("collabAgentToolCall", input, { ...input, agentsStates: { child: { status: "running", message: "" } } }));
+  expect(result).toMatchObject({ kind: "agent", outputText: "Review the timeline data path.", agent: { action: "dispatch", childSessionId: "child", task: "Review the timeline data path." } });
+});
+
+test("Codex collaboration send calls display the new instruction instead of a previous reply", () => {
+  const input = { type: "collabAgentToolCall", tool: "send_input", receiverThreadIds: ["child"], prompt: "Also cover interrupted agents." };
+  const result = presentTool(tool("send_input", input, { ...input, agentsStates: { child: { status: "running", message: "Previous assistant reply." } } }));
+  expect(result).toMatchObject({ kind: "agent", outputText: "Also cover interrupted agents.", agent: { action: "sent", childSessionId: "child", content: "Also cover interrupted agents." } });
+});
+
+test("Codex collaboration wait calls use the final agent state message rather than an echoed prompt", () => {
+  const input = { type: "collabAgentToolCall", tool: "wait", receiverThreadIds: [], prompt: "Original task prompt." };
+  const result = presentTool(tool("wait", input, { ...input, agentsStates: { child: { status: "completed", message: "Completed review with no issues." } } }));
+  expect(result).toMatchObject({ kind: "agent", outputText: "Completed review with no issues.", agent: { action: "received", childSessionId: "child", result: "Completed review with no issues." } });
+});
+
+test("Codex collaboration results retain dispatch prompts without a mirrored input", () => {
+  const result = presentTool(tool("spawn_agent", {}, {
+    type: "collabAgentToolCall", tool: "spawn_agent", receiverThreadIds: ["child"], prompt: "Inspect the native response.",
+    agentsStates: { child: { status: "running", message: "" } },
+  }));
+  expect(result).toMatchObject({ kind: "agent", outputText: "Inspect the native response.", agent: { action: "dispatch", task: "Inspect the native response.", childSessionId: "child" } });
+});
+
+test("Codex collaboration response types classify direct and wrapped wait results as agents", () => {
+  const response = { type: "collabAgentToolCall", tool: "wait", agentsStates: { child: { status: "completed", message: "Actual final assistant body." } } };
+  for (const output of [response, { tool_use_result: response }]) {
+    const result = presentTool(tool("wait", {}, output));
+    expect(result).toMatchObject({ kind: "agent", outputText: "Actual final assistant body.", agent: { action: "received", result: "Actual final assistant body.", childSessionId: "child" } });
+  }
+});
+
+test("known native activities do not leak truncated metadata JSON into tool body text", () => {
+  for (const kind of ["started", "completed"]) {
+    const activity = { type: "subAgentActivity", kind, agentThreadId: "child", agentPath: "/root/reviewer" };
+    const output = JSON.stringify(activity).slice(0, -1);
+    const result = presentTool(tool(kind === "started" ? "spawn_agent" : "subagent_result", { ...activity, prompt: kind === "started" ? "Inspect the stored task." : "" }, output, { textTruncated: true }));
+    expect(result.outputText).toBe(kind === "started" ? "Inspect the stored task." : "");
+  }
+});
+
+test("native agent tools suppress metadata when both parent bodies are truncated", () => {
+  const prefix = '{"type":"subAgentActivity","kind":';
+  for (const toolName of ["spawn_agent", "send_input", "subagent_result", "wait", "functions.wait"]) {
+    const result = presentTool(tool(toolName, prefix, prefix, {
+      toolInputBytes: 100_000, textBytes: 100_000, textTruncated: true,
+    }));
+    expect(result.kind).toBe("agent");
+    expect(result.outputText).toBe("");
+  }
+});
+
+test("native agent presentations recover content after parent bodies are completed", () => {
+  for (const activity of [
+    { toolName: "spawn_agent", kind: "started", field: "prompt", body: "The full dispatch prompt." },
+    { toolName: "send_input", kind: "interacted", field: "message", body: "The full sent instruction." },
+    { toolName: "subagent_result", kind: "completed", field: "summary", body: "The full returned assistant body." },
+  ]) {
+    const metadata = { type: "subAgentActivity", kind: activity.kind, agentThreadId: "child", [activity.field]: activity.body };
+    const full = JSON.stringify(metadata);
+    const message = tool(activity.toolName, full.slice(0, 20), full.slice(0, 20), {
+      toolInputBytes: new TextEncoder().encode(full).length, textBytes: new TextEncoder().encode(full).length, textTruncated: true,
+    });
+    expect(presentTool(message).outputText).toBe("");
+    message.toolInput = full;
+    message.text = full;
+    message.textTruncated = false;
+    expect(presentTool(message).outputText).toBe(activity.body);
+    expect(presentTool(message).agent?.childSessionId).toBe("child");
+  }
+});
+
+test("native agent presentation cache invalidates the parent truncation state", () => {
+  const message = tool("wait", {}, '{"value":"a JSON reply"}', { textTruncated: true });
+  const partial = presentTool(message);
+  expect(partial.outputText).toBe("");
+  message.textTruncated = false;
+  const complete = presentTool(message);
+  expect(complete).not.toBe(partial);
+  expect(complete.outputText).toContain("a JSON reply");
+});
+
 test("exposes local image paths but validates embedded image signatures", () => {
   const local = presentTool(tool("view_image", { path: "C:/repo/assets/screen.png" }));
   expect(local).toMatchObject({ kind: "image", imagePath: "C:/repo/assets/screen.png" });

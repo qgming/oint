@@ -101,7 +101,7 @@ export function fakeWorkbench() {
       activeTurnId: turn.activeTurnId,
       lastStatus: turn.lastStatus,
       error: null,
-      collaborationState: null,
+      collaborationState: model.collaborations.has(sessionId) ? JSON.stringify(model.collaborations.get(sessionId)) : null,
     };
   };
   const append = (sessionId: string, role: string, text: string, attachments: Attachment[] = []) => {

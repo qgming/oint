@@ -2,20 +2,20 @@ import { computed, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { ConversationMessageRow } from "../../conversation/message-row";
 import { createConversationRows, type ConversationRow } from "../../conversation/conversation-rows";
-import { activeDelegation } from "../types";
+import { activeDelegation, type CollaborationState } from "../types";
 import type { CollaborationCopy } from "../copy";
-import { nativeMessages, type NativeAgent } from "./types";
+import { nativeInstructionMessages, type NativeAgent } from "./types";
 import { createNativeTimeline } from "./timeline";
 import { QUIET_BUTTON } from "../../design/controls";
 import { reuseRows } from "../../records";
 import type { Message } from "../../workbench";
 import { createKeyedListSource } from "../../list-source";
 
-export function NativeTranscript(props: { agent: NativeAgent; text: CollaborationCopy; english: boolean }) {
+export function NativeTranscript(props: { agent: NativeAgent; text: CollaborationCopy; english: boolean; collaboration?: CollaborationState | null; onInspectAgent?(id: string): void }) {
   const timeline = createNativeTimeline(() => props.agent);
   const messages = computed((previous: Message[] | undefined) => {
     const loaded = timeline.messages();
-    const legacy = loaded.some((message) => message.role === "user") ? [] : nativeMessages(props.agent).filter((message) => message.role === "user");
+    const legacy = nativeInstructionMessages(props.agent, loaded, !timeline.loading() && timeline.nextBefore() == null);
     const latest = loaded.at(-1)?.turnId;
     const failed = new Set(loaded.filter((message) => message.role === "error").map((message) => message.turnId));
     const incoming = [...legacy, ...loaded.map((message) => {
@@ -38,7 +38,7 @@ export function NativeTranscript(props: { agent: NativeAgent; text: Collaboratio
       onLoadMoreAtStart={() => { if (timeline.nextBefore() != null && !timeline.loading()) void timeline.loadOlder(); }}
       header={() => <View class="items-center">{timeline.nextBefore() != null && <Button testID="native-agent-older-messages" class={QUIET_BUTTON} disabled={timeline.loading()} onPress={() => { void timeline.loadOlder(); }}>{props.text.older}</Button>}</View>}
       empty={() => <Text class="px-4 py-3 text-xs text-muted-foreground">{props.text.noHistory}</Text>}>
-      {(row) => <ConversationMessageRow row={row().value()} embedded />}
+      {(row) => <ConversationMessageRow row={row().value()} sessionId={props.agent.owner} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} embedded />}
     </List>
   </View>;
 }

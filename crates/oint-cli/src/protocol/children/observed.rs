@@ -32,13 +32,6 @@ impl Protocol {
         {
             return;
         }
-        if matches!(self.backend, Backend::OpenCode | Backend::Antigravity)
-            && !name
-                .as_deref()
-                .is_some_and(|tool| tool.eq_ignore_ascii_case("think"))
-        {
-            return;
-        }
         let args: Value = input
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok())
@@ -99,29 +92,70 @@ impl Protocol {
                         }
                         .into(),
                     ),
+                    events: child_report_events(&result, call_id),
                     ..ChildUpdate::default()
                 },
                 out,
             );
         }
-        if matches!(self.backend, Backend::OpenCode | Backend::Antigravity)
-            && tool.eq_ignore_ascii_case("think")
-            && !args["agent"].as_str().unwrap_or_default().is_empty()
-            && let Some(id) = result
+        if matches!(self.backend, Backend::OpenCode | Backend::Antigravity) {
+            let child_tool = tool.eq_ignore_ascii_case("think")
+                || tool.eq_ignore_ascii_case("task")
+                || tool.eq_ignore_ascii_case("subagent");
+            let known = self.children.iter().find_map(|(id, child)| {
+                (child.info.parent_tool_id == *call_id).then(|| id.clone())
+            });
+            let agent = string(&args, "agent")
+                .filter(|text| !text.is_empty())
+                .or_else(|| string(&args, "subagent_type").filter(|text| !text.is_empty()))
+                .unwrap_or_default();
+            let child_id = result
                 .pointer("/metadata/sessionID")
+                .or_else(|| result.pointer("/metadata/sessionId"))
+                .or_else(|| result.get("sessionID"))
+                .or_else(|| result.get("sessionId"))
                 .and_then(Value::as_str)
-        {
-            self.child(
-                id,
-                ChildUpdate {
-                    title: string(&args, "agent").unwrap_or_default().into(),
-                    instruction: string(&args, "prompt").unwrap_or_default().into(),
-                    parent_tool_id: call_id.clone(),
-                    status: Some("running".into()),
-                    ..ChildUpdate::default()
-                },
-                out,
-            );
+                .filter(|id| !id.is_empty())
+                .or_else(|| string(&args, "sessionID").filter(|id| !id.is_empty()))
+                .or_else(|| string(&args, "task_id").filter(|id| !id.is_empty()));
+            if (known.is_some()
+                || (child_tool || !agent.is_empty())
+                    && (!agent.is_empty() || string(&args, "prompt").is_some()))
+                && let Some(id) = child_id.or(known.as_deref())
+            {
+                let child_status = result
+                    .pointer("/metadata/status")
+                    .and_then(Value::as_str)
+                    .and_then(child_status)
+                    .or_else(|| child_status(status));
+                let completed = child_status
+                    .as_deref()
+                    .is_some_and(|status| !matches!(status, "running" | "starting"));
+                self.child(
+                    id,
+                    ChildUpdate {
+                        title: string(&args, "description")
+                            .filter(|text| !text.is_empty())
+                            .or_else(|| (!agent.is_empty()).then_some(agent))
+                            .unwrap_or_default()
+                            .into(),
+                        instruction: string(&args, "prompt")
+                            .filter(|text| !text.is_empty())
+                            .or_else(|| string(&args, "description"))
+                            .unwrap_or_default()
+                            .into(),
+                        parent_tool_id: call_id.clone(),
+                        status: child_status,
+                        events: if completed {
+                            child_report_events(&result, call_id)
+                        } else {
+                            Vec::new()
+                        },
+                        ..ChildUpdate::default()
+                    },
+                    out,
+                );
+            }
         }
         let item = if result["type"].is_string() {
             &result
@@ -134,18 +168,32 @@ impl Protocol {
         if item["type"] == "subAgentActivity"
             && let Some(id) = string(item, "agentThreadId")
         {
-            let interacted = string(item, "kind") == Some("interacted");
-            let instruction = if interacted {
-                string(item, "message").unwrap_or_default()
+            let kind = string(item, "kind").unwrap_or_default();
+            let instruction = match kind {
+                "started" => ["prompt", "task", "description", "content"].as_slice(),
+                "interacted" => ["message", "content"].as_slice(),
+                _ => [].as_slice(),
+            }
+            .iter()
+            .find_map(|field| string(item, field).filter(|text| !text.is_empty()))
+            .unwrap_or_default();
+            let message = if kind == "completed" {
+                ["result", "message", "content"]
+                    .iter()
+                    .find_map(|field| string(item, field).filter(|text| !text.is_empty()))
+                    .unwrap_or_default()
             } else {
                 ""
             };
             self.child(
                 id,
                 ChildUpdate {
-                    title: string(item, "agentPath").unwrap_or_default().into(),
+                    title: string(item, "agentPath")
+                        .or_else(|| string(item, "name"))
+                        .unwrap_or_default()
+                        .into(),
                     instruction: instruction.into(),
-                    instruction_source_id: if interacted {
+                    instruction_source_id: if !instruction.is_empty() {
                         call_id.clone()
                     } else {
                         String::new()
@@ -158,6 +206,14 @@ impl Protocol {
                             string(item, "kind").map(str::to_owned)
                         }
                         _ => None,
+                    },
+                    events: if message.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![NativeEvent::TextDelta {
+                            text: message.into(),
+                            source_id: Some(format!("{call_id}:result")),
+                        }]
                     },
                     ..ChildUpdate::default()
                 },
@@ -276,5 +332,41 @@ impl Protocol {
             out,
         );
         true
+    }
+}
+
+fn child_report_events(result: &Value, call_id: &str) -> Vec<NativeEvent> {
+    let text = child_report_text(result);
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![NativeEvent::TextDelta {
+            text,
+            source_id: Some(format!("{call_id}:result")),
+        }]
+    }
+}
+
+fn child_report_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(content) => content
+            .iter()
+            .map(child_report_text)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(_) => {
+            if string(value, "type").is_some_and(|kind| !matches!(kind, "text" | "content")) {
+                return String::new();
+            }
+            ["text", "content", "output", "result", "message", "summary"]
+                .iter()
+                .filter_map(|field| value.get(field))
+                .map(child_report_text)
+                .find(|text| !text.is_empty())
+                .unwrap_or_default()
+        }
+        _ => String::new(),
     }
 }

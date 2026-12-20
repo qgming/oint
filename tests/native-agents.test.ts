@@ -1,5 +1,9 @@
 import { expect, open, test } from "nsh/test";
-import { nativeTranscriptMessageId, type NativeAgent } from "../src/collaboration/native/types";
+import { nativeInstructionMessages, nativeMessages, nativeTranscriptMessageId, type NativeAgent } from "../src/collaboration/native/types";
+import { agentDetailMessages } from "../src/inspector/agents-surface";
+import { conversationRows } from "../src/conversation/conversation-rows";
+import type { CollaborationState } from "../src/collaboration/types";
+import type { Message } from "../src/workbench";
 import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
 
 function nativeAgent(overrides: Partial<NativeAgent> = {}): NativeAgent {
@@ -63,8 +67,8 @@ test("native dispatch inspect arrow opens the matching native agent transcript d
   await app.waitFor("id:process-native-dispatch-turn");
   await app.press("id:process-native-dispatch-turn");
   await app.waitFor("id:trace-step-native-dispatch-tool");
-  await app.waitFor("label:查看执行: native-worker");
-  await app.press("label:查看执行: native-worker");
+  await app.waitFor("label:查看执行: native reviewer");
+  await app.press("label:查看执行: native reviewer");
   await app.waitFor("id:native-agent-transcript");
   expect(app.shows("id:agent-list")).toBe(false);
   expect(app.texts()).toContain("检查协议实现。");
@@ -189,6 +193,134 @@ test("native agent UI: follow-up instructions preserve all earlier user prompts 
   await app.waitFor("text:第二轮完整回复");
   for (const text of ["第一条完整任务", "第一轮完整回复", "第二条完整任务", "第二轮完整回复"]) expect(app.texts()).toContain(text);
   expect(app.texts()).not.toContain("后续任务");
+});
+
+test("native agent UI: initial task and intermediate messages remain ordered user bubbles without duplicate metadata", async () => {
+  const agent = nativeAgent({ instruction: "补充检查边界条件", messages: [
+    { id: "initial-task", source: "spawn-request", role: "user", createdAt: 100, text: "检查保存与显示的完整链路", toolName: "", toolStatus: "", toolInput: "", version: 1 },
+    { id: "initial-answer", source: "initial-answer", role: "assistant", createdAt: 110, text: "已定位保存入口", toolName: "", toolStatus: "", toolInput: "", version: 1 },
+    { id: "incoming-message", source: "send-request", role: "user", createdAt: 120, text: "补充检查边界条件", toolName: "", toolStatus: "", toolInput: "", version: 1 },
+    { id: "final-answer", source: "final-answer", role: "assistant", createdAt: 130, text: "边界条件也已验证", toolName: "", toolStatus: "", toolInput: "", version: 1 },
+  ] });
+  const { app } = await openApp((model) => {
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+  });
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-agents");
+  await app.waitFor("id:native-agent-row-native-worker");
+  await app.press("id:native-agent-row-native-worker");
+  await app.waitFor("text:边界条件也已验证");
+  const initial = app.layout("id:message-" + nativeTranscriptMessageId(agent, "initial-task"))!;
+  const answer = app.layout("id:message-" + nativeTranscriptMessageId(agent, "initial-answer"))!;
+  const incoming = app.layout("id:message-" + nativeTranscriptMessageId(agent, "incoming-message"))!;
+  const final = app.layout("id:message-" + nativeTranscriptMessageId(agent, "final-answer"))!;
+  expect(initial.y).toBeLessThan(answer.y);
+  expect(answer.y).toBeLessThan(incoming.y);
+  expect(incoming.y).toBeLessThan(final.y);
+  expect(app.texts().filter((text) => text === "检查保存与显示的完整链路")).toHaveLength(1);
+  expect(app.texts().filter((text) => text === "补充检查边界条件")).toHaveLength(1);
+  expect(nativeMessages(agent).filter((message) => message.role === "user")).toHaveLength(2);
+});
+
+test("native agent detail: later transcript pages do not prepend the latest instruction as the initial task", () => {
+  const agent = nativeAgent({ instruction: "不应误显示为初始任务", messages: Array.from({ length: 45 }, (_, index) => ({
+    id: "paged-answer-" + (index + 1), source: "answer-" + (index + 1), role: "assistant", createdAt: index + 110,
+    text: "分页正文 " + (index + 1), toolName: "", toolStatus: "", toolInput: "", version: 1,
+  })) });
+  const latest = nativeMessages(agent).slice(-40);
+  expect(nativeInstructionMessages(agent, latest, false)).toHaveLength(0);
+  const persisted = nativeMessages(nativeAgent({ instruction: "后续消息", messages: [
+    { id: "initial", source: "spawn", role: "user", createdAt: 100, text: "真实初始任务", toolName: "", toolStatus: "", toolInput: "", version: 1 },
+    { id: "followup", source: "send", role: "user", createdAt: 120, text: "后续消息", toolName: "", toolStatus: "", toolInput: "", version: 1 },
+  ] }));
+  expect(nativeInstructionMessages(agent, persisted, true)).toHaveLength(0);
+  expect(persisted.map((message) => message.text)).toEqual(["真实初始任务", "后续消息"]);
+});
+
+test("agent detail messages show initial task and incoming mailbox bodies as user turns only once", () => {
+  const state: CollaborationState = { root: "parent", agents: [{ id: "child", parent: "parent", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "completed" }], tasks: [
+    { taskId: "initial-task", parent: "parent", childSessionId: "child", requestId: "spawn", task: "最初的任务提示词", status: "completed", result: "", turn: "first-turn", createdAt: 100, finishedAt: 115, notify: false, prompt: "[Oint 子代理 / independent child]\n工作说明\n\n最初的任务提示词", fingerprint: "", freshContext: false, restart: false },
+  ], mailbox: [{ id: "incoming", from: "parent", to: "child", text: "中途收到的新要求", kind: "message", createdAt: 120, delivered: true, turn: "second-turn", error: "" }], board: [], receipts: [], team: null };
+  const makeMessage = (id: string, sequence: number, role: string, text: string, turnId: string): Message => ({
+    id, sequence, role, text, createdAt: sequence, turnId, turnStartedAt: null, turnFinishedAt: null, backend: "codex", turnStatus: "completed",
+    toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
+  });
+  const messages = [
+    makeMessage("initial-user", 100, "user", state.tasks[0]!.prompt, "first-turn"),
+    makeMessage("initial-answer", 110, "assistant", "第一轮回复", "first-turn"),
+    makeMessage("incoming-user", 120, "user", "[Oint 团队消息 / team messages]\n来自 parent\n中途收到的新要求", "second-turn"),
+    makeMessage("followup-answer", 130, "assistant", "后续回复", "second-turn"),
+  ];
+  const normalized = agentDetailMessages(messages, "child", state, true);
+  expect(normalized.map((message) => message.text)).toEqual(["最初的任务提示词", "第一轮回复", "中途收到的新要求", "后续回复"]);
+  const rows = conversationRows(normalized, null, { ...state, mailbox: [] }, "child");
+  expect(rows.map((row) => row.message.role)).toEqual(["user", "assistant", "user", "assistant"]);
+  expect(rows.filter((row) => row.message.role === "user")).toHaveLength(2);
+  const withoutInitial = agentDetailMessages(messages.slice(1), "child", state, true);
+  expect(withoutInitial[0]).toMatchObject({ role: "user", text: "最初的任务提示词", turnId: "first-turn" });
+  expect(withoutInitial.filter((message) => message.text === "最初的任务提示词")).toHaveLength(1);
+  const withoutIncoming = agentDetailMessages(messages.filter((message) => message.id !== "incoming-user"), "child", state, true);
+  expect(withoutIncoming.map((message) => message.text)).toEqual(["最初的任务提示词", "第一轮回复", "中途收到的新要求", "后续回复"]);
+  expect(withoutIncoming.filter((message) => message.text === "中途收到的新要求")).toHaveLength(1);
+  expect(agentDetailMessages(messages.slice(1), "child", state, false).some((message) => message.id.startsWith("agent-task-prompt-"))).toBe(false);
+});
+
+test("agent detail messages split batched shared-turn mail without retaining wrappers or synthesizing duplicates", () => {
+  const state: CollaborationState = { root: "parent", agents: [], tasks: [], mailbox: [
+    { id: "first-letter", from: "parent", to: "child", text: "核对保存链路\n保留完整提示词", kind: "message", createdAt: 120, delivered: true, turn: "shared-turn", error: "" },
+    { id: "second-letter", from: "reviewer", to: "child", text: "补充检查边界条件", kind: "message", createdAt: 121, delivered: true, turn: "shared-turn", error: "" },
+    { id: "missing-letter", from: "parent", to: "child", text: "最后核对回归结果", kind: "message", createdAt: 140, delivered: true, turn: "shared-turn", error: "" },
+  ], board: [], receipts: [], team: null };
+  const makeMessage = (id: string, sequence: number, role: string, text: string): Message => ({
+    id, sequence, role, text, createdAt: sequence, turnId: "shared-turn", turnStartedAt: null, turnFinishedAt: null, backend: "codex", turnStatus: "completed",
+    toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
+  });
+  const manual = makeMessage("manual-user", 100, "user", "这是用户的追加要求，引用补充检查边界条件，但不属于内部来信。");
+  const messages = [
+    manual,
+    makeMessage("batch-user", 122, "user", "[Oint 团队消息 / team messages]\n来自 parent\n核对保存链路\n保留完整提示词\n\n来自 reviewer\n补充检查边界条件"),
+    makeMessage("duplicate-user", 125, "user", "[Oint 团队消息 / team messages]\n来自 parent\n核对保存链路\n保留完整提示词"),
+    makeMessage("answer", 130, "assistant", "已完成核对。"),
+  ];
+  const partial = agentDetailMessages(messages, "child", state, false);
+  expect(partial.map((message) => message.text)).toEqual([manual.text, state.mailbox[0]!.text, state.mailbox[1]!.text, "已完成核对。"]);
+  expect(partial[0]).toBe(manual);
+  expect(partial.filter((message) => message.id === "duplicate-user")).toHaveLength(0);
+  expect(partial.filter((message) => message.role === "user" && message.id !== manual.id).every((message) => !message.turnId)).toBe(true);
+  const complete = agentDetailMessages(messages, "child", state, true);
+  expect(complete.map((message) => message.text)).toEqual([...partial.map((message) => message.text), state.mailbox[2]!.text]);
+  expect(complete.filter((message) => message.id.startsWith("agent-incoming-message-"))).toHaveLength(1);
+  const rows = conversationRows(complete, null, { ...state, mailbox: [] }, "child");
+  expect(rows.filter((row) => row.message.role === "user").map((row) => row.message.text)).toEqual([manual.text, ...state.mailbox.map((letter) => letter.text)]);
+  expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+});
+
+test("agent detail messages preserve real user prompts while matching separate shared-turn incoming wrappers", () => {
+  const state: CollaborationState = { root: "parent", agents: [], tasks: [
+    { taskId: "initial-task", parent: "parent", childSessionId: "child", requestId: "spawn", task: "真实初始任务", status: "completed", result: "", turn: "first-turn", createdAt: 90, finishedAt: 115, notify: false, prompt: "[Oint 子代理 / independent child]\n工作说明\n\n真实初始任务", fingerprint: "", freshContext: false, restart: false },
+  ], mailbox: [
+    { id: "first-letter", from: "parent", to: "child", text: "第一条补充要求", kind: "message", createdAt: 120, delivered: true, turn: "shared-turn", error: "" },
+    { id: "second-letter", from: "reviewer", to: "child", text: "第二条补充要求", kind: "message", createdAt: 121, delivered: true, turn: "shared-turn", error: "" },
+  ], board: [], receipts: [], team: null };
+  const makeMessage = (id: string, sequence: number, text: string, turnId: string): Message => ({
+    id, sequence, role: "user", text, createdAt: sequence, turnId, turnStartedAt: null, turnFinishedAt: null, backend: "codex", turnStatus: "completed",
+    toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
+  });
+  const quotedTask = makeMessage("quoted-task", 100, "[Oint 子代理 / independent child]\n这是用户引用的示例，不是已保存的派遣提示词。", "first-turn");
+  const manual = makeMessage("manual-user", 125, "这是普通用户补充，第二条补充要求只是引用的文字。", "shared-turn");
+  const messages = [
+    quotedTask,
+    makeMessage("first-incoming", 120, "[Oint 团队消息 / team messages]\n来自 parent\n第一条补充要求", "shared-turn"),
+    makeMessage("second-incoming", 121, "[Oint team messages]\n第二条补充要求", "shared-turn"),
+    manual,
+  ];
+  const normalized = agentDetailMessages(messages, "child", state, true);
+  expect(normalized.find((message) => message.id === quotedTask.id)).toBe(quotedTask);
+  expect(normalized.find((message) => message.id === manual.id)).toBe(manual);
+  expect(normalized.map((message) => message.text)).toEqual([state.tasks[0]!.task, quotedTask.text, state.mailbox[0]!.text, state.mailbox[1]!.text, manual.text]);
+  expect(normalized.filter((message) => message.id.startsWith("agent-incoming-message-"))).toHaveLength(0);
+  const rows = conversationRows(normalized, null, { ...state, mailbox: [] }, "child");
+  expect(rows.map((row) => row.message.text)).toEqual(normalized.map((message) => message.text));
 });
 
 test("native agent UI: grouped reasoning loads the complete earlier large body rather than only its preview", async () => {

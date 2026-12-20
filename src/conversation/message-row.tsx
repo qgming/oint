@@ -9,6 +9,7 @@ export function MessageRow(props: { message: Message; streaming: boolean }) {
 
 export function ConversationMessageRow(props: {
   row: ConversationRow;
+  sessionId?: string;
   embedded?: boolean;
   projectId?: string;
   projectPath?: string;
@@ -18,6 +19,7 @@ export function ConversationMessageRow(props: {
   return (
     <TraceRow
       row={props.row}
+      sessionId={props.sessionId}
       embedded={props.embedded}
       projectId={props.projectId}
       projectPath={props.projectPath}

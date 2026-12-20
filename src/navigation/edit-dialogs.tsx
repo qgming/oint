@@ -66,8 +66,8 @@ const COPY = {
   saving: "正在保存…",
 } as const;
 
-const INPUT = "h-[35px] min-w-0 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring disabled:opacity-50";
-const EMOJI_TAB = "min-h-8 flex-row items-center justify-center gap-1 rounded-md bg-muted/30 px-2 text-[11px] text-muted-foreground hover:bg-muted/50 selected:bg-muted/60 selected:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+const INPUT = "h-[35px] min-w-0 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring/60 disabled:opacity-50";
+const EMOJI_TAB = "min-h-8 flex-row items-center justify-center gap-1 rounded-md bg-muted-surface px-2 text-[11px] text-muted-foreground hover:bg-accent dark:hover:bg-muted/50 selected:bg-accent dark:selected:bg-muted/60 selected:text-foreground focus-visible:ring-1 focus-visible:ring-ring/60";
 function confirmationKey(target: ConfirmationTarget): string {
   return target.kind === "delete" ? `delete:${target.session.id}` : `remove-project:${target.project.id}`;
 }
@@ -197,7 +197,7 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
             onOpenChange={({ open }) => iconMenuOpen.set(open && !locked())}
             trigger={<Button
               testID="project-edit-icon"
-              class="relative h-16 w-16 shrink-0 items-center justify-center rounded-[14px] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              class="relative h-16 w-16 shrink-0 items-center justify-center rounded-[14px] focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-50"
               accessibilityLabel={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon}
               tooltip={<Hint text={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon} />}
               disabled={locked()}
@@ -219,10 +219,10 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
               ><ProjectIcon icon={item.id} name={name()} projectId={state.target()?.id} size={52} /></MenuItem>)}
             </Scroll>
             <View class="mt-1 flex-row gap-2">
-            <Button testID="project-edit-external-icon" class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+            <Button testID="project-edit-external-icon" class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-40"
               disabled={locked()} onPress={() => { iconMenuOpen.set(false); void pickImage(); }}><Icon name="image" size={16} /><Text>{COPY.externalProjectIcon}</Text></Button>
             {icon() !== "folder" && <Button testID="project-edit-reset-icon"
-              class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+              class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-40"
               disabled={locked()} onPress={() => { icon.set("folder"); state.error.set(""); iconMenuOpen.set(false); }}><Icon name="rotateCcw" size={16} /><Text>{COPY.resetProjectIcon}</Text></Button>}
             </View>
           </Menu>

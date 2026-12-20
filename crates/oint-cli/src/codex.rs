@@ -359,17 +359,35 @@ fn tool_input(item: &Value) -> String {
         "commandExecution" => json!({"command":item["command"],"cwd":item["cwd"]}).to_string(),
         "collabAgentToolCall" => item.to_string(),
         "subAgentActivity" => {
-            let name = string(item, "agentPath").unwrap_or_default();
+            let name = string(item, "agentPath")
+                .or_else(|| string(item, "name"))
+                .unwrap_or_default();
             let kind = string(item, "kind").unwrap_or_default();
             let content = match kind {
-                "started" => string(item, "prompt").or_else(|| string(item, "description")),
-                "interacted" | "completed" => {
-                    string(item, "message").or_else(|| string(item, "summary"))
-                }
-                _ => string(item, "message"),
+                "started" => ["prompt", "task", "description", "content"].as_slice(),
+                "interacted" => ["message", "summary", "content"].as_slice(),
+                "completed" => ["result", "message", "content", "summary"].as_slice(),
+                _ => ["message", "content"].as_slice(),
             }
+            .iter()
+            .find_map(|field| string(item, field).filter(|text| !text.is_empty()))
             .unwrap_or_default();
-            json!({"type":"subAgentActivity","kind":kind,"name":name,"content":content}).to_string()
+            let mut input = item.clone();
+            input["name"] = json!(name);
+            input["content"] = json!(content);
+            if kind == "completed"
+                && !input
+                    .get("completedAtMs")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|timestamp| {
+                        timestamp > 0.0
+                            && timestamp.fract() == 0.0
+                            && timestamp <= 9_007_199_254_740_991.0
+                    })
+            {
+                input["completedAtMs"] = json!(completion_timestamp_ms());
+            }
+            input.to_string()
         }
         "webSearch" => item.to_string(),
         "imageView" => json!({"path":item["path"]}).to_string(),
@@ -394,6 +412,14 @@ fn tool_input(item: &Value) -> String {
             .unwrap_or_else(|| json!({}))
             .to_string(),
     }
+}
+
+fn completion_timestamp_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .clamp(1, 9_007_199_254_740_991) as u64
 }
 
 fn tool_output(item: &Value, streamed: Option<&str>) -> Option<String> {

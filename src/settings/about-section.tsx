@@ -115,7 +115,7 @@ export function AboutSection(props: AboutSectionProps) {
   const progressValue = () => downloadPercentage(downloadProgress());
 
   return <View class="gap-3">
-    <View testID="settings-update-card" class="flex-row items-center gap-4 rounded-xl bg-muted/30 p-4">
+    <View testID="settings-update-card" class="flex-row items-center gap-4 rounded-xl bg-muted-surface p-4">
       <Image src={logo} accessibilityLabel="Oint 图标" class="h-14 w-14 shrink-0 rounded-xl" />
       <View class="min-w-0 flex-1 gap-1">
         <Text class="text-base font-semibold">Oint</Text>

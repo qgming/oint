@@ -66,7 +66,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
   };
 
   return <View class="gap-3">
-    {TOOLS.map((tool) => <View testID={`builtin-tool-${tool.id}`} class="flex-row items-center gap-3 rounded-xl bg-muted/30 px-4 py-4">
+    {TOOLS.map((tool) => <View testID={`builtin-tool-${tool.id}`} class="flex-row items-center gap-3 rounded-xl bg-muted-surface px-4 py-4">
       <Icon name={tool.icon} size={19} class="text-muted-foreground" />
       <View class="min-w-0 flex-1"><Text class="text-[13px] font-medium">{tool.label}</Text></View>
       <Switch testID={`toggle-builtin-tool-${tool.id}`} accessibilityLabel={`${tool.label}（控制 Agent 自动调用）`} accessibilityHint="右侧栏的手动管理不受影响" checked={states()[tool.id]} disabled={!ready() || loading() || !!saving()} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={({ checked }) => { void toggle(tool.id, checked); }} />

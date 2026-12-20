@@ -94,7 +94,7 @@ export function BackendEditor(props: {
   const label = () => backendLabel(props.backend().id);
   const displayPath = () => props.backend().configuredPath || props.backend().executablePath || "未检测到路径";
 
-  return <View testID={"backend-row-" + props.backend().id} class="flex-row items-center gap-3 rounded-xl bg-muted/30 px-4 py-3">
+  return <View testID={"backend-row-" + props.backend().id} class="flex-row items-center gap-3 rounded-xl bg-muted-surface px-4 py-3">
     <AgentIcon backend={props.backend().id} size={24} />
     <View class="min-w-0 flex-1 gap-1">
       <View class="flex-row items-center gap-2">

@@ -197,7 +197,7 @@ function App() {
                   <Text class="text-lg font-medium">准备好开始了</Text>
                   <Text class="max-w-sm text-center text-sm text-muted-foreground">描述你的任务，Agent 会在这个项目中工作。</Text>
                 </View>}>
-                {(row) => <ConversationMessageRow row={row().value()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspector.inspectAgent} />}
+                {(row) => <ConversationMessageRow row={row().value()} sessionId={selectedSession()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspector.inspectAgent} />}
               </List>
               <View
                 class="absolute bottom-4 left-1/2 z-10 -translate-x-1/2"

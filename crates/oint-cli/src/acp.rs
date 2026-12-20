@@ -312,22 +312,57 @@ impl Protocol {
             let id = string(update, "toolCallId")
                 .or_else(|| string(update, "id"))
                 .unwrap_or_default();
-            let name = string(update, "title")
+            let mut name = string(update, "name")
+                .or_else(|| string(update, "title"))
                 .or_else(|| string(update, "kind"))
                 .map(str::to_owned);
+            let mut input = update
+                .get("rawInput")
+                .or_else(|| update.get("input"))
+                .map(Value::to_string);
+            let status = tools::status(string(update, "status").unwrap_or("running"));
+            if let Some(active) = self.active.as_mut() {
+                if let Some(value) = &name {
+                    if active.tool_blocks.contains_key(id) || active.tool_blocks.len() < MAX_PENDING
+                    {
+                        active.tool_blocks.insert(id.into(), value.clone());
+                    }
+                } else {
+                    name = active.tool_blocks.get(id).cloned();
+                }
+                if let Some(value) = &input {
+                    if active.tool_inputs.contains_key(id) || active.tool_inputs.len() < MAX_PENDING
+                    {
+                        active.tool_inputs.insert(id.into(), value.clone());
+                    }
+                } else {
+                    input = active.tool_inputs.get(id).cloned();
+                }
+                if status != "running" {
+                    active.tool_blocks.remove(id);
+                    active.tool_inputs.remove(id);
+                }
+            }
+            let output = match (update.get("rawOutput"), update.get("content")) {
+                (Some(raw), Some(content)) => {
+                    let mut combined = if raw.is_object() {
+                        raw.clone()
+                    } else {
+                        json!({"output": raw})
+                    };
+                    combined["content"] = content.clone();
+                    Some(combined.to_string())
+                }
+                (Some(output), None) | (None, Some(output)) => Some(output.to_string()),
+                (None, None) => None,
+            };
             self.tool(
                 NativeEvent::ToolUpdate {
                     call_id: id.into(),
                     name,
-                    input: update
-                        .get("rawInput")
-                        .or_else(|| update.get("input"))
-                        .map(Value::to_string),
-                    output: update
-                        .get("rawOutput")
-                        .or_else(|| update.get("content"))
-                        .map(Value::to_string),
-                    status: tools::status(string(update, "status").unwrap_or("running")).into(),
+                    input,
+                    output,
+                    status: status.into(),
                     append_output: false,
                 },
                 out,

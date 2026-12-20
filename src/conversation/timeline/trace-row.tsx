@@ -1,4 +1,4 @@
-import { computed, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { QUIET_BUTTON } from "../../design/controls";
 import { AgentIcon, Icon, type IconName } from "../../design/icons";
@@ -11,6 +11,8 @@ import { MarkdownView } from "./markdown-view";
 import { ToolDetails } from "./tool-details";
 import { presentTool } from "./tool-presentation";
 import { agentDisplayName } from "../../collaboration/agent-name";
+import { readNativeToolContent } from "../../collaboration/native/tool-content";
+import { nativeSelection } from "../../collaboration/native/types";
 import { conversationRunStatus } from "./run-status";
 import { AttachmentCards } from "../attachment-cards";
 import {
@@ -107,16 +109,30 @@ function ReasoningStep(props: { messages: Message[]; streaming: boolean }) {
 function ToolStep(props: {
   message: ConversationMessage;
   streaming: boolean;
+  sessionId?: string;
   projectId?: string;
   projectPath?: string;
   collaboration?: CollaborationState | null;
   onInspectAgent?(id: string): void;
 }) {
-  const details = computed(() => presentTool(props.message));
+  const input = useMessageBody(() => props.message, true, () => false, false);
+  const output = useMessageBody(() => props.message, false, () => false, false);
+  const toolMessage = computed(() => ({
+    ...props.message, toolInput: input.text(), text: output.text(), textTruncated: output.remaining(),
+  }));
+  const details = computed(() => presentTool(toolMessage()));
   const baseStatus = () => details().statusLabel ? { label: details().statusLabel, status: details().status } : toolStatus(props.message, props.streaming);
   const agentId = () => props.message.collaborationAgentId || details().agent?.childSessionId;
   const selected = () => props.collaboration?.agents.find((agent) => agent.id === agentId());
-  const delegation = () => props.collaboration?.tasks.find((task) => task.childSessionId === agentId());
+  const selectedNative = computed(() => props.collaboration?.nativeAgents?.find((agent) => agent.id === agentId() && (!props.message.backend || agent.backend === props.message.backend) && (!props.sessionId || agent.owner === props.sessionId)));
+  const inspectId = () => selectedNative() ? nativeSelection(selectedNative()!) : agentId();
+  const delegation = () => {
+    const agent = details().agent;
+    const tasks = props.collaboration?.tasks;
+    return agent?.taskId ? tasks?.find((task) => task.taskId === agent.taskId)
+      : agent?.requestId ? tasks?.find((task) => task.requestId === agent.requestId)
+        : tasks?.filter((task) => task.childSessionId === agentId()).at(-1);
+  };
   const traceStatus = (): { label: string; status: TraceStatus } => {
     if (props.message.collaborationKind && props.message.toolStatus) {
       const raw = props.message.toolStatus.toLowerCase();
@@ -135,6 +151,14 @@ function ToolStep(props: {
       }
       return { label: "已完成", status: "completed" };
     }
+    if (details().agent?.action === "dispatch" && selectedNative()) {
+      const raw = selectedNative()!.status;
+      if (["failed", "error", "errored"].includes(raw)) return { label: "处理未完成", status: "error" };
+      if (["cancelled", "canceled", "interrupted", "stopped"].includes(raw)) return { label: "处理已停止", status: "stopped" };
+      if (raw === "running") return { label: "执行中…", status: "running" };
+      if (["starting", "waiting", "paused", "awaitingApproval"].includes(raw)) return { label: "正在处理…", status: "pending" };
+      return { label: "已完成", status: "completed" };
+    }
     return baseStatus();
   };
 
@@ -143,7 +167,7 @@ function ToolStep(props: {
 
   const kind = () => props.message.collaborationKind;
   const targetName = () => {
-    const selectedName = selected()?.name || "";
+    const selectedName = selected()?.name || selectedNative()?.name || "";
     const nativeName = details().agent?.name || details().agent?.childSessionId || props.message.collaborationAgentId || "";
     return agentDisplayName(selectedName || nativeName) || "子代理";
   };
@@ -154,14 +178,54 @@ function ToolStep(props: {
     if (kind() === "delegation" || details().kind === "agent") return `派遣@${targetName()}`;
     return targetName();
   };
-  const backend = () => selected()?.backend || (details().kind === "agent" ? props.message.backend : "");
-  const collaborationOpen = () => expanded() ?? (kind() === "delegation" && ["running", "pending"].includes(traceStatus().status));
+  const backend = () => selected()?.backend || selectedNative()?.backend || (details().kind === "agent" ? props.message.backend : "");
+  const collaborationOpen = () => expanded() ?? ((kind() === "delegation" || details().agent?.action === "dispatch") && ["running", "pending"].includes(traceStatus().status));
+  const parentPending = () => !props.message.collaborationKind && (input.remaining() || output.remaining());
+  const parentLoading = () => !props.message.collaborationKind && (input.reading() || output.reading());
+  const parentError = () => props.message.collaborationKind ? "" : [input.error(), output.error()].filter(Boolean).join("\n");
+  effect(() => {
+    if (props.message.collaborationKind || !isCollaboration() || !collaborationOpen()) return;
+    if (input.remaining() && !input.reading() && !input.error()) void input.loadMore();
+    if (output.remaining() && !output.reading() && !output.error()) void output.loadMore();
+  });
+  const nativeContent = signal("");
+  const nativeLoading = signal(false);
+  const nativeError = signal("");
+  const nativeRetry = signal(0);
+  let nativeRequest = 0;
+  let nativeReadKey = "";
+  cleanup(() => { nativeRequest += 1; });
+  effect(() => {
+    const native = selectedNative();
+    const agent = details().agent;
+    const open = collaborationOpen();
+    const message = toolMessage();
+    const pending = parentPending();
+    const retry = nativeRetry();
+    const key = JSON.stringify([native?.owner, native?.backend, native?.id, native?.updatedAt, message.id, message.createdAt, message.contentVersion, message.toolInput, message.text, open, pending, retry]);
+    if (key === nativeReadKey) return;
+    nativeReadKey = key;
+    const request = ++nativeRequest;
+    const action = agent?.action;
+    untracked(() => { nativeContent.set(""); nativeError.set(""); nativeLoading.set(false); });
+    if (props.message.collaborationKind || pending || !native || !open || !action || action === "other" || action === "dispatch" && !!agent?.task || action === "received" && !!agent?.result || action === "sent" && !!(agent?.content || agent?.task)) return;
+    untracked(() => nativeLoading.set(true));
+    void readNativeToolContent(native, action, message).then((text) => {
+      if (request === nativeRequest) nativeContent.set(text);
+    }).catch((reason) => {
+      if (request === nativeRequest) nativeError.set(reason instanceof Error ? reason.message : String(reason));
+    }).finally(() => {
+      if (request === nativeRequest) nativeLoading.set(false);
+    });
+  });
   const bodyText = () => {
     if (kind() === "received" || kind() === "message") return props.message.text;
+    if (parentPending()) return "";
     const agent = details().agent;
-    if (agent?.action === "dispatch") return delegation()?.task || agent.task || props.message.text;
-    if (agent?.action === "sent" || agent?.action === "received") return agent.content || agent.result || agent.task || props.message.text;
-    return delegation()?.task || agent?.task || props.message.text;
+    if (agent?.action === "dispatch") return agent.task || delegation()?.task || nativeContent() || details().outputText;
+    if (agent?.action === "received") return agent.result || nativeContent() || agent.content || delegation()?.result || details().outputText;
+    if (agent?.action === "sent") return agent.content || agent.task || nativeContent() || details().outputText;
+    return delegation()?.task || agent?.task || details().outputText;
   };
   const icon = () => backend()
     ? <AgentIcon backend={backend()} size={16} />
@@ -208,10 +272,14 @@ function ToolStep(props: {
         status={traceLineStatus(status().status)}
         icon={icon()}
         inspectLabel={`查看执行: ${targetName()}`}
-        onInspect={agentId() && props.onInspectAgent ? () => props.onInspectAgent?.(agentId()!) : undefined}
+        onInspect={inspectId() && props.onInspectAgent ? () => props.onInspectAgent?.(inspectId()!) : undefined}
       >
         <View testID={kind() === "message" || kind() === "received" ? `collaboration-message-${props.message.id}` : undefined} class="min-w-0 gap-2">
           <If when={!!bodyText()}><MarkdownView markdown={bodyText()} muted /></If>
+          {(parentLoading() || nativeLoading()) && !bodyText() && <Text class="text-xs text-muted-foreground">{details().agent?.action === "dispatch" ? "正在读取任务提示词…" : "正在读取子代理消息…"}</Text>}
+          {!!parentError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{parentError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} disabled={parentLoading()} onPress={() => { if (input.remaining()) void input.loadMore(); if (output.remaining()) void output.loadMore(); }}>重试读取工具正文</Button></View>}
+          {!!nativeError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{nativeError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} onPress={() => nativeRetry.update((value) => value + 1)}>重试读取子代理消息</Button></View>}
+          {!bodyText() && !parentPending() && !parentError() && !nativeLoading() && !nativeError() && details().agent?.action !== "other" && <Text class="text-xs text-muted-foreground">{details().agent?.action === "dispatch" ? "原生记录中暂无任务提示词。" : "尚未收到子代理消息正文。"}</Text>}
         </View>
       </SubagentTrace>
     </If>
@@ -262,6 +330,7 @@ function ToolStep(props: {
 function ToolGroup(props: {
   tools: ConversationMessage[];
   streaming: boolean;
+  sessionId?: string;
   projectId?: string;
   projectPath?: string;
   collaboration?: CollaborationState | null;
@@ -298,6 +367,7 @@ function ToolGroup(props: {
           <ToolStep
             message={step()}
             streaming={props.streaming}
+            sessionId={props.sessionId}
             projectId={props.projectId}
             projectPath={props.projectPath}
             collaboration={props.collaboration}
@@ -332,7 +402,7 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
       continue;
     }
     const isStandalone = (item: ConversationMessage) =>
-      Boolean(item.collaborationKind) || presentTool(item).kind === "image";
+      Boolean(item.collaborationKind) || ["image", "agent"].includes(presentTool(item).kind);
     if (isStandalone(step)) {
       groups.push({ kind: "single", message: step });
       continue;
@@ -368,6 +438,7 @@ function OutputStep(props: { message: ConversationMessage; streaming: boolean })
 function TimelineSteps(props: {
   steps: ConversationMessage[];
   streaming: boolean;
+  sessionId?: string;
   projectId?: string;
   projectPath?: string;
   collaboration?: CollaborationState | null;
@@ -383,9 +454,9 @@ function TimelineSteps(props: {
         const single = () => { const current = group(); return current.kind === "single" ? current : null; };
         return <>
           <If when={reasoning()}>{(current) => <ReasoningStep messages={current().messages} streaming={props.streaming && current().isLast} />}</If>
-          <If when={tools()}>{(current) => <ToolGroup tools={current().messages} streaming={props.streaming} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
+          <If when={tools()}>{(current) => <ToolGroup tools={current().messages} streaming={props.streaming} sessionId={props.sessionId} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
           <If when={output()}>{(current) => <OutputStep message={current().message} streaming={props.streaming && index() === groups().length - 1} />}</If>
-          <If when={single()}>{(current) => <ToolStep message={current().message} streaming={props.streaming} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
+          <If when={single()}>{(current) => <ToolStep message={current().message} streaming={props.streaming} sessionId={props.sessionId} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
         </>;
       }}</Each>
     </Trace>
@@ -435,6 +506,7 @@ function ConversationRunStatus(props: { row: ConversationRow }) {
  */
 function FinalProcess(props: {
   row: ConversationRow;
+  sessionId?: string;
   projectId?: string;
   projectPath?: string;
   collaboration?: CollaborationState | null;
@@ -458,6 +530,7 @@ function FinalProcess(props: {
         <TimelineSteps
           steps={props.row.timeline}
           streaming={false}
+          sessionId={props.sessionId}
           projectId={props.projectId}
           projectPath={props.projectPath}
           collaboration={props.collaboration}
@@ -470,6 +543,7 @@ function FinalProcess(props: {
 
 export function TraceRow(props: {
   row: ConversationRow;
+  sessionId?: string;
   streaming?: boolean;
   embedded?: boolean;
   projectId?: string;
@@ -566,6 +640,7 @@ export function TraceRow(props: {
             <TimelineSteps
               steps={props.row.timeline}
               streaming={streaming() && !message().text && !message().textBytes}
+              sessionId={props.sessionId}
               projectId={props.projectId}
               projectPath={props.projectPath}
               collaboration={props.collaboration}
@@ -574,6 +649,7 @@ export function TraceRow(props: {
           }>
             <FinalProcess
               row={props.row}
+              sessionId={props.sessionId}
               projectId={props.projectId}
               projectPath={props.projectPath}
               collaboration={props.collaboration}

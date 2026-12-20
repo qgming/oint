@@ -1,5 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use oint_core::Workbench;
+use oint_core::{MAX_READ_BYTES, Workbench};
 
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 pub(crate) const MAX_ICON_INPUT: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4 + 64;
@@ -63,9 +63,18 @@ pub(crate) fn save(store: &Workbench, project: &str, icon: &str) -> Result<Strin
 
 pub(crate) fn source(store: &Workbench, icon: &str) -> Result<String, String> {
     let hash = icon.strip_prefix("image:").ok_or("项目图片引用无效")?;
-    let bytes = store
-        .read_blob(hash, 0, MAX_IMAGE_BYTES + 1)
-        .map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    while bytes.len() < MAX_IMAGE_BYTES + 1 {
+        let length = (MAX_IMAGE_BYTES + 1 - bytes.len()).min(MAX_READ_BYTES);
+        let chunk = store
+            .read_blob(hash, bytes.len() as u64, length)
+            .map_err(|error| error.to_string())?;
+        let reached_end = chunk.len() < length;
+        bytes.extend_from_slice(&chunk);
+        if reached_end {
+            break;
+        }
+    }
     let mime = image_type(&bytes)?;
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
@@ -73,6 +82,59 @@ pub(crate) fn source(store: &Workbench, icon: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "oint-project-image-test-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temporary directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn saved_project_image_can_be_read_back_from_bounded_blob_chunks() {
+        let directory = TempDir::new();
+        let project_path = directory.0.join("project");
+        fs::create_dir_all(&project_path).expect("create project directory");
+        let store = Workbench::open(directory.0.join("workbench")).expect("open workbench");
+        let project = store
+            .add_project(
+                project_path.to_str().expect("project path is UTF-8"),
+                "Project",
+            )
+            .expect("add project");
+        let png = STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZV8AAAAASUVORK5CYII=")
+            .expect("decode fixture image");
+        let data_url = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+        let icon = save(&store, &project.id, &data_url).expect("save project image");
+
+        assert!(icon.starts_with("image:"));
+        assert_eq!(
+            source(&store, &icon).expect("read saved project image"),
+            data_url
+        );
+    }
 
     #[test]
     fn validates_raster_image_format_dimensions_and_size() {

@@ -189,7 +189,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
 
       {slash.open() && <SlashCommandMenu backend={props.session.backend} picker={slash} executingDisabled={disabled() || props.active || props.configuring}
         onSelect={selectCommand} onDismiss={dismissCommands} onRef={(ref) => { commandList = ref; }} />}
-      <View class="rounded-2xl border border-input bg-card transition-colors focus-within:border-ring dark:bg-input/30">
+      <View testID="composer-input-surface" class="rounded-2xl border border-input bg-card transition-colors focus-within:border-ring/60 dark:bg-input/30">
         {!!props.attachments.length && <View class="px-2 pt-2"><AttachmentCards attachments={props.attachments} testID="composer-attachments"
           onRemove={props.onRemoveAttachment} disabled={sendDisabled()} /></View>}
         <Input

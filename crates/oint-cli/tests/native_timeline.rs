@@ -278,6 +278,510 @@ fn codex_interaction_is_recorded_as_a_distinct_child_user_message() {
     let activity: serde_json::Value = serde_json::from_str(activity).unwrap();
     assert_eq!(activity["content"], "Please verify the edge cases.");
     assert_eq!(activity["name"], "workers/reviewer");
+    assert_eq!(activity["agentPath"], "workers/reviewer");
+    assert_eq!(activity["agentThreadId"], "child");
+    assert_eq!(activity["kind"], "interacted");
+    assert_eq!(activity["message"], "Please verify the edge cases.");
+}
+
+#[test]
+fn codex_start_activity_preserves_the_task_and_child_identity() {
+    for field in ["prompt", "task", "description"] {
+        let mut native = protocol(Backend::Codex);
+        let mut item = json!({
+            "id": "dispatch-42",
+            "type": "subAgentActivity",
+            "kind": "started",
+            "agentThreadId": "child",
+            "agentPath": "/root/reviewer",
+            "model": "native-model",
+            "prompt": ""
+        });
+        item[field] = json!("Review the parser and report edge cases.");
+        let output = native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "root", "item": item}
+            }))
+            .unwrap();
+        assert!(output.events.iter().any(|event| matches!(event,
+            NativeEvent::ChildSessionUpdate { session_id, update }
+                if session_id == "child"
+                    && update.title == "/root/reviewer"
+                    && update.instruction == "Review the parser and report edge cases."
+                    && update.instruction_source_id == "dispatch-42"
+                    && update.model == "native-model"
+                    && update.status.as_deref() == Some("running")
+        )));
+        let input = output
+            .events
+            .iter()
+            .find_map(|event| match event {
+                NativeEvent::ToolUpdate { name, input, .. }
+                    if name.as_deref() == Some("spawn_agent") =>
+                {
+                    input.as_deref()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let input: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(input["agentThreadId"], "child");
+        assert_eq!(input["agentPath"], "/root/reviewer");
+        assert_eq!(input["name"], "/root/reviewer");
+        assert_eq!(input["kind"], "started");
+        assert_eq!(input["content"], "Review the parser and report edge cases.");
+        assert_eq!(input[field], "Review the parser and report edge cases.");
+    }
+}
+
+#[test]
+fn codex_completion_activity_records_the_actual_child_report() {
+    for (field, summary) in [
+        ("result", None),
+        ("message", None),
+        ("content", None),
+        ("result", Some("Parser review complete.")),
+    ] {
+        let mut native = protocol(Backend::Codex);
+        native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "root", "item": {
+                    "id": "dispatch-42", "type": "subAgentActivity", "kind": "started",
+                    "agentThreadId": "child", "agentPath": "/root/reviewer",
+                    "prompt": "Review the parser."
+                }}
+            }))
+            .unwrap();
+        let mut item = json!({
+            "id": "complete-42", "type": "subAgentActivity", "kind": "completed",
+            "agentThreadId": "child", "agentPath": "/root/reviewer"
+        });
+        if let Some(summary) = summary {
+            item["summary"] = json!(summary);
+            item["message"] = json!("Previous report.");
+            item["content"] = json!("Partial report.");
+        }
+        item[field] = json!("Verified all parser edge cases.");
+        let output = native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "root", "item": item}
+            }))
+            .unwrap();
+        let update = output
+            .events
+            .iter()
+            .find_map(|event| match event {
+                NativeEvent::ChildSessionUpdate { session_id, update } if session_id == "child" => {
+                    Some(update)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(update.status.as_deref(), Some("completed"));
+        assert!(update.instruction_source_id.is_empty());
+        assert!(
+            matches!(&update.events[0], NativeEvent::TextDelta { text, source_id }
+                if text == "Verified all parser edge cases."
+                    && source_id.as_deref() == Some("complete-42:result")
+            )
+        );
+        let input = output
+            .events
+            .iter()
+            .find_map(|event| match event {
+                NativeEvent::ToolUpdate { name, input, .. }
+                    if name.as_deref() == Some("subagent_result") =>
+                {
+                    input.as_deref()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let input: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(input["content"], "Verified all parser edge cases.");
+        assert_eq!(input["agentThreadId"], "child");
+        assert_eq!(input[field], "Verified all parser edge cases.");
+        if let Some(summary) = summary {
+            assert_eq!(input["summary"], summary);
+        }
+    }
+}
+
+#[test]
+fn codex_completion_summary_does_not_override_native_child_assistant_body() {
+    let mut native = protocol(Backend::Codex);
+    native
+        .ingest(json!({
+            "method": "item/completed",
+            "params": {"threadId": "root", "item": {
+                "id": "dispatch-42", "type": "subAgentActivity", "kind": "started",
+                "agentThreadId": "child", "prompt": "Review the parser."
+            }}
+        }))
+        .unwrap();
+    let assistant = native
+        .ingest(json!({
+            "method": "item/completed",
+            "params": {"threadId": "child", "item": {
+                "id": "native-final", "type": "agentMessage",
+                "text": "Verified all parser edge cases with the complete findings."
+            }}
+        }))
+        .unwrap();
+    assert!(child_events(assistant.events).iter().any(
+        |event| matches!(event, NativeEvent::TextDelta { text, source_id }
+            if text == "Verified all parser edge cases with the complete findings."
+                && source_id.as_deref() == Some("native-final")
+        )
+    ));
+    let completed = native
+        .ingest(json!({
+            "method": "item/completed",
+            "params": {"threadId": "root", "item": {
+                "id": "complete-42", "type": "subAgentActivity", "kind": "completed",
+                "agentThreadId": "child", "summary": "Parser review complete."
+            }}
+        }))
+        .unwrap();
+    assert!(completed.events.iter().any(|event| matches!(event, NativeEvent::ChildSessionUpdate { session_id, update }
+        if session_id == "child" && update.status.as_deref() == Some("completed") && update.events.is_empty()
+    )));
+    assert!(child_events(completed.events.clone()).is_empty());
+    let (input, output) = completed
+        .events
+        .iter()
+        .find_map(|event| match event {
+            NativeEvent::ToolUpdate {
+                name,
+                input: Some(input),
+                output: Some(output),
+                ..
+            } if name.as_deref() == Some("subagent_result") => Some((input, output)),
+            _ => None,
+        })
+        .unwrap();
+    let input: Value = serde_json::from_str(input).unwrap();
+    let output: Value = serde_json::from_str(output).unwrap();
+    assert_eq!(input["content"], "Parser review complete.");
+    assert_eq!(input["summary"], "Parser review complete.");
+    assert_eq!(output["summary"], "Parser review complete.");
+}
+
+#[test]
+fn codex_completion_activity_normalizes_completed_timestamp() {
+    for (timestamp, expected) in [
+        (None, None),
+        (Some(json!(456)), Some(456)),
+        (Some(json!(456.0)), Some(456)),
+        (
+            Some(json!(9_007_199_254_740_991_u64)),
+            Some(9_007_199_254_740_991_u64),
+        ),
+        (Some(json!(0)), None),
+        (Some(json!(-1)), None),
+        (Some(json!("456")), None),
+        (Some(Value::Null), None),
+        (Some(json!(true)), None),
+        (Some(json!(123.5)), None),
+        (Some(json!(9_007_199_254_740_992_u64)), None),
+    ] {
+        let mut native = protocol(Backend::Codex);
+        native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "root", "item": {
+                    "id": "dispatch-time", "type": "subAgentActivity", "kind": "started",
+                    "agentThreadId": "child", "prompt": "Review the parser."
+                }}
+            }))
+            .unwrap();
+        let mut completed = json!({
+            "id": "complete-time", "type": "subAgentActivity", "kind": "completed",
+            "agentThreadId": "child", "result": "Verified the parser."
+        });
+        if let Some(timestamp) = &timestamp {
+            completed["completedAtMs"] = timestamp.clone();
+        }
+        let expected_output = completed.clone();
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let output = native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "root", "item": completed}
+            }))
+            .unwrap();
+        let after = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let (input, raw_output) = output
+            .events
+            .iter()
+            .find_map(|event| match event {
+                NativeEvent::ToolUpdate {
+                    name,
+                    input: Some(input),
+                    output: Some(output),
+                    ..
+                } if name.as_deref() == Some("subagent_result") => Some((input, output)),
+                _ => None,
+            })
+            .unwrap();
+        let input: Value = serde_json::from_str(input).unwrap();
+        let raw_output: Value = serde_json::from_str(raw_output).unwrap();
+        let actual = input["completedAtMs"].as_f64().unwrap();
+        assert!(actual > 0.0);
+        assert_eq!(actual.fract(), 0.0);
+        assert!(actual <= 9_007_199_254_740_991.0);
+        if let Some(expected) = expected {
+            assert_eq!(actual, expected as f64);
+            assert_eq!(input["completedAtMs"], timestamp.unwrap());
+        } else {
+            assert!(actual >= before as f64 && actual <= after as f64);
+        }
+        assert_eq!(raw_output, expected_output);
+        assert_eq!(input["result"], "Verified the parser.");
+    }
+}
+
+#[test]
+fn codex_metadata_only_activities_keep_identity_without_fabricated_prose() {
+    let mut native = protocol(Backend::Codex);
+    for (kind, id, tool) in [
+        ("started", "dispatch-42", "spawn_agent"),
+        ("completed", "complete-42", "subagent_result"),
+    ] {
+        let output = native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "root", "item": {
+                    "id": id, "type": "subAgentActivity", "kind": kind,
+                    "agentThreadId": "child", "agentPath": "/root/reviewer",
+                    "startedAtMs": 123, "completedAtMs": 456, "model": null
+                }}
+            }))
+            .unwrap();
+        let update = output
+            .events
+            .iter()
+            .find_map(|event| match event {
+                NativeEvent::ChildSessionUpdate { session_id, update } if session_id == "child" => {
+                    Some(update)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(update.instruction.is_empty());
+        assert!(update.events.is_empty());
+        let input = output
+            .events
+            .iter()
+            .find_map(|event| match event {
+                NativeEvent::ToolUpdate { name, input, .. } if name.as_deref() == Some(tool) => {
+                    input.as_deref()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let input: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(input["agentThreadId"], "child");
+        assert_eq!(input["agentPath"], "/root/reviewer");
+        assert_eq!(input["kind"], kind);
+        assert_eq!(input["content"], "");
+    }
+}
+
+#[test]
+fn codex_child_completed_user_messages_capture_tasks_and_followups() {
+    let mut native = protocol(Backend::Codex);
+    native
+        .ingest(json!({
+            "method": "item/completed",
+            "params": {"threadId": "root", "item": {
+                "id": "dispatch-42", "type": "subAgentActivity", "kind": "started",
+                "agentThreadId": "child", "agentPath": "/root/reviewer"
+            }}
+        }))
+        .unwrap();
+    for (source, content, expected) in [
+        (
+            "initial-task",
+            json!([{"type": "text", "text": "Review the parser."}, {"type": "image", "imageUrl": "fixture://image", "text": "Not a user instruction"}, {"type": "inputText", "text": "Include edge cases."}]),
+            "Review the parser.\nInclude edge cases.",
+        ),
+        (
+            "followup-task",
+            json!("Check the error path too."),
+            "Check the error path too.",
+        ),
+        (
+            "repeated-task",
+            json!([{"type": "input_text", "text": "Check the error path too."}]),
+            "Check the error path too.",
+        ),
+    ] {
+        let output = native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "child", "item": {
+                    "id": source, "type": "userMessage", "content": content
+                }}
+            }))
+            .unwrap();
+        assert!(output.events.iter().any(|event| matches!(event,
+            NativeEvent::ChildSessionUpdate { session_id, update }
+                if session_id == "child"
+                    && update.instruction == expected
+                    && update.instruction_source_id == source
+                    && update.parent_tool_id == "dispatch-42"
+        )));
+        assert!(
+            output
+                .events
+                .iter()
+                .all(|event| matches!(event, NativeEvent::ChildSessionUpdate { .. }))
+        );
+        assert!(child_events(output.events).is_empty());
+    }
+}
+
+#[test]
+fn codex_child_user_messages_ignore_partial_unknown_and_non_text_frames() {
+    let mut native = protocol(Backend::Codex);
+    let frame = |thread, method, item: Value| json!({"method": method, "params": {"threadId": thread, "item": item}});
+    let task = json!({"id": "initial-task", "type": "userMessage", "text": "Review the parser."});
+    assert!(
+        native
+            .ingest(frame("foreign", "item/completed", task.clone()))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    native
+        .ingest(frame(
+            "root",
+            "item/completed",
+            json!({
+                "id": "dispatch-42", "type": "subAgentActivity", "kind": "started",
+                "agentThreadId": "child", "agentPath": "/root/reviewer"
+            }),
+        ))
+        .unwrap();
+    for item in [
+        task.clone(),
+        json!({"id": "image-task", "type": "userMessage", "content": [{"type": "image", "imageUrl": "fixture://image"}]}),
+    ] {
+        let method = if item["id"] == "initial-task" {
+            "item/started"
+        } else {
+            "item/completed"
+        };
+        let output = native.ingest(frame("child", method, item)).unwrap();
+        assert!(output.events.iter().all(|event| matches!(event, NativeEvent::ChildSessionUpdate { update, .. } if update.instruction.is_empty())));
+    }
+    for _ in 0..2 {
+        let output = native
+            .ingest(frame("child", "item/completed", task.clone()))
+            .unwrap();
+        assert!(output.events.iter().any(|event| matches!(event, NativeEvent::ChildSessionUpdate { update, .. }
+            if update.instruction == "Review the parser." && update.instruction_source_id == "initial-task"
+        )));
+    }
+}
+
+#[test]
+fn codex_child_task_echo_is_ignored_once_and_replays_remain_ignored() {
+    let mut native = protocol(Backend::Codex);
+    let dispatch = json!({
+        "method": "item/started",
+        "params": {"threadId": "root", "item": {
+            "id": "dispatch-42", "type": "subAgentActivity", "kind": "started",
+            "agentThreadId": "child", "agentPath": "/root/reviewer",
+            "prompt": "Review the parser."
+        }}
+    });
+    let initial = native.ingest(dispatch.clone()).unwrap();
+    assert!(initial.events.iter().any(|event| matches!(event, NativeEvent::ChildSessionUpdate { update, .. }
+        if update.instruction_source_id == "dispatch-42" && update.instruction == "Review the parser."
+    )));
+    for source in ["task-echo", "task-echo"] {
+        let output = native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "child", "item": {
+                    "id": source, "type": "userMessage", "text": "Review the parser."
+                }}
+            }))
+            .unwrap();
+        assert!(output.events.iter().all(|event| matches!(event, NativeEvent::ChildSessionUpdate { update, .. }
+            if update.instruction_source_id.is_empty() && update.instruction == "Review the parser."
+        )));
+    }
+    for source in ["later-task", "another-task"] {
+        native.ingest(dispatch.clone()).unwrap();
+        let output = native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "child", "item": {
+                    "id": source, "type": "userMessage", "text": "Review the parser."
+                }}
+            }))
+            .unwrap();
+        assert!(output.events.iter().any(|event| matches!(event, NativeEvent::ChildSessionUpdate { update, .. }
+            if update.instruction_source_id == source && update.instruction == "Review the parser."
+        )));
+    }
+    let replay = native
+        .ingest(json!({
+            "method": "item/completed",
+            "params": {"threadId": "child", "item": {
+                "id": "task-echo", "type": "userMessage", "text": "Review the parser."
+            }}
+        }))
+        .unwrap();
+    assert!(replay.events.iter().all(
+        |event| matches!(event, NativeEvent::ChildSessionUpdate { update, .. }
+            if update.instruction_source_id.is_empty()
+        )
+    ));
+}
+
+#[test]
+fn codex_child_non_matching_user_message_consumes_pending_task_echo() {
+    let mut native = protocol(Backend::Codex);
+    native
+        .ingest(json!({
+            "method": "item/completed",
+            "params": {"threadId": "root", "item": {
+                "id": "dispatch-42", "type": "subAgentActivity", "kind": "started",
+                "agentThreadId": "child", "prompt": "Review the parser."
+            }}
+        }))
+        .unwrap();
+    for (source, instruction) in [
+        ("different-task", "Check the UI."),
+        ("later-task", "Review the parser."),
+    ] {
+        let output = native
+            .ingest(json!({
+                "method": "item/completed",
+                "params": {"threadId": "child", "item": {
+                    "id": source, "type": "userMessage", "text": instruction
+                }}
+            }))
+            .unwrap();
+        assert!(output.events.iter().any(
+            |event| matches!(event, NativeEvent::ChildSessionUpdate { update, .. }
+                if update.instruction_source_id == source && update.instruction == instruction
+            )
+        ));
+    }
 }
 
 #[test]

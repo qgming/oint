@@ -124,7 +124,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
       </View><View class="absolute left-2 top-2"><IconButton testID={visible() ? "navigation-collapse" : ""} label="收起项目栏" icon="panelLeftClose" onPress={props.onCollapse} /></View></TitleBar>
 
       {searchOpen() && (
-        <View class="mx-2 mb-1 h-8 shrink-0 flex-row items-center gap-1 rounded-lg border border-border bg-background px-2 focus-within:border-ring">
+        <View testID="navigation-search-surface" class="mx-2 mb-1 h-8 shrink-0 flex-row items-center gap-1 rounded-lg border border-border bg-background px-2 focus-within:border-ring/60">
           <Icon name="search" size={14} class="text-muted-foreground" />
           <Input testID="navigation-search-input" autoFocus autoCorrect={false} autoCapitalize="none" class="h-full min-w-0 flex-1 bg-transparent px-1 text-xs text-foreground placeholder:text-muted-foreground" accessibilityLabel="查找项目和会话" placeholder="查找项目和会话" value={query()} onChange={({ value }) => changeQuery(value)} />
           {query().length > 0 && (

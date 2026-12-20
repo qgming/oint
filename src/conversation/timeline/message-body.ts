@@ -12,7 +12,7 @@ export function canRetainLoadedBody(
   return previousId === currentId && currentTotal > previousTotal && currentPreview.startsWith(previousPreview);
 }
 
-export function useMessageBody(message: () => Message, input = false, automatic: () => boolean = () => false) {
+export function useMessageBody(message: () => Message, input = false, automatic: () => boolean = () => false, nativeAutomatic = true) {
   const body = signal<string | null>(null);
   const loaded = signal(0);
   const reading = signal(false);
@@ -76,7 +76,7 @@ export function useMessageBody(message: () => Message, input = false, automatic:
 
   effect(() => {
     const native = message().id.startsWith(NATIVE_TRANSCRIPT_MESSAGE_PREFIX);
-    if ((automatic() || native) && remaining() && !reading() && !error() && (native || total() <= 256 * 1024)) void loadMore();
+    if ((automatic() || native && nativeAutomatic) && remaining() && !reading() && !error() && (native || total() <= 256 * 1024)) void loadMore();
   });
 
   return { text, remaining, reading, error, loadMore };

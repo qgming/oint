@@ -84,7 +84,7 @@ export function TeamGraphView(props: {
         drawing.restore();
       }} />
       <Each of={graph().nodes} key={(node) => node.id}>{(node) => <Button testID={`team-node-${node().id}`} accessibilityLabel={`${props.text.openConversation}: ${node().name}`}
-        class="absolute h-12 w-12 items-center justify-center rounded-full border-2 bg-background shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+        class="absolute h-12 w-12 items-center justify-center rounded-full border-2 bg-background shadow-sm focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-60"
         style={{ left: node().x / TEAM_GRAPH_SIZE * width() - 24, top: node().y / TEAM_GRAPH_SIZE * width() - 24, borderColor: color(node().colorIndex) }}
         disabled={!props.onSelectSession || !node().lead && !node().agent} onPress={() => props.onSelectSession?.(node().id)} tooltip={<View class="gap-1"><Text class="text-xs font-medium">{node().name}</Text>{node().agent && <Text class="text-[11px]">{node().agent!.model || node().agent!.backend}</Text>}</View>}>
         {node().agent || node().lead && props.lead ? <AgentIcon backend={node().agent?.backend ?? props.lead!.backend} size={22} /> : <Icon name="terminal" size={20} />}

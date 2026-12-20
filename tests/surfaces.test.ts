@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
 import { panelSizes } from "../src/design/layout";
+import { PALETTES, STYLES, type ThemeMode } from "../src/design/theme";
 import { createProjectAndSession, openApp } from "./workbench";
 
 test("theme selection persists independent light and dark styles", async () => {
@@ -70,6 +71,60 @@ test("archive settings require confirmation before deleting the selected record"
   await app.waitUntil(() => !app.shows("id:settings-delete-session-2"));
   expect(model.overview.sessions).toHaveLength(0);
   expect(app.shows("id:settings-dialog")).toBe(true);
+});
+
+test("borderless settings cards and shared buttons use a stronger light surface without changing dark opacity", async () => {
+  const { app, model } = await openApp((model) => {
+    model.preferences.set("appearance", "light");
+  });
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-appearance-light");
+  expect(app.viewStyle("id:theme-classic")?.backgroundColor).toBe("#edededff");
+  expect(app.viewStyle("id:theme-blue")?.backgroundColor).toBe("#edededff");
+  await app.press("id:settings-tab-about");
+  expect(app.viewStyle("id:settings-update-card")?.backgroundColor).toBe("#edededff");
+  expect(app.viewStyle("id:settings-author-link")?.backgroundColor).toBe("#edededff");
+  expect(app.viewStyle("id:settings-repository-link")?.backgroundColor).toBe("#edededff");
+  await app.press("id:settings-tab-cli");
+  await app.waitFor("id:backend-row-claude");
+  expect(app.viewStyle("id:settings-defaults-card")?.backgroundColor).toBe("#edededff");
+  expect(app.viewStyle("id:backend-row-claude")?.backgroundColor).toBe("#edededff");
+  await app.press("id:settings-tab-tools");
+  expect(app.viewStyle("id:builtin-tool-oint_delegate")?.backgroundColor).toBe("#edededff");
+  expect(app.viewStyle("id:builtin-tool-oint_team")?.backgroundColor).toBe("#edededff");
+  await app.press("id:settings-tab-general");
+  await app.press("id:settings-appearance-dark");
+  await app.waitUntil(() => model.preferences.get("appearance") === "dark");
+  expect(app.viewStyle("id:theme-classic")?.backgroundColor).toBe("#2929294d");
+  await app.press("id:settings-tab-about");
+  expect(app.viewStyle("id:settings-update-card")?.backgroundColor).toBe("#2929294d");
+  expect(app.viewStyle("id:settings-author-link")?.backgroundColor).toBe("#2929294d");
+});
+
+test("focused inputs and their containers use subtle borders in every theme and mode", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  const modes: ThemeMode[] = ["light", "dark"];
+  for (const mode of modes) {
+    for (const style of STYLES) {
+      await app.press("id:navigation-settings");
+      await app.press("id:settings-tab-general");
+      await app.press(`id:settings-appearance-${mode}`);
+      await app.press(`id:theme-${style}`);
+      await app.waitUntil(() => model.preferences.get("appearance") === mode && app.accessibility(`id:theme-${style}`)?.selected === true);
+      await app.press("id:settings-close");
+      const focusBorders = Array(4).fill(PALETTES[style][mode].ring + "99");
+      await app.type("id:message-input", "draft");
+      expect(app.viewStyle("id:composer-input-surface")?.borderColors).toEqual(focusBorders);
+      await app.press("id:navigation-search-toggle");
+      expect(app.viewStyle("id:navigation-search-surface")?.borderColors).toEqual(focusBorders);
+      await app.press("id:navigation-search-toggle");
+      await app.press("id:navigation-project-menu-project-1");
+      await app.press("id:project-edit");
+      expect(app.viewStyle("id:project-edit-name")?.borderColors).toEqual(focusBorders);
+      await app.press("id:project-edit-dialog-cancel");
+    }
+  }
 });
 
 test("Markdown switches without I/O and refreshes in place in the active inspector surface", async () => {
