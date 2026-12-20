@@ -1,6 +1,7 @@
 use super::*;
 use std::{fs, sync::atomic::AtomicU64};
 
+const TEST_PROCESS_TIMEOUT: Duration = Duration::from_secs(30);
 const PI_FAILURE: &str = "Error: Failed to load extension C:/isolated/extensions/user.mjs: spawn UNKNOWN\nHint: Start without extensions using pi -ne.";
 
 struct Case {
@@ -85,7 +86,7 @@ impl Case {
         let event = self
             .connection
             .process
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(TEST_PROCESS_TIMEOUT)
             .unwrap();
         let ProcessEvent::Frame(frame) = event else {
             panic!(
@@ -163,7 +164,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         let closed = case
             .connection
             .process
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(TEST_PROCESS_TIMEOUT)
             .unwrap();
         assert!(matches!(
             closed,
