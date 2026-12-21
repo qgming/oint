@@ -311,7 +311,15 @@ impl Protocol {
                 },
                 out,
             );
-            if matches!(kind, "started" | "completed" | "interacted") {
+            let should_read = match kind {
+                "started" | "interacted" => instruction.is_empty(),
+                "completed" => self
+                    .children
+                    .get(id)
+                    .is_some_and(|child| child.info.instruction.is_empty()),
+                _ => false,
+            };
+            if should_read {
                 self.read_child_prompt(id, (kind == "interacted").then_some(call_id), out);
             }
         }
@@ -327,20 +335,33 @@ impl Protocol {
                 ids.extend(states.keys().map(String::as_str));
             }
             for id in ids {
-                let initial_instruction =
-                    !self.children.contains_key(id) && codex_child_spawn_prompt(item, id).is_some();
+                let spawn_prompt = codex_child_spawn_prompt(item, id);
+                let initial_instruction = !self.children.contains_key(id) && spawn_prompt.is_some();
+                let instruction = spawn_prompt.clone().unwrap_or_else(|| {
+                    instruction_text(item, &["prompt", "message", "content", "task"])
+                });
                 let state = states
                     .and_then(|states| states.get(id))
                     .unwrap_or(&Value::Null);
                 let message = string(state, "message").unwrap_or_default();
+                let tool = string(item, "tool").unwrap_or_default();
+                let send_tool = codex_is_send_tool(tool);
+                let spawn_tool = codex_is_spawn_tool(tool);
+                let child_has_instruction = self
+                    .children
+                    .get(id)
+                    .is_some_and(|child| !child.info.instruction.is_empty());
                 self.child(
                     id,
                     ChildUpdate {
-                        instruction: codex_child_spawn_prompt(item, id).unwrap_or_else(|| {
-                            instruction_text(item, &["prompt", "message", "content", "task"])
-                        }),
+                        title: string(item, "agentPath")
+                            .or_else(|| string(item, "name"))
+                            .unwrap_or_default()
+                            .into(),
+                        instruction: instruction.clone(),
                         initial_instruction,
                         parent_tool_id: call_id.clone(),
+                        model: string(item, "model").unwrap_or_default().into(),
                         status: child_status(string(state, "status").unwrap_or("running")),
                         events: if message.is_empty() {
                             Vec::new()
@@ -354,11 +375,9 @@ impl Protocol {
                     },
                     out,
                 );
-                self.read_child_prompt(
-                    id,
-                    codex_is_send_tool(string(item, "tool").unwrap_or_default()).then_some(call_id),
-                    out,
-                );
+                if instruction.is_empty() && (send_tool || spawn_tool && !child_has_instruction) {
+                    self.read_child_prompt(id, send_tool.then_some(call_id), out);
+                }
             }
         }
     }

@@ -25,7 +25,7 @@ use collaboration_dto::CollaborationStateView;
 use dto::*;
 use files::{DirectoryPage, FilePreview};
 use git::{GitBranchesView, GitOverview};
-use runtime::{Client, Command};
+use runtime::{Client, Command, user_home_directory};
 use terminal::{TerminalChunk, TerminalManager};
 
 #[derive(Default)]
@@ -80,6 +80,9 @@ fn absolute_home(sys: &System, home: Option<String>) -> Result<PathBuf, String> 
 }
 
 async fn project_root(sys: &System, project_id: &str) -> Result<PathBuf, String> {
+    if project_id.is_empty() {
+        return user_home_directory();
+    }
     bounded(project_id, 256, "项目 ID")?;
     current(sys)?
         .call(false, |reply| Command::ProjectRoot {
@@ -339,11 +342,7 @@ impl Workbench {
                 .await?;
             return Ok(image);
         }
-        let root = if project_id.is_empty() {
-            None
-        } else {
-            project_root(&sys, &project_id).await.ok()
-        };
+        let root = project_root(&sys, &project_id).await.ok();
         blocking(move || files::read_local_image(root, path))
             .await
             .map_err(|e| format!("图片读取任务失败: {e}"))?
@@ -355,11 +354,7 @@ impl Workbench {
         project_id: String,
         path: String,
     ) -> Result<bool, String> {
-        let root = if project_id.is_empty() {
-            None
-        } else {
-            project_root(&sys, &project_id).await.ok()
-        };
+        let root = project_root(&sys, &project_id).await.ok();
         files::open_local_image(root, path).await
     }
 
@@ -512,7 +507,9 @@ impl Workbench {
 
     /// Creates a new conversation session for a registered project.
     pub async fn create_session(sys: System, project_id: String) -> Result<SessionView, String> {
-        bounded(&project_id, 256, "项目 ID")?;
+        if project_id.len() > 256 {
+            return Err("项目 ID 超过长度限制".into());
+        }
         current(&sys)?
             .call(false, |reply| Command::NewSession {
                 project: project_id,
@@ -1084,6 +1081,23 @@ impl Workbench {
             .await
             .map_err(|error| error.to_string())??;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod project_root_tests {
+    use super::*;
+
+    #[test]
+    fn standalone_image_root_resolves_user_home_without_a_registered_project() {
+        let system = System::default();
+        let mut root = std::pin::pin!(project_root(&system, ""));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let std::task::Poll::Ready(root) = std::future::Future::poll(root.as_mut(), &mut context)
+        else {
+            panic!("user home resolution must not wait for a project runtime");
+        };
+        assert_eq!(root.unwrap(), user_home_directory().unwrap());
     }
 }
 

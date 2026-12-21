@@ -56,10 +56,10 @@ export function ModelPicker(props: ModelPickerProps) {
     >
       <View class="min-h-0 flex-1 flex-row">
         <Scroll testID="model-backend-rail" class="w-12 min-h-0 shrink-0 border-r border-border" contentClass="items-center gap-2 px-1.5 py-2.5">
-          {props.catalog.backends.map((item) => {
+          {props.catalog.backends.filter((item) => item.enabled && item.available).map((item) => {
             const active = picker.browsing() === item.id;
             return (
-              <View class="relative items-center justify-center">
+              <View class="items-center justify-center">
                 <Button
                   testID={`session-backend-choice-${item.id}`}
                   class={`h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[7px] hover:bg-accent focus-visible:bg-accent disabled:opacity-30 ${active ? "bg-accent" : ""}`}
@@ -71,7 +71,6 @@ export function ModelPicker(props: ModelPickerProps) {
                 >
                   <AgentIcon backend={item.id} size={20} />
                 </Button>
-                {active && <View class="absolute -right-[5px] h-[18px] w-[3px] rounded-full bg-primary" />}
               </View>
             );
           })}

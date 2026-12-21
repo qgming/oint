@@ -8,6 +8,7 @@ use oint_cli::{
     permissions::PermissionGate,
 };
 use oint_core::{BackendId, PermissionMode, TurnConfiguration};
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 #[path = "connection/bridge.rs"]
@@ -17,6 +18,18 @@ mod native_configuration;
 #[path = "connection/pi_startup.rs"]
 mod pi_startup;
 use pi_startup::PiStartup;
+
+fn working_directory_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    text.strip_prefix(r"\\?\")
+        .filter(|path| Path::new(path).is_absolute())
+        .unwrap_or(&text)
+        .to_owned()
+}
 
 #[cfg(all(test, windows))]
 #[path = "connection/tests.rs"]
@@ -84,17 +97,23 @@ impl Connection {
             .iter()
             .find(|item| item.id == session)
             .ok_or("会话不存在")?;
+        let home = if target.project_id.is_empty() {
+            Some(user_home_directory()?)
+        } else {
+            None
+        };
         let project = view
             .projects
             .iter()
-            .find(|item| item.id == target.project_id)
+            .find(|item| item.id == target.project_id);
+        let project_path = actor
+            .groups
+            .session_cwd(session)
+            .map(PathBuf::from)
+            .or_else(|| project.map(|project| PathBuf::from(&project.path)))
+            .or(home)
             .ok_or("项目不存在")?;
-        let project_path = actor.groups.session_cwd(session).unwrap_or(&project.path);
-        let cwd = project_path
-            .strip_prefix(r"\\?\")
-            .filter(|path| Path::new(path).is_absolute())
-            .unwrap_or(project_path)
-            .to_owned();
+        let cwd_text = working_directory_text(&project_path);
         let bridge = entry.as_ref().map(|_| Bridge::bind()).transpose()?;
         let mut pi_startup = None;
         let (process, driver, permission_gate) = match entry {
@@ -132,7 +151,7 @@ impl Connection {
                     pi_startup = Some(PiStartup::new(options.clone(), native_dir.clone()));
                 }
                 let (process, mut protocol) =
-                    launcher.launch(Path::new(&cwd), options, &native_dir)?;
+                    launcher.launch(Path::new(&cwd_text), options, &native_dir)?;
                 actor.track_process(&process);
                 let permission_gate = protocol.take_permission_gate();
                 let init = protocol.initialize().map_err(|error| error.to_string())?;
@@ -147,9 +166,11 @@ impl Connection {
                 )
             }
             #[cfg(test)]
-            None if configuration.backend == BackendId::Fixture => {
-                (super::fixture::open(actor, &cwd)?, Driver::Fixture, None)
-            }
+            None if configuration.backend == BackendId::Fixture => (
+                super::fixture::open(actor, &cwd_text)?,
+                Driver::Fixture,
+                None,
+            ),
             None => return Err("没有可用的 CLI 启动器".into()),
         };
         Ok(Self {
@@ -157,7 +178,7 @@ impl Connection {
             driver,
             configuration: configuration.clone(),
             commands: None,
-            cwd,
+            cwd: cwd_text,
             turn: None,
             approvals: HashMap::new(),
             deadline: None,

@@ -12,6 +12,17 @@ import { presentTool, safeUrl, type ToolDiff, type ToolPlan, type ToolSearchFile
 import { Trace, TraceCollapsible, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "./trace";
 import { Hint } from "../../design/hint";
 
+const detailExpansion = new Map<string, ReturnType<typeof signal<boolean>>>();
+
+function detailOpen(id: string) {
+  let state = detailExpansion.get(id);
+  if (!state) {
+    state = signal(false);
+    detailExpansion.set(id, state);
+  }
+  return state;
+}
+
 function outputLanguage(input: unknown): string {
   try {
     const fields = typeof input === "string" ? JSON.parse(input) as Record<string, unknown> : input as Record<string, unknown>;
@@ -146,14 +157,15 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
 }
 
 function PlanDetails(props: { id: string; steps: ToolPlan; explanation: string; streaming: boolean }) {
-  const open = signal(true);
+  const open = detailOpen(`plan-${props.id}`);
   const completed = () => props.steps.filter((step) => step.status === "completed").length;
   const active = () => props.steps.some((step) => step.status === "in_progress");
 
   return (
     <Trace testID={`tool-plan-${props.id}`}>
       <TraceCollapsible
-        open={open()}
+        testID={`tool-plan-toggle-${props.id}`}
+        open={open() ?? false}
         onToggle={() => open.set(!open())}
         accessibilityLabel="计划"
         status={active() ? (props.streaming ? "running" : "pending") : undefined}
@@ -196,7 +208,7 @@ function SearchDetails(props: {
   files: ToolSearchFile[];
   onOpenUrl(url: string): void;
 }) {
-  const sourcesOpen = signal(true);
+  const sourcesOpen = detailOpen(`sources-${props.id}`);
   const domainOf = (url: string) => {
     try { return new URL(url).hostname; } catch { return ""; }
   };
@@ -217,7 +229,7 @@ function SearchDetails(props: {
       {props.results.length > 0 && (
         <Trace>
           <TraceCollapsible
-            open={sourcesOpen()}
+            open={sourcesOpen() ?? false}
             onToggle={() => sourcesOpen.set(!sourcesOpen())}
             accessibilityLabel={`来源 ${props.results.length}`}
             trigger={

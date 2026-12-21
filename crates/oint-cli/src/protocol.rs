@@ -251,6 +251,9 @@ struct Active {
     tool_inputs: HashMap<String, String>,
     tool_outputs: HashMap<String, String>,
     finished_tools: HashSet<String>,
+    raw_collab_inputs: HashMap<String, Value>,
+    collab_items: HashMap<String, Value>,
+    collab_statuses: HashMap<String, String>,
     compaction_id: Option<String>,
     compaction_completed_id: Option<String>,
     compaction_statuses: HashMap<String, String>,
@@ -459,6 +462,7 @@ impl Protocol {
                     params["threadId"] = json!(session);
                     "thread/resume"
                 } else {
+                    params["experimentalRawEvents"] = json!(true);
                     "thread/start"
                 };
                 let mut output =
@@ -960,6 +964,7 @@ mod tests {
         let start = codex_start("ask-for-approval", None);
         assert_eq!(start["params"]["approvalPolicy"], "on-request");
         assert_eq!(start["params"]["sandbox"], "read-only");
+        assert_eq!(start["params"]["experimentalRawEvents"], true);
         assert!(start["params"]["permissions"].is_null());
         assert!(start["params"]["approvalsReviewer"].is_null());
 
@@ -981,6 +986,7 @@ mod tests {
         assert_eq!(resume["params"]["threadId"], "existing-thread");
         assert_eq!(resume["params"]["approvalPolicy"], "never");
         assert_eq!(resume["params"]["sandbox"], "workspace-write");
+        assert!(resume["params"].get("experimentalRawEvents").is_none());
     }
 
     #[test]

@@ -177,13 +177,16 @@ pub(super) fn prepare_agent(
         .iter()
         .find(|item| item.id == group.root)
         .ok_or("主会话不存在")?;
-    let project_cwd = overview
-        .projects
-        .iter()
-        .find(|item| item.id == root.project_id)
-        .ok_or("项目不存在")?
-        .path
-        .clone();
+    let project_cwd = if root.project_id.is_empty() {
+        user_home_directory()?.to_string_lossy().into_owned()
+    } else {
+        actor
+            .store
+            .project_path(&root.project_id)
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .into_owned()
+    };
     let cwd = group
         .find(caller)
         .map_or(project_cwd, |parent| parent.cwd.clone());

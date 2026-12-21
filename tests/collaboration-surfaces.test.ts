@@ -172,8 +172,6 @@ test("collaboration UI: isolated child timeline expands supplied reasoning and c
   expect(app.texts()).not.toContain("共享项目工作区");
   expect(model.messageRequests.some((request) => request.sessionId === "isolated-child")).toBe(true);
   expect(app.texts()).toContain("已检查当前改动。");
-  expect(app.shows("text:先核对工作区，再检查当前改动。")).toBe(false);
-  await app.press("label:思考过程");
   await app.waitFor("text:先核对工作区，再检查当前改动。");
   expect(app.accessibility("label:思考过程")?.expanded).toBe(true);
   await app.press("label:git diff --check");

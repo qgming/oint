@@ -9,7 +9,7 @@ export function canRetainLoadedBody(
   previousPreview: string,
   currentPreview: string,
 ): boolean {
-  return previousId === currentId && currentTotal > previousTotal && currentPreview.startsWith(previousPreview);
+  return previousId === currentId && currentTotal >= previousTotal && currentPreview.startsWith(previousPreview);
 }
 
 export function useMessageBody(message: () => Message, input = false, automatic: () => boolean = () => false, nativeAutomatic = true) {
@@ -18,7 +18,6 @@ export function useMessageBody(message: () => Message, input = false, automatic:
   const reading = signal(false);
   const error = signal("");
   let identity = "";
-  let version = -1;
   let generation = 0;
   const preview = computed(() => input ? message().toolInput : message().text);
   const total = computed(() => input ? message().toolInputBytes : message().textBytes);
@@ -34,11 +33,11 @@ export function useMessageBody(message: () => Message, input = false, automatic:
     const current = message();
     const currentPreview = preview();
     const currentTotal = total();
-    if (identity === current.id && version === current.contentVersion
-      && currentTotal === previousTotal && currentPreview === previousPreview) return;
+    const sameMessage = identity === current.id;
+    const sameContent = sameMessage && currentTotal === previousTotal && currentPreview === previousPreview;
+    if (sameContent) return;
     const appended = canRetainLoadedBody(identity, current.id, previousTotal, currentTotal, previousPreview, currentPreview);
     identity = current.id;
-    version = current.contentVersion;
     previousPreview = currentPreview;
     previousTotal = currentTotal;
     if (!appended) {

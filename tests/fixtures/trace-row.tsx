@@ -102,7 +102,8 @@ mount(() => {
       return;
     }
     row.update((current) => {
-      const process = [...current.process, message("trace-new-output", 2, "assistant", "Another streamed block.")];
+      const updated = current.process.map((step) => step.role === "tool" ? { ...step, contentVersion: step.contentVersion + 1 } : step);
+      const process = [...updated, message("trace-new-output", 2, "assistant", "Another streamed block.")];
       return { ...current, process, timeline: process };
     });
   };

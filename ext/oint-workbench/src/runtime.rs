@@ -51,6 +51,25 @@ const MAX_INPUT: usize = 64 * 1024;
 const MAX_TURN_INPUT: usize = oint_core::MAX_INPUT_BYTES;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
+pub(crate) fn user_home_directory() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let configured = std::env::var_os("USERPROFILE")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|value| !value.is_empty()));
+    #[cfg(not(windows))]
+    let configured = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()));
+    let path = configured
+        .map(PathBuf::from)
+        .ok_or("无法确定系统用户目录")?;
+    if !path.is_absolute() || !path.is_dir() {
+        return Err("系统用户目录必须是已存在的绝对目录".into());
+    }
+    path.canonicalize()
+        .map_err(|error| format!("无法解析系统用户目录：{error}"))
+}
+
 pub(crate) struct SessionCommandContext {
     pub root: PathBuf,
     pub backend: BackendView,
@@ -231,6 +250,7 @@ impl Drop for Client {
 }
 impl Client {
     pub(crate) fn open(home: PathBuf) -> Result<Arc<Self>, String> {
+        let user_home = user_home_directory()?;
         let store = Workbench::open(&home).map_err(|e| e.to_string())?;
         let model_cache = Arc::new(crate::model_catalog::CatalogCache::open(&home));
         let (normal, rx) = mpsc::sync_channel(32);
@@ -256,6 +276,7 @@ impl Client {
         let process_stops = Arc::new(Mutex::new(Vec::new()));
         let mut actor = Actor {
             store,
+            user_home: user_home.clone(),
             #[cfg(test)]
             fixture: None,
             connections: HashMap::new(),
@@ -280,7 +301,7 @@ impl Client {
             .ok()
             .flatten()
             .filter(|path| path.is_dir())
-            .unwrap_or_else(|| home.clone());
+            .unwrap_or_else(|| user_home.clone());
         let stop = stopped.clone();
         let worker = thread::Builder::new()
             .name("oint-workbench".into())
@@ -482,6 +503,7 @@ mod shutdown_tests {
 
 struct Actor {
     store: Workbench,
+    user_home: PathBuf,
     #[cfg(test)]
     fixture: Option<PathBuf>,
     connections: HashMap<String, Connection>,
@@ -1033,9 +1055,13 @@ impl Actor {
             .or_else(|| self.groups.session_cwd(session).map(PathBuf::from))
             .map(Ok)
             .unwrap_or_else(|| {
-                self.store
-                    .project_path(&target.project_id)
-                    .map_err(|error| error.to_string())
+                if target.project_id.is_empty() {
+                    Ok(self.user_home.clone())
+                } else {
+                    self.store
+                        .project_path(&target.project_id)
+                        .map_err(|error| error.to_string())
+                }
             })?;
         Ok(SessionCommandContext {
             root,

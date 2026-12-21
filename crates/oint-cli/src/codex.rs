@@ -1,3 +1,4 @@
+use super::children::instruction_text;
 use super::*;
 
 impl Protocol {
@@ -112,6 +113,12 @@ impl Protocol {
             if let (Some(current), Some(incoming)) = (self.turn_id(), native_turn)
                 && current != incoming
             {
+                return Ok(out);
+            }
+            if method == "rawResponseItem/completed" || method == "rawResponse/completed" {
+                if method == "rawResponseItem/completed" {
+                    self.codex_raw_collab(&params, &mut out);
+                }
                 return Ok(out);
             }
             if method == "turn/completed" && self.active.is_some() {
@@ -248,60 +255,65 @@ impl Protocol {
                         .or_else(|| string(&params, "itemId"))
                         .unwrap_or_default();
                     let complete = method == "item/completed";
-                    let output = if let Some(active) = self.active.as_mut() {
-                        if active.finished_tools.contains(id) {
-                            return Ok(out);
-                        }
-                        let streamed = active.tool_outputs.get(id).map(String::as_str);
-                        let output = tool_output(item, streamed);
+                    if self
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| active.finished_tools.contains(id))
+                    {
+                        return Ok(out);
+                    }
+                    let collab = matches!(item_type, "collabAgentToolCall" | "subAgentActivity");
+                    let merged_item = if collab {
+                        self.active.as_ref().map_or_else(
+                            || item.clone(),
+                            |active| {
+                                merge_codex_collab_item(
+                                    item,
+                                    active.collab_items.get(id),
+                                    active.raw_collab_inputs.get(id),
+                                )
+                            },
+                        )
+                    } else {
+                        item.clone()
+                    };
+                    let streamed = self
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.tool_outputs.get(id).map(String::as_str));
+                    let output = tool_output(&merged_item, streamed);
+                    let status = tool_status(&merged_item, complete);
+                    if let Some(active) = self.active.as_mut() {
                         if complete {
                             active.finished_tools.insert(id.into());
                             active.tool_outputs.remove(id);
                         }
-                        output
-                    } else {
-                        tool_output(item, None)
-                    };
-                    let mut input = tool_input(item);
-                    if matches!(item_type, "collabAgentToolCall" | "subAgentActivity")
-                        && let Some(active) = self.active.as_mut()
-                    {
-                        let mut incoming: Value = serde_json::from_str(&input).unwrap_or_default();
-                        if let Some(previous) = active
-                            .tool_inputs
-                            .get(id)
-                            .and_then(|input| serde_json::from_str::<Value>(input).ok())
-                        {
-                            for field in [
-                                "prompt",
-                                "task",
-                                "message",
-                                "content",
-                                "model",
-                                "reasoningEffort",
-                            ] {
-                                if incoming.get(field).is_none_or(|value| {
-                                    value.is_null() || value.as_str() == Some("")
-                                }) && let Some(value) = previous.get(field)
-                                {
-                                    incoming[field] = value.clone();
-                                }
-                            }
-                        }
-                        input = incoming.to_string();
+                    }
+                    let input = tool_input(&merged_item);
+                    if collab && let Some(active) = self.active.as_mut() {
                         if complete {
                             active.tool_inputs.remove(id);
                         } else {
                             active.tool_inputs.insert(id.into(), input.clone());
                         }
+                        if active.collab_items.contains_key(id)
+                            || active.collab_items.len() < MAX_PENDING
+                        {
+                            active.collab_items.insert(id.into(), merged_item.clone());
+                        }
+                        if active.collab_statuses.contains_key(id)
+                            || active.collab_statuses.len() < MAX_PENDING
+                        {
+                            active.collab_statuses.insert(id.into(), status.into());
+                        }
                     }
                     self.tool(
                         NativeEvent::ToolUpdate {
                             call_id: id.into(),
-                            name: Some(tool_name(item)),
+                            name: Some(tool_name(&merged_item)),
                             input: Some(input),
                             output,
-                            status: tool_status(item, complete).into(),
+                            status: status.into(),
                             append_output: false,
                         },
                         &mut out,
@@ -383,6 +395,255 @@ impl Protocol {
             out.events.push(NativeEvent::Unknown { value });
         }
         Ok(out)
+    }
+
+    fn codex_raw_collab(&mut self, params: &Value, out: &mut ProtocolOutput) {
+        let raw = params.get("item").unwrap_or(&Value::Null);
+        let Some(tool) = codex_raw_collab_tool(raw) else {
+            return;
+        };
+        let Some(call_id) = string(raw, "call_id")
+            .or_else(|| string(raw, "id"))
+            .filter(|id| !id.is_empty() && id.len() <= 512)
+        else {
+            return;
+        };
+        let payload = codex_raw_collab_payload(raw, &tool);
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if active.raw_collab_inputs.get(call_id) == Some(&payload) {
+            return;
+        }
+        if !active.raw_collab_inputs.contains_key(call_id)
+            && active.raw_collab_inputs.len() >= MAX_PENDING
+        {
+            return;
+        }
+        active
+            .raw_collab_inputs
+            .insert(call_id.into(), payload.clone());
+        let Some(previous) = active.collab_items.get(call_id).cloned() else {
+            return;
+        };
+        let merged = merge_codex_collab_item(&previous, None, Some(&payload));
+        if merged == previous {
+            return;
+        }
+        let status = active
+            .collab_statuses
+            .get(call_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                tool_status(&merged, active.finished_tools.contains(call_id)).into()
+            });
+        if active.collab_items.contains_key(call_id) || active.collab_items.len() < MAX_PENDING {
+            active.collab_items.insert(call_id.into(), merged.clone());
+        }
+        if active.collab_statuses.contains_key(call_id)
+            || active.collab_statuses.len() < MAX_PENDING
+        {
+            active
+                .collab_statuses
+                .insert(call_id.into(), status.clone());
+        }
+        let input = tool_input(&merged);
+        let output = tool_output(&merged, None);
+        self.tool(
+            NativeEvent::ToolUpdate {
+                call_id: call_id.into(),
+                name: Some(tool_name(&merged)),
+                input: Some(input),
+                output,
+                status,
+                append_output: false,
+            },
+            out,
+        );
+    }
+}
+
+fn codex_raw_collab_tool(item: &Value) -> Option<String> {
+    if string(item, "type") != Some("function_call") {
+        return None;
+    }
+    let name = string(item, "name")?.trim();
+    if name.is_empty() || codex_collab_operation(name).is_none() {
+        return None;
+    }
+    let namespace = string(item, "namespace")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if namespace == "mcp"
+        || namespace.starts_with("mcp_")
+        || namespace.starts_with("mcp.")
+        || namespace.starts_with("mcp-")
+    {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+fn codex_raw_collab_payload(item: &Value, tool: &str) -> Value {
+    let mut fields = match item.get("arguments") {
+        Some(Value::Object(fields)) => fields.clone(),
+        Some(Value::String(arguments)) => serde_json::from_str::<Value>(arguments)
+            .ok()
+            .and_then(|parsed| match parsed {
+                Value::Object(fields) => Some(fields),
+                Value::String(nested) => serde_json::from_str::<Value>(&nested)
+                    .ok()
+                    .and_then(|value| value.as_object().cloned()),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => serde_json::Map::new(),
+    };
+    if fields.get("tool").is_none_or(json_value_empty) {
+        fields.insert("tool".into(), json!(tool));
+    }
+    if fields.get("reasoningEffort").is_none_or(json_value_empty)
+        && let Some(value) = fields
+            .get("reasoning_effort")
+            .filter(|value| !json_value_empty(value))
+            .cloned()
+    {
+        fields.insert("reasoningEffort".into(), value);
+    }
+    Value::Object(fields)
+}
+
+fn merge_codex_collab_item(
+    current: &Value,
+    previous: Option<&Value>,
+    raw: Option<&Value>,
+) -> Value {
+    let mut merged = current.clone();
+    if let Some(previous) = previous {
+        fill_json_missing(&mut merged, previous);
+    }
+    if let Some(raw) = raw {
+        fill_json_missing(&mut merged, raw);
+    }
+    if !merged.is_object() {
+        return merged;
+    }
+    let item_type = string(&merged, "type").unwrap_or_default().to_owned();
+    let kind = string(&merged, "kind").unwrap_or_default().to_owned();
+    let tool = string(&merged, "tool").unwrap_or_default().to_owned();
+    let task_name = string(&merged, "task_name").unwrap_or_default().to_owned();
+    let reasoning_effort = merged
+        .get("reasoning_effort")
+        .filter(|value| !json_value_empty(value))
+        .cloned();
+    let mut prompt = String::new();
+    let mut content = String::new();
+    let mut message = String::new();
+    let mut name = String::new();
+    match (item_type.as_str(), kind.as_str()) {
+        ("subAgentActivity", "started") => {
+            prompt = instruction_text(&merged, &["prompt", "task", "description", "content"]);
+            if prompt.is_empty() {
+                prompt = instruction_text(
+                    &merged,
+                    &[
+                        "message",
+                        "prompt",
+                        "task",
+                        "description",
+                        "content",
+                        "text",
+                    ],
+                );
+            }
+            content.clone_from(&prompt);
+            if name.is_empty() {
+                name.clone_from(&task_name);
+            }
+        }
+        ("subAgentActivity", "interacted") => {
+            content = instruction_text(&merged, &["message", "prompt", "task", "content", "text"]);
+            message.clone_from(&content);
+        }
+        ("collabAgentToolCall", _) => match codex_collab_operation(&tool) {
+            Some("spawn") => {
+                prompt = instruction_text(
+                    &merged,
+                    &[
+                        "prompt",
+                        "task",
+                        "description",
+                        "content",
+                        "message",
+                        "text",
+                    ],
+                );
+                content.clone_from(&prompt);
+                if name.is_empty() {
+                    name.clone_from(&task_name);
+                }
+            }
+            Some("send") => {
+                content =
+                    instruction_text(&merged, &["message", "prompt", "task", "content", "text"]);
+                message.clone_from(&content);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    let object = merged.as_object_mut().expect("collab item object");
+    if object.get("reasoningEffort").is_none_or(json_value_empty)
+        && let Some(value) = reasoning_effort
+    {
+        object.insert("reasoningEffort".into(), value);
+    }
+    for (field, value) in [
+        ("prompt", prompt),
+        ("content", content),
+        ("message", message),
+        ("name", name),
+    ] {
+        if !value.is_empty() && object.get(field).is_none_or(json_value_empty) {
+            object.insert(field.into(), json!(value));
+        }
+    }
+    merged
+}
+
+fn codex_collab_operation(tool: &str) -> Option<&'static str> {
+    let base = tool
+        .rsplit(['.', '/'])
+        .next()
+        .unwrap_or(tool)
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "spawn_agent" | "spawnagent" => Some("spawn"),
+        "send_message" | "sendmessage" | "send_input" | "sendinput" | "followup_task"
+        | "followuptask" => Some("send"),
+        _ => None,
+    }
+}
+
+fn fill_json_missing(target: &mut Value, source: &Value) {
+    let (Some(target), Some(source)) = (target.as_object_mut(), source.as_object()) else {
+        return;
+    };
+    for (field, value) in source {
+        if target.get(field).is_none_or(json_value_empty) && !json_value_empty(value) {
+            target.insert(field.clone(), value.clone());
+        }
+    }
+}
+
+fn json_value_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
     }
 }
 

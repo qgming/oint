@@ -5,7 +5,7 @@ import { NavigationSidebar } from "../../src/navigation/navigation-sidebar";
 import { StatusDot } from "../../src/design/status-dot";
 
 const project: Project = { id: "fixture-project", name: "Fixture project", path: "C:/fixture/project", icon: "folder" };
-const originalSession: Session = { id: "fixture-session", projectId: project.id, title: "Fixture session", backend: "fixture", model: "", reasoningEffort: "", permissionMode: "ask-for-approval", executionMode: "native", status: "running", createdAt: 1, updatedAt: 1, archived: false };
+const originalSession: Session = { id: "fixture-session", projectId: project.id, title: "Fixture session", backend: "fixture", model: "", reasoningEffort: "", permissionMode: "ask-for-approval", executionMode: "native", status: "running", createdAt: Date.now(), updatedAt: Date.now(), archived: false };
 
 function NavigationFixture() {
   const status = signal("running");
@@ -31,7 +31,7 @@ function NavigationFixture() {
     <NavigationSidebar
       projects={[project]} sessions={sessions()} selectedProjectId={project.id} selectedSessionId={selected()} expandedProjectIds={new Set([project.id])}
       sessionNotices={notice() ? { [originalSession.id]: notice()! } : {}} updateHint={{ version: "0.1.7", status: "downloading" }}
-      onCollapse={() => {}} onAddProject={() => {}} onNewSession={() => {}} onEditProject={() => action.set("project-edit")} onBrowseProject={() => action.set("project-browse")}
+      onCollapse={() => {}} onAddProject={() => {}} onNewSession={(projectId) => action.set(projectId ? `new-session:${projectId}` : "new-session:home")} onEditProject={() => action.set("project-edit")} onBrowseProject={() => action.set("project-browse")}
       onRemoveProject={() => {}} onOpenProjectFolder={() => {}} onOpenSettings={() => {}} onSelectProject={() => {}}
       onSelectSession={selected.set} onAcknowledgeSession={() => notice.set(undefined)} onRenameSession={() => action.set("session-rename")} onArchiveSession={onArchive} onDeleteSession={() => {}} onUpdatePress={() => {}}
     />

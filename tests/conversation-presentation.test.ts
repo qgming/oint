@@ -57,7 +57,10 @@ test("completed structured shell output above 256KiB remains expandable beyond i
 test("structured plan input above 256KiB remains expandable while a plan preview is visible", async () => {
   const { app, reads } = await openLongTool("plan");
   const button = "id:tool-input-more-" + longToolIds.plan;
+  const toggle = "id:tool-plan-toggle-" + longToolIds.plan;
   await app.waitFor("id:tool-plan-long-plan");
+  await app.press(toggle);
+  expect(app.accessibility(toggle)?.expanded).toBe(true);
   await app.waitFor(button);
   expect(reads).toHaveLength(0);
   expect(app.texts().some((text) => text.includes(longToolMarkers.plan))).toBe(false);
@@ -115,13 +118,13 @@ test("collaboration trace updates status and agent metadata without losing expli
   await app.waitFor(step);
   expect(app.accessibility(step)?.label).toBe("派遣@pending reviewer");
   expect(app.accessibility(step)?.description).toBe("执行中…");
-  expect(app.accessibility(step)?.expanded).toBe(true);
-  await app.press(step);
   expect(app.accessibility(step)?.expanded).toBe(false);
+  await app.press(step);
+  expect(app.accessibility(step)?.expanded).toBe(true);
   await app.press("id:trace-advance");
   await app.waitUntil(() => app.accessibility(step)?.description === "已完成");
   expect(app.accessibility(step)?.label).toBe("派遣@verified reviewer");
-  expect(app.accessibility(step)?.expanded).toBe(false);
+  expect(app.accessibility(step)?.expanded).toBe(true);
   expect(app.shows("label:查看执行: verified reviewer")).toBe(true);
 });
 
@@ -133,7 +136,7 @@ test("tool trace changes presentation when collaboration metadata arrives for th
   await app.press("id:trace-advance");
   await app.waitUntil(() => app.accessibility(step)?.label === "派遣@pending reviewer");
   expect(app.accessibility(step)?.description).toBe("执行中…");
-  expect(app.accessibility(step)?.expanded).toBe(true);
+  expect(app.accessibility(step)?.expanded).toBe(false);
 });
 
 test("new assistant output preserves a failed native tool read until the user retries", async () => {
@@ -183,67 +186,102 @@ async function openNativeTraceRow() {
     },
   });
   const selection = app.press("id:trace-select-native");
+  await app.waitFor("id:trace-step-native-tool-event");
+  await selection;
+  const opening = app.press("id:trace-step-native-tool-event");
   await app.waitUntil(() => reads.length === 1);
   const page = (text: string): NativePage => ({ items: text ? [{ id: "native-task", sequence: 1, source: "native-tool-event", role: "user", createdAt: 1_000, text, textBytes: new TextEncoder().encode(text).length, textTruncated: false }] : [], nextBefore: null });
-  return { app, reads, page, selection };
+  return { app, reads, page, opening };
 }
 
-test("native subagent trace retains its successful body during delayed empty and failed background refreshes", async () => {
-  const { app, reads, page, selection } = await openNativeTraceRow();
+test("native subagent trace keeps an in-flight read through running heartbeats", async () => {
+  const { app, reads, page, opening } = await openNativeTraceRow();
   const task = "Successful native task stays visible.";
+  const advance = app.press("id:trace-advance");
+  await app.wait(80);
+  expect(reads).toHaveLength(1);
+  expect(app.texts()).toContain("正在读取任务提示词…");
   reads[0]!.resolve(page(task));
-  await selection;
+  await Promise.all([opening, advance]);
   await app.waitFor("text:" + task);
-  const refresh = app.press("id:trace-advance");
-  await app.waitUntil(() => reads.length === 2);
   expect(app.texts()).toContain(task);
   expect(app.texts()).not.toContain("正在读取任务提示词…");
-  reads[1]!.resolve(page(""));
-  await refresh;
-  await app.waitUntil(() => !app.texts().includes("正在读取任务提示词…"));
-  expect(app.texts()).toContain(task);
-  expect(app.texts()).not.toContain("原生记录中暂无任务提示词。");
-  const failedRefresh = app.press("id:trace-advance");
-  await app.waitUntil(() => reads.length === 3);
-  reads[2]!.reject(new Error("Background native read failed."));
-  await failedRefresh;
-  await app.waitFor("text:Background native read failed.");
-  expect(app.texts()).toContain(task);
+});
+
+test("native subagent trace caches an empty read across heartbeats until an explicit reopen", async () => {
+  const { app, reads, page, opening } = await openNativeTraceRow();
+  reads[0]!.resolve(page(""));
+  await opening;
+  await app.waitFor("text:原生记录中暂无任务提示词。");
+  await app.press("id:trace-advance");
+  await app.wait(80);
+  expect(reads).toHaveLength(1);
+  expect(app.texts()).not.toContain("正在读取任务提示词…");
+  expect(app.texts()).toContain("原生记录中暂无任务提示词。");
+  await app.press("id:trace-step-native-tool-event");
+  const reopened = app.press("id:trace-step-native-tool-event");
+  await app.waitUntil(() => reads.length === 2);
+  const task = "Reopened native task.";
+  reads[1]!.resolve(page(task));
+  await reopened;
+  await app.waitFor("text:" + task);
 });
 
 test("native subagent trace clears the old body on identity changes and ignores stale requests", async () => {
-  const { app, reads, page, selection } = await openNativeTraceRow();
-  const previous = "Previous native task.";
-  reads[0]!.resolve(page(previous));
-  await selection;
-  await app.waitFor("text:" + previous);
-  const refresh = app.press("id:trace-advance");
-  await app.waitUntil(() => reads.length === 2);
+  const { app, reads, page, opening } = await openNativeTraceRow();
   const switched = app.press("id:trace-native-switch");
-  await app.waitUntil(() => reads.length === 3);
-  expect(reads[2]!.agent).toBe("second-native-reviewer");
-  expect(app.texts()).not.toContain(previous);
+  await app.waitUntil(() => reads.length === 2);
+  expect(reads[1]!.agent).toBe("second-native-reviewer");
   expect(app.texts()).toContain("正在读取任务提示词…");
-  reads[1]!.resolve(page("Stale native task must not return."));
-  reads[2]!.resolve(page("New native task."));
-  await Promise.all([refresh, switched]);
+  reads[0]!.resolve(page("Stale native task must not return."));
+  await app.wait(20);
+  expect(app.texts()).not.toContain("Stale native task must not return.");
+  reads[1]!.resolve(page("New native task."));
+  await Promise.all([opening, switched]);
   await app.waitFor("text:New native task.");
   expect(app.texts()).not.toContain("Stale native task must not return.");
-  expect(app.texts()).not.toContain(previous);
 });
 
 test("native subagent trace prefers inline task and result records over the cached transcript", async () => {
-  const { app, reads, page, selection } = await openNativeTraceRow();
+  const { app, reads, page, opening } = await openNativeTraceRow();
   reads[0]!.resolve(page("Cached native task."));
-  await selection;
+  await opening;
   await app.waitFor("text:Cached native task.");
   await app.press("id:trace-native-inline");
   await app.waitFor("text:Inline event task takes priority.");
   expect(app.texts()).not.toContain("Cached native task.");
   expect(reads).toHaveLength(1);
   await app.press("id:trace-native-inline-result");
-  await app.press("id:trace-step-native-tool-event");
   await app.waitFor("text:Inline event result takes priority.");
+  expect(reads).toHaveLength(1);
+});
+
+test("native subagent trace preserves a failed read across heartbeats until explicit retry", async () => {
+  const { app, reads, page, opening } = await openNativeTraceRow();
+  reads[0]!.reject(new Error("Initial native read failed."));
+  await opening;
+  await app.waitFor("text:Initial native read failed.");
+  await app.press("id:trace-advance");
+  await app.wait(80);
+  expect(reads).toHaveLength(1);
+  expect(app.texts()).toContain("Initial native read failed.");
+  const retry = app.press("text:重试读取子代理消息");
+  await app.waitUntil(() => reads.length === 2);
+  const task = "Retried native task.";
+  reads[1]!.resolve(page(task));
+  await retry;
+  await app.waitFor("text:" + task);
+  expect(app.texts()).not.toContain("Initial native read failed.");
+});
+
+test("native subagent trace replaces a failed read when inline task content arrives", async () => {
+  const { app, reads, opening } = await openNativeTraceRow();
+  reads[0]!.reject(new Error("Initial native read failed."));
+  await opening;
+  await app.waitFor("text:Initial native read failed.");
+  await app.press("id:trace-native-inline");
+  await app.waitFor("text:Inline event task takes priority.");
+  expect(app.texts()).not.toContain("Initial native read failed.");
   expect(reads).toHaveLength(1);
 });
 
@@ -318,12 +356,14 @@ test("FinalProcess renders clean duration trigger without a left vertical border
   expect(app.texts()).toContain("思考过程");
   expect(app.texts()).toContain("2 次工具调用");
 
-  // Expanding inner ReasoningStep DOES have the 1px left guide line aligned beneath the icon.
-  await app.press("id:trace-step-r1");
+  // Reasoning is expanded by default and DOES have the 1px left guide line aligned beneath the icon.
   await app.waitFor("id:trace-content-r1");
+  expect(app.accessibility("id:trace-step-r1")?.expanded).toBe(true);
   const reasoningStyle = app.viewStyle("id:trace-content-r1");
   expect(reasoningStyle?.borderWidths?.[3]).toBe(1);
   expect(app.texts()).toContain("先阅读文档并修改代码。");
+  await app.press("id:trace-step-r1");
+  expect(app.accessibility("id:trace-step-r1")?.expanded).toBe(false);
 
   // Expanding the consecutive ToolGroup reveals both individual tools, including edit +/- counts.
   await app.press("id:tool-group-t1");
@@ -429,6 +469,7 @@ test("tool image renders compact thumbnail for outside-project paths and opens f
     }),
   ]);
   await app.press("id:navigation-project-session-session-2");
+  await app.press("id:trace-step-t1");
   await app.waitFor("id:tool-image-trigger");
   expect(model.imageReads).toBeGreaterThanOrEqual(1);
   const thumb = app.layout("id:tool-image-trigger");

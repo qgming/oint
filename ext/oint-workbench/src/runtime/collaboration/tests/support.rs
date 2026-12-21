@@ -98,6 +98,7 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         changes,
         runtime_id,
         groups,
+        user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: vec![],
         process_stops: Default::default(),
     };

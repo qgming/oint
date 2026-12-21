@@ -11,12 +11,33 @@ import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
 
 test("renders an empty workbench, opens a project and creates a local session", async () => {
   const { app, model } = await openApp();
-  expect(app.texts()).toContain("从一个项目开始");
+  expect(app.texts()).toContain("我们要构建什么？");
+  expect(app.texts()).not.toContain("准备好开始了");
+  expect(app.texts()).not.toContain("描述你的任务，Agent 会在这个项目中工作。");
   await createProjectAndSession(app);
   expect(model.overview.projects).toHaveLength(1);
   expect(model.overview.sessions).toHaveLength(1);
   expect(model.overview.sessions[0]).toMatchObject({ backend: "pi", model: "", permissionMode: "ask-for-approval", executionMode: "native" });
-  expect(app.texts()).toContain("准备好开始了");
+  expect(app.texts()).toContain("你想让我们在project中构建什么？");
+});
+
+test("blank conversation sends into a user-home session outside projects", async () => {
+  const { app, model } = await openApp();
+  await app.type("id:message-input", "start from home");
+  await app.press("id:send-message");
+  await app.waitFor("text:fixture: start from home");
+  expect(model.overview.projects).toHaveLength(0);
+  expect(model.overview.sessions).toHaveLength(1);
+  expect(model.overview.sessions[0]).toMatchObject({ projectId: "", title: "新会话" });
+});
+
+test("sidebar new session creates a user-home conversation without a project", async () => {
+  const { app, model } = await openApp();
+  await app.press("id:navigation-new-session");
+  await app.waitFor("id:message-input");
+  expect(model.overview.projects).toHaveLength(0);
+  expect(model.overview.sessions).toHaveLength(1);
+  expect(model.overview.sessions[0]?.projectId).toBe("");
 });
 
 test("built-in agent tools persist independent automatic-call switches", async () => {
@@ -516,7 +537,7 @@ test("CLI defaults save on selection while catalog refresh is running", async ()
   const { app, model } = await openApp();
   await openCliSettings(app);
   await app.press("id:default-backend");
-  await app.press("text:Pi");
+  await app.press("id:default-backend-option-pi");
   let release!: () => void;
   model.catalogGate = new Promise<void>((resolve) => { release = resolve; });
   const refreshAction = app.press("id:refresh-agents");
@@ -538,7 +559,7 @@ test("CLI settings save default selections and new sessions inherit backend with
   });
   await openCliSettings(app);
   await app.press("id:default-backend");
-  await app.press("text:Codex");
+  await app.press("id:default-backend-option-codex");
   await app.waitUntil(() => model.defaultChanges.length === 1);
   await app.press("id:settings-close");
   await createProjectAndSession(app);
@@ -591,6 +612,37 @@ test("backend path model and enablement edits survive refresh and settings reope
   expect(model.catalog.backends.find((item) => item.id === "claude")!.enabled).toBe(false);
 });
 
+test("CLI settings group enabled, disabled and supported backends in order", async () => {
+  const { app, model } = await openApp((model) => {
+    const claude = model.catalog.backends.find((item) => item.id === "claude")!;
+    Object.assign(claude, { available: true, enabled: false, executablePath: "C:/fixture/claude.exe", status: "available" });
+    const pi = model.catalog.backends.find((item) => item.id === "pi")!;
+    Object.assign(pi, { available: true, enabled: true, executablePath: "C:/fixture/pi.exe", status: "available" });
+  });
+  await openCliSettings(app);
+  await app.waitFor("id:cli-group-enabled-title");
+  expect(app.texts()).not.toContain("CLI 配置");
+  expect(app.texts()).toContain("已启用");
+  expect(app.texts()).toContain("未启用");
+  expect(app.texts()).toContain("已支持");
+  const enabledTitle = app.layout("id:cli-group-enabled-title")!.y;
+  const pi = app.layout("id:backend-row-pi")!.y;
+  const disabledTitle = app.layout("id:cli-group-disabled-title")!.y;
+  const claude = app.layout("id:backend-row-claude")!.y;
+  const supportedTitle = app.layout("id:cli-group-supported-title")!.y;
+  const codex = app.layout("id:backend-row-codex")!.y;
+  expect(enabledTitle).toBeLessThan(pi);
+  expect(pi).toBeLessThan(disabledTitle);
+  expect(disabledTitle).toBeLessThan(claude);
+  expect(claude).toBeLessThan(supportedTitle);
+  expect(supportedTitle).toBeLessThan(codex);
+
+  await app.press("id:toggle-backend-pi");
+  await app.waitUntil(() => model.catalog.backends.find((item) => item.id === "pi")?.enabled === false);
+  expect(app.layout("id:backend-row-pi")!.y).toBeGreaterThan(app.layout("id:cli-group-disabled-title")!.y);
+  expect(app.layout("id:backend-row-pi")!.y).toBeLessThan(app.layout("id:cli-group-supported-title")!.y);
+});
+
 test("session composer configures backend model and permissions without running native CLIs", async () => {
   const { app, model } = await openApp((model) => {
     model.catalog.defaultBackend = "pi";
@@ -600,7 +652,9 @@ test("session composer configures backend model and permissions without running 
   });
   await createProjectAndSession(app);
   await app.press("id:session-model");
-  expect(app.enabled("id:session-backend-choice-claude")).toBe(false);
+  expect(app.layout("id:session-backend-choice-claude")).toBeNull();
+  expect(app.shows("id:session-backend-choice-codex")).toBe(true);
+  expect(app.shows("id:session-backend-choice-pi")).toBe(true);
   await app.press("id:session-backend-choice-codex");
   await app.waitUntil(() => app.enabled("id:model-choice-fixture-model"));
   await app.press("id:model-choice-fixture-model");
@@ -663,7 +717,7 @@ test("selected session configuration remains visible and is never silently rerou
   expect(model.overview.sessions[0].backend).toBe("codex");
   expect(model.sessionChanges).toHaveLength(changesBeforeRediscovery);
   await app.press("id:session-model");
-  expect(app.enabled("id:session-backend-choice-codex")).toBe(false);
+  expect(app.layout("id:session-backend-choice-codex")).toBeNull();
 });
 
 test("session permissions remain configurable when the real CLI model catalog fails", async () => {

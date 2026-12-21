@@ -54,3 +54,26 @@ test("session reminders share the loading slot and the update action sits beside
   expect(icon.x + icon.width <= label.x).toBe(true);
   expect(app.layout("id:navigation-settings")!.x < app.layout("id:navigation-update-hint")!.x).toBe(true);
 });
+
+test("sidebar sections collapse independently and new session uses the home workspace", async () => {
+  const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560 });
+
+  expect(app.accessibility("id:navigation-projects-toggle")?.expanded).toBe(true);
+  expect(app.accessibility("id:navigation-history-today-toggle")?.expanded).toBe(true);
+  expect(app.shows("id:navigation-project-sessions-fixture-project")).toBe(true);
+  expect(app.shows("id:navigation-history-session-fixture-session")).toBe(true);
+
+  await app.press("id:navigation-projects-toggle");
+  expect(app.accessibility("id:navigation-projects-toggle")?.expanded).toBe(false);
+  expect(app.shows("id:navigation-project-fixture-project")).toBe(false);
+  expect(app.shows("id:navigation-history-session-fixture-session")).toBe(true);
+
+  await app.press("id:navigation-history-today-toggle");
+  expect(app.accessibility("id:navigation-history-today-toggle")?.expanded).toBe(false);
+  expect(app.shows("id:navigation-history-session-fixture-session")).toBe(false);
+  await app.press("id:navigation-history-today-toggle");
+  expect(app.shows("id:navigation-history-session-fixture-session")).toBe(true);
+
+  await app.press("id:navigation-new-session");
+  expect(app.texts()).toContain("new-session:home");
+});

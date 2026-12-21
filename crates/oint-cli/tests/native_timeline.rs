@@ -984,3 +984,261 @@ fn legacy_child_updates_deserialize_without_an_instruction_identity() {
     assert!(update.instruction_source_id.is_empty());
     assert_eq!(update.instruction, "Inspect the parser");
 }
+
+#[test]
+fn codex_raw_spawn_arguments_supply_instruction_without_child_read() {
+    let mut native = protocol(Backend::Codex);
+    let raw = native
+        .ingest(json!({
+            "method": "rawResponseItem/completed",
+            "params": {
+                "threadId": "root",
+                "turnId": "turn",
+                "item": {
+                    "type": "function_call",
+                    "name": "spawn_agent",
+                    "namespace": "collaboration",
+                    "arguments": "{\"message\":\"Review the parser\",\"task_name\":\"reviewer\"}",
+                    "call_id": "dispatch-raw"
+                }
+            }
+        }))
+        .unwrap();
+    assert!(raw.events.is_empty());
+    assert!(raw.outbound.is_empty());
+
+    let started = native
+        .ingest(json!({
+            "method": "item/completed",
+            "params": {"threadId": "root", "item": {
+                "id": "dispatch-raw",
+                "type": "subAgentActivity",
+                "kind": "started",
+                "agentThreadId": "child",
+                "agentPath": "/root/reviewer",
+                "model": "native-model"
+            }}
+        }))
+        .unwrap();
+    assert!(started.outbound.is_empty());
+    let input = started
+        .events
+        .iter()
+        .find_map(|event| match event {
+            NativeEvent::ToolUpdate {
+                call_id,
+                name,
+                input,
+                ..
+            } if call_id == "dispatch-raw" && name.as_deref() == Some("spawn_agent") => {
+                input.as_deref()
+            }
+            _ => None,
+        })
+        .unwrap();
+    let input: Value = serde_json::from_str(input).unwrap();
+    assert_eq!(input["content"], "Review the parser");
+    assert!(started.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::ChildSessionUpdate { session_id, update }
+            if session_id == "child"
+                && update.instruction == "Review the parser"
+                && update.instruction_source_id == "dispatch-raw"
+                && update.initial_instruction
+                && update.model == "native-model"
+    )));
+}
+
+#[test]
+fn codex_raw_late_event_enriches_completed_collab_tool_once() {
+    let mut native = protocol(Backend::Codex);
+    let item = json!({
+        "id": "send-raw",
+        "type": "collabAgentToolCall",
+        "tool": "functions.send_message",
+        "receiverThreadIds": ["child"],
+        "agentsStates": {"child": {"status": "running"}}
+    });
+    native
+        .ingest(json!({
+            "method": "item/started",
+            "params": {"threadId": "root", "item": item}
+        }))
+        .unwrap();
+    native
+        .ingest(json!({
+            "method": "item/completed",
+            "params": {"threadId": "root", "item": item}
+        }))
+        .unwrap();
+    let raw = json!({
+        "method": "rawResponseItem/completed",
+        "params": {
+            "threadId": "root",
+            "turnId": "turn",
+            "item": {
+                "type": "function_call",
+                "name": "send_message",
+                "namespace": "collaboration",
+                "arguments": "{\"target\":\"child\",\"message\":\"Check recovery handling.\"}",
+                "call_id": "send-raw"
+            }
+        }
+    });
+    let late = native.ingest(raw.clone()).unwrap();
+    let input = late
+        .events
+        .iter()
+        .find_map(|event| match event {
+            NativeEvent::ToolUpdate {
+                call_id,
+                name,
+                input,
+                status,
+                ..
+            } if call_id == "send-raw"
+                && name.as_deref() == Some("functions.send_message")
+                && status == "completed" =>
+            {
+                input.as_deref()
+            }
+            _ => None,
+        })
+        .unwrap();
+    let input: Value = serde_json::from_str(input).unwrap();
+    assert_eq!(input["content"], "Check recovery handling.");
+    assert_eq!(input["message"], "Check recovery handling.");
+    assert_eq!(input["receiverThreadIds"], json!(["child"]));
+    assert_eq!(input["agentsStates"]["child"]["status"], json!("running"));
+    assert!(late.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::ChildSessionUpdate { session_id, update }
+            if session_id == "child"
+                && update.instruction == "Check recovery handling."
+                && update.instruction_source_id == "send-raw"
+                && update.parent_tool_id == "send-raw"
+    )));
+
+    let duplicate = native.ingest(raw).unwrap();
+    assert!(duplicate.events.is_empty());
+    assert!(duplicate.outbound.is_empty());
+}
+
+#[test]
+fn codex_raw_collab_arguments_accept_objects_and_nested_json() {
+    for (tool, namespace, standard_tool, arguments, expected) in [
+        (
+            "send_message",
+            "collaboration",
+            "functions.send_message",
+            json!({"target": "child", "message": "Check permissions."}),
+            "Check permissions.",
+        ),
+        (
+            "followup_task",
+            "delegation",
+            "functions.followup_task",
+            Value::String(
+                serde_json::to_string(
+                    &serde_json::to_string(&json!({
+                        "target": "child",
+                        "task": "Check recovery handling."
+                    }))
+                    .unwrap(),
+                )
+                .unwrap(),
+            ),
+            "Check recovery handling.",
+        ),
+        (
+            "spawn_agent",
+            "custom_agents",
+            "functions.spawn_agent",
+            json!({"task_name": "reviewer", "message": "Review object arguments."}),
+            "Review object arguments.",
+        ),
+    ] {
+        let mut native = protocol(Backend::Codex);
+        native
+            .ingest(json!({
+                "method": "item/started",
+                "params": {"threadId": "root", "item": {
+                    "id": "raw-42",
+                    "type": "collabAgentToolCall",
+                    "tool": standard_tool,
+                    "receiverThreadIds": ["child"],
+                    "agentsStates": {"child": {"status": "running"}}
+                }}
+            }))
+            .unwrap();
+        let output = native
+            .ingest(json!({
+                "method": "rawResponseItem/completed",
+                "params": {
+                    "threadId": "root",
+                    "turnId": "turn",
+                    "item": {
+                        "type": "function_call",
+                        "name": tool,
+                        "namespace": namespace,
+                        "arguments": arguments,
+                        "call_id": "raw-42"
+                    }
+                }
+            }))
+            .unwrap();
+        let input = output
+            .events
+            .iter()
+            .find_map(|event| match event {
+                NativeEvent::ToolUpdate {
+                    call_id,
+                    name,
+                    input,
+                    ..
+                } if call_id == "raw-42" && name.as_deref() == Some(standard_tool) => {
+                    input.as_deref()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let input: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(input["content"], expected);
+    }
+}
+
+#[test]
+fn codex_raw_ignores_unrelated_tools_and_function_output() {
+    let mut native = protocol(Backend::Codex);
+    for item in [
+        json!({
+            "type": "function_call",
+            "name": "spawn_agent",
+            "namespace": "mcp__slack",
+            "arguments": "{\"message\":\"Do not show\"}",
+            "call_id": "foreign"
+        }),
+        json!({
+            "type": "function_call_output",
+            "call_id": "dispatch-raw",
+            "output": "Tool output"
+        }),
+    ] {
+        let output = native
+            .ingest(json!({
+                "method": "rawResponseItem/completed",
+                "params": {"threadId": "root", "turnId": "turn", "item": item}
+            }))
+            .unwrap();
+        assert!(output.events.is_empty());
+        assert!(output.outbound.is_empty());
+    }
+    let raw_response = native
+        .ingest(json!({
+            "method": "rawResponse/completed",
+            "params": {"threadId": "root", "turnId": "turn", "responseId": "response"}
+        }))
+        .unwrap();
+    assert!(raw_response.events.is_empty());
+    assert!(raw_response.outbound.is_empty());
+}

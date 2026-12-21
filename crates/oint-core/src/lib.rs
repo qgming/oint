@@ -38,7 +38,7 @@ mod timeline;
 
 pub use timeline::ToolUpdate;
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const DEFAULT_MODEL: &str = "";
 const DEFAULT_PERMISSION_MODE: PermissionMode = PermissionMode::AskForApproval;
 pub const DEFAULT_SESSION_TITLE: &str = "新会话";
@@ -173,8 +173,7 @@ impl Workbench {
         let db_path = data_dir.join(DB_FILE);
         let connection = Connection::open(db_path)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
-        // Check the version before enabling WAL or otherwise changing an
-        // incompatible database. This crate never attempts a schema migration.
+        // Check and migrate schemas before enabling WAL or foreign keys.
         initialize_or_check_schema(&connection)?;
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -385,22 +384,27 @@ impl Workbench {
         permission_mode: PermissionMode,
         title: &str,
     ) -> Result<Session> {
-        validate_id(project_id, "project id")?;
         validate_configuration_text(model, "model", 512)?;
         validate_display_name(title, "session title", 1024)?;
         let mut connection = self.lock_connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !exists(
-            &transaction,
-            "SELECT 1 FROM projects WHERE id = ?1",
-            [project_id],
-        )? {
-            return Err(Error::NotFound(format!("project {project_id}")));
-        }
+        let stored_project_id = if project_id.is_empty() {
+            None
+        } else {
+            validate_id(project_id, "project id")?;
+            if !exists(
+                &transaction,
+                "SELECT 1 FROM projects WHERE id = ?1",
+                [project_id],
+            )? {
+                return Err(Error::NotFound(format!("project {project_id}")));
+            }
+            Some(project_id)
+        };
         let timestamp = now_millis();
         let session = Session {
             id: new_id(),
-            project_id: project_id.to_owned(),
+            project_id: stored_project_id.unwrap_or_default().to_owned(),
             title: title.to_owned(),
             backend,
             model: model.to_owned(),
@@ -418,7 +422,7 @@ impl Workbench {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 session.id,
-                session.project_id,
+                stored_project_id,
                 session.title,
                 session.backend.as_str(),
                 session.model,
@@ -1326,7 +1330,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
                  key TEXT PRIMARY KEY NOT NULL,
                  value TEXT NOT NULL
              );
-             INSERT INTO meta(key, value) VALUES ('schema_version', '1');
+             INSERT INTO meta(key, value) VALUES ('schema_version', '2');
              INSERT INTO meta(key, value) VALUES ('revision', '0');
              CREATE TABLE projects (
                  id TEXT PRIMARY KEY NOT NULL,
@@ -1337,7 +1341,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
              );
              CREATE TABLE sessions (
                  id TEXT PRIMARY KEY NOT NULL,
-                 project_id TEXT NOT NULL REFERENCES projects(id),
+                 project_id TEXT REFERENCES projects(id),
                  title TEXT NOT NULL,
                  backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
                  model TEXT NOT NULL,
@@ -1457,7 +1461,9 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
         expected: SCHEMA_VERSION,
         found: version.clone(),
     })?;
-    if parsed != SCHEMA_VERSION {
+    if parsed == 1 && SCHEMA_VERSION == 2 {
+        migrate_schema_v1_to_v2(connection)?;
+    } else if parsed != SCHEMA_VERSION {
         return Err(Error::SchemaMismatch {
             expected: SCHEMA_VERSION,
             found: version,
@@ -1466,6 +1472,46 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
     project_icons::create_schema(connection)?;
     attachments::create_schema(connection)?;
     native_transcript::create_schema(connection)?;
+    Ok(())
+}
+
+fn migrate_schema_v1_to_v2(connection: &Connection) -> Result<()> {
+    connection.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute_batch(
+        "CREATE TABLE sessions_v2 (
+             id TEXT PRIMARY KEY NOT NULL,
+             project_id TEXT REFERENCES projects(id),
+             title TEXT NOT NULL,
+             backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+             model TEXT NOT NULL,
+             reasoning_effort TEXT NOT NULL DEFAULT '',
+             permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
+             execution_mode TEXT NOT NULL CHECK(execution_mode = CASE WHEN backend = 'fixture' THEN 'fixture' ELSE 'native' END),
+             native_context TEXT,
+             status TEXT NOT NULL CHECK(status IN ('idle', 'running', 'awaitingApproval', 'interrupted')),
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL,
+             archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1))
+         );
+         INSERT INTO sessions_v2(id, project_id, title, backend, model, reasoning_effort, permission_mode, execution_mode, native_context, status, created_at, updated_at, archived)
+             SELECT id, project_id, title, backend, model, reasoning_effort, permission_mode, execution_mode, native_context, status, created_at, updated_at, archived FROM sessions;
+         DROP TABLE sessions;
+         ALTER TABLE sessions_v2 RENAME TO sessions;
+         CREATE INDEX sessions_project_idx ON sessions(project_id, created_at, id);
+         UPDATE meta SET value = '2' WHERE key = 'schema_version';",
+    )?;
+    let violation: Option<(String, Option<i64>, String, i64)> = transaction
+        .query_row("PRAGMA foreign_key_check", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()?;
+    if let Some((table, rowid, parent, foreign_key)) = violation {
+        return Err(Error::Integrity(format!(
+            "schema migration found a foreign key violation in {table} row {rowid:?} referencing {parent} constraint {foreign_key}"
+        )));
+    }
+    transaction.commit()?;
     Ok(())
 }
 
@@ -1579,7 +1625,7 @@ fn exists<P: rusqlite::Params>(
 fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
         id: row.get(0)?,
-        project_id: row.get(1)?,
+        project_id: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
         title: row.get(2)?,
         backend: BackendId::from_db(&row.get::<_, String>(3)?)?,
         model: row.get(4)?,
@@ -1928,6 +1974,53 @@ mod tests {
             Err(Error::NotFound(_))
         ));
         assert_eq!(workbench.first_project_path().unwrap(), None);
+    }
+
+    #[test]
+    fn standalone_sessions_persist_without_project_association() {
+        let directory = TempDir::new();
+        let workbench = Workbench::open(&directory.0).unwrap();
+        let session = workbench
+            .create_session("", "fixture", "Home session")
+            .unwrap();
+        assert!(session.project_id.is_empty());
+        assert_eq!(
+            workbench.overview().unwrap().sessions,
+            vec![session.clone()]
+        );
+        let stored_project_id: Option<String> = workbench
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT project_id FROM sessions WHERE id = ?1",
+                [&session.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_project_id, None);
+        assert!(workbench.overview().unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn removing_project_does_not_remove_standalone_sessions() {
+        let directory = TempDir::new();
+        let workbench = Workbench::open(&directory.0).unwrap();
+        let project = workbench.add_project("C:/repo", "repo").unwrap();
+        let project_session = workbench
+            .create_session(&project.id, "fixture", "Project session")
+            .unwrap();
+        let standalone = workbench
+            .create_session("", "fixture", "Home session")
+            .unwrap();
+        workbench.remove_project(&project.id).unwrap();
+        assert_eq!(
+            workbench.overview().unwrap().sessions,
+            vec![standalone.clone()]
+        );
+        assert!(matches!(
+            workbench.delete_session(&project_session.id),
+            Err(Error::NotFound(_))
+        ));
     }
 
     #[test]
@@ -2606,6 +2699,123 @@ mod tests {
                 .unwrap(),
             "keep this data"
         );
+    }
+
+    #[test]
+    fn schema_v1_migration_preserves_session_rows_indexes_and_foreign_keys() {
+        let directory = TempDir::new();
+        let workbench = Workbench::open(&directory.0).unwrap();
+        let project = workbench.add_project("C:/repo", "repo").unwrap();
+        let session = workbench
+            .create_session(&project.id, "fixture", "Migrated session")
+            .unwrap();
+        let turn = workbench
+            .start_turn(&session.id, "migration-turn", "preserved input")
+            .unwrap();
+        workbench.append_text(&turn.id, "preserved output").unwrap();
+        workbench
+            .finish_turn(&turn.id, TurnStatus::Completed)
+            .unwrap();
+        workbench
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET native_context = 'native-ref', reasoning_effort = 'high', archived = 1 WHERE id = ?1",
+                [&session.id],
+            )
+            .unwrap();
+        let migrated_session = workbench.overview().unwrap().sessions.remove(0);
+        drop(workbench);
+
+        let database = directory.0.join(DB_FILE);
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 BEGIN IMMEDIATE;
+                 CREATE TABLE sessions_v1 (
+                     id TEXT PRIMARY KEY NOT NULL,
+                     project_id TEXT NOT NULL REFERENCES projects(id),
+                     title TEXT NOT NULL,
+                     backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+                     model TEXT NOT NULL,
+                     reasoning_effort TEXT NOT NULL DEFAULT '',
+                     permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
+                     execution_mode TEXT NOT NULL CHECK(execution_mode = CASE WHEN backend = 'fixture' THEN 'fixture' ELSE 'native' END),
+                     native_context TEXT,
+                     status TEXT NOT NULL CHECK(status IN ('idle', 'running', 'awaitingApproval', 'interrupted')),
+                     created_at INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL,
+                     archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1))
+                 );
+                 INSERT INTO sessions_v1 SELECT id, project_id, title, backend, model, reasoning_effort, permission_mode, execution_mode, native_context, status, created_at, updated_at, archived FROM sessions;
+                 DROP INDEX sessions_project_idx;
+                 DROP TABLE sessions;
+                 ALTER TABLE sessions_v1 RENAME TO sessions;
+                 CREATE INDEX sessions_project_idx ON sessions(project_id, created_at, id);
+                 UPDATE meta SET value = '1' WHERE key = 'schema_version';
+                 COMMIT;",
+            )
+            .unwrap();
+        drop(connection);
+
+        let workbench = Workbench::open(&directory.0).unwrap();
+        let overview = workbench.overview().unwrap();
+        assert_eq!(overview.projects, vec![project]);
+        assert_eq!(overview.sessions, vec![migrated_session]);
+        let connection = workbench.lock_connection().unwrap();
+        let native_context: Option<String> = connection
+            .query_row(
+                "SELECT native_context FROM sessions WHERE id = ?1",
+                [&session.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(native_context.as_deref(), Some("native-ref"));
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM turns WHERE session_id = ?1",
+                    [&session.id],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+                    [&session.id],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            2
+        );
+        let violations: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
+        let index_columns = {
+            let mut statement = connection
+                .prepare("PRAGMA index_info(sessions_project_idx)")
+                .unwrap();
+            statement
+                .query_map([], |row| row.get::<_, String>(2))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(index_columns, vec!["project_id", "created_at", "id"]);
+        drop(connection);
+
+        let standalone = workbench
+            .create_session("", "fixture", "After migration")
+            .unwrap();
+        assert!(standalone.project_id.is_empty());
+        assert_eq!(workbench.overview().unwrap().sessions.len(), 2);
     }
 
     #[test]

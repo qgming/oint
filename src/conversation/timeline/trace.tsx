@@ -25,7 +25,7 @@ export function TraceIcon(props: { children: JSX.Element; class?: string }) {
   );
 }
 
-/** Single-line trace title (14px) with subtle active pulse when running. */
+/** Single-line trace title (14px). */
 export function TraceTitle(props: {
   children: string;
   running?: boolean;
@@ -36,7 +36,6 @@ export function TraceTitle(props: {
     <Text
       class={
         `min-w-0 shrink text-sm leading-5 ${props.wrap ? "" : "truncate"} ` +
-        (props.running ? "animate-pulse motion-reduce:animate-none " : "") +
         (props.class ?? "")
       }
     >

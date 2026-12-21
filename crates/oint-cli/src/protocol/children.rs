@@ -493,17 +493,37 @@ impl Protocol {
                 {
                     return true;
                 }
+                let prompt_already_known = self.children.get(&id).is_some_and(|child| {
+                    let source = &child.info.instruction_source_id;
+                    !child.info.instruction.is_empty()
+                        && !source.is_empty()
+                        && child.parent_instruction_sources.contains(source)
+                        && (child.prompt_read_interaction.is_empty()
+                            || child.prompt_read_interaction == *source)
+                });
+                if prompt_already_known {
+                    return true;
+                }
                 let initial_prompts = observed::codex_child_spawn_prompts(thread, &id);
                 let initial_texts: HashSet<_> = initial_prompts
                     .iter()
                     .map(|(_, prompt)| prompt.clone())
                     .collect();
                 for (source, prompt) in initial_prompts {
-                    let already_confirmed = self
-                        .children
-                        .get(&id)
-                        .is_some_and(|child| child.confirmed_prompt_reads.contains(&source));
-                    if already_confirmed {
+                    let already_known = self.children.get_mut(&id).is_some_and(|child| {
+                        if child.confirmed_prompt_reads.contains(&source) {
+                            return true;
+                        }
+                        let from_parent = !child.info.instruction_source_id.is_empty()
+                            && child
+                                .parent_instruction_sources
+                                .contains(&child.info.instruction_source_id);
+                        from_parent && child.info.instruction == prompt
+                    });
+                    if already_known {
+                        if let Some(child) = self.children.get_mut(&id) {
+                            child.confirmed_prompt_reads.insert(source);
+                        }
                         continue;
                     }
                     if let Some(child) = self.children.get_mut(&id) {
@@ -521,8 +541,15 @@ impl Protocol {
                     );
                 }
                 if let Some(child) = self.children.get_mut(&id) {
+                    let from_parent = !child.info.instruction_source_id.is_empty()
+                        && child
+                            .parent_instruction_sources
+                            .contains(&child.info.instruction_source_id);
+                    let known_instruction = child.info.instruction.clone();
                     for (source, prompt) in codex_prompt_items(thread) {
-                        if initial_texts.contains(&prompt) {
+                        if initial_texts.contains(&prompt)
+                            || from_parent && prompt == known_instruction
+                        {
                             child.confirmed_prompt_reads.insert(source);
                         }
                     }

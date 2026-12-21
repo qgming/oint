@@ -11,6 +11,7 @@ export function fakeWorkbench() {
   let globalSequence = 1;
   const sessionSequences = new Map<string, number>();
   let nextId = 1;
+  let nextHomeSession = 1;
   const savedPreferences = new Map<string, string>();
   const storedAttachments = new Map<string, Uint8Array>();
   const defaultBackends: Backend[] = [
@@ -131,7 +132,7 @@ export function fakeWorkbench() {
     const now = Date.now() + nextId;
     const defaults = sessionDefaults(model.catalog);
     const session: Session = {
-      id: `session-${nextId++}`,
+      id: projectId ? `session-${nextId++}` : `home-session-${nextHomeSession++}`,
       projectId,
       title,
       ...defaults,
@@ -222,8 +223,9 @@ export function fakeWorkbench() {
       "Workbench.configureBackend": async (backendId: string, enabled: boolean, path: string, defaultModel: string, launchMode: string, magpieExecutable: string) => {
         model.backendChanges.push({ backend: backendId, enabled, path, model: defaultModel });
         const backend = model.catalog.backends.find((item) => item.id === backendId)!;
-        const found = path.startsWith("C:/fixture/");
-        Object.assign(backend, { enabled, configuredPath: path, defaultModel, launchMode, magpieExecutable, available: found, executablePath: found ? path : "", status: found ? "available" : path ? "invalid" : "unavailable", error: !found && path ? "configured executable was not found as a file" : "" });
+          const autoDetected = path === "" && !backend.configuredPath && backend.available;
+          const found = path.startsWith("C:/fixture/") || autoDetected;
+          Object.assign(backend, { enabled, configuredPath: path, defaultModel, launchMode, magpieExecutable, available: found, executablePath: found ? (path || backend.executablePath) : "", status: found ? "available" : path ? "invalid" : "unavailable", error: !found && path ? "configured executable was not found as a file" : "" });
         changed("catalog");
         return model.catalog;
       },

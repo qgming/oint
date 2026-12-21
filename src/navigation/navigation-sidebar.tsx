@@ -57,6 +57,8 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
   const localQuery = signal("");
   const localSearchOpen = signal(false);
   const localExpanded = signal<ReadonlySet<string>>(new Set());
+  const localProjectsOpen = signal(true);
+  const localCollapsedHistory = signal<ReadonlySet<string>>(new Set());
   const today = signal(new Date().setHours(0, 0, 0, 0));
   const searchOpen = () => props.searchOpen ?? localSearchOpen();
   const query = () => props.searchQuery ?? localQuery();
@@ -79,6 +81,8 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
   const projectNames = computed(() => new Map(props.projects.map((project) => [project.id, project.name])));
   const history = computed(() => groupSortedHistory(sessions(), today()));
   const activeProjects = computed(() => new Set(props.sessions.filter((session) => isActive(session.status)).map((session) => session.projectId)));
+  const projectsOpen = () => !!normalizedQuery() || localProjectsOpen();
+  const historyOpen = (id: string) => !!normalizedQuery() || !localCollapsedHistory().has(id);
 
   // Keep history headings correct over midnight, including local DST changes.
   effect(() => {
@@ -116,6 +120,16 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
     localExpanded.set(next);
     props.onExpandedProjectsChange?.(next);
   };
+  const toggleProjects = () => {
+    if (!normalizedQuery()) localProjectsOpen.set(!localProjectsOpen());
+  };
+  const toggleHistory = (id: string) => {
+    if (normalizedQuery()) return;
+    const next = new Set(localCollapsedHistory());
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    localCollapsedHistory.set(next);
+  };
 
   const visible = () => props.open ?? true;
 
@@ -140,8 +154,11 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
       )}
 
       <Scroll testID="navigation-scroll" class="min-h-0 flex-1" contentClass="px-2 pt-2 pb-6">
+        <Button testID="navigation-new-session" class="mb-2 min-h-9 w-full flex-row items-center gap-2.5 rounded-[10px] bg-primary/10 px-2.5 py-2 text-left text-xs font-medium text-primary hover:bg-primary/15 focus-visible:bg-primary/15" accessibilityLabel="新建会话" onPress={() => props.onNewSession("")}>
+          <Icon name="squarePen" size={17} /><Text>新建会话</Text>
+        </Button>
         <View class="shrink-0 gap-0.5">
-          <Text role="header" accessibilityLevel={2} class="px-1.5 pt-0.5 pb-1 text-[11px] leading-[18px] text-muted-foreground">项目</Text>
+          <Collapsible open={projectsOpen()} reveal revealSpring={COLLAPSIBLE_SPRING} class="w-full" content={<View testID="navigation-projects-content" class="gap-0.5">
           <Each of={projects()} key={(project) => project.id}>
             {(project) => {
               const expanded = () => !!normalizedQuery() || expandedIds().has(project().id);
@@ -193,19 +210,25 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
               <Icon name="folderOpen" size={19} /><Text>添加项目</Text>
             </Button>
           )}
+          </View>}>
+            <Button testID="navigation-projects-toggle" class="flex h-7 w-full flex-row items-center justify-between rounded-md px-1.5 text-left text-[11px] leading-[18px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel="项目" expanded={projectsOpen()} onPress={toggleProjects}>
+              <Text>项目</Text><Icon name={projectsOpen() ? "chevronDown" : "chevronRight"} size={13} />
+            </Button>
+          </Collapsible>
         </View>
 
         <View accessibilityLabel="按时间" class="mt-4 shrink-0 gap-3">
           <Each of={history()} key={(group) => group.id}>
             {(group) => (
-              <View testID={`navigation-history-${group().id}`}>
-                <Text role="header" accessibilityLevel={2} class="px-1.5 pt-0.5 pb-1 text-[11px] leading-[18px] text-muted-foreground">{group().label}</Text>
-                <View class="gap-0.5">
+              <Collapsible open={historyOpen(group().id)} reveal revealSpring={COLLAPSIBLE_SPRING} class="w-full" content={<View class="gap-0.5">
                   <Each of={group().sessions} key={(session) => session.id}>
                     {(session) => <NavigationSessionRow session={session()} selected={props.selectedSessionId === session().id} notice={props.sessionNotices?.[session().id]} projectName={projectNames().get(session().projectId)} location="history" onSelectSession={props.onSelectSession} onAcknowledgeSession={props.onAcknowledgeSession} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
                   </Each>
-                </View>
-              </View>
+                </View>}>
+                <Button testID={`navigation-history-${group().id}-toggle`} class="flex h-7 w-full flex-row items-center justify-between rounded-md px-1.5 text-left text-[11px] leading-[18px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel={group().label} expanded={historyOpen(group().id)} onPress={() => toggleHistory(group().id)}>
+                  <Text>{group().label}</Text><Icon name={historyOpen(group().id) ? "chevronDown" : "chevronRight"} size={13} />
+                </Button>
+              </Collapsible>
             )}
           </Each>
           {history().length === 0 && <Text testID="navigation-history-empty" class={`${EMPTY_TEXT} mx-1.5 mt-1 mb-2`}>{normalizedQuery() ? "没有匹配的会话" : "还没有会话"}</Text>}

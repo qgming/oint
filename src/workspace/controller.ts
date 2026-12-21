@@ -21,6 +21,7 @@ import {
 const EMPTY_OVERVIEW: Overview = { runtimeId: "", sequence: 0, workspaceSequence: 0, revision: 0, projects: [], sessions: [], collaboration: [] };
 const EMPTY_CATALOG: AgentCatalog = { backends: [], defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native" };
 const EMPTY = "";
+const DRAFT_HOME_SESSION_ID = "draft-home";
 const STALE_REFRESH = Symbol("stale-refresh");
 type QueuedMessage = { id: string; text: string; attachments?: Attachment[]; status: "queued" | "sending" | "failed"; error?: string; commandId?: string };
 type EditTarget = { kind: "project"; item: Project } | { kind: "session"; item: Session } | null;
@@ -155,6 +156,8 @@ export function createWorkspace() {
   const saveAttachments = (sessionId: string, value: Attachment[]) => {
     attachmentDrafts.update((current) => ({ ...current, [sessionId]: value }));
   };
+  const sessionAvailable = (sessionId: string) => sessionId === DRAFT_HOME_SESSION_ID
+    || state().sessions.some((session) => session.id === sessionId && !session.archived);
   const mergeAttachments = (existing: Attachment[], incoming: Attachment[]) => {
     const merged = [...new Map([...existing, ...incoming].map((attachment) => [attachment.id, attachment])).values()];
     if (merged.reduce((total, attachment) => total + attachment.size, 0) > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error("每条消息的附件总大小不能超过 10 MiB");
@@ -166,7 +169,7 @@ export function createWorkspace() {
     pickingSession.set(id);
     try {
       const picked = await pickAttachments(attachmentDrafts()[id] ?? []);
-      if (disposed || !state().sessions.some((session) => session.id === id && !session.archived)) return;
+      if (disposed || !sessionAvailable(id)) return;
       saveAttachments(id, mergeAttachments(attachmentDrafts()[id] ?? [], picked));
     } catch (reason) {
       if (!disposed && selectedSession() === id) showError(reason);
@@ -182,7 +185,7 @@ export function createWorkspace() {
     try {
       const existing = attachmentDrafts()[id] ?? [];
       const pasted = await pasteAttachments(existing, paste, pasteMaxSize);
-      if (disposed || !state().sessions.some((session) => session.id === id && !session.archived)) return;
+      if (disposed || !sessionAvailable(id)) return;
       saveAttachments(id, mergeAttachments(existing, pasted));
     } catch (reason) {
       if (!disposed && selectedSession() === id) showError(reason);
@@ -261,6 +264,11 @@ export function createWorkspace() {
           const id = selectedSession();
           const session = next.sessions.find((item) => item.id === id && item.archived === archivedView());
           if (!session) {
+            if (id === DRAFT_HOME_SESSION_ID && pendingSession()?.id === id) {
+              page.set(null);
+              error.set(next.error || EMPTY);
+              continue;
+            }
             batch(() => {
               if (id) {
                 selectedSession.set(EMPTY);
@@ -385,7 +393,16 @@ export function createWorkspace() {
             selectedProject.set(initialSession.projectId);
             draft.set(drafts()[initialSession.id] ?? EMPTY);
             if (storedSession !== initialSession.id) persist("selectedSession", initialSession.id);
-          } else if (current.projects[0]) selectedProject.set(current.projects[0].id);
+          } else {
+            const session = {
+              id: DRAFT_HOME_SESSION_ID, projectId: EMPTY, title: "新会话", ...sessionDefaults(catalog()),
+              reasoningEffort: "", executionMode: "native", status: "idle", createdAt: Date.now(), updatedAt: Date.now(), archived: false,
+            };
+            pendingSession.set(session);
+            selectedSession.set(session.id);
+            selectedProject.set(EMPTY);
+            selectFileProject(EMPTY);
+          }
         }
         if (!settingsOpen()) {
           applyTheme(readTheme(values));
@@ -425,7 +442,7 @@ export function createWorkspace() {
     selectFileProject(project.id);
     saveExpanded(new Set([...expanded(), project.id]));
   });
-  const newSession = (projectId: string) => act(async () => {
+  const newSession = (projectId = EMPTY) => act(async () => {
     saveSelectedDraft();
     const session = await createSession(projectId);
     pendingSession.set(session);
@@ -439,7 +456,7 @@ export function createWorkspace() {
     invalidateMessageRequests();
     page.set(null);
     persist("selectedSession", session.id);
-    saveExpanded(new Set([...expanded(), projectId]));
+    if (projectId) saveExpanded(new Set([...expanded(), projectId]));
   });
   const loadOlderMessages = async () => {
     const current = page();
@@ -519,10 +536,11 @@ export function createWorkspace() {
   const openProjectEdit = (project: Project) => editTarget.set({ kind: "project", item: project });
   const openSessionRename = (session: Session) => editTarget.set({ kind: "session", item: session });
   const configureSelectedSession = async (backend: string, model: string, permissionMode: string, reasoningEffort = ""): Promise<boolean> => {
-    const session = selected();
+    let session = selected();
     if (!ready() || busy() || configurationBusy() || !session || session.archived) return false;
     configurationBusy.set(true);
     try {
+      if (session.id === DRAFT_HOME_SESSION_ID) session = await materializeHomeSession();
       await configureSession(session.id, backend, model, permissionMode, reasoningEffort);
       await refresh();
       return true;
@@ -533,13 +551,35 @@ export function createWorkspace() {
       if (!disposed) configurationBusy.set(false);
     }
   };
+  const materializeHomeSession = async () => {
+    const session = await createSession(EMPTY);
+    pendingSession.set(session);
+    selectedSession.set(session.id);
+    selectedProject.set(EMPTY);
+    selectFileProject(EMPTY);
+    saveDraft(session.id, draft());
+    saveAttachments(session.id, attachmentDrafts()[DRAFT_HOME_SESSION_ID] ?? []);
+    saveDraft(DRAFT_HOME_SESSION_ID, EMPTY);
+    saveAttachments(DRAFT_HOME_SESSION_ID, []);
+    archivedView.set(false);
+    persist("selectedSession", session.id);
+    invalidateMessageRequests();
+    page.set(null);
+    await refresh(true);
+    return session;
+  };
   const send = () => act(async () => {
-    const id = selectedSession();
+    let id = selectedSession();
     const text = draft();
-    const session = selected();
-    const files = attachmentDrafts()[id] ?? [];
+    let session = selected();
+    let files = attachmentDrafts()[id] ?? [];
     const attachmentsKey = JSON.stringify(files);
     if (!id || session?.archived || (!text.trim() && !files.length) || pickingAttachments() || page()?.activeTurnId || isActive(session?.status ?? "")) return;
+    if (id === DRAFT_HOME_SESSION_ID) {
+      session = await materializeHomeSession();
+      id = session.id;
+      files = attachmentDrafts()[id] ?? [];
+    }
     const pending = pendingCommands()[id] ?? [];
     const current = pending.find((entry) => entry.text === text && entry.attachmentsKey === attachmentsKey) ?? { commandId: commandId("ui"), text, attachmentsKey, files };
     pendingCommands.update((commands) => ({ ...commands, [id]: pending.some((entry) => entry.commandId === current.commandId) ? pending : [...pending, current] }));

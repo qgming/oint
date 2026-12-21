@@ -29,11 +29,32 @@ import {
 
 type TraceStatus = "running" | "pending" | "error" | "stopped" | "completed";
 const expandedRows = new Map<string, ReturnType<typeof signal<boolean | null>>>();
+const activeNativeStatuses = new Set([
+  "starting",
+  "running",
+  "busy",
+  "waiting",
+  "waiting-approval",
+  "waiting-child",
+  "waiting_child",
+  "awaitingApproval",
+  "paused",
+  "pending",
+  "queued",
+  "dispatching",
+  "pendingInit",
+  "in_progress",
+]);
 
 function rowExpansion(id: string) {
   let state = expandedRows.get(id);
   if (!state) { state = signal<boolean | null>(null); expandedRows.set(id, state); }
   return state;
+}
+
+function nativeStatusPhase(status?: string) {
+  if (!status) return "active";
+  return activeNativeStatuses.has(status) ? "active" : "settled";
 }
 
 function toolStatus(message: Message, streaming: boolean): { label: string; status: TraceStatus } {
@@ -81,7 +102,7 @@ function ReasoningBody(props: { message: Message; streaming: boolean }) {
 function ReasoningStep(props: { messages: Message[]; streaming: boolean }) {
   const first = () => props.messages[0]!;
   const expanded = rowExpansion(`trace-step-${first().id}`);
-  const open = () => expanded() ?? props.streaming;
+  const open = () => expanded() ?? true;
   const title = () => props.streaming ? "思考中…" : "思考过程";
 
   return (
@@ -179,7 +200,7 @@ function ToolStep(props: {
     return targetName();
   };
   const backend = () => selected()?.backend || selectedNative()?.backend || (details().kind === "agent" ? props.message.backend : "");
-  const collaborationOpen = () => expanded() ?? ((kind() === "delegation" || details().agent?.action === "dispatch") && ["running", "pending"].includes(traceStatus().status));
+  const collaborationOpen = () => expanded() ?? false;
   const parentPending = () => !props.message.collaborationKind && (input.remaining() || output.remaining());
   const parentLoading = () => !props.message.collaborationKind && (input.reading() || output.reading());
   const parentError = () => props.message.collaborationKind ? "" : [input.error(), output.error()].filter(Boolean).join("\n");
@@ -193,6 +214,7 @@ function ToolStep(props: {
   const nativeError = signal("");
   const nativeRetry = signal(0);
   let nativeRequest = 0;
+  let nativeObservedKey = "";
   let nativeReadKey = "";
   let nativeContentKey = "";
   cleanup(() => { nativeRequest += 1; });
@@ -203,19 +225,44 @@ function ToolStep(props: {
     const message = toolMessage();
     const pending = parentPending();
     const retry = nativeRetry();
-    const key = JSON.stringify([native?.owner, native?.backend, native?.id, native?.updatedAt, message.id, message.createdAt, message.contentVersion, message.toolInput, message.text, open, pending, retry]);
+    const action = agent?.action;
+    const inline = (
+      agent?.action === "dispatch" && !!agent.task
+      || agent?.action === "received" && !!agent.result
+      || agent?.action === "sent" && !!(agent.content || agent.task)
+    );
+    const key = JSON.stringify([
+      native?.owner,
+      native?.backend,
+      native?.id,
+      message.id,
+      message.createdAt,
+      props.message.collaborationKind,
+      action,
+      inline,
+      open,
+      nativeStatusPhase(native?.status),
+      retry,
+    ]);
     if (key === nativeReadKey) return;
+    const contentKey = JSON.stringify([native?.owner, native?.backend, native?.id, message.id, action]);
+    if (key !== nativeObservedKey) {
+      nativeRequest += 1;
+      untracked(() => {
+        if (contentKey !== nativeContentKey) nativeContent.set("");
+        nativeError.set("");
+        nativeLoading.set(false);
+      });
+      nativeObservedKey = key;
+      nativeContentKey = contentKey;
+    }
+    if (props.message.collaborationKind || !native || !open || !action || action === "other" || inline) {
+      nativeReadKey = key;
+      return;
+    }
+    if (pending) return;
     nativeReadKey = key;
     const request = ++nativeRequest;
-    const action = agent?.action;
-    const contentKey = JSON.stringify([native?.owner, native?.backend, native?.id, message.id, action]);
-    untracked(() => {
-      if (contentKey !== nativeContentKey) nativeContent.set("");
-      nativeError.set("");
-      nativeLoading.set(false);
-    });
-    nativeContentKey = contentKey;
-    if (props.message.collaborationKind || pending || !native || !open || !action || action === "other" || action === "dispatch" && !!agent?.task || action === "received" && !!agent?.result || action === "sent" && !!(agent?.content || agent?.task)) return;
     untracked(() => nativeLoading.set(true));
     void readNativeToolContent(native, action, message).then((text) => {
       if (request === nativeRequest && text) nativeContent.set(text);
@@ -254,11 +301,7 @@ function ToolStep(props: {
     return info.title || props.message.toolName || "工具调用";
   };
 
-  const defaultOpen = () => traceStatus().status !== "error" && (
-    (props.streaming && traceStatus().status === "running") ||
-    details().kind === "image" ||
-    details().kind === "plan");
-  const open = () => expanded() ?? defaultOpen();
+  const open = () => expanded() ?? false;
   const status = () => traceStatus();
   const badge = () => statusBadgeIcon(status().status);
   const hasDiffCounts = () => details().kind === "edit" && details().additions !== undefined && details().deletions !== undefined;

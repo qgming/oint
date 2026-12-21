@@ -30,6 +30,7 @@ fn make_actor(data: &Path) -> Actor {
         changes,
         runtime_id,
         groups,
+        user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: Vec::new(),
         process_stops: Default::default(),
     }

@@ -418,7 +418,7 @@ fn codex_empty_sent_prompt_can_retry_parent_read_for_a_later_interaction() {
         .ingest(
             json!({"method":"item/completed","params":{"threadId":"root","item":{
                 "id":"send-42","type":"collabAgentToolCall","tool":"send_input",
-                "receiverThreadIds":["child"],"prompt":"Check recovery handling."
+                "receiverThreadIds":["child"]
             }}}),
         )
         .unwrap();
@@ -542,11 +542,8 @@ fn codex_thread_prompt_snapshots_do_not_reemit_already_recovered_instructions() 
     let next = native.ingest(json!({"method":"item/completed","params":{"threadId":"root","item":{
         "id":"completion","type":"subAgentActivity","kind":"completed","agentThreadId":"child"
     }}})).unwrap();
-    let repeated = native
-        .ingest(json!({"id":next.outbound[0]["id"],"result":{"thread":thread}}))
-        .unwrap();
-    assert!(instructions(&repeated.events).is_empty());
-    assert!(repeated.outbound.is_empty());
+    assert!(instructions(&next.events).is_empty());
+    assert!(next.outbound.is_empty());
 }
 
 #[test]

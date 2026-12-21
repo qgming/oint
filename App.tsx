@@ -15,7 +15,7 @@ import { Icon } from "./src/design/icons";
 import { SIDEBAR, INSPECTOR, TITLE_HEIGHT } from "./src/design/layout";
 import { scrollerButtonStyle } from "./src/design/motion";
 import { imageLightboxOpen } from "./src/design/image-lightbox-state";
-import { Welcome, WorkbenchHeader } from "./src/workspace/header";
+import { EmptySessionPrompt, WorkbenchHeader } from "./src/workspace/header";
 import { createWorkspace } from "./src/workspace/controller";
 import { createKeyedListSource } from "./src/list-source";
 import {
@@ -185,7 +185,7 @@ function App() {
               onOpenDiff: () => { if (currentProject()) selectFileProject(currentProject()!.id); showSurface("diff"); },
               onOpenGit: () => { if (currentProject()) selectFileProject(currentProject()!.id); showSurface("git"); },
               onOpenAgents: inspector.inspectAgent, onOpenTeam: () => showSurface("team") }} />
-          <If when={!!selected()} else={<Welcome catalog={catalog()} onAdd={addProjectFromPicker} />}>
+          <If when={!!selected()} else={<View testID="empty-state" class="min-h-0 flex-1" />}>
             <View class="relative min-h-0 min-w-0 flex-1">
               <List each={list()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} testID="message-list" class="min-h-0 min-w-0 flex-1" contentClass="gap-6 pt-6 pb-8" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }} loadMoreAtStartThreshold={0.25}
                 onLoadMoreAtStart={() => { if (page()?.nextBefore != null && !olderLoading()) void loadOlderMessages(); }}
@@ -211,10 +211,7 @@ function App() {
                   }
                 }}
                 header={() => <View class="items-center">{page()?.nextBefore != null && <Button testID="older-messages" class={`${QUIET_BUTTON} my-2 text-muted-foreground`} disabled={olderLoading()} onPress={() => { setFollowingLatest(false); void loadOlderMessages(); }}>{olderLoading() ? "读取中…" : "加载更早的消息"}</Button>}</View>}
-                empty={() => <View class="flex-1 items-center justify-center gap-2 px-6 py-16">
-                  <Text class="text-lg font-medium">准备好开始了</Text>
-                  <Text class="max-w-sm text-center text-sm text-muted-foreground">描述你的任务，Agent 会在这个项目中工作。</Text>
-                </View>}>
+                empty={() => <EmptySessionPrompt catalog={catalog()} projectName={currentProject()?.name} />} >
                 {(row) => <ConversationMessageRow row={row().value()} sessionId={selectedSession()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspector.inspectAgent} />}
               </List>
               <View

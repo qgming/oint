@@ -135,6 +135,7 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         changes,
         runtime_id,
         groups,
+        user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: Vec::new(),
         process_stops: Arc::new(Mutex::new(Vec::new())),
     }
@@ -560,6 +561,56 @@ fn command_context_uses_the_requested_session_project_and_cli_without_spawning()
             reply
         })
         .is_err()
+    );
+}
+
+#[test]
+fn standalone_sessions_use_system_user_home_for_command_context_and_startup() {
+    let mut case = setup();
+    let session = case
+        .actor
+        .store
+        .create_session("", "codex", "新会话")
+        .unwrap();
+    assert!(session.project_id.is_empty());
+    let mut catalog: AgentCatalog = case.actor.store.agent_settings().unwrap().into();
+    let backend = catalog
+        .backends
+        .iter_mut()
+        .find(|backend| backend.id == "codex")
+        .unwrap();
+    backend.available = true;
+    backend.enabled = true;
+    backend.executable_path = fixture_path().to_string_lossy().into_owned();
+    case.actor.catalog = Some(catalog);
+    let expected_home = crate::runtime::user_home_directory().unwrap();
+    let context = case.actor.session_command_context(&session.id).unwrap();
+    assert_eq!(context.root, expected_home);
+    assert!(case.actor.connections.is_empty());
+    case.actor
+        .store
+        .configure_session(&session.id, "fixture", "", "ask-for-approval")
+        .unwrap();
+    let configuration = case
+        .actor
+        .store
+        .start_turn(&session.id, "standalone-root", "hello")
+        .unwrap()
+        .configuration;
+    let connection = case.actor.connection(&session.id, &configuration).unwrap();
+    assert_eq!(
+        PathBuf::from(&connection.cwd).canonicalize().unwrap(),
+        expected_home
+    );
+    #[cfg(windows)]
+    assert!(!connection.cwd.starts_with(r"\\?\"));
+    assert!(
+        case.actor
+            .overview()
+            .unwrap()
+            .projects
+            .iter()
+            .all(|project| project.id != session.project_id)
     );
 }
 

@@ -4,6 +4,19 @@ use std::{fs, sync::atomic::AtomicU64};
 const TEST_PROCESS_TIMEOUT: Duration = Duration::from_secs(30);
 const PI_FAILURE: &str = "Error: Failed to load extension C:/isolated/extensions/user.mjs: spawn UNKNOWN\nHint: Start without extensions using pi -ne.";
 
+#[test]
+fn cli_working_directories_normalize_verbatim_disk_and_unc_paths() {
+    for (source, expected) in [
+        (r"C:\Users\Example", r"C:\Users\Example"),
+        (r"\\?\C:\Users\Example", r"C:\Users\Example"),
+        (r"\\server\share\project", r"\\server\share\project"),
+        (r"\\?\UNC\server\share\project", r"\\server\share\project"),
+    ] {
+        assert_eq!(working_directory_text(Path::new(source)), expected);
+        assert!(Path::new(expected).is_absolute());
+    }
+}
+
 struct Case {
     root: PathBuf,
     connection: Connection,

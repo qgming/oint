@@ -66,17 +66,17 @@ impl PendingQuery {
 
 pub(super) fn prepare(actor: &mut Actor, group: &Group, caller: &str) -> Result<Query, String> {
     let current = session(actor, caller)?;
-    let overview = actor.store.overview().map_err(|error| error.to_string())?;
     let cwd = if let Some(agent) = group.find(caller) {
         agent.cwd.clone()
+    } else if current.project_id.is_empty() {
+        user_home_directory()?.to_string_lossy().into_owned()
     } else {
-        overview
-            .projects
-            .iter()
-            .find(|project| project.id == current.project_id)
-            .ok_or("项目不存在")?
-            .path
-            .clone()
+        actor
+            .store
+            .project_path(&current.project_id)
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .into_owned()
     };
     let permission = session(actor, &group.root)?.permission_mode.as_str().into();
     Ok(Query {

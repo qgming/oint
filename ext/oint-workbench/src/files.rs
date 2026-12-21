@@ -438,6 +438,34 @@ mod tests {
     }
 
     #[test]
+    fn local_images_are_resolved_relative_to_the_session_root_for_reading_and_opening() {
+        let home = Temp::new();
+        let path = home.0.join("pixel.png");
+        fs::write(
+            &path,
+            [
+                137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0,
+                1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248,
+                207, 192, 240, 31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68,
+                174, 66, 96, 130,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            read_local_image(Some(home.0.clone()), "pixel.png".into())
+                .unwrap()
+                .mime,
+            "image/png"
+        );
+        assert_eq!(
+            resolve_local_image_path(Some(home.0.clone()), "pixel.png").unwrap(),
+            path.canonicalize().unwrap()
+        );
+        assert!(read_local_image(Some(home.0.clone()), "../outside.png".into()).is_err());
+        assert!(resolve_local_image_path(Some(home.0.clone()), "../outside.png").is_err());
+    }
+
+    #[test]
     fn local_images_outside_project_are_verified_and_readable() {
         let project = Temp::new();
         let outside = Temp::new();

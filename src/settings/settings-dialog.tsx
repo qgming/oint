@@ -3,7 +3,7 @@ import { Button, Dialog, Input, Select, Tab, Tabs } from "nsh/base";
 import { backendChoices, backendLabel, permissionIcon, permissionLabel, PERMISSION_MODES } from "../configuration";
 import { AgentIcon, Icon, type IconName } from "../design/icons";
 import { isActive, visibleSessions } from "../navigation/navigation";
-import type { AgentCatalog, Preferences, Project, Session } from "../workbench";
+import type { AgentCatalog, Backend, Preferences, Project, Session } from "../workbench";
 
 import { FOCUS, QUIET_BUTTON, OUTLINE_BUTTON, FIELD } from "../design/controls";
 import { applyTheme, readTheme, type ThemeMode, type ThemeSelection, type ThemeStyle } from "../design/theme";
@@ -261,6 +261,9 @@ export function SettingsDialog(props: SettingsDialogProps) {
     if (ids.includes(id) === value) return;
     backendDirty.set(value ? [...ids, id] : ids.filter((item) => item !== id));
   });
+  const enabledCli = () => catalog().backends.filter((backend) => backend.enabled && backend.available);
+  const disabledCli = () => catalog().backends.filter((backend) => !backend.enabled && backend.available);
+  const supportedCli = () => catalog().backends.filter((backend) => !backend.available);
   const archived = () => visibleSessions(props.sessions ?? [], archiveSearch(), true, props.projects ?? []);
   const restore = async (id: string) => {
     if (!props.onRestoreSession || restoring()) return;
@@ -319,7 +322,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 <Select testID="default-backend" accessibilityLabel="默认 CLI" class="w-[224px]" value={backendDraft()} items={backendChoices(catalog())} disabled={catalogBusy() || !catalogReady()}
                   onChange={({ value }) => { if (value) { backendDraft.set(value); void saveDefaults(value, permissionDraft()); } }}
                   trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><AgentIcon backend={backendDraft()} size={16} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{backendLabel(backendDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
-                  popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><AgentIcon backend={item.value} size={16} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
+                  popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View testID={"default-backend-option-" + item.value} class="h-9 flex-row items-center gap-2"><AgentIcon backend={item.value} size={16} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
               </SettingRow>
               <SettingRow label="默认权限">
                 <Select testID="default-permission" accessibilityLabel="默认权限模式" class="w-[224px]" value={permissionDraft()} items={PERMISSION_MODES.map((mode) => ({ value: mode.id, title: mode.label }))} disabled={catalogBusy() || !catalogReady()}
@@ -330,16 +333,51 @@ export function SettingsDialog(props: SettingsDialogProps) {
               {catalogReady() && !catalog().backends.some((backend) => backend.id === backendDraft() && backend.enabled && backend.available) && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">所选 CLI 不可用，请启用并检测。</Text>}
               {!!defaultsError() && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{defaultsError()}</Text>}
             </View>
-            <View class="mb-1 mt-5 flex-row items-center gap-2">
-              <Text class="flex-1 text-xs text-muted-foreground">CLI 配置</Text>
+            <View testID="cli-group-enabled" class="mb-1 mt-5 flex-row items-center gap-2">
+              <Text testID="cli-group-enabled-title" class="flex-1 text-xs text-muted-foreground">已启用</Text>
               <Button testID="refresh-agents" class={QUIET_BUTTON} disabled={catalogBusy()} onPress={() => { void loadCatalog(true); }}><Icon name="refresh" size={14} /><Text>{catalogLoading() ? "检测中…" : "重新检测"}</Text></Button>
             </View>
             {!!catalogError() && <Text role="alert" class="py-2 text-xs leading-5 text-destructive">{catalogError()}</Text>}
             {catalogLoading() && !catalogReady() && <Text class="py-4 text-xs text-muted-foreground">检测本机 CLI…</Text>}
             {catalogReady() && catalog().backends.length === 0 && <Text class="py-4 text-xs text-muted-foreground">未找到可用 CLI。</Text>}
-            {visitedCli() && <View class="gap-3"><Each of={catalog().backends} key={(backend) => backend.id}>
-              {(backend) => <BackendEditor backend={backend} resetKey={resetKey()} disabled={catalogBusy() || !catalogReady()} onSave={saveBackend} getVersion={props.actions.backendVersion} onDirtyChanged={(value) => markBackendDirty(backend().id, value)} />}
-            </Each></View>}
+            {visitedCli() && <>
+              <CliBackendList
+                testID="cli-list-enabled"
+                backends={enabledCli}
+                emptyText={catalogReady() ? "暂无已启用的 CLI。" : ""}
+                resetKey={resetKey()}
+                disabled={catalogBusy() || !catalogReady()}
+                onSave={saveBackend}
+                getVersion={props.actions.backendVersion}
+                onDirtyChanged={markBackendDirty}
+              />
+              <View testID="cli-group-disabled" class="mb-1 mt-5">
+                <Text testID="cli-group-disabled-title" class="text-xs text-muted-foreground">未启用</Text>
+              </View>
+              <CliBackendList
+                testID="cli-list-disabled"
+                backends={disabledCli}
+                emptyText={catalogReady() ? "没有已识别但未启用的 CLI。" : ""}
+                resetKey={resetKey()}
+                disabled={catalogBusy() || !catalogReady()}
+                onSave={saveBackend}
+                getVersion={props.actions.backendVersion}
+                onDirtyChanged={markBackendDirty}
+              />
+              <View testID="cli-group-supported" class="mb-1 mt-5">
+                <Text testID="cli-group-supported-title" class="text-xs text-muted-foreground">已支持</Text>
+              </View>
+              <CliBackendList
+                testID="cli-list-supported"
+                backends={supportedCli}
+                emptyText={catalogReady() ? "所有已支持的 CLI 均已完成检测。" : ""}
+                resetKey={resetKey()}
+                disabled={catalogBusy() || !catalogReady()}
+                onSave={saveBackend}
+                getVersion={props.actions.backendVersion}
+                onDirtyChanged={markBackendDirty}
+              />
+            </>}
           </View>
           <View class="flex-col" role="tabpanel" accessibilityLabel="内置工具" testID="settings-page-tools" style={{ display: page() === "tools" ? "flex" : "none" }}>
             <BuiltinTools actions={props.actions} />
@@ -383,6 +421,31 @@ export function SettingsDialog(props: SettingsDialogProps) {
 function PreferenceFeedback(props: { error: string; onRetry: () => void }) {
   return <View accessibilityLiveRegion="polite">
     {!!props.error && <View class="flex-row items-center gap-2"><Text role="alert" class="min-w-0 flex-1 text-xs leading-5 text-destructive">{props.error}</Text><Button class={QUIET_BUTTON} onPress={props.onRetry}>重新读取</Button></View>}
+  </View>;
+}
+
+function CliBackendList(props: {
+  testID: string;
+  backends: () => Backend[];
+  emptyText: string;
+  resetKey: number;
+  disabled: boolean;
+  onSave: SettingsDialogActions["configureBackend"];
+  getVersion: SettingsDialogActions["backendVersion"];
+  onDirtyChanged: (id: string, dirty: boolean) => void;
+}) {
+  return <View testID={props.testID} class="gap-3">
+    {props.backends().length === 0 && !!props.emptyText && <Text class="py-1 text-xs text-muted-foreground">{props.emptyText}</Text>}
+    <Each of={props.backends()} key={(backend) => backend.id}>
+      {(backend) => <BackendEditor
+        backend={backend}
+        resetKey={props.resetKey}
+        disabled={props.disabled}
+        onSave={props.onSave}
+        getVersion={props.getVersion}
+        onDirtyChanged={(value) => props.onDirtyChanged(backend().id, value)}
+      />}
+    </Each>
   </View>;
 }
 
