@@ -74,7 +74,7 @@ pub(super) fn action(
             while group.agents.iter().any(|agent| agent.member && agent.name == name) {
                 name = format!("{base}-{suffix}"); suffix += 1;
             }
-            let introduction = format!("[Oint 团队 / independent teammate]\n你是团队成员 {name}，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子代理；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。\n\n{prompt}");
+            let introduction = format!("[Oint 团队 / independent teammate]\n你是团队成员 {name}，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子智能体；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。\n\n{prompt}");
             if introduction.len() > MAX_INPUT { return Err("成员提示超过 64 KiB，请缩短 prompt".into()); }
             if group.mailbox.len() >= 4_000 { return Err("团队消息数量已达到容量上限".into()); }
             let (agent, member) = make_agent(actor, &group, &group.root, input, "cli", true, Some(name.clone()))?;

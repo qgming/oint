@@ -9,7 +9,7 @@ function nativeAgent(): NativeAgent {
     name: "reviewer", instruction: "", status: "completed", startedAt: 100, updatedAt: 300, truncated: false,
     messages: [
       { id: "task-user", source: "native-user-item", role: "user", createdAt: 120, text: "实际派遣任务提示词", toolName: "", toolStatus: "", toolInput: "", version: 1 },
-      { id: "completion", source: "completion-event:result", role: "assistant", createdAt: 250, text: "子代理最后返回的完整正文", toolName: "", toolStatus: "", toolInput: "", version: 1 },
+      { id: "completion", source: "completion-event:result", role: "assistant", createdAt: 250, text: "子智能体最后返回的完整正文", toolName: "", toolStatus: "", toolInput: "", version: 1 },
       { id: "later-user", source: "later-call", role: "user", createdAt: 280, text: "未来的新任务", toolName: "", toolStatus: "", toolInput: "", version: 1 },
       { id: "later-answer", source: "later-call:result", role: "assistant", createdAt: 290, text: "未来任务的回复不能用于当前通知", toolName: "", toolStatus: "", toolInput: "", version: 1 },
     ],
@@ -53,7 +53,7 @@ test("native agent activity rows show transcript prompts and final replies inste
   await app.press("id:process-receive-turn");
   await app.waitFor("id:trace-step-receive-event");
   await app.press("id:trace-step-receive-event");
-  await app.waitFor("text:子代理最后返回的完整正文");
+  await app.waitFor("text:子智能体最后返回的完整正文");
   expect(app.texts()).not.toContain(activity("completed", "completion-event"));
   expect(app.texts()).not.toContain("未来的新任务");
   expect(app.texts()).not.toContain("未来任务的回复不能用于当前通知");
@@ -175,7 +175,7 @@ test("Codex send_input rows show the transmitted prompt instead of an earlier ag
   await app.press("id:trace-step-sent-tool");
   await app.waitFor("text:中途发送的实际提示词");
   expect(app.texts()).not.toContain("之前的子代理回复不能替代发送正文");
-  expect(app.texts()).not.toContain("尚未收到子代理消息正文。");
+  expect(app.texts()).not.toContain("尚未收到子智能体消息正文。");
   expect(app.texts()).not.toContain("尚未读取到发送的消息正文。");
   expect(app.texts()).not.toContain(JSON.stringify(output));
   expect(model.nativeTranscriptRequests).toHaveLength(0);
@@ -206,9 +206,9 @@ test("Codex interacted rows retrieve the sent prompt for the exact event", async
   await app.press("id:trace-step-interacted-tool");
   await app.waitFor("text:原生记录中保存的中途发送提示词");
   expect(app.texts()).not.toContain("实际派遣任务提示词");
-  expect(app.texts()).not.toContain("子代理最后返回的完整正文");
+  expect(app.texts()).not.toContain("子智能体最后返回的完整正文");
   expect(app.texts()).not.toContain("未来的新任务");
-  expect(app.texts()).not.toContain("尚未收到子代理消息正文。");
+  expect(app.texts()).not.toContain("尚未收到子智能体消息正文。");
   expect(app.texts()).not.toContain("尚未读取到发送的消息正文。");
   expect(model.nativeTranscriptRequests.length).toBeGreaterThan(0);
   expect(model.nativeTranscriptRequests.every((request) => request.owner === "session-2" && request.backend === "codex" && request.agent === agent.id)).toBe(true);

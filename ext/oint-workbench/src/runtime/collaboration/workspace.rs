@@ -32,7 +32,7 @@ fn worktree_git(root: &Path, args: &[&str]) -> Result<String, String> {
 fn create_in(project_path: &Path, data_dir: &Path, agent: &mut Agent) -> Result<(), String> {
     let project = project_path
         .canonicalize()
-        .map_err(|error| format!("无法打开子代理工作目录：{error}"))?;
+        .map_err(|error| format!("无法打开子智能体工作目录：{error}"))?;
     let root = git(&project, &["rev-parse", "--show-toplevel"])?;
     let root = Path::new(root.trim_end_matches(['\r', '\n']))
         .canonicalize()
@@ -128,7 +128,7 @@ fn validate_cleanup(data_dir: &Path, agent: &Agent) -> Result<Option<PathBuf>, S
     )?;
     if !changes.is_empty() {
         return Err(format!(
-            "子代理 {} 的 worktree 含有未提交更改，请先保存或提交；不会强制删除",
+            "子智能体 {} 的 worktree 含有未提交更改，请先保存或提交；不会强制删除",
             agent.name
         ));
     }

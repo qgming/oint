@@ -90,7 +90,7 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
     .filter((letter: TeamLetter) => letter.to === sessionId && (letter.delivered || !!letter.error || letter.turn === "dispatching") && (visible(letter.createdAt) || !!letter.error || letter.turn === "dispatching")
       && !(letter.kind === "receipt" && letter.delivered && letter.turn !== "dispatching" && indexes.turns.has(letter.turn) && !indexes.internalTurns.has(letter.turn)))
     .map((letter) => {
-      const input = JSON.stringify({ task: letter.kind === "receipt" ? "子代理任务完成" : "团队消息", childSessionId: letter.from });
+      const input = JSON.stringify({ task: letter.kind === "receipt" ? "子智能体任务完成" : "团队消息", childSessionId: letter.from });
       const marker = letter.kind === "receipt" ? "[Oint 子代理结果 / internal completion]" : "[Oint 团队消息 / team messages]";
       const body = letter.text.startsWith(marker) ? letter.text.split("\n").slice(letter.kind === "receipt" ? 3 : 2).join("\n") : letter.text;
       const text = body.slice(0, 24_000);

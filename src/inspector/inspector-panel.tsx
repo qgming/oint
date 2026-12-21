@@ -58,7 +58,7 @@ export default InspectorPanel;
 const COPY = {
   zh: {
     openSurface: "打开侧栏内容", addSurface: "选择侧栏内容", openSurfaces: "已打开的内容",
-    files: "文件", diff: "差异", git: "Git", agents: "子代理", team: "Agent 团队", terminal: "终端",
+    files: "文件", diff: "差异", git: "Git", agents: "子智能体", team: "Agent 团队", terminal: "终端",
     close: "关闭", inspector: "右侧栏", unavailable: "当前版本尚未接入此功能",
     selectProject: "选择文件项目", noProject: "添加项目后可浏览文件。", openFiles: "打开项目文件",
     parent: "返回上一级", refresh: "刷新文件", reading: "读取中…", retry: "重试",

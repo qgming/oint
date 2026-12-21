@@ -820,7 +820,7 @@ impl Workbench {
     ) -> Result<NativeTranscriptPageView, String> {
         bounded(&owner, 256, "主会话 ID")?;
         bounded(&backend, 64, "后端 ID")?;
-        bounded(&agent, 512, "原生子代理 ID")?;
+        bounded(&agent, 512, "原生子智能体 ID")?;
         current(&sys)?
             .call(false, |reply| Command::NativeTranscriptPage {
                 owner,
@@ -844,7 +844,7 @@ impl Workbench {
     ) -> Result<String, String> {
         bounded(&owner, 256, "主会话 ID")?;
         bounded(&backend, 64, "后端 ID")?;
-        bounded(&agent, 512, "原生子代理 ID")?;
+        bounded(&agent, 512, "原生子智能体 ID")?;
         bounded(&message, 256, "消息 ID")?;
         current(&sys)?
             .call(false, |reply| Command::NativeTranscriptText {

@@ -118,7 +118,7 @@ async function readBody(agent: NativeAgent, message: NativeToolMessage, source: 
   const id = nativeTranscriptMessageId(agent, message.id);
   while (offset < message.textBytes) {
     const chunk = await source.text(id, offset);
-    if (!chunk) throw new Error("未能读取子代理消息正文");
+    if (!chunk) throw new Error("未能读取子智能体消息正文");
     body += chunk;
     offset += encoder.encode(chunk).length;
   }
@@ -151,7 +151,7 @@ export async function readNativeToolContent(agent: NativeAgent, action: NativeTo
       if (candidate && (!fallback || initialDispatch && candidate.message.sequence < fallback.message.sequence)) fallback = candidate;
     }
     if (page.nextBefore == null) return fallback?.body ?? "";
-    if (cursors.has(page.nextBefore) || before != null && page.nextBefore >= before) throw new Error("子代理消息分页未向前推进");
+    if (cursors.has(page.nextBefore) || before != null && page.nextBefore >= before) throw new Error("子智能体消息分页未向前推进");
     cursors.add(page.nextBefore);
     before = page.nextBefore;
   }

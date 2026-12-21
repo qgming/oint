@@ -149,7 +149,7 @@ test("presents context compaction lifecycle and preserves its summary", () => {
 
 test("handles delegation, mailbox messages, and MCP using distinct labels", () => {
   const child = presentTool(tool("spawn_agent", { task: "inspect diff" }, { childSessionId: "child-1", status: "running" }, { toolStatus: "running" }));
-  expect(child).toMatchObject({ kind: "agent", label: "派遣子代理", title: "inspect diff", agent: { childSessionId: "child-1", status: "running" } });
+  expect(child).toMatchObject({ kind: "agent", label: "派遣子智能体", title: "inspect diff", agent: { childSessionId: "child-1", status: "running" } });
   const message = presentTool(tool("oint_team_send", { to: "reviewer", message: "check changes" }));
   expect(message).toMatchObject({ kind: "message", label: "协作消息", title: "reviewer" });
   expect(presentTool(tool("mcp__files__read", { path: "src/main.ts" })).kind).toBe("mcp");

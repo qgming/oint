@@ -22,7 +22,7 @@ pub(super) fn delete_participants(transaction: &Transaction<'_>, id: &str) -> Re
         [id],
     )? {
         return Err(Error::InvalidState(
-            "请在主会话中管理子代理和团队成员".into(),
+            "请在主会话中管理子智能体和团队成员".into(),
         ));
     }
     let mut statement =

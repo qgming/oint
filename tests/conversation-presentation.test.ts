@@ -265,7 +265,7 @@ test("native subagent trace preserves a failed read across heartbeats until expl
   await app.wait(80);
   expect(reads).toHaveLength(1);
   expect(app.texts()).toContain("Initial native read failed.");
-  const retry = app.press("text:重试读取子代理消息");
+  const retry = app.press("text:重试读取子智能体消息");
   await app.waitUntil(() => reads.length === 2);
   const task = "Retried native task.";
   reads[1]!.resolve(page(task));
@@ -314,6 +314,36 @@ function msg(id: string, sequence: number, role: string, text: string, overrides
   };
 }
 
+test("streaming reasoning is visible until the answer completes", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  model.turnBehavior = "wait";
+  await app.type("id:message-input", "请分析并回答。");
+  await app.press("id:send-message");
+  await app.waitFor("id:cancel-turn");
+
+  const turnId = model.turns.get("session-2")!.activeTurnId!;
+  const startedAt = Date.now();
+  const messages = model.messages.get("session-2")!;
+  messages[messages.length - 1] = { ...messages[messages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" };
+  messages.push(msg("stream-reasoning", 2, "reasoning", "正在分析问题。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
+  changed();
+  await app.waitFor("id:trace-content-stream-reasoning");
+  expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(true);
+
+  messages.push(msg("stream-answer", 3, "assistant", "任务已完成。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
+  changed();
+  await app.waitFor("text:任务已完成。");
+  expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(true);
+
+  model.messages.set("session-2", messages.map((message) => ({ ...message, turnFinishedAt: startedAt + 2_000, turnStatus: "completed" })));
+  model.turns.set("session-2", { activeTurnId: null, lastStatus: "completed" });
+  model.overview.sessions.find((session) => session.id === "session-2")!.status = "completed";
+  changed();
+  await app.waitFor("text:用时2秒");
+  expect(app.shows("id:trace-content-stream-reasoning")).toBe(false);
+});
+
 test("FinalProcess renders clean duration trigger without a left vertical border and groups consecutive tools", async () => {
   const editInput = JSON.stringify({ path: "src/app.ts", old_string: "const a = 1;", new_string: "const a = 2;\nconst b = 3;" });
   const readInput = JSON.stringify({ path: "README.md" });
@@ -356,9 +386,12 @@ test("FinalProcess renders clean duration trigger without a left vertical border
   expect(app.texts()).toContain("思考过程");
   expect(app.texts()).toContain("2 次工具调用");
 
-  // Reasoning is expanded by default and DOES have the 1px left guide line aligned beneath the icon.
+  // Completed reasoning remains collapsed inside the duration summary.
+  await app.waitFor("id:trace-step-r1");
+  expect(app.accessibility("id:trace-step-r1")?.expanded).toBe(false);
+  expect(app.shows("id:trace-content-r1")).toBe(false);
+  await app.press("id:trace-step-r1");
   await app.waitFor("id:trace-content-r1");
-  expect(app.accessibility("id:trace-step-r1")?.expanded).toBe(true);
   const reasoningStyle = app.viewStyle("id:trace-content-r1");
   expect(reasoningStyle?.borderWidths?.[3]).toBe(1);
   expect(app.texts()).toContain("先阅读文档并修改代码。");

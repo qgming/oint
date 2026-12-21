@@ -38,24 +38,24 @@ pub(super) fn action(
                 if !existing.fingerprint.is_empty() && existing.fingerprint != fingerprint { return Err("同一协作请求 ID 已用于不同参数，不会重放".into()); }
                 return Ok(reply(existing));
             }
-            if group.tasks.len() >= 2_000 { return Err("子代理任务历史已达到容量上限".into()); }
+            if group.tasks.len() >= 2_000 { return Err("子智能体任务历史已达到容量上限".into()); }
             let owner = session(actor, &group.root)?;
-            if let Some(requested) = input["permissionMode"].as_str() && !requested.is_empty() && requested != owner.permission_mode.as_str() { return Err("子代理权限由主会话统一设置，不能单独指定".into()); }
+            if let Some(requested) = input["permissionMode"].as_str() && !requested.is_empty() && requested != owner.permission_mode.as_str() { return Err("子智能体权限由主会话统一设置，不能单独指定".into()); }
             let mut prompt = format!("[Oint 子代理 / independent child]\n你是独立会话，任务来自 {}。在实际工作目录内执行；共享工作区请协调互不重叠的文件，隔离 worktree 从 Git HEAD 创建，不包含其他工作区未提交的改动。返回简洁结果和实际验证证据。\n\n{}", group.name(caller), task);
             if !context.is_empty() { prompt.push_str(&format!("\n\n上下文：\n{context}")); }
             if !files.is_empty() { prompt.push_str(&format!("\n\n相关文件：\n{}", files.join("\n"))); }
             if !expected.is_empty() { prompt.push_str(&format!("\n\n预期结果：\n{expected}")); }
-            if prompt.len() > MAX_INPUT { return Err("子代理任务和上下文合计超过 64 KiB".into()); }
+            if prompt.len() > MAX_INPUT { return Err("子智能体任务和上下文合计超过 64 KiB".into()); }
             let mut member = None;
             let child = if action == "send" {
                 let child = text(input, "childSessionId", 256)?;
-                if !owned(&group, caller, &child) { return Err("目标不是当前会话所属的子代理".into()); }
+                if !owned(&group, caller, &child) { return Err("目标不是当前会话所属的子智能体".into()); }
                 let child_session = session(actor, &child)?;
-                if child_session.archived { return Err("目标子代理已归档".into()); }
+                if child_session.archived { return Err("目标子智能体已归档".into()); }
                 if group.find(&child).is_some_and(|agent| agent.member) { return Err("请使用 oint_team 给团队成员发消息".into()); }
                 if !workspace_mode.is_empty() && let Some(agent) = group.find(&child) {
                     let current = agent.workspace.as_ref().map_or("shared", |workspace| workspace.mode.as_str());
-                    if workspace_mode != current { return Err("不能在续接任务中改变子代理工作区，请派遣新子代理".into()); }
+                    if workspace_mode != current { return Err("不能在续接任务中改变子智能体工作区，请派遣新子智能体".into()); }
                 }
                 if send_mode == "restart" {
                     let targets: Vec<_> = group.agents.iter().filter(|agent| agent.id == child || group.descendant(&agent.id, &child)).map(|agent| agent.id.clone()).collect();
@@ -66,11 +66,11 @@ pub(super) fn action(
                 if let Some(agent) = group.agents.iter_mut().find(|agent| agent.id == child) { agent.stopped = false; }
                 child
             } else {
-                if group.agents.len() >= 128 || group.agents.iter().filter(|agent| agent.parent == caller && !agent.member && !agent.stopped).count() >= 10 { return Err("同一会话最多派遣 10 个活跃子代理".into()); }
+                if group.agents.len() >= 128 || group.agents.iter().filter(|agent| agent.parent == caller && !agent.member && !agent.stopped).count() >= 10 { return Err("同一会话最多派遣 10 个活跃子智能体".into()); }
                 let mut ancestor = caller;
                 let mut depth = 0;
                 while let Some(agent) = group.find(ancestor) { depth += 1; ancestor = &agent.parent; }
-                if depth >= 8 { return Err("嵌套子代理最多 8 层".into()); }
+                if depth >= 8 { return Err("嵌套子智能体最多 8 层".into()); }
                 let (agent, participant) = make_agent(actor, &group, caller, input, "backend", false, None)?;
                 let child = agent.id.clone();
                 group.agents.push(agent);
@@ -92,9 +92,9 @@ pub(super) fn action(
             let child = optional(input, "childSessionId", 256)?;
             let index = group.tasks.iter().enumerate().rev().find(|(_, item)|
                 (!task_id.is_empty() && item.task_id == task_id) || (task_id.is_empty() && !child.is_empty() && item.child_session_id == child))
-                .map(|(index, _)| index).ok_or("找不到指定的子代理任务")?;
+                .map(|(index, _)| index).ok_or("找不到指定的子智能体任务")?;
             let target = group.tasks[index].child_session_id.clone();
-            if !owned(&group, caller, &target) { return Err("不能访问其他会话的子代理任务".into()); }
+            if !owned(&group, caller, &target) { return Err("不能访问其他会话的子智能体任务".into()); }
             if action == "cancel" && !terminal(&group.tasks[index].status) {
                 let targets: Vec<_> = group.agents.iter().filter(|agent| agent.id == target || group.descendant(&agent.id, &target)).map(|agent| agent.id.clone()).collect();
                 for item in &mut group.tasks { if targets.contains(&item.child_session_id) && !terminal(&item.status) { item.status="cancelled".into(); item.finished_at=Some(now()); item.notify=false; } }
@@ -111,7 +111,7 @@ pub(super) fn action(
             }
             Ok(reply(&group.tasks[index]))
         }
-        _ => Err("不支持的子代理操作".into()),
+        _ => Err("不支持的子智能体操作".into()),
     }
 }
 

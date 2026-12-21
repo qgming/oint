@@ -17,7 +17,7 @@ function toolActivity(tool: ToolPresentation, name: string): RunStatus {
   const labels: Partial<Record<ToolPresentation["kind"], string>> = {
     edit: `正在编辑${target}…`, write: `正在写入${target}…`, delete: `正在删除${target}…`, read: `正在读取${target}…`,
     search: "搜索中…", web: "搜索中…", fetch: "正在读取网页…", terminal: "正在运行命令…",
-    agent: "子代理执行中…", plan: "正在更新计划…", message: "正在发送消息…",
+    agent: "子智能体执行中…", plan: "正在更新计划…", message: "正在发送消息…",
     compaction: "上下文压缩中…",
     image: /generat/i.test(name) ? "正在生成图片…" : "正在查看图片…",
   };

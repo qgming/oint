@@ -1036,7 +1036,7 @@ fn native_pending_interaction_snapshots_retain_one_reminder() {
     assert_eq!(page.items[0].role, "user");
     assert_eq!(page.items[1].role, "assistant");
     assert_eq!(page.items[1].source, "interaction-required");
-    assert_eq!(page.items[1].text, "子代理正在等待用户交互。");
+    assert_eq!(page.items[1].text, "子智能体正在等待用户交互。");
     assert_eq!(
         groups.snapshot(&owner.id).unwrap().native_agents[0].status,
         "interrupted"
@@ -1101,7 +1101,7 @@ fn native_abnormal_status_snapshots_retain_one_error_reminder() {
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].role, "error");
     assert_eq!(page.items[0].source, "abnormal-stop");
-    assert_eq!(page.items[0].text, "子代理异常终止，未能正常完成。");
+    assert_eq!(page.items[0].text, "子智能体异常终止，未能正常完成。");
     assert_eq!(
         groups.snapshot(&owner.id).unwrap().native_agents[0].status,
         "interrupted"

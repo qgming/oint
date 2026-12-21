@@ -14,7 +14,7 @@ import { ConversationMessageRow } from "../conversation/message-row";
 import { createConversationRows, type ConversationRow } from "../conversation/conversation-rows";
 import type { Message, Project, Session } from "../workbench";
 import { backendLabel } from "../configuration";
-import { QUIET_BUTTON, ROW } from "../design/controls";
+import { IconButton, QUIET_BUTTON, ROW } from "../design/controls";
 import { AgentIcon, Icon } from "../design/icons";
 import { createKeyedListSource } from "../list-source";
 import { reuseRows } from "../records";
@@ -24,9 +24,12 @@ const EMPTY_MESSAGES: Message[] = [];
 
 function incomingBody(text: string, kind: string): string {
   const lines = text.split("\n");
-  const instruction = "，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子代理；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。";
+  const instructions = [
+    "，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子智能体；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。",
+    "，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子代理；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。",
+  ];
   return kind === "task" && lines[0] === "[Oint 团队 / independent teammate]"
-    && lines[1]?.startsWith("你是团队成员 ") && lines[1].endsWith(instruction) && lines[2] === ""
+    && lines[1]?.startsWith("你是团队成员 ") && instructions.some((instruction) => lines[1].endsWith(instruction)) && lines[2] === ""
     ? lines.slice(3).join("\n") : text;
 }
 
@@ -167,7 +170,9 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
     <If when={!!props.session} else={<Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text>}>
       <If when={!!nativeAgent()}>
         <Each of={nativeAgent() ? [nativeAgent()!] : []} key={(item) => nativeSelection(item)}>{(item) => <View class="min-h-0 min-w-0 flex-1">
-          <Button testID="agents-back" class={`${QUIET_BUTTON} mx-2 mt-1.5 self-start`} onPress={() => selected.set("")}><Icon name="chevronLeft" size={14} /><Text>{text().back}</Text></Button>
+          <View class="min-h-10 shrink-0 flex-row items-center border-y border-border px-2">
+            <IconButton testID="agents-back" icon="arrowLeft" label={text().back} onPress={() => selected.set("")} />
+          </View>
           <NativeTranscript agent={item()} text={text()} english={props.language === "en"} collaboration={view.state()} onInspectAgent={(id) => selected.set(id)} />
         </View>}</Each>
       </If>
@@ -182,7 +187,9 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
       </If>
       <If when={!nativeAgent() && !!agent()}>
         <Each of={agent() ? [agent()!] : []} key={(item) => item.id}>{() => <>
-          <Button testID="agents-back" class={`${QUIET_BUTTON} mx-2 mt-1.5 self-start`} onPress={() => selected.set("")}><Icon name="chevronLeft" size={14} /><Text>{text().back}</Text></Button>
+          <View class="min-h-10 shrink-0 flex-row items-center border-y border-border px-2">
+            <IconButton testID="agents-back" icon="arrowLeft" label={text().back} onPress={() => selected.set("")} />
+          </View>
           <Scroll class="max-h-48 shrink-0 border-b border-border" contentClass="gap-1 px-3 py-2">
             <Each of={tasks()} key={(entry) => entry.taskId}>{(entry) => <Collapsible
               open={expanded().has(entry().taskId)}

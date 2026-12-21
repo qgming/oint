@@ -129,6 +129,19 @@ test("check and download failures remain retryable without restarting", async ()
   controller.dispose();
 });
 
+test("network timeout checks explain GitHub CDN and proxy requirements", async () => {
+  const { controller } = controllerFixture({
+    check: async () => { throw new Error("request timed out"); },
+  });
+  await controller.check();
+  expect(controller.status()).toBe("error");
+  expect(controller.error()).toContain("GitHub Release");
+  expect(controller.error()).toContain("VPN");
+  expect(controller.error()).toContain("HTTPS_PROXY/ALL_PROXY");
+  expect(controller.error()).toContain("request timed out");
+  controller.dispose();
+});
+
 test("updates without native install support open a browser without downloading", async () => {
   const { controller, calls } = controllerFixture({ check: async () => ({ ...availableUpdate, canInstall: false }) });
   await controller.check();

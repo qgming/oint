@@ -43,7 +43,7 @@ fn reset_context(actor: &mut Actor, session_id: &str) -> Result<(), String> {
         )
         || is_running(actor, session_id)
     {
-        return Err("请等待子代理当前轮次结束后再重置上下文".into());
+        return Err("请等待子智能体当前轮次结束后再重置上下文".into());
     }
     if let Some(connection) = actor.connections.get_mut(session_id) {
         connection.broken = true;
@@ -106,7 +106,7 @@ pub(super) fn stop(actor: &mut Actor, sessions: &[String]) -> Result<(), String>
             connection.approvals.clear();
             connection.deadline = None;
             if let Err(error) = connection.process.dispose() {
-                errors.push(format!("停止子代理 {session} 失败：{error}"));
+                errors.push(format!("停止子智能体 {session} 失败：{error}"));
                 continue;
             }
             if let Some(turn) = connection.turn.as_deref() {
@@ -116,7 +116,7 @@ pub(super) fn stop(actor: &mut Actor, sessions: &[String]) -> Result<(), String>
                         actor.last.insert(session.clone(), "cancelled".into());
                     }
                     Err(error) => {
-                        errors.push(format!("保存子代理 {session} 的取消状态失败：{error}"))
+                        errors.push(format!("保存子智能体 {session} 的取消状态失败：{error}"))
                     }
                 }
             }
@@ -148,7 +148,7 @@ impl Actor {
                             )
                     })
                 {
-                    return Err("请先停止主会话和所有子代理，再清理工作区".into());
+                    return Err("请先停止主会话和所有子智能体，再清理工作区".into());
                 }
                 workspace::validate_group_cleanup(self, group)?;
             }
@@ -205,7 +205,7 @@ impl Actor {
             ..Group::default()
         });
         if !group.allowed(caller) {
-            return Err("当前子代理已停止或团队已暂停".into());
+            return Err("当前子智能体已停止或团队已暂停".into());
         }
         Ok(group)
     }

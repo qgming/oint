@@ -21,7 +21,7 @@ test("collaboration UI: Agents is read-only while Team retains management action
   expect(app.enabled("id:inspector-choose-agents")).toBe(true);
   expect(app.enabled("id:inspector-choose-team")).toBe(true);
   await app.press("id:inspector-choose-agents");
-  await app.waitFor("text:当前会话还没有子代理。");
+  await app.waitFor("text:当前会话还没有子智能体。");
   expect(app.shows("id:agent-messages")).toBe(false);
   expect(app.shows("id:agents-list-refresh")).toBe(false);
   expect(app.shows("id:agents-refresh")).toBe(false);
@@ -125,6 +125,7 @@ test("collaboration UI: isolated session status selects the same child again aft
   expect(app.shows("id:agent-open-session")).toBe(false);
   expect(app.shows("id:agent-read-isolated-task")).toBe(false);
   expect(app.shows("id:agent-cancel-task")).toBe(false);
+  expect(app.accessibility("id:agents-back")?.label).toContain("返回");
   await app.press("id:agents-back");
   await app.waitFor("id:agent-row-isolated-child");
   expect(app.shows("id:agent-messages")).toBe(false);
@@ -152,7 +153,7 @@ test("collaboration UI: isolated session status exposes errors without fabricati
   expect(app.enabled("id:session-status-diff")).toBe(true);
 });
 
-test("collaboration UI: isolated child timeline expands supplied reasoning and completed tool input output", async () => {
+test("collaboration UI: isolated completed timeline collapses reasoning and expands completed tool input output", async () => {
   const input = JSON.stringify({ command: "git diff --check" });
   const { app, model } = await openApp((model) => {
     model.collaborations.set("session-2", isolatedState({ agents: [isolatedAgent({ status: "completed" })] }));
@@ -172,8 +173,8 @@ test("collaboration UI: isolated child timeline expands supplied reasoning and c
   expect(app.texts()).not.toContain("共享项目工作区");
   expect(model.messageRequests.some((request) => request.sessionId === "isolated-child")).toBe(true);
   expect(app.texts()).toContain("已检查当前改动。");
-  await app.waitFor("text:先核对工作区，再检查当前改动。");
-  expect(app.accessibility("label:思考过程")?.expanded).toBe(true);
+  await app.waitFor("id:trace-step-isolated-reasoning");
+  expect(app.accessibility("label:思考过程")?.expanded).toBe(false);
   await app.press("label:git diff --check");
   await app.waitFor("id:tool-command-isolated-tool");
   await app.waitFor("text:工作区检查通过。");

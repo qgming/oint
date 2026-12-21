@@ -18,13 +18,13 @@ export function WorkbenchHeader(props: {
 }) {
   return <TitleBar class="relative h-11 min-w-0 shrink-0"><View class={`min-w-0 flex-1 flex-row items-center gap-2 pr-2 ${props.sidebarOpen ? "pl-4" : "pl-10"}`}>
     <Text class="max-w-[38%] text-[13px] font-medium line-clamp-1">{props.projectName ?? "Oint"}</Text>
-    {props.session && <>
+    <If when={!!props.session}>
       <Icon name="chevronRight" size={13} class="text-muted-foreground" />
-      <Text class="min-w-0 flex-1 text-[13px] font-medium line-clamp-1">{props.session.title}</Text>
-      {props.session.archived && <Text class="text-xs text-muted-foreground">已归档会话为只读</Text>}
-      {props.statusActions && <SessionStatus {...props.statusActions} session={props.session} status={props.status} open={props.statusOpen} />}
-    </>}
-    {!props.session && <View class="flex-1" />}
+      <Text class="min-w-0 flex-1 text-[13px] font-medium line-clamp-1">{props.session!.title}</Text>
+      <If when={!!props.session?.archived}><Text class="text-xs text-muted-foreground">已归档会话为只读</Text></If>
+      <If when={!!props.statusActions}><SessionStatus {...props.statusActions!} session={props.session!} status={props.status} open={props.statusOpen} /></If>
+    </If>
+    <If when={!props.session}><View class="flex-1" /></If>
     {!props.inspectorOpen && <IconButton testID="toggle-inspector" label="展开右侧栏" expanded={false} icon="panelRightOpen" onPress={props.showInspector} />}
   </View>{!props.sidebarOpen && <View class="absolute left-2 top-2"><IconButton testID="toggle-sidebar" label="展开侧边栏" icon="panelLeftOpen" onPress={props.showSidebar} /></View>}</TitleBar>;
 }

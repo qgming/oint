@@ -71,7 +71,7 @@ export function sessionStatus(status: string | null | undefined): string {
     case "awaitingApproval":
     case "waiting-approval": return "等待审批";
     case "queued": return "排队中";
-    case "waiting-child": return "等待子代理";
+    case "waiting-child": return "等待子智能体";
     case "stopping": return "正在停止";
     case "cancelled": return "已取消";
     case "completed": return "已完成";

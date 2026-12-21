@@ -7,7 +7,7 @@ import { message, TOGGLE, TOGGLE_THUMB, TOGGLE_TRACK } from "./fields";
 import type { SettingsDialogActions } from "./settings-dialog";
 
 const TOOLS = [
-  { id: "oint_delegate", label: "子代理协作", icon: "inspectorAgents" as const },
+  { id: "oint_delegate", label: "子智能体协作", icon: "inspectorAgents" as const },
   { id: "oint_team", label: "团队协作", icon: "inspectorTeam" as const },
 ] as const;
 

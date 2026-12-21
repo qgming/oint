@@ -23,6 +23,8 @@ test("session status stays open and refreshes the latest session snapshot", asyn
   await createProjectAndSession(app);
   await app.press("id:session-status");
   await app.waitFor("id:session-status-panel");
+  const initialCollaborationReads = model.collaborationReads.length;
+  const initialGitRequests = model.gitRequests;
 
   const index = model.overview.sessions.findIndex((item) => item.id === "session-2");
   model.overview = {
@@ -35,6 +37,26 @@ test("session status stays open and refreshes the latest session snapshot", asyn
   await app.waitUntil(() => app.texts().includes("运行中的最新会话快照") && app.texts().includes("执行中"));
 
   expect(app.shows("id:session-status-panel")).toBe(true);
+  expect(model.collaborationReads).toHaveLength(initialCollaborationReads);
+  expect(model.gitRequests).toBe(initialGitRequests);
+});
+
+test("session status preserves snapshots when a later poll fails", async () => {
+  const { app, model } = await openApp((model) => {
+    model.collaborations.set("session-2", {
+      root: "session-2", agents: [{ id: "visible-child", parent: "session-2", name: "reviewer", backend: "pi", model: "", member: false, stopped: false, cwd: "C:/fixture/project", status: "running" }],
+      tasks: [], team: null, mailbox: [], board: [], receipts: [],
+    });
+  });
+  await createProjectAndSession(app);
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-agent-visible-child");
+  model.gitError = "Git fixture unavailable";
+  model.collaborationError = "Collaboration fixture unavailable";
+  await app.waitFor("id:session-status-git-error");
+  await app.waitFor("id:session-status-group-error");
+  expect(app.shows("id:session-status-branch")).toBe(true);
+  expect(app.shows("id:session-status-agent-visible-child")).toBe(true);
 });
 
 test("session status formats real Git branch upstream counts and combined changes", async () => {

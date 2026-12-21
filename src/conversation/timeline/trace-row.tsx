@@ -99,10 +99,10 @@ function ReasoningBody(props: { message: Message; streaming: boolean }) {
   );
 }
 
-function ReasoningStep(props: { messages: Message[]; streaming: boolean }) {
+function ReasoningStep(props: { messages: Message[]; streaming: boolean; turnActive: boolean }) {
   const first = () => props.messages[0]!;
   const expanded = rowExpansion(`trace-step-${first().id}`);
-  const open = () => expanded() ?? true;
+  const open = () => expanded() ?? props.turnActive;
   const title = () => props.streaming ? "思考中…" : "思考过程";
 
   return (
@@ -190,7 +190,7 @@ function ToolStep(props: {
   const targetName = () => {
     const selectedName = selected()?.name || selectedNative()?.name || "";
     const nativeName = details().agent?.name || details().agent?.childSessionId || props.message.collaborationAgentId || "";
-    return agentDisplayName(selectedName || nativeName) || "子代理";
+    return agentDisplayName(selectedName || nativeName) || "子智能体";
   };
   const collaborationTitle = () => {
     if (props.message.collaborationTitle) return props.message.collaborationTitle;
@@ -285,7 +285,7 @@ function ToolStep(props: {
     ? "尚未读取到发送的消息正文。"
     : details().agent?.action === "dispatch"
       ? "原生记录中暂无任务提示词。"
-      : "尚未收到子代理消息正文。";
+      : "尚未收到子智能体消息正文。";
   const icon = () => backend()
     ? <AgentIcon backend={backend()} size={16} />
     : <Icon name={kind() === "received" || kind() === "message" ? "messageSquare" : "inspectorAgents"} size={16} />;
@@ -331,9 +331,9 @@ function ToolStep(props: {
       >
         <View testID={kind() === "message" || kind() === "received" ? `collaboration-message-${props.message.id}` : undefined} class="min-w-0 gap-2">
           <If when={!!bodyText()}><MarkdownView markdown={bodyText()} muted /></If>
-          {(parentLoading() || nativeLoading()) && !bodyText() && <Text class="text-xs text-muted-foreground">{details().agent?.action === "dispatch" ? "正在读取任务提示词…" : "正在读取子代理消息…"}</Text>}
+          {(parentLoading() || nativeLoading()) && !bodyText() && <Text class="text-xs text-muted-foreground">{details().agent?.action === "dispatch" ? "正在读取任务提示词…" : "正在读取子智能体消息…"}</Text>}
           {!!parentError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{parentError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} disabled={parentLoading()} onPress={() => { if (input.remaining()) void input.loadMore(); if (output.remaining()) void output.loadMore(); }}>重试读取工具正文</Button></View>}
-          {!!nativeError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{nativeError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} onPress={() => nativeRetry.update((value) => value + 1)}>重试读取子代理消息</Button></View>}
+          {!!nativeError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{nativeError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} onPress={() => nativeRetry.update((value) => value + 1)}>重试读取子智能体消息</Button></View>}
           {!bodyText() && !parentPending() && !parentError() && !nativeLoading() && !nativeError() && details().agent?.action !== "other" && <Text class="text-xs text-muted-foreground">{missingBodyText()}</Text>}
         </View>
       </SubagentTrace>
@@ -493,6 +493,7 @@ function OutputStep(props: { message: ConversationMessage; streaming: boolean })
 function TimelineSteps(props: {
   steps: ConversationMessage[];
   streaming: boolean;
+  turnActive: boolean;
   sessionId?: string;
   projectId?: string;
   projectPath?: string;
@@ -508,7 +509,7 @@ function TimelineSteps(props: {
         const output = () => { const current = group(); return current.kind === "output" ? current : null; };
         const single = () => { const current = group(); return current.kind === "single" ? current : null; };
         return <>
-          <If when={reasoning()}>{(current) => <ReasoningStep messages={current().messages} streaming={props.streaming && current().isLast} />}</If>
+          <If when={reasoning()}>{(current) => <ReasoningStep messages={current().messages} streaming={props.streaming && current().isLast} turnActive={props.turnActive} />}</If>
           <If when={tools()}>{(current) => <ToolGroup tools={current().messages} streaming={props.streaming} sessionId={props.sessionId} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
           <If when={output()}>{(current) => <OutputStep message={current().message} streaming={props.streaming && index() === groups().length - 1} />}</If>
           <If when={single()}>{(current) => <ToolStep message={current().message} streaming={props.streaming} sessionId={props.sessionId} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
@@ -585,6 +586,7 @@ function FinalProcess(props: {
         <TimelineSteps
           steps={props.row.timeline}
           streaming={false}
+          turnActive={false}
           sessionId={props.sessionId}
           projectId={props.projectId}
           projectPath={props.projectPath}
@@ -695,6 +697,7 @@ export function TraceRow(props: {
             <TimelineSteps
               steps={props.row.timeline}
               streaming={streaming() && !message().text && !message().textBytes}
+              turnActive={props.row.active && !terminal()}
               sessionId={props.sessionId}
               projectId={props.projectId}
               projectPath={props.projectPath}

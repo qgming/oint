@@ -26,11 +26,11 @@ export function createStatusView(open: () => boolean, session: () => Session) {
       await Promise.all([
         gitOverview(currentProjectId).then(
           (value) => { if (active && token === generation) { git.set(value); gitError.set(""); } },
-          (error) => { if (active && token === generation) { git.set(null); gitError.set(String(error)); } },
+          (error) => { if (active && token === generation) gitError.set(String(error)); },
         ),
         collaborationState(currentSessionId).then(
           (value) => { if (active && token === generation) { group.set(value); groupError.set(""); } },
-          (error) => { if (active && token === generation) { group.set(null); groupError.set(String(error)); } },
+          (error) => { if (active && token === generation) groupError.set(String(error)); },
         ),
       ]);
       if (!active || token !== generation) return;

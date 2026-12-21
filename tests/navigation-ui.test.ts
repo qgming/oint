@@ -57,6 +57,8 @@ test("session reminders share the loading slot and the update action sits beside
 
 test("sidebar sections collapse independently and new session uses the home workspace", async () => {
   const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560 });
+  expect(app.layout("id:navigation-new-session")?.height).toBe(30);
+  expect(app.layout("id:navigation-project-session-fixture-session")?.height).toBe(30);
 
   expect(app.accessibility("id:navigation-projects-toggle")?.expanded).toBe(true);
   expect(app.accessibility("id:navigation-history-today-toggle")?.expanded).toBe(true);

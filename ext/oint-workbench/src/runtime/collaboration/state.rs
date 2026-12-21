@@ -134,11 +134,11 @@ impl Group {
             let mut path = std::collections::HashSet::from([agent.id.as_str()]);
             while parent != self.root {
                 if !path.insert(parent) {
-                    return Err("子代理关系不能形成环".into());
+                    return Err("子智能体关系不能形成环".into());
                 }
                 parent = self
                     .find(parent)
-                    .ok_or("子代理的父会话不存在")?
+                    .ok_or("子智能体的父会话不存在")?
                     .parent
                     .as_str();
             }
@@ -149,7 +149,7 @@ impl Group {
                 || self.find(&task.child_session_id).is_none()
                 || !self.descendant(&task.child_session_id, &task.parent)
             {
-                return Err("子代理任务记录无效".into());
+                return Err("子智能体任务记录无效".into());
             }
         }
         Ok(())

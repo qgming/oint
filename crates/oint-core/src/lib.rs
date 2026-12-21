@@ -488,7 +488,7 @@ impl Workbench {
             )?
         {
             return Err(Error::InvalidState(
-                "子代理和队友的权限由主会话统一设置".into(),
+                "子智能体和队友的权限由主会话统一设置".into(),
             ));
         }
         if session.archived {

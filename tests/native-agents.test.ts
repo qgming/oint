@@ -25,7 +25,7 @@ test("native agent UI: isolated persisted transcript exposes reasoning tool fail
   await createProjectAndSession(app);
   await app.press("id:inspector-choose-agents");
   await app.waitFor("id:native-agent-row-native-worker");
-  expect(app.texts()).not.toContain("Claude Code · 原生子代理");
+  expect(app.texts()).not.toContain("Claude Code · 原生子智能体");
   await app.press("id:native-agent-row-native-worker");
   await app.waitFor("id:native-agent-transcript");
   expect(app.texts()).not.toContain("Claude Code");
@@ -40,10 +40,11 @@ test("native agent UI: isolated persisted transcript exposes reasoning tool fail
   await app.waitFor("id:trace-step-" + toolId);
   expect(app.shows("id:trace-content-" + toolId)).toBe(false);
   expect(app.texts()).not.toContain("读取失败：文件不存在。");
-  await app.waitFor("text:先读取实际协议内容。");
-  expect(app.accessibility("label:思考过程")?.expanded).toBe(true);
-  await app.press("label:思考过程");
   expect(app.shows("text:先读取实际协议内容。")).toBe(false);
+  expect(app.accessibility("label:思考过程")?.expanded).toBe(false);
+  await app.press("label:思考过程");
+  await app.waitFor("text:先读取实际协议内容。");
+  expect(app.shows("text:先读取实际协议内容。")).toBe(true);
   await app.press("id:trace-step-" + toolId);
   await app.waitFor("text:读取失败：文件不存在。");
   expect(app.texts().some((content) => content.includes('\"path\": \"missing.rs\"'))).toBe(true);
@@ -83,7 +84,7 @@ test("native agent UI: isolated status selection reopens the original native tra
   await createProjectAndSession(app);
   await app.press("id:session-status");
   await app.waitFor("id:session-status-native-agent-native-worker");
-  expect(app.accessibility("id:session-status-native-agent-native-worker")?.label).toBe("native reviewer · Claude Code · 原生子代理 · 执行中");
+  expect(app.accessibility("id:session-status-native-agent-native-worker")?.label).toBe("native reviewer · Claude Code · 原生子智能体 · 执行中");
   await app.press("id:session-status-native-agent-native-worker");
   await app.waitFor("id:native-agent-transcript");
   expect(app.shows("id:session-status-panel")).toBe(false);
@@ -338,6 +339,8 @@ test("native agent UI: grouped reasoning loads the complete earlier large body r
   await app.waitFor("id:native-agent-row-native-worker");
   await app.press("id:native-agent-row-native-worker");
   await app.waitFor("text:思考已完成");
+  const thoughtStep = "id:trace-step-" + nativeTranscriptMessageId(nativeAgent(), "first-thought");
+  await app.press(thoughtStep);
   await app.waitFor("text:第一段思考完整结束");
   expect(app.texts()).toContain("第二段思考完整结束");
   expect(model.nativeTranscriptReads.some((request) => request.message === "first-thought" && !request.toolInput)).toBe(true);
@@ -357,7 +360,9 @@ test("native agent UI: an earlier reasoning-only turn does not keep thinking whe
   await app.press("id:native-agent-row-native-worker");
   await app.waitFor("text:正在处理的后续任务");
   expect(app.texts().filter((text) => text === "思考中…")).toHaveLength(1);
-  await app.waitFor("text:前一轮只有思考内容");
+  const previousThought = "id:trace-step-" + nativeTranscriptMessageId(nativeAgent(), "thought-1");
+  await app.waitFor(previousThought);
+  expect(app.accessibility(previousThought)?.expanded).toBe(false);
   expect(app.texts().filter((text) => text === "思考中…")).toHaveLength(1);
 });
 

@@ -22,7 +22,7 @@ const icons: Record<ToolKind, IconName> = {
 };
 const labels: Record<ToolKind, string> = {
   terminal: "运行命令", read: "读取文件", write: "新增文件", edit: "编辑文件", delete: "删除文件",
-  search: "搜索文件", web: "网页搜索", fetch: "读取网页", agent: "派遣子代理", image: "查看图片",
+  search: "搜索文件", web: "网页搜索", fetch: "读取网页", agent: "派遣子智能体", image: "查看图片",
   plan: "执行计划", message: "协作消息", mcp: "外部工具", compaction: "上下文压缩", tool: "工具调用",
 };
 const rasterTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);

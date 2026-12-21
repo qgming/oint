@@ -617,7 +617,7 @@ impl Actor {
     pub(super) fn fail(&mut self, session: &str, mut error: String) {
         self.fail_attachment_start(session, "CLI 连接失败，附件尚未发送");
         if let Err(reason) = self.groups.interrupt_native(&self.store, session) {
-            error.push_str(&format!("；保存原生子代理状态失败: {reason}"));
+            error.push_str(&format!("；保存原生子智能体状态失败: {reason}"));
         }
         let turn = if let Some(connection) = self.connections.get_mut(session) {
             connection.broken = true;

@@ -47,7 +47,7 @@ export function createUpdateController(options: UpdateControllerOptions = {}) {
       status.set(available ? "available" : "current");
     } catch (reason) {
       if (disposed || request !== operation) return;
-      error.set(errorMessage(reason));
+      error.set(updateCheckErrorMessage(reason));
       status.set("error");
     }
   };
@@ -142,4 +142,34 @@ export type UpdateController = ReturnType<typeof createUpdateController>;
 
 function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
+}
+
+function updateCheckErrorMessage(reason: unknown): string {
+  const message = errorMessage(reason);
+  if (!isNetworkError(reason)) return message;
+  return `${message}。无法连接 GitHub Release 更新服务：更新清单 latest.json 和签名文件由 GitHub Release 提供，下载可能会重定向到 Release CDN；GitHub 页面可访问并不代表这条下载链路可达。请确认 VPN 的 TUN/全局模式覆盖 Oint 流量，或在启动 Oint 前设置 HTTPS_PROXY/ALL_PROXY（也可设置 HTTP_PROXY）后重试。`;
+}
+
+function isNetworkError(reason: unknown): boolean {
+  const values: string[] = [];
+  const seen = new Set<unknown>();
+  const collect = (value: unknown, depth: number) => {
+    if (value == null || depth > 4 || seen.has(value)) return;
+    if (typeof value === "string") {
+      values.push(value);
+      return;
+    }
+    if (typeof value !== "object") {
+      values.push(String(value));
+      return;
+    }
+    seen.add(value);
+    const candidate = value as Record<string, unknown>;
+    for (const key of ["name", "code", "message"]) {
+      if (candidate[key] != null) values.push(String(candidate[key]));
+    }
+    collect(candidate.cause, depth + 1);
+  };
+  collect(reason, 0);
+  return /(?:tim(?:e|ed)[ -]?out|timeout|deadline|超时|stalled|host not found|econnreset|econnrefused|enotfound|eai_again|network(?: unreachable| error| failure| stack)?|connection (?:reset|refused|failed|timed out)|forcibly closed|connect proxy failed|invalid proxy|无法连接|不可达|dns|name resolution|failed to fetch|HTTP 5\d\d)/i.test(values.join(" "));
 }

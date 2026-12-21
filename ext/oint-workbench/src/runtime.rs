@@ -831,7 +831,7 @@ impl Actor {
                                 .get(&session)
                                 .is_some_and(|group| group.find(id).is_some()))
                 }) {
-                    Err("请先停止当前会话和子代理的轮次再切换配置".into())
+                    Err("请先停止当前会话和子智能体的轮次再切换配置".into())
                 } else {
                     self.store
                         .configure_session_with_effort(

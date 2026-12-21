@@ -156,7 +156,7 @@ impl NativeAgent {
                     &self.id,
                     "interaction-required",
                     "assistant",
-                    "需要主会话处理子代理权限或用户输入请求。",
+                    "需要主会话处理子智能体权限或用户输入请求。",
                     false,
                     true,
                 )
@@ -174,7 +174,7 @@ impl NativeAgent {
                     &self.id,
                     "interaction-required",
                     "assistant",
-                    "子代理正在等待用户交互。",
+                    "子智能体正在等待用户交互。",
                     false,
                     true,
                 )
@@ -278,7 +278,7 @@ impl NativeAgent {
                     &self.id,
                     "abnormal-stop",
                     "error",
-                    "子代理异常终止，未能正常完成。",
+                    "子智能体异常终止，未能正常完成。",
                     false,
                     true,
                 )
@@ -303,7 +303,7 @@ impl GroupStore {
             ..Group::default()
         });
         if id.is_empty() || id.len() > 512 {
-            return Err("原生子代理标识无效".into());
+            return Err("原生子智能体标识无效".into());
         }
         let agents = &mut group.native_agents;
         let position = agents
@@ -313,7 +313,7 @@ impl GroupStore {
             position
         } else {
             if agents.len() >= MAX_AGENTS {
-                return Err("原生子代理数量已达到上限".into());
+                return Err("原生子智能体数量已达到上限".into());
             }
             agents.push(NativeAgent {
                 id: id.into(),

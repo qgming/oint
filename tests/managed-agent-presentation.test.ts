@@ -17,7 +17,7 @@ function message(toolName: string, input: unknown, output: unknown, backend = "p
 }
 
 function introduction(prompt: string) {
-  return `[Oint 团队 / independent teammate]\n你是团队成员 reviewer，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子代理；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。\n\n${prompt}`;
+  return `[Oint 团队 / independent teammate]\n你是团队成员 reviewer，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子智能体；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。\n\n${prompt}`;
 }
 
 function state(backend = "pi"): CollaborationState {
