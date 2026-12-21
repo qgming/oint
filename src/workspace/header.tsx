@@ -8,7 +8,6 @@ import { SessionStatus, type SessionStatusProps } from "./status/session-status"
 export function WorkbenchHeader(props: {
   projectName?: string;
   session?: Session;
-  status?: string | null;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
   showSidebar(): void;
@@ -22,7 +21,7 @@ export function WorkbenchHeader(props: {
       <Icon name="chevronRight" size={13} class="text-muted-foreground" />
       <Text class="min-w-0 flex-1 text-[13px] font-medium line-clamp-1">{props.session!.title}</Text>
       <If when={!!props.session?.archived}><Text class="text-xs text-muted-foreground">已归档会话为只读</Text></If>
-      <If when={!!props.statusActions}><SessionStatus {...props.statusActions!} session={props.session!} status={props.status} open={props.statusOpen} /></If>
+      <If when={!!props.statusActions}><SessionStatus {...props.statusActions!} session={props.session!} open={props.statusOpen} /></If>
     </If>
     <If when={!props.session}><View class="flex-1" /></If>
     {!props.inspectorOpen && <IconButton testID="toggle-inspector" label="展开右侧栏" expanded={false} icon="panelRightOpen" onPress={props.showInspector} />}

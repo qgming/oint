@@ -3,6 +3,32 @@ use serde_json::{Value, json};
 pub fn definitions() -> Vec<Value> {
     vec![
         json!({
+            "name":"oint_fetch",
+            "description":"Fetch the main readable text from one public HTTP or HTTPS webpage. Do not use for local, private, loopback, link-local, or credential-bearing URLs. Redirects are not followed.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "url":{"type":"string","minLength":1,"maxLength":4096},
+                    "maxChars":{"type":"integer","minimum":1000,"maximum":20000}
+                },
+                "required":["url"],
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"oint_search",
+            "description":"Search the web using Oint's enabled sources (free DuckDuckGo, Bing RSS, Wikipedia, or user-configured API providers). Paid providers only run when explicitly enabled and configured with a saved API key; provider pricing and rate limits vary. Use this for current or externally verifiable information, then cite the returned URLs.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "query":{"type":"string","minLength":1,"maxLength":2048},
+                    "limit":{"type":"integer","minimum":1,"maximum":10}
+                },
+                "required":["query"],
+                "additionalProperties":false
+            }
+        }),
+        json!({
             "name":"oint_delegate",
             "description":"Orchestrate local agents (claude, codex, pi, antigravity, opencode). action=delegate creates an independent child conversation, including nested delegation. Default mode=async returns IDs immediately; completion is durably delivered as an internal notification after the parent's current turn. Use results without quoting receipt payloads or repeating an already delivered answer. mode=wait waits at most timeoutMs (default 30000, max 45000) then returns live status without cancelling. action=send continues childSessionId. action=list/read/status/wait/cancel inspect owned descendants; capabilities reports installed providers. Use taskId for one attempt and childSessionId for the conversation. Child agents inherit the root permission policy; omit permissionMode. Coordinate disjoint files in a shared workspace; workspace=worktree uses an isolated Git worktree from HEAD. Return concise results with verification evidence. Never poll in a tight loop.",
             "inputSchema":{

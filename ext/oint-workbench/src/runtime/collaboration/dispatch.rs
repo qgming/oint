@@ -365,7 +365,7 @@ impl Actor {
                 let task = &group.tasks[index];
                 let result: String = task.result.chars().take(24_000).collect();
                 let notification = format!(
-                    "[Oint 子代理结果 / internal completion]\n这不是用户消息。使用结果继续原任务，不要重复已经给出的答案或复述回执。\n任务 {} · {}\n{}\n{}",
+                    "[Oint 子智能体结果 / internal completion]\n这不是用户消息。使用结果继续原任务，不要重复已经给出的答案或复述回执。\n任务 {} · {}\n{}\n{}",
                     task.task_id, task.status, task.task, result
                 );
                 group.send(&child, &task.parent.clone(), notification, "receipt");

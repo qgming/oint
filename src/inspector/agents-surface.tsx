@@ -26,7 +26,7 @@ function incomingBody(text: string, kind: string): string {
   const lines = text.split("\n");
   const instructions = [
     "，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子智能体；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。",
-    "，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子代理；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。",
+    "，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子智能体；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。",
   ];
   return kind === "task" && lines[0] === "[Oint 团队 / independent teammate]"
     && lines[1]?.startsWith("你是团队成员 ") && instructions.some((instruction) => lines[1].endsWith(instruction)) && lines[2] === ""
@@ -170,7 +170,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
     <If when={!!props.session} else={<Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text>}>
       <If when={!!nativeAgent()}>
         <Each of={nativeAgent() ? [nativeAgent()!] : []} key={(item) => nativeSelection(item)}>{(item) => <View class="min-h-0 min-w-0 flex-1">
-          <View class="min-h-10 shrink-0 flex-row items-center border-y border-border px-2">
+          <View class="min-h-10 shrink-0 flex-row items-center border-t border-border px-2">
             <IconButton testID="agents-back" icon="arrowLeft" label={text().back} onPress={() => selected.set("")} />
           </View>
           <NativeTranscript agent={item()} text={text()} english={props.language === "en"} collaboration={view.state()} onInspectAgent={(id) => selected.set(id)} />
@@ -180,17 +180,17 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
         <View testID="agent-list" class="min-h-0 flex-1">
           <Scroll class="min-h-0 flex-1" contentClass="p-2">
             <Each of={agents()} key={(item) => item.id}>{(item) => <AgentRow agent={item()} task={latestTasks().get(item().id)} parent={view.state() ? participantName(view.state()!, item().parent) : item().parent} text={text()} onSelect={() => selected.set(item().id)} />}</Each>
-            <If when={nativeAgents().length > 0}><View class="mt-2 border-t border-border pt-2"><Each of={nativeAgents()} key={(item) => nativeSelection(item)}>{(item) => <NativeAgentRow agent={item()} onSelect={() => selected.set(nativeSelection(item()))} />}</Each></View></If>
+            <If when={nativeAgents().length > 0}><View><Each of={nativeAgents()} key={(item) => nativeSelection(item)}>{(item) => <NativeAgentRow agent={item()} onSelect={() => selected.set(nativeSelection(item()))} />}</Each></View></If>
             {!agents().length && !nativeAgents().length && !view.loading() && <Text class="px-2 py-3 text-xs leading-5 text-muted-foreground">{text().noAgents}</Text>}
           </Scroll>
         </View>
       </If>
       <If when={!nativeAgent() && !!agent()}>
         <Each of={agent() ? [agent()!] : []} key={(item) => item.id}>{() => <>
-          <View class="min-h-10 shrink-0 flex-row items-center border-y border-border px-2">
+          <View class="min-h-10 shrink-0 flex-row items-center border-t border-border px-2">
             <IconButton testID="agents-back" icon="arrowLeft" label={text().back} onPress={() => selected.set("")} />
           </View>
-          <Scroll class="max-h-48 shrink-0 border-b border-border" contentClass="gap-1 px-3 py-2">
+          <Scroll class="max-h-48 shrink-0" contentClass="gap-1 px-3 py-2">
             <Each of={tasks()} key={(entry) => entry.taskId}>{(entry) => <Collapsible
               open={expanded().has(entry().taskId)}
               reveal

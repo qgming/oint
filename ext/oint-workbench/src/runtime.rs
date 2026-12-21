@@ -37,6 +37,8 @@ mod native_tools;
 mod policy;
 #[path = "runtime/stream.rs"]
 mod stream;
+#[path = "runtime/web_search.rs"]
+mod web_search;
 use connection::Connection;
 pub(crate) use discovery::resolve as resolve_launcher;
 use discovery::*;

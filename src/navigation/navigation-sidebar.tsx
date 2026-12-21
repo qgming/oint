@@ -154,7 +154,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
       )}
 
       <Scroll testID="navigation-scroll" class="min-h-0 flex-1" contentClass="px-2 pt-2 pb-6">
-        <Button testID="navigation-new-session" class="mb-2 h-[30px] w-full flex-row items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel="新建会话" onPress={() => props.onNewSession("")}>
+        <Button testID="navigation-new-session" class="mb-2 h-[30px] w-full flex-row items-center gap-1.5 rounded-[10px] bg-transparent pl-2 pr-1 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel="新建会话" onPress={() => props.onNewSession("")}>
           <Icon name="squarePen" size={15} /><Text>新建会话</Text>
         </Button>
         <View class="shrink-0 gap-0.5">

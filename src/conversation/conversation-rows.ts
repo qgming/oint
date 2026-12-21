@@ -25,7 +25,7 @@ interface MessageIndexes {
   nativeChildTasks: Map<string, Set<string>>;
 }
 
-const INTERNAL_MESSAGE = /^\[Oint (?:子代理结果|团队消息|team messages)/;
+const INTERNAL_MESSAGE = /^\[Oint (?:子智能体结果|子代理结果|团队消息|team messages)/;
 
 function indexMessages(messages: Message[], includeDelegations: boolean): MessageIndexes {
   const turns = new Set<string>();
@@ -91,7 +91,7 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
       && !(letter.kind === "receipt" && letter.delivered && letter.turn !== "dispatching" && indexes.turns.has(letter.turn) && !indexes.internalTurns.has(letter.turn)))
     .map((letter) => {
       const input = JSON.stringify({ task: letter.kind === "receipt" ? "子智能体任务完成" : "团队消息", childSessionId: letter.from });
-      const marker = letter.kind === "receipt" ? "[Oint 子代理结果 / internal completion]" : "[Oint 团队消息 / team messages]";
+      const marker = letter.kind === "receipt" ? "[Oint 子智能体结果 / internal completion]" : "[Oint 团队消息 / team messages]";
       const body = letter.text.startsWith(marker) ? letter.text.split("\n").slice(letter.kind === "receipt" ? 3 : 2).join("\n") : letter.text;
       const text = body.slice(0, 24_000);
       const agent = agents.get(letter.from);

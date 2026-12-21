@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 0.1.7" src="https://img.shields.io/badge/version-0.1.7-171717?style=flat-square" />
+  <img alt="Version 0.1.9" src="https://img.shields.io/badge/version-0.1.9-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -48,10 +48,14 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 | Agent CLI | 接入 Claude Code、Codex、Pi、Antigravity 和 OpenCode 的原生或 ACP 协议 |
 | 工具与审批 | 关联真实工具调用、权限请求、表单输入和处理结果 |
 | 子智能体与团队 | 展示 CLI 子会话、委派、团队任务与成员消息 |
+| 网络搜索 | 内置 `oint_search`，通过 DuckDuckGo、Bing RSS 和 Wikipedia 的免费 HTTP/RSS 来源搜索网页 |
+| 网页内容 | 内置 `oint_fetch`，安全读取公开网页正文供 Agent 分析 |
 | 文件与 Git | 浏览项目文件、查看 Git 状态与差异 |
 | Windows 工作台 | 原生可调整面板、主题、设置及 PTY 终端 |
 
 具体 CLI 能力受各 CLI 的当前协议、安装版本和本机认证状态限制。桌面端更新由 NSH 从 GitHub Releases 检查和安装；发布包通过 `v<major>.<minor>.<patch>` tag 构建并发布。普通用户始终检查稳定版。
+
+内置网络搜索基于 MIT 许可的 A3S Search，关闭 headless/浏览器功能。默认启用 DuckDuckGo、Bing RSS、Wikipedia 三个无需 API Key 的来源；设置中还可配置 Tavily、博查 Bocha、DeepSeek Search 等需自行提供 Key 的来源，这些付费来源默认关闭，并且必须先配置 Key 再手动启用。Key 存入 Windows 凭据管理器，不进入普通偏好设置；具体费用、免费额度、限流和服务条款由上游决定。可在 **设置 → 内置工具 → 网络搜索 → 设置** 中管理来源、选择语言及 5–20 秒超时。搜索返回最多 10 条标题、摘要、链接及来源。**网页内容读取**是独立的 `oint_fetch` 工具：仅允许公网 HTTP(S)，拒绝本地/内网/保留 IP、URL 凭据及重定向；请求有超时与 2 MiB 响应上限，正文长度可配置。为保护 SSRF 边界，读取网页时不使用 HTTP 代理；代理网络用户需要 VPN TUN/全局模式。
 
 ## 快速开始
 

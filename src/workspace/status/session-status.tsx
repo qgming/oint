@@ -12,7 +12,6 @@ import { Hint } from "../../design/hint";
 
 export interface SessionStatusProps {
   session: Session;
-  status?: string | null;
   open: Signal<boolean>;
   project?: Project;
   onOpenWorkspace(): void;

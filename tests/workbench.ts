@@ -58,6 +58,7 @@ export function fakeWorkbench() {
     stages: [] as [string, string, boolean][],
     files: new Map<string, string>(),
     preferences: savedPreferences,
+    searchCredentials: new Map<string, string>(),
     catalog: { backends: defaultBackends, defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native" } satisfies AgentCatalog,
     catalogGate: undefined as Promise<void> | undefined,
     catalogError: "",
@@ -256,6 +257,9 @@ export function fakeWorkbench() {
         changed("preferences");
         return true;
       },
+      "Workbench.searchCredentialConfigured": async (provider: string) => model.searchCredentials.has(provider),
+      "Workbench.setSearchCredential": async (provider: string, value: string) => { model.searchCredentials.set(provider, value); return true; },
+      "Workbench.removeSearchCredential": async (provider: string) => { model.searchCredentials.delete(provider); return true; },
       "Workbench.chooseDirectory": async () => model.pickerPath,
       "Workbench.addProject": async (path: string) => {
         const project: Project = {

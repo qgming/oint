@@ -46,7 +46,10 @@ impl Protocol {
             .as_ref()
             .is_none_or(|active| active.cancel_requested)
             || self.options.bridge.is_none()
-            || !matches!(name, "oint_delegate" | "oint_team")
+            || !matches!(
+                name,
+                "oint_delegate" | "oint_team" | "oint_search" | "oint_fetch"
+            )
             || matches!((self.turn_id(), string(params, "turnId")), (Some(current), Some(incoming)) if current != incoming)
         {
             out.outbound.push(json!({"id":wire_id,"error":{"code":-32602,"message":"Inactive turn or unavailable Oint tool"}}));

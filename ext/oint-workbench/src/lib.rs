@@ -11,6 +11,7 @@ mod model_catalog;
 mod project_images;
 #[path = "runtime.rs"]
 mod runtime;
+mod secrets;
 #[path = "terminal.rs"]
 mod terminal;
 use base64::Engine as _;
@@ -140,9 +141,51 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
             }
             7
         }
-        "builtinTool.oint_delegate" | "builtinTool.oint_team" => {
+        "builtinTool.oint_delegate"
+        | "builtinTool.oint_team"
+        | "builtinTool.oint_search"
+        | "builtinTool.oint_fetch" => {
             if !matches!(value, "true" | "false") {
                 return Err("内置工具状态无效".into());
+            }
+            5
+        }
+        "builtinTool.oint_search.sources" => {
+            let sources = value.split(',').collect::<std::collections::HashSet<_>>();
+            if sources.is_empty()
+                || sources.iter().any(|source| {
+                    !matches!(
+                        *source,
+                        "ddg" | "bing" | "wiki" | "tavily" | "bocha" | "deepseek"
+                    )
+                })
+                || sources.len() != value.split(',').count()
+            {
+                return Err("网络搜索来源无效".into());
+            }
+            48
+        }
+        "builtinTool.oint_search.timeoutSeconds" => {
+            if !matches!(value, "5" | "10" | "15" | "20") {
+                return Err("网络搜索超时无效".into());
+            }
+            2
+        }
+        "builtinTool.oint_search.language" => {
+            if !matches!(value, "en" | "zh") {
+                return Err("网络搜索语言无效".into());
+            }
+            2
+        }
+        "builtinTool.oint_fetch.timeoutSeconds" => {
+            if !matches!(value, "5" | "10" | "15" | "20") {
+                return Err("网页读取超时无效".into());
+            }
+            2
+        }
+        "builtinTool.oint_fetch.maxChars" => {
+            if !matches!(value, "4000" | "8000" | "12000" | "20000") {
+                return Err("网页读取长度无效".into());
             }
             5
         }
@@ -781,6 +824,21 @@ impl Workbench {
             .await
     }
 
+    /// Reports whether an allowlisted search provider has a saved API key.
+    pub async fn search_credential_configured(provider: String) -> Result<bool, String> {
+        secrets::configured(&provider)
+    }
+
+    /// Saves an allowlisted search provider API key in the OS credential store.
+    pub async fn set_search_credential(provider: String, value: String) -> Result<bool, String> {
+        secrets::save(&provider, &value)
+    }
+
+    /// Removes an allowlisted search provider API key from the OS credential store.
+    pub async fn remove_search_credential(provider: String) -> Result<bool, String> {
+        secrets::remove(&provider)
+    }
+
     /// Reads a paginated slice of messages and pending approvals for a session.
     pub async fn messages(
         sys: System,
@@ -1125,6 +1183,15 @@ mod preference_tests {
             ("darkStyle", "green"),
             ("builtinTool.oint_delegate", "true"),
             ("builtinTool.oint_team", "false"),
+            ("builtinTool.oint_search", "true"),
+            ("builtinTool.oint_search.sources", "ddg,bing,wiki"),
+            ("builtinTool.oint_search.sources", "wiki"),
+            ("builtinTool.oint_search.sources", "tavily"),
+            ("builtinTool.oint_search.timeoutSeconds", "10"),
+            ("builtinTool.oint_search.language", "zh"),
+            ("builtinTool.oint_fetch", "true"),
+            ("builtinTool.oint_fetch.timeoutSeconds", "10"),
+            ("builtinTool.oint_fetch.maxChars", "12000"),
             ("language", "zh"),
             ("language", "en"),
             ("expandedProjects", "[]"),
@@ -1142,6 +1209,14 @@ mod preference_tests {
             ("appearance", "other"),
             ("darkStyle", "unknown"),
             ("builtinTool.oint_delegate", "on"),
+            ("builtinTool.oint_search", "maybe"),
+            ("builtinTool.oint_search.sources", "ddg,ddg"),
+            ("builtinTool.oint_search.sources", ""),
+            ("builtinTool.oint_search.timeoutSeconds", "1"),
+            ("builtinTool.oint_search.language", "fr"),
+            ("builtinTool.oint_fetch", "on"),
+            ("builtinTool.oint_fetch.timeoutSeconds", "1"),
+            ("builtinTool.oint_fetch.maxChars", "30000"),
             ("builtinTool.unknown", "true"),
             ("lightStyle", ""),
             ("language", "fr"),

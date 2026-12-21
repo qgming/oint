@@ -85,11 +85,97 @@ impl Actor {
             );
             return;
         };
-        if !matches!(name.as_str(), "oint_delegate" | "oint_team")
-            || !input.is_object()
+        if !input.is_object()
             || input.to_string().len() > 256 * 1024
             || self.native_tools.len() >= 128
         {
+            self.complete_native_tool(
+                session,
+                &request_id,
+                reply,
+                Err("工具请求格式无效或请求队列已满。".into()),
+            );
+            return;
+        }
+        if name == "oint_search" {
+            let preferences = match self.store.get_preferences() {
+                Ok(preferences) => preferences,
+                Err(error) => {
+                    self.complete_native_tool(
+                        session,
+                        &request_id,
+                        reply,
+                        Err(format!("无法读取网络搜索设置：{error}")),
+                    );
+                    return;
+                }
+            };
+            let (sender, result) = oneshot::channel();
+            let input = input.clone();
+            let spawned = std::thread::Builder::new()
+                .name("oint-search-worker".into())
+                .spawn(move || {
+                    let _ = sender.send(super::web_search::start(input, preferences));
+                });
+            if let Err(error) = spawned {
+                self.complete_native_tool(
+                    session,
+                    &request_id,
+                    reply,
+                    Err(format!("无法启动网络搜索任务：{error}")),
+                );
+                return;
+            }
+            self.native_tools.push(PendingTool {
+                session: session.into(),
+                turn,
+                request: request_id,
+                reply,
+                result,
+                deadline: Instant::now() + Duration::from_secs(24),
+            });
+            return;
+        }
+        if name == "oint_fetch" {
+            let preferences = match self.store.get_preferences() {
+                Ok(preferences) => preferences,
+                Err(error) => {
+                    self.complete_native_tool(
+                        session,
+                        &request_id,
+                        reply,
+                        Err(format!("无法读取网页读取设置：{error}")),
+                    );
+                    return;
+                }
+            };
+            let (sender, result) = oneshot::channel();
+            let input = input.clone();
+            let spawned = std::thread::Builder::new()
+                .name("oint-fetch-worker".into())
+                .spawn(move || {
+                    let _ = sender.send(super::web_search::fetch_page(input, preferences));
+                });
+            if let Err(error) = spawned {
+                self.complete_native_tool(
+                    session,
+                    &request_id,
+                    reply,
+                    Err(format!("无法启动网页读取任务：{error}")),
+                );
+                return;
+            }
+            self.native_tools.push(PendingTool {
+                session: session.into(),
+                turn,
+                request: request_id,
+                reply,
+                result,
+                deadline: Instant::now() + Duration::from_secs(24),
+            });
+            return;
+        }
+        if !matches!(name.as_str(), "oint_delegate" | "oint_team") {
             self.complete_native_tool(
                 session,
                 &request_id,

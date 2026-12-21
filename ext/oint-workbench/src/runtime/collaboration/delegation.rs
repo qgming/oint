@@ -41,7 +41,7 @@ pub(super) fn action(
             if group.tasks.len() >= 2_000 { return Err("子智能体任务历史已达到容量上限".into()); }
             let owner = session(actor, &group.root)?;
             if let Some(requested) = input["permissionMode"].as_str() && !requested.is_empty() && requested != owner.permission_mode.as_str() { return Err("子智能体权限由主会话统一设置，不能单独指定".into()); }
-            let mut prompt = format!("[Oint 子代理 / independent child]\n你是独立会话，任务来自 {}。在实际工作目录内执行；共享工作区请协调互不重叠的文件，隔离 worktree 从 Git HEAD 创建，不包含其他工作区未提交的改动。返回简洁结果和实际验证证据。\n\n{}", group.name(caller), task);
+            let mut prompt = format!("[Oint 子智能体 / independent child]\n你是独立会话，任务来自 {}。在实际工作目录内执行；共享工作区请协调互不重叠的文件，隔离 worktree 从 Git HEAD 创建，不包含其他工作区未提交的改动。返回简洁结果和实际验证证据。\n\n{}", group.name(caller), task);
             if !context.is_empty() { prompt.push_str(&format!("\n\n上下文：\n{context}")); }
             if !files.is_empty() { prompt.push_str(&format!("\n\n相关文件：\n{}", files.join("\n"))); }
             if !expected.is_empty() { prompt.push_str(&format!("\n\n预期结果：\n{expected}")); }

@@ -25,6 +25,9 @@ export interface SettingsDialogActions {
   setDefaults: (backend: string, permissionMode: string) => Promise<AgentCatalog>;
   preferences: () => Promise<Preferences>;
   setPreference: (key: string, value: string) => Promise<boolean>;
+  searchCredentialConfigured: (provider: string) => Promise<boolean>;
+  setSearchCredential: (provider: string, value: string) => Promise<boolean>;
+  removeSearchCredential: (provider: string) => Promise<boolean>;
 }
 
 export interface SettingsDialogProps {

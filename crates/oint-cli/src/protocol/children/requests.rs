@@ -1,7 +1,7 @@
 use super::*;
 
 const UNSUPPORTED_CHILD_REQUEST: &str =
-    "该原生子代理的权限或交互请求暂不支持，Oint 已安全拒绝；请在子代理详情中查看。";
+    "该原生子智能体的权限或交互请求暂不支持，Oint 已安全拒绝；请在子智能体详情中查看。";
 
 impl Protocol {
     pub(crate) fn claude_child_request(&mut self, value: &Value, out: &mut ProtocolOutput) -> bool {

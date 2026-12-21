@@ -54,6 +54,84 @@ test("built-in agent tools persist independent automatic-call switches", async (
   expect(model.preferences.get("builtinTool.oint_team")).toBeUndefined();
 });
 
+test("built-in tool settings show details and edit automatic-call switches", async () => {
+  const { app, model } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-tools");
+  await app.press("id:settings-builtin-tool-oint_delegate");
+  await app.waitFor("id:builtin-tool-settings-oint_delegate");
+  expect(app.texts()).toContain("派遣独立子智能体并继续发送任务");
+  expect(app.texts()).toContain("允许 Agent 自动调用");
+  await app.press("id:toggle-builtin-tool-settings-oint_delegate");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_delegate") === "false");
+  expect(app.accessibility("id:toggle-builtin-tool-oint_delegate")?.checked).toBe("false");
+});
+
+test("built-in web search settings persist free sources, language and timeout", async () => {
+  const { app, model } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-tools");
+  await app.waitFor("id:settings-builtin-tool-oint_search");
+  expect(app.accessibility("id:toggle-builtin-tool-oint_search")?.checked).toBe("true");
+  await app.press("id:settings-builtin-tool-oint_search");
+  await app.waitFor("id:builtin-tool-settings-oint_search");
+  expect(app.texts().some((text) => text.includes("付费来源默认不启用"))).toBe(true);
+  expect(app.accessibility("id:toggle-search-source-ddg")?.checked).toBe("true");
+  expect(app.accessibility("id:toggle-search-source-bing")?.checked).toBe("true");
+  expect(app.accessibility("id:toggle-search-source-wiki")?.checked).toBe("true");
+  await app.press("id:toggle-search-source-wiki");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_search.sources") === "ddg,bing");
+  await app.press("id:search-language");
+  await app.waitFor("text:中文");
+  await app.press("text:中文");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_search.language") === "zh");
+  await app.press("id:search-timeout");
+  await app.waitFor("text:15 秒");
+  await app.press("text:15 秒");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_search.timeoutSeconds") === "15");
+});
+
+test("paid web search sources stay off until a key is saved and can be removed", async () => {
+  const { app, model } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-tools");
+  await app.press("id:settings-builtin-tool-oint_search");
+  await app.waitFor("id:builtin-tool-settings-oint_search");
+  expect(app.accessibility("id:toggle-search-source-tavily")?.checked).toBe("false");
+  expect(app.accessibility("id:toggle-search-source-bocha")?.checked).toBe("false");
+  await app.type("id:search-key-tavily", "fixture-tavily-key");
+  await app.press("id:save-search-key-tavily");
+  await app.waitUntil(() => model.searchCredentials.get("tavily") === "fixture-tavily-key");
+  expect(app.accessibility("id:toggle-search-source-tavily")?.checked).toBe("false");
+  await app.press("id:toggle-search-source-tavily");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_search.sources")?.includes("tavily") === true);
+  expect(app.accessibility("id:toggle-search-source-tavily")?.checked).toBe("true");
+  expect([...model.preferences.values()].some((value) => value.includes("fixture-tavily-key"))).toBe(false);
+  await app.press("id:remove-search-key-tavily");
+  await app.waitUntil(() => !model.searchCredentials.has("tavily"));
+  expect(app.accessibility("id:toggle-search-source-tavily")?.checked).toBe("false");
+});
+
+test("built-in web fetch settings persist timeout and content limit", async () => {
+  const { app, model } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-tools");
+  await app.waitFor("id:settings-builtin-tool-oint_fetch");
+  expect(app.accessibility("id:toggle-builtin-tool-oint_fetch")?.checked).toBe("true");
+  await app.press("id:settings-builtin-tool-oint_fetch");
+  await app.waitFor("id:builtin-tool-settings-oint_fetch");
+  expect(app.texts().some((text) => text.includes("不跟随跳转"))).toBe(true);
+  await app.press("id:fetch-timeout");
+  await app.waitFor("text:15 秒");
+  await app.press("text:15 秒");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_fetch.timeoutSeconds") === "15");
+  await app.press("id:fetch-max-chars");
+  const twelveThousand = app.texts().find((text) => text.includes("12") && text.includes("字符"));
+  expect(!!twelveThousand).toBe(true);
+  await app.press(`text:${twelveThousand}`);
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_fetch.maxChars") === "12000");
+});
+
 test("project expansion and session selection track reactive navigation state", async () => {
   const { app } = await openApp();
   await createProjectAndSession(app);

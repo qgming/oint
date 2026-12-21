@@ -28,6 +28,21 @@ fn tool_schemas_advertise_supported_collaboration_configuration() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert!(tool["inputSchema"]["properties"]["permissionMode"].is_null());
     }
+    let search = definitions
+        .iter()
+        .find(|tool| tool["name"] == "oint_search")
+        .unwrap();
+    assert_eq!(search["inputSchema"]["required"], json!(["query"]));
+    assert_eq!(search["inputSchema"]["properties"]["limit"]["maximum"], 10);
+    let fetch = definitions
+        .iter()
+        .find(|tool| tool["name"] == "oint_fetch")
+        .unwrap();
+    assert_eq!(fetch["inputSchema"]["required"], json!(["url"]));
+    assert_eq!(
+        fetch["inputSchema"]["properties"]["maxChars"]["maximum"],
+        20000
+    );
 }
 
 fn post(config: &BridgeConfig, route: &str, authorization: &str, body: Value) -> String {

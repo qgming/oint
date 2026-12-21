@@ -20,7 +20,7 @@ import { createWorkspace } from "./src/workspace/controller";
 import { createKeyedListSource } from "./src/list-source";
 import {
   agentCatalog, answerApproval, archiveSession, backendVersion, cancelTurn, configureBackend, preferences,
-  refreshAgents, renameSession, setDefaults, setPreference, updateProject, type Message,
+  refreshAgents, renameSession, removeSearchCredential, searchCredentialConfigured, setDefaults, setPreference, setSearchCredential, updateProject, type Message,
 } from "./src/workbench";
 import { Hint } from "./src/design/hint";
 import { AppErrorBoundary } from "./src/design/app-error-boundary";
@@ -176,7 +176,7 @@ function App() {
         }
       >
         <View class="relative min-h-0 min-w-0 flex-1">
-          <WorkbenchHeader projectName={currentProject()?.name} session={selected()} status={page()?.lastStatus}
+          <WorkbenchHeader projectName={currentProject()?.name} session={selected()}
             statusOpen={sessionStatusOpen}
             sidebarOpen={sidebarOpen()} inspectorOpen={inspectorOpen()}
             showSidebar={() => setSidebarOpen(true)}
@@ -286,7 +286,7 @@ function App() {
       <SettingsDialog
         open={settingsOpen()}
         onOpenChange={settingsOpen.set}
-        actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference }}
+        actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference, searchCredentialConfigured, setSearchCredential, removeSearchCredential }}
         catalog={catalog()}
         onCatalogChange={acceptCatalog}
         sessions={state().sessions}

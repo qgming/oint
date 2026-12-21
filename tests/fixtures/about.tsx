@@ -4,5 +4,5 @@ import { agentCatalog, backendVersion, refreshAgents, configureBackend, setDefau
 
 mount(() => <View class="h-full w-full bg-background">
   <SettingsDialog open initialPage="about" onOpenChange={() => {}}
-    actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference }} />
+    actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference, searchCredentialConfigured: async () => false, setSearchCredential: async () => true, removeSearchCredential: async () => true }} />
 </View>);

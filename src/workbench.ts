@@ -194,6 +194,15 @@ export function preferences(): Promise<Preferences> {
 export function setPreference(key: string, value: string): Promise<boolean> {
   return Workbench.setPreference(key, value);
 }
+export function searchCredentialConfigured(provider: string): Promise<boolean> {
+  return Workbench.searchCredentialConfigured(provider);
+}
+export function setSearchCredential(provider: string, value: string): Promise<boolean> {
+  return Workbench.setSearchCredential(provider, value);
+}
+export function removeSearchCredential(provider: string): Promise<boolean> {
+  return Workbench.removeSearchCredential(provider);
+}
 export function createSession(projectId: string): Promise<Session> {
   return Workbench.createSession(projectId);
 }
