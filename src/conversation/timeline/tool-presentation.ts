@@ -4,20 +4,22 @@ import type { Message } from "../../workbench";
 export type ToolKind = "terminal" | "read" | "write" | "edit" | "delete" | "search" | "web" | "fetch" | "agent" | "image" | "plan" | "message" | "mcp" | "compaction" | "tool";
 export type ToolDiff = { path: string; lines: { kind: "context" | "added" | "removed"; text: string }[]; additions: number; deletions: number };
 export type ToolPlan = { text: string; status: string }[];
-export type ToolSearchResult = { url: string; title: string; snippet: string };
+export type ToolSearchResult = { url: string; title: string; snippet: string; sources?: string[] };
 export type ToolImage = { source: string; name: string };
+export type ToolFetch = { url: string; title: string; content: string; characters: number; deferred?: boolean };
 export type ToolSearchFile = { path: string; snippet: string };
 export type ToolStatus = "running" | "pending" | "error" | "stopped" | "completed";
 export interface ToolPresentation {
   kind: ToolKind; icon: IconName; title: string; label: string; displayLabel: string; status: ToolStatus; statusLabel: string; subtitle?: string; additions?: number; deletions?: number; input: unknown; output: unknown;
   outputText: string; shell?: { command: string; cwd: string; output: string; exitCode?: number };
   diffs: ToolDiff[]; plan?: ToolPlan; planExplanation: string; queries: string[]; page?: string; results: ToolSearchResult[]; files: ToolSearchFile[];
+  warnings: string[]; note: string; deferred?: boolean; fetch?: ToolFetch;
   images: ToolImage[]; imagePath?: string; agent?: { action: "dispatch" | "received" | "sent" | "other"; name: string; content: string; task: string; taskId: string; requestId: string; childSessionId: string; status: string; result: string };
 }
 
 const icons: Record<ToolKind, IconName> = {
   terminal: "terminal", read: "fileText", write: "write", edit: "edit", delete: "trash",
-  search: "search", web: "globe", fetch: "link", agent: "inspectorAgents",
+  search: "search", web: "webSearch", fetch: "webFetch", agent: "inspectorAgents",
   image: "images", plan: "plan", message: "messageSquare", mcp: "plug", compaction: "brain", tool: "wrench",
 };
 const labels: Record<ToolKind, string> = {
@@ -45,12 +47,179 @@ function managedTool(name: string): "delegate" | "team" | undefined {
 function managedOutput(value: unknown): Record<string, unknown> | undefined {
   const fields = outputRecord(value);
   const content = Array.isArray(value) ? value : fields?.content;
-  if (Array.isArray(content)) for (const item of content) {
-    if (field(item, "type") !== "text") continue;
-    const body = record(parse(field(item, "text")));
+  for (const text of contentTexts(content)) {
+    const body = record(parse(text));
     if (body) return body;
   }
   return fields;
+}
+
+function contentItemText(item: unknown): string {
+  const direct = field(item, "text");
+  if (direct) return direct;
+  const nested = record(item)?.content;
+  return field(nested, "text") || field(nested, "content");
+}
+
+function contentTexts(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => {
+      const text = contentItemText(item);
+      return text ? [text] : [];
+    });
+  }
+  const single = contentItemText(value);
+  return single ? [single] : [];
+}
+
+/** Unwraps structured tool output across Codex, Claude, OpenCode, Antigravity and Pi transports. */
+function structuredOutput(value: unknown): Record<string, unknown> | undefined {
+  let current = value;
+  for (let depth = 0; depth < 6; depth += 1) {
+    if (typeof current === "string") {
+      if (!current.trim() || current.length > MAX_PARSE_TEXT) return undefined;
+      const parsed = parse(current);
+      if (parsed === current) return undefined;
+      current = parsed;
+      continue;
+    }
+    if (Array.isArray(current)) {
+      const blocks = contentTexts(current);
+      if (blocks.length) { current = blocks.join("\n"); continue; }
+      return undefined;
+    }
+    const fields = record(current);
+    if (!fields) return undefined;
+    const wrapped = record(fields.tool_use_result);
+    if (wrapped) { current = wrapped; continue; }
+    if (Array.isArray(fields.content) && !("results" in fields) && !("warnings" in fields) && !("characters" in fields)) {
+      const blocks = contentTexts(fields.content);
+      if (blocks.length) { current = blocks.join("\n"); continue; }
+    }
+    return fields;
+  }
+  return record(current);
+}
+
+function rawTextContent(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return contentTexts(value).join("\n");
+  const fields = record(value);
+  if (!fields) return "";
+  const wrapped = record(fields.tool_use_result);
+  if (wrapped) return rawTextContent(wrapped);
+  if (Array.isArray(fields.content)) return contentTexts(fields.content).join("\n");
+  if (typeof fields.text === "string") return fields.text;
+  if (fields.content !== undefined) return rawTextContent(fields.content);
+  return "";
+}
+
+function isContextWrapperName(name: string): boolean {
+  return ["execute", "ctx_execute", "ctx_search", "search_context"].some((tool) => matchesToolSuffix(name, tool));
+}
+
+function extractBalancedJson(text: string, start: number): string | undefined {
+  if (text[start] !== "{") return undefined;
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  const limit = Math.min(text.length, start + 500_000);
+  for (let index = start; index < limit; index += 1) {
+    const character = text[index];
+    if (inString) {
+      if (escape) escape = false;
+      else if (character === "\\") escape = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') { inString = true; continue; }
+    if (character === "{") depth += 1;
+    else if (character === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index + 1);
+    }
+  }
+  return undefined;
+}
+
+function embeddedOintPayloads(text: string): { searches: Record<string, unknown>[]; fetches: Record<string, unknown>[] } {
+  const searches: Record<string, unknown>[] = [];
+  const fetches: Record<string, unknown>[] = [];
+  if (!text) return { searches, fetches };
+  const collect = (fields: Record<string, unknown>) => {
+    const search = record(fields.search);
+    if (search && Array.isArray(search.results)) searches.push(search);
+    if (Array.isArray(fields.results) && ("count" in fields || "query" in fields)) searches.push(fields);
+    const fetched = record(fields.fetch);
+    if (fetched && typeof fetched.url === "string" && typeof fetched.content === "string") fetches.push(fetched);
+    if (typeof fields.url === "string" && typeof fields.content === "string" && typeof fields.characters === "number") fetches.push(fields);
+  };
+  const pattern = /\{\s*"(?:search|fetch|count|characters|query)"/g;
+  const starts: number[] = [];
+  while (starts.length < 8) {
+    const match = pattern.exec(text);
+    if (!match) break;
+    starts.push(match.index);
+  }
+  let consumedUntil = -1;
+  for (const start of starts) {
+    if (start < consumedUntil) continue;
+    const raw = extractBalancedJson(text, start);
+    if (!raw) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { continue; }
+    const fields = record(parsed);
+    if (!fields) continue;
+    consumedUntil = start + raw.length;
+    collect(fields);
+  }
+  return { searches, fetches };
+}
+
+function mergeSearchPayloads(payloads: Record<string, unknown>[]): Record<string, unknown> {
+  if (payloads.length === 1) return payloads[0]!;
+  const results: unknown[] = [];
+  const warnings: string[] = [];
+  let query = "";
+  let note = "";
+  for (const payload of payloads) {
+    if (!query) query = field(payload, "query");
+    if (!note) note = field(payload, "note");
+    if (Array.isArray(payload.results)) results.push(...payload.results.slice(0, 64));
+    if (Array.isArray(payload.warnings)) warnings.push(...payload.warnings.filter((item): item is string => typeof item === "string"));
+  }
+  return { query, note, results, warnings: warnings.slice(0, 20), count: results.length };
+}
+
+function executeIntent(name: string, input: unknown): { query: string; url: string } | undefined {
+  if (!matchesToolSuffix(name, "execute") && !matchesToolSuffix(name, "ctx_execute")) return undefined;
+  const code = field(record(input), "code", "script", "command");
+  if (!code) return undefined;
+  const query = code.includes("oint_search") ? jsStringProperty(code, "oint_search", "query") : "";
+  const url = code.includes("oint_fetch") ? jsStringProperty(code, "oint_fetch", "url") : "";
+  return query || url ? { query, url } : undefined;
+}
+
+function jsStringProperty(code: string, functionName: string, key: string): string {
+  const start = code.indexOf(functionName);
+  if (start < 0) return "";
+  const segment = code.slice(start, start + 800);
+  const match = segment.match(new RegExp(`${key}\\s*:\\s*["'\`]([^"'\`]+)["'\`]`));
+  if (!match) return "";
+  return (match[1] ?? "").replace(/\\(["'`\\])/g, "$1").slice(0, 8_192);
+}
+
+function matchesToolSuffix(name: string, tool: string): boolean {
+  const escaped = tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}$`, "i").test(name.trim());
+}
+
+function isOintSearchName(name: string): boolean {
+  return matchesToolSuffix(name, "oint_search");
+}
+
+function isFetchToolName(name: string): boolean {
+  return ["oint_fetch", "webfetch", "web_fetch", "fetch", "read_url", "browse", "open_url"].some((tool) => matchesToolSuffix(name, tool));
 }
 
 function parse(value: string): unknown {
@@ -95,12 +264,16 @@ export function safeUrl(value: unknown): string {
 }
 
 function outputBody(value: unknown): string {
+  if (Array.isArray(value)) {
+    const chunks = contentTexts(value);
+    if (chunks.length) return chunks.join("\n");
+  }
   const fields = record(value);
   for (const key of ["aggregatedOutput", "aggregated_output", "output", "stdout", "stderr", "content"]) {
     if (typeof fields?.[key] === "string") return fields[key] as string;
   }
   if (Array.isArray(fields?.content)) {
-    const chunks = fields.content.flatMap((item) => record(item)?.type === "text" ? [field(item, "text")] : []);
+    const chunks = contentTexts(fields.content);
     if (chunks.length) return chunks.join("\n");
   }
   return text(value);
@@ -110,7 +283,7 @@ function shellDetails(name: string, input: unknown, output: unknown) {
   if (!/^(?:bash|shell|exec_command|terminal|run_command|local_shell|execute_command)$/i.test(name.replace(/^functions\./i, ""))) return undefined;
   const command = typeof input === "string" ? input : shellCommand(input);
   if (!command) return undefined;
-  const fields = record(output);
+  const fields = structuredOutput(output) ?? record(output);
   const stdout = field(fields, "stdout", "standardOutput", "standard_output");
   const stderr = field(fields, "stderr", "standardError", "standard_error");
   const resultText = outputBody(output);
@@ -328,18 +501,31 @@ function planSteps(name: string, input: unknown, output: unknown): { steps: Tool
 
 function searchResults(name: string, input: unknown, output: unknown) {
   const lowered = name.toLowerCase().replace(/^functions\./, "");
-  const searchLike = /(?:websearch|web_search|search_web)/i.test(lowered);
   const searchFiles = /^(?:glob|grep|search|find|codebase_search|search_files|file_search|ripgrep)$/i.test(lowered);
-  if (!searchLike && !searchFiles) return { queries: [] as string[], page: "", results: [] as ToolSearchResult[], files: [] as ToolSearchFile[] };
-  const result = record(record(output)?.tool_use_result) ?? record(output);
+  const contextWrapper = isContextWrapperName(name);
+  const result = structuredOutput(output);
+  const directWeb = !!result
+    && Array.isArray(result.results)
+    && ("count" in result || "query" in result || "note" in result || "warnings" in result)
+    && result.results.some((row) => {
+      const item = record(row);
+      return !!item && typeof item.url === "string" && typeof item.title === "string";
+    });
+  const embedded = contextWrapper ? embeddedOintPayloads(rawTextContent(output)) : { searches: [], fetches: [] };
+  const intent = contextWrapper ? executeIntent(name, input) : undefined;
+  const searchPayload = directWeb ? result : (embedded.searches.length ? mergeSearchPayloads(embedded.searches) : undefined);
+  const isWebPayload = directWeb || !!searchPayload;
+  const searchLike = isOintSearchName(name) || /(?:websearch|web_search|search_web)/i.test(lowered) || isWebPayload || !!intent?.query;
+  if (!searchLike && !searchFiles) return { queries: [] as string[], page: "", results: [] as ToolSearchResult[], files: [] as ToolSearchFile[], warnings: [] as string[], note: "", web: false, deferred: false };
   const args = record(input);
   const native = result?.type === "webSearch" ? result : args;
   const action = record(native?.action);
-  const queryValues = [field(result, "query") || field(args, "query", "pattern", "glob", "regex"), field(action, "query"), ...(Array.isArray(action?.queries) ? action.queries.slice(0, 20).filter((item): item is string => typeof item === "string") : [])];
+  const payload = searchPayload ?? result;
+  const queryValues = [field(payload, "query") || field(result, "query") || field(args, "query", "pattern", "glob", "regex"), intent?.query || "", field(action, "query"), ...(Array.isArray(action?.queries) ? action.queries.slice(0, 20).filter((item): item is string => typeof item === "string") : [])];
   const queries = queryValues.filter((item, index, all) => !!item && item.length <= 8_192 && all.indexOf(item) === index).slice(0, 20);
   const page = safeUrl(field(action, "url") || (searchLike ? "" : field(args, "url")));
   const nested = record(result?.tool_use_result);
-  const sourceRows = Array.isArray(result?.results) ? result.results : Array.isArray(args?.results) ? args.results : Array.isArray(nested?.results) ? nested.results : [];
+  const sourceRows = Array.isArray(payload?.results) ? payload.results : Array.isArray(result?.results) ? result.results : Array.isArray(args?.results) ? args.results : Array.isArray(nested?.results) ? nested.results : [];
   const sources: ToolSearchResult[] = [];
   const seen = new Set<string>();
   const add = (value: unknown) => {
@@ -347,7 +533,8 @@ function searchResults(name: string, input: unknown, output: unknown) {
     if (!url || seen.has(url) || sources.length >= 24) return;
     seen.add(url);
     const item = record(value);
-    sources.push({ url, title: field(item, "title", "name") || new URL(url).hostname, snippet: field(item, "snippet", "description", "text").slice(0, 8_192) });
+    const names = Array.isArray(item?.sources) ? item.sources.filter((source): source is string => typeof source === "string").slice(0, 6) : [];
+    sources.push({ url, title: field(item, "title", "name") || new URL(url).hostname, snippet: field(item, "snippet", "description", "text").slice(0, 8_192), ...(names.length ? { sources: names } : {}) });
   };
   for (const item of sourceRows.slice(0, 64)) {
     add(item);
@@ -360,10 +547,39 @@ function searchResults(name: string, input: unknown, output: unknown) {
     if (!path || path.length > 4_096 || path.startsWith("/") || /^[a-z]:[\\/]/i.test(path) || path.split(/[\\/]/).includes("..")) return [];
     return [{ path, snippet: field(value, "snippet", "text", "content").slice(0, 8_192) }];
   });
-  return { queries, page, results: sources, files };
+  const warnings = Array.isArray(payload?.warnings) ? payload.warnings.filter((item): item is string => typeof item === "string" && !!item.trim()).slice(0, 20) : [];
+  const deferred = !searchPayload && !!intent?.query && sources.length === 0;
+  return { queries, page, results: sources, files, warnings, note: field(payload, "note"), web: searchLike, deferred };
 }
 
-function kindFor(name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], plan: ReturnType<typeof planSteps>, search: ReturnType<typeof searchResults>, images: ToolImage[], imagePath?: string): ToolKind {
+function fetchDetails(name: string, input: unknown, output: unknown): ToolFetch | undefined {
+  const contextWrapper = isContextWrapperName(name);
+  const converted = structuredOutput(output);
+  const directFetch = !!converted
+    && typeof converted.url === "string"
+    && typeof converted.content === "string"
+    && typeof converted.characters === "number";
+  const embedded = contextWrapper ? embeddedOintPayloads(rawTextContent(output)) : { searches: [], fetches: [] };
+  const result = directFetch ? converted : embedded.fetches[0];
+  const intent = contextWrapper ? executeIntent(name, input) : undefined;
+  const looksLikeFetch = !!result
+    && typeof result.url === "string"
+    && typeof result.content === "string"
+    && typeof result.characters === "number";
+  if (!isFetchToolName(name) && !looksLikeFetch && !intent?.url) return undefined;
+  const args = record(input);
+  const rawUrl = field(args, "url", "uri").slice(0, 4_096);
+  const resultUrl = result ? field(result, "url", "uri") : "";
+  const url = safeUrl(resultUrl) || safeUrl(intent?.url ?? "") || safeUrl(rawUrl) || rawUrl;
+  if (!result && !url) return undefined;
+  const content = result ? field(result, "content", "text", "markdown").slice(0, 2_000_000) : "";
+  const title = result ? field(result, "title").slice(0, 250) : "";
+  const characters = (result ? numberField(result, "characters") : undefined) ?? [...content].length;
+  const deferred = !content && !!intent?.url && !result;
+  return { url: url || intent?.url || rawUrl, title, content, characters, ...(deferred ? { deferred: true } : {}) };
+}
+
+function kindFor(name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], plan: ReturnType<typeof planSteps>, search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, images: ToolImage[], imagePath?: string): ToolKind {
   const lowered = name.toLowerCase().replace(/^functions\./, "");
   const action = field(input, "action").toLowerCase();
   if (lowered === "context_compaction" || lowered === "contextcompaction") return "compaction";
@@ -374,8 +590,8 @@ function kindFor(name: string, input: unknown, output: unknown, shell: ToolPrese
   if (diffs.length || /^(?:edit|edit_file|multiedit|multi_edit|apply_patch|patch|file_change|replace)$/.test(lowered)) return "edit";
   if (plan || /^(?:todowrite|update_plan|updateplan|plan)$/i.test(lowered)) return "plan";
   if (search.files.length) return "search";
-  if (search.results.length || search.page || /(?:websearch|web_search|search_web)/i.test(lowered)) return "web";
-  if (/^(?:webfetch|web_fetch|fetch|read_url|browse|open_url)$/.test(lowered)) return "fetch";
+  if (search.web || search.results.length || search.page) return "web";
+  if (fetch || isFetchToolName(name)) return "fetch";
   if (/^(?:read|read_file|readfile|read_text_file|view_file|open_file)$/.test(lowered)) return "read";
   if (/^(?:glob|grep|search|find|codebase_search|search_files|file_search|ripgrep)$/.test(lowered)) return "search";
   if (managedTool(name) === "team" && ["spawn", "respawn", "send"].includes(action) || lowered === "think" && !!field(input, "agent")) return "agent";
@@ -386,7 +602,7 @@ function kindFor(name: string, input: unknown, output: unknown, shell: ToolPrese
   return "tool";
 }
 
-function titleFor(kind: ToolKind, name: string, input: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], search: ReturnType<typeof searchResults>, agentTask: string, rawPath: string, status: ToolStatus): string {
+function titleFor(kind: ToolKind, name: string, input: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, agentTask: string, rawPath: string, status: ToolStatus): string {
   const item = record(input);
   const file = field(item, "file_path", "filePath", "target_file", "notebook_path", "path", "file");
   const simple = (value: string) => (value.split(/\r?\n/, 1)[0] ?? "").trim().slice(0, 240);
@@ -394,7 +610,7 @@ function titleFor(kind: ToolKind, name: string, input: unknown, shell: ToolPrese
   if (kind === "terminal") return simple(displayShellCommand(shell?.command ?? ""));
   if (kind === "edit" || kind === "write" || kind === "delete" || kind === "read") return file || diffs[0]?.path || name;
   if (kind === "web" || kind === "search") return search.queries[0] || search.page || search.files[0]?.path || field(item, "pattern", "glob", "regex") || name;
-  if (kind === "fetch") return safeUrl(field(item, "url", "uri")) || name;
+  if (kind === "fetch") return safeUrl(field(item, "url", "uri")) || fetch?.url || name;
   if (kind === "image") return field(item, "path", "file_path", "filePath") || rawPath.split(/[\\/]/).at(-1) || "";
   if (kind === "agent") return simple(agentTask) || field(item, "description", "name") || name;
   if (kind === "plan") return "";
@@ -435,6 +651,7 @@ function createToolPresentation(message: Message): ToolPresentation {
   const diffs = editDiffs(message.toolName, input, output);
   const planResult = planSteps(message.toolName, input, output);
   const search = searchResults(message.toolName, input, output);
+  const fetch = fetchDetails(message.toolName, input, output);
   const images = imageResults(output);
   const item = record(input);
   const resultFields = record(output);
@@ -442,7 +659,7 @@ function createToolPresentation(message: Message): ToolPresentation {
   const imagePath = imageExtensions.test(rawPath) && (/image|screenshot|read|view|photo|picture|capture|render|generate/i.test(message.toolName) || /^(?:view_image|read_image|imageview|imagegeneration)$/i.test(message.toolName.replace(/^functions\./, "")))
     ? rawPath
     : undefined;
-  const kind = kindFor(message.toolName, input, output, shell, diffs, planResult, search, images, imagePath);
+  const kind = kindFor(message.toolName, input, output, shell, diffs, planResult, search, fetch, images, imagePath);
   const status = statusFor(message, output, shell);
   const managed = managedTool(message.toolName);
   const agentValue = managed ? managedOutput(output) : record(resultFields?.tool_use_result) ?? resultFields;
@@ -476,13 +693,13 @@ function createToolPresentation(message: Message): ToolPresentation {
     || ["subAgentActivity", "collabAgentToolCall"].includes(field(item, "type")) && (typeof output !== "string" || /^\s*[\[{]/.test(output))
     || kind === "agent" && message.textTruncated && /^\s*[\[{]/.test(message.text);
   const outputText = nativeAgentOutput ? agent?.action === "dispatch" ? agent.task : agent?.action === "received" ? agent.result || agent.content : agent?.content || agent?.result || "" : outputBody(output);
-  const title = titleFor(kind, message.toolName, input, shell, diffs, search, agent?.task ?? "", rawPath, status.status);
+  const title = titleFor(kind, message.toolName, input, shell, diffs, search, fetch, agent?.task ?? "", rawPath, status.status);
   const additions = diffs.reduce((sum, value) => sum + value.additions, 0);
   const deletions = diffs.reduce((sum, value) => sum + value.deletions, 0);
   const planExplanation = planResult?.explanation ?? "";
   const completed = planResult?.steps.filter((step) => step.status === "completed").length ?? 0;
   const counts = additions + deletions ? "+" + additions + " / −" + deletions : planResult ? completed + "/" + planResult.steps.length : shell?.exitCode !== undefined ? "退出代码 " + shell.exitCode : "";
-  return { kind, icon: icons[kind], title, label: labels[kind], displayLabel: labels[kind], status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
+  return { kind, icon: icons[kind], title, label: labels[kind], displayLabel: labels[kind], status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, warnings: search.warnings, note: search.note, ...(search.deferred || fetch?.deferred ? { deferred: true } : {}), ...(fetch ? { fetch } : {}), images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
 }
 
 export function relativeProjectPath(projectRoot: string, target: string): string | null {

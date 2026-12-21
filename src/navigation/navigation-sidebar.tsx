@@ -153,9 +153,9 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
         </View>
       )}
 
-      <Scroll testID="navigation-scroll" class="min-h-0 flex-1" contentClass="px-2 pt-2 pb-6">
-        <Button testID="navigation-new-session" class="mb-2 h-[30px] w-full flex-row items-center gap-1.5 rounded-[10px] bg-transparent pl-2 pr-1 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel="新建会话" onPress={() => props.onNewSession("")}>
-          <Icon name="squarePen" size={15} /><Text>新建会话</Text>
+      <Scroll testID="navigation-scroll" class="min-h-0 flex-1" contentClass="px-2 pt-0 pb-6">
+        <Button testID="navigation-new-session" class="mb-1 h-[30px] w-full flex-row items-center gap-2 rounded-[10px] bg-transparent pl-2 pr-1 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel="新建会话" onPress={() => props.onNewSession("")}>
+          <Icon name="squarePen" size={17} /><Text>新建会话</Text>
         </Button>
         <View class="shrink-0 gap-0.5">
           <Collapsible open={projectsOpen()} reveal revealSpring={COLLAPSIBLE_SPRING} class="w-full" content={<View testID="navigation-projects-content" class="gap-0.5">
@@ -205,11 +205,6 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
               );
             }}
           </Each>
-          {props.projects.length === 0 && (
-            <Button testID="navigation-empty-add-project" class="my-1 min-h-9 flex-row items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" onPress={props.onAddProject}>
-              <Icon name="folderOpen" size={19} /><Text>添加项目</Text>
-            </Button>
-          )}
           </View>}>
             <Button testID="navigation-projects-toggle" class="flex h-7 w-full flex-row items-center justify-between rounded-md px-1.5 text-left text-[11px] leading-[18px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel="项目" expanded={projectsOpen()} onPress={toggleProjects}>
               <Text>项目</Text><Icon name={projectsOpen() ? "chevronDown" : "chevronRight"} size={13} />

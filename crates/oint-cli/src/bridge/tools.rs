@@ -17,7 +17,7 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name":"oint_search",
-            "description":"Search the web using Oint's enabled sources (free DuckDuckGo, Bing RSS, Wikipedia, or user-configured API providers). Paid providers only run when explicitly enabled and configured with a saved API key; provider pricing and rate limits vary. Use this for current or externally verifiable information, then cite the returned URLs.",
+            "description":"Search the web using Oint's built-in sources (free Bing, Baidu, Sogou, and 360 Search, or user-configured AnySearch and Tavily with a saved API key). Paid providers only run when explicitly enabled and configured with a saved API key; provider pricing and rate limits vary. Use this for current or externally verifiable information, then cite the returned URLs.",
             "inputSchema":{
                 "type":"object",
                 "properties":{

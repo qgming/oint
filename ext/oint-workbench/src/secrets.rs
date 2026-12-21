@@ -1,4 +1,4 @@
-const PROVIDERS: [&str; 3] = ["tavily", "bocha", "deepseek"];
+const PROVIDERS: [&str; 2] = ["tavily", "anysearch"];
 
 fn target(provider: &str) -> Result<Vec<u16>, String> {
     if !PROVIDERS.contains(&provider) {
@@ -145,8 +145,8 @@ mod tests {
     #[test]
     fn only_allowlisted_provider_names_have_credential_targets() {
         assert!(target("tavily").is_ok());
-        assert!(target("bocha").is_ok());
-        assert!(target("deepseek").is_ok());
+        assert!(target("anysearch").is_ok());
+        assert!(target("bocha").is_err());
         assert!(target("custom").is_err());
     }
 }

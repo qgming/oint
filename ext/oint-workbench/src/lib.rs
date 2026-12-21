@@ -156,7 +156,7 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
                 || sources.iter().any(|source| {
                     !matches!(
                         *source,
-                        "ddg" | "bing" | "wiki" | "tavily" | "bocha" | "deepseek"
+                        "bing" | "baidu" | "sogou" | "360" | "anysearch" | "tavily"
                     )
                 })
                 || sources.len() != value.split(',').count()
@@ -1184,9 +1184,9 @@ mod preference_tests {
             ("builtinTool.oint_delegate", "true"),
             ("builtinTool.oint_team", "false"),
             ("builtinTool.oint_search", "true"),
-            ("builtinTool.oint_search.sources", "ddg,bing,wiki"),
-            ("builtinTool.oint_search.sources", "wiki"),
-            ("builtinTool.oint_search.sources", "tavily"),
+            ("builtinTool.oint_search.sources", "bing,baidu,sogou,360"),
+            ("builtinTool.oint_search.sources", "baidu"),
+            ("builtinTool.oint_search.sources", "anysearch,tavily"),
             ("builtinTool.oint_search.timeoutSeconds", "10"),
             ("builtinTool.oint_search.language", "zh"),
             ("builtinTool.oint_fetch", "true"),
@@ -1210,7 +1210,7 @@ mod preference_tests {
             ("darkStyle", "unknown"),
             ("builtinTool.oint_delegate", "on"),
             ("builtinTool.oint_search", "maybe"),
-            ("builtinTool.oint_search.sources", "ddg,ddg"),
+            ("builtinTool.oint_search.sources", "bing,bing"),
             ("builtinTool.oint_search.sources", ""),
             ("builtinTool.oint_search.timeoutSeconds", "1"),
             ("builtinTool.oint_search.language", "fr"),

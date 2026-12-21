@@ -75,12 +75,13 @@ test("built-in web search settings persist free sources, language and timeout", 
   expect(app.accessibility("id:toggle-builtin-tool-oint_search")?.checked).toBe("true");
   await app.press("id:settings-builtin-tool-oint_search");
   await app.waitFor("id:builtin-tool-settings-oint_search");
-  expect(app.texts().some((text) => text.includes("付费来源默认不启用"))).toBe(true);
-  expect(app.accessibility("id:toggle-search-source-ddg")?.checked).toBe("true");
+  expect(app.texts().some((text) => text.includes("API 来源默认不启用"))).toBe(true);
   expect(app.accessibility("id:toggle-search-source-bing")?.checked).toBe("true");
-  expect(app.accessibility("id:toggle-search-source-wiki")?.checked).toBe("true");
-  await app.press("id:toggle-search-source-wiki");
-  await app.waitUntil(() => model.preferences.get("builtinTool.oint_search.sources") === "ddg,bing");
+  expect(app.accessibility("id:toggle-search-source-baidu")?.checked).toBe("true");
+  expect(app.accessibility("id:toggle-search-source-sogou")?.checked).toBe("true");
+  expect(app.accessibility("id:toggle-search-source-360")?.checked).toBe("true");
+  await app.press("id:toggle-search-source-360");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_search.sources") === "bing,baidu,sogou");
   await app.press("id:search-language");
   await app.waitFor("text:中文");
   await app.press("text:中文");
@@ -98,7 +99,7 @@ test("paid web search sources stay off until a key is saved and can be removed",
   await app.press("id:settings-builtin-tool-oint_search");
   await app.waitFor("id:builtin-tool-settings-oint_search");
   expect(app.accessibility("id:toggle-search-source-tavily")?.checked).toBe("false");
-  expect(app.accessibility("id:toggle-search-source-bocha")?.checked).toBe("false");
+  expect(app.accessibility("id:toggle-search-source-anysearch")?.checked).toBe("false");
   await app.type("id:search-key-tavily", "fixture-tavily-key");
   await app.press("id:save-search-key-tavily");
   await app.waitUntil(() => model.searchCredentials.get("tavily") === "fixture-tavily-key");

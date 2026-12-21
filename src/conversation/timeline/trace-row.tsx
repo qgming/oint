@@ -99,10 +99,12 @@ function ReasoningBody(props: { message: Message; streaming: boolean }) {
   );
 }
 
-function ReasoningStep(props: { messages: Message[]; streaming: boolean; turnActive: boolean }) {
+function ReasoningStep(props: { messages: Message[]; streaming: boolean; turnActive: boolean; collapseAfterContent: boolean }) {
   const first = () => props.messages[0]!;
   const expanded = rowExpansion(`trace-step-${first().id}`);
-  const open = () => expanded() ?? props.turnActive;
+  // While thinking, the step stays open. Once the next step (tool call, answer
+  // or any later content) starts, the step collapses unless the user pinned it open.
+  const open = () => expanded() ?? (props.streaming || (props.turnActive && !props.collapseAfterContent));
   const title = () => props.streaming ? "思考中…" : "思考过程";
 
   return (
@@ -494,6 +496,7 @@ function TimelineSteps(props: {
   steps: ConversationMessage[];
   streaming: boolean;
   turnActive: boolean;
+  followingAnswer?: boolean;
   sessionId?: string;
   projectId?: string;
   projectPath?: string;
@@ -505,11 +508,13 @@ function TimelineSteps(props: {
     <Trace class="gap-3">
       <Each of={groups()} key={(group) => group.kind + ":" + (group.kind === "reasoning" || group.kind === "tools" ? group.messages[0]!.id : group.message.id)}>{(group, index) => {
         const reasoning = () => { const current = group(); return current.kind === "reasoning" ? current : null; };
+        const nextGroup = () => groups()[index() + 1];
+        const reasoningCollapseAfterContent = () => !!nextGroup() || !!props.followingAnswer;
         const tools = () => { const current = group(); return current.kind === "tools" ? current : null; };
         const output = () => { const current = group(); return current.kind === "output" ? current : null; };
         const single = () => { const current = group(); return current.kind === "single" ? current : null; };
         return <>
-          <If when={reasoning()}>{(current) => <ReasoningStep messages={current().messages} streaming={props.streaming && current().isLast} turnActive={props.turnActive} />}</If>
+          <If when={reasoning()}>{(current) => <ReasoningStep messages={current().messages} streaming={props.streaming && current().isLast} turnActive={props.turnActive} collapseAfterContent={reasoningCollapseAfterContent()} />}</If>
           <If when={tools()}>{(current) => <ToolGroup tools={current().messages} streaming={props.streaming} sessionId={props.sessionId} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
           <If when={output()}>{(current) => <OutputStep message={current().message} streaming={props.streaming && index() === groups().length - 1} />}</If>
           <If when={single()}>{(current) => <ToolStep message={current().message} streaming={props.streaming} sessionId={props.sessionId} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
@@ -698,6 +703,7 @@ export function TraceRow(props: {
               steps={props.row.timeline}
               streaming={streaming() && !message().text && !message().textBytes}
               turnActive={props.row.active && !terminal()}
+              followingAnswer={!!body.text().trim()}
               sessionId={props.sessionId}
               projectId={props.projectId}
               projectPath={props.projectPath}

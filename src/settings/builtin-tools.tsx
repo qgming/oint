@@ -19,12 +19,12 @@ const TOOLS = [
     capabilities: ["创建并管理团队成员", "收发团队消息", "创建、认领和更新任务", "暂停、恢复或结束团队"],
   },
   {
-    id: "oint_search", label: "网络搜索", icon: "search" as const,
-    summary: "通过免费公共来源和可选的 API Key 服务搜索网页，并返回带来源链接的摘要。",
-    capabilities: ["查询 DuckDuckGo、Bing RSS、Wikipedia 及可选 API 服务", "合并并排序重复结果", "支持语言与请求超时配置", "不抓取结果页面正文"],
+    id: "oint_search", label: "网络搜索", icon: "webSearch" as const,
+    summary: "通过 Oint 内置搜索包查询 Bing、百度、搜狗、360 等免费来源及可选 API 服务，返回带来源链接的摘要。",
+    capabilities: ["内置 Bing、百度、搜狗、360 搜索四个免费来源", "可选配置 AnySearch、Tavily API Key 扩展搜索", "并发查询、去重并交替合并多来源结果", "支持语言与请求超时配置", "不抓取结果页面正文"],
   },
   {
-    id: "oint_fetch", label: "网页内容读取", icon: "globe" as const,
+    id: "oint_fetch", label: "网页内容读取", icon: "webFetch" as const,
     summary: "读取用户或搜索结果提供的公开网页，提取正文文本供 Agent 分析。",
     capabilities: ["仅访问公网 HTTP/HTTPS 网页", "提取正文并丢弃页面导航等无关内容", "限制请求时间和返回文本长度", "不执行页面脚本或跟随重定向"],
   },
@@ -32,24 +32,24 @@ const TOOLS = [
 
 type ToolId = typeof TOOLS[number]["id"];
 type States = Record<ToolId, boolean>;
-type SearchSource = "ddg" | "bing" | "wiki";
-type SearchSourceId = SearchSource | "tavily" | "bocha" | "deepseek";
+type SearchSource = "bing" | "baidu" | "sogou" | "360";
+type PaidSourceId = "anysearch" | "tavily";
+type SearchSourceId = SearchSource | PaidSourceId;
 type SearchSettings = { sources: SearchSourceId[]; timeoutSeconds: "5" | "10" | "15" | "20"; language: "en" | "zh" };
 type FetchSettings = { timeoutSeconds: "5" | "10" | "15" | "20"; maxChars: "4000" | "8000" | "12000" | "20000" };
 const SEARCH_SOURCES: { id: SearchSource; label: string; description: string }[] = [
-  { id: "ddg", label: "DuckDuckGo", description: "网页搜索" },
-  { id: "bing", label: "Bing RSS", description: "Bing 搜索结果 RSS" },
-  { id: "wiki", label: "Wikipedia", description: "百科条目" },
+  { id: "bing", label: "Bing", description: "Bing 网页搜索" },
+  { id: "baidu", label: "百度", description: "百度网页搜索" },
+  { id: "sogou", label: "搜狗", description: "搜狗网页搜索" },
+  { id: "360", label: "360 搜索", description: "360 网页搜索" },
 ];
-const PAID_SEARCH_SOURCES = [
+const PAID_SEARCH_SOURCES: { id: PaidSourceId; label: string; description: string }[] = [
+  { id: "anysearch", label: "AnySearch", description: "AnySearch 搜索服务；需自行提供 API Key，可能计费。" },
   { id: "tavily", label: "Tavily", description: "AI 优化网页搜索；需自行提供 API Key，可能计费。" },
-  { id: "bocha", label: "博查 Bocha", description: "中文网页搜索与摘要；需自行提供 API Key，可能计费。" },
-  { id: "deepseek", label: "DeepSeek Search", description: "网页搜索与正文片段；需自行提供 API Key，可能计费。" },
-] as const;
-type PaidSourceId = typeof PAID_SEARCH_SOURCES[number]["id"];
+];
 type CredentialState = Record<PaidSourceId, boolean>;
-const DEFAULT_SEARCH_SETTINGS: SearchSettings = { sources: ["ddg", "bing", "wiki"], timeoutSeconds: "10", language: "en" };
-const DEFAULT_CREDENTIALS: CredentialState = { tavily: false, bocha: false, deepseek: false };
+const DEFAULT_SEARCH_SETTINGS: SearchSettings = { sources: ["bing", "baidu", "sogou", "360"], timeoutSeconds: "10", language: "en" };
+const DEFAULT_CREDENTIALS: CredentialState = { anysearch: false, tavily: false };
 const DEFAULT_FETCH_SETTINGS: FetchSettings = { timeoutSeconds: "10", maxChars: "8000" };
 const defaults: States = { oint_delegate: true, oint_team: true, oint_search: true, oint_fetch: true };
 const preferenceKey = (tool: ToolId) => `builtinTool.${tool}`;
@@ -66,7 +66,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
   const searchSettings = signal<SearchSettings>({ ...DEFAULT_SEARCH_SETTINGS });
   const credentials = signal<CredentialState>({ ...DEFAULT_CREDENTIALS });
   const credentialWarning = signal("");
-  const credentialDrafts = signal<Record<PaidSourceId, string>>({ tavily: "", bocha: "", deepseek: "" });
+  const credentialDrafts = signal<Record<PaidSourceId, string>>({ anysearch: "", tavily: "" });
   const fetchSettings = signal<FetchSettings>({ ...DEFAULT_FETCH_SETTINGS });
   let request = 0;
   let disposed = false;
@@ -223,7 +223,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
           {!!credentialWarning() && <Text role="alert" class="text-xs leading-5 text-destructive">{credentialWarning()}</Text>}
           <View class="gap-1">
             <Text class="text-xs font-medium">搜索来源</Text>
-            <Text class="text-xs leading-5 text-muted-foreground">免费来源无需 API Key。付费来源默认不启用，保存 Key 后可手动启用；其服务费用与条款由上游决定。</Text>
+            <Text class="text-xs leading-5 text-muted-foreground">免费来源无需 API Key。API 来源默认不启用，保存 Key 后可手动启用；其服务费用与条款由上游决定。</Text>
           </View>
           {SEARCH_SOURCES.map((source) => <View class="flex-row items-center gap-3">
             <View class="min-w-0 flex-1 gap-1"><Text class="text-xs font-medium">{source.label}</Text><Text class="text-[11px] text-muted-foreground">{source.description}</Text></View>
@@ -232,7 +232,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
               if (sources.length) void updateSearchSetting("sources", sources);
             }} />
           </View>)}
-          <Text class="pt-1 text-xs font-medium">付费搜索来源</Text>
+          <Text class="pt-1 text-xs font-medium">API 搜索来源</Text>
           {PAID_SEARCH_SOURCES.map((source) => <View class="gap-2 rounded-md border border-border p-2.5">
             <View class="flex-row items-center gap-3">
               <View class="min-w-0 flex-1 gap-1"><Text class="text-xs font-medium">{source.label}</Text><Text class="text-[11px] leading-4 text-muted-foreground">{source.description}</Text></View>

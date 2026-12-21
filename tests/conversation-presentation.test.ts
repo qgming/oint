@@ -314,7 +314,7 @@ function msg(id: string, sequence: number, role: string, text: string, overrides
   };
 }
 
-test("streaming reasoning is visible until the answer completes", async () => {
+test("streaming reasoning stays visible until the answer starts", async () => {
   const { app, model, changed } = await openApp();
   await createProjectAndSession(app);
   model.turnBehavior = "wait";
@@ -334,7 +334,8 @@ test("streaming reasoning is visible until the answer completes", async () => {
   messages.push(msg("stream-answer", 3, "assistant", "任务已完成。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
   changed();
   await app.waitFor("text:任务已完成。");
-  expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(true);
+  expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(false);
+  expect(app.shows("id:trace-content-stream-reasoning")).toBe(false);
 
   model.messages.set("session-2", messages.map((message) => ({ ...message, turnFinishedAt: startedAt + 2_000, turnStatus: "completed" })));
   model.turns.set("session-2", { activeTurnId: null, lastStatus: "completed" });
@@ -342,6 +343,81 @@ test("streaming reasoning is visible until the answer completes", async () => {
   changed();
   await app.waitFor("text:用时2秒");
   expect(app.shows("id:trace-content-stream-reasoning")).toBe(false);
+});
+
+test("reasoning collapses automatically when the next tool starts", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  model.turnBehavior = "wait";
+  await app.type("id:message-input", "请先思考再调用工具。");
+  await app.press("id:send-message");
+  await app.waitFor("id:cancel-turn");
+
+  const turnId = model.turns.get("session-2")!.activeTurnId!;
+  const startedAt = Date.now();
+  const messages = model.messages.get("session-2")!;
+  messages[messages.length - 1] = { ...messages[messages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" };
+  messages.push(msg("auto-reasoning", 2, "reasoning", "我需要先调用搜索工具。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
+  changed();
+  await app.waitFor("id:trace-content-auto-reasoning");
+  expect(app.accessibility("id:trace-step-auto-reasoning")?.expanded).toBe(true);
+
+  const toolInput = JSON.stringify({ query: "Oint 搜索" });
+  const toolOutput = JSON.stringify({ query: "Oint 搜索", count: 1, results: [{ title: "示例结果", url: "https://example.com/result", snippet: "结果摘要", sources: ["bing"] }], warnings: [], note: "" });
+  messages.push(msg("auto-tool", 3, "tool", toolOutput, { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running", toolName: "oint_search", toolStatus: "running", toolInput, toolInputBytes: toolInput.length }));
+  changed();
+  await app.waitFor("id:trace-step-auto-tool");
+  expect(app.accessibility("id:trace-step-auto-reasoning")?.expanded).toBe(false);
+  expect(app.shows("id:trace-content-auto-reasoning")).toBe(false);
+});
+
+test("built-in web search and fetch tools render dedicated result cards", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  const searchInput = JSON.stringify({ query: "Oint 搜索", limit: 5 });
+  const searchPayload = {
+    query: "Oint 搜索", count: 2,
+    results: [
+      { title: "示例标题一", url: "https://example.com/page-a", snippet: "这是第一条结果的摘要。", sources: ["bing", "baidu"] },
+      { title: "示例标题二", url: "https://example.org/page-b", snippet: "这是第二条结果的摘要。", sources: ["sogou"] },
+    ],
+    warnings: ["360: 请求过于频繁"],
+    note: "测试说明",
+  };
+  const searchOutput = JSON.stringify({ content: [{ type: "text", text: JSON.stringify(searchPayload) }], isError: false });
+  const fetchInput = JSON.stringify({ url: "https://example.com/article", maxChars: 4000 });
+  const fetchPayload = { url: "https://example.com/article", title: "示例文章标题", characters: 36, content: "第一段正文内容。\n\n第二段正文内容。" };
+  const fetchOutput = JSON.stringify([{ type: "text", text: JSON.stringify(fetchPayload) }]);
+  model.messages.set("session-2", [
+    msg("u1", 1, "user", "搜索并读取网页", { turnStatus: "failed" }),
+    msg("s1", 2, "tool", searchOutput, { turnStatus: "failed", toolName: "mcp__oint__oint_search", toolStatus: "completed", toolInput: searchInput, toolInputBytes: searchInput.length }),
+    msg("f1", 3, "tool", fetchOutput, { turnStatus: "failed", toolName: "oint / oint_fetch", toolStatus: "completed", toolInput: fetchInput, toolInputBytes: fetchInput.length }),
+    msg("e1", 4, "error", "完成", { turnStatus: "failed" }),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:tool-group-s1");
+  await app.press("id:tool-group-s1");
+  await app.waitFor("id:trace-step-s1");
+  expect(app.accessibility("id:trace-step-s1")?.label).toBe("Oint 搜索");
+  await app.press("id:trace-step-s1");
+  await app.waitFor("id:tool-search-s1");
+  expect(app.texts()).toContain("Oint 搜索");
+  expect(app.texts()).toContain("示例标题一");
+  expect(app.texts()).toContain("这是第一条结果的摘要。");
+  expect(app.texts()).toContain("example.com/page-a");
+  expect(app.texts()).toContain("Bing · 百度");
+  expect(app.texts().some((text) => text.includes("部分来源不可用"))).toBe(true);
+
+  expect(app.accessibility("id:trace-step-f1")?.label).toBe("https://example.com/article");
+  await app.press("id:trace-step-f1");
+  await app.waitFor("id:tool-fetch-f1");
+  expect(app.texts()).toContain("https://example.com/article");
+  expect(app.texts()).toContain("示例文章标题");
+  expect(app.texts()).toContain("36 字符");
+  expect(app.texts().some((text) => text.includes("第一段正文内容。"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("第二段正文内容。"))).toBe(true);
+  expect(app.shows("id:tool-search-s1")).toBe(true);
+  expect(app.shows("id:tool-fetch-f1")).toBe(true);
 });
 
 test("FinalProcess renders clean duration trigger without a left vertical border and groups consecutive tools", async () => {

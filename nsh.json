@@ -1,7 +1,7 @@
 {
   "name": "Oint",
   "id": "com.qgming.oint",
-  "version": "0.1.9",
+  "version": "1.2.0",
   "build": 1,
   "icon": "assets/branding/oint.png",
   "appearance": "system",

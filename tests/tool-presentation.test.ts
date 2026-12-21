@@ -132,6 +132,50 @@ test("renders web search results and rejects unsafe links", () => {
   expect(safeUrl("https://user:secret@example.com")).toBe("");
 });
 
+test("presents Oint search and fetch cards across all CLI transports", () => {
+  const searchPayload = {
+    query: "Oint 搜索", count: 1,
+    results: [{ title: "示例结果", url: "https://example.com/a", snippet: "摘要内容", sources: ["bing", "baidu"] }],
+    warnings: ["sogou: 验证码"], note: "",
+  };
+  const fetchPayload = { url: "https://example.com/page", title: "示例页面", characters: 12, content: "正文内容" };
+  for (const backend of ["codex", "claude", "opencode", "antigravity", "pi"]) {
+    const wrap = (value: unknown) => backend === "codex" ? value : backend === "claude"
+      ? [{ type: "text", text: JSON.stringify(value) }]
+      : { content: [{ type: "text", text: JSON.stringify(value) }], isError: false };
+    const prefix = backend === "claude" ? "mcp__oint__" : backend === "opencode" || backend === "antigravity" ? "oint / " : "";
+    const search = presentTool(tool(prefix + "oint_search", { query: "Oint 搜索" }, wrap(searchPayload), { backend }));
+    expect(search).toMatchObject({ kind: "web", title: "Oint 搜索", warnings: ["sogou: 验证码"] });
+    expect(search.results[0]).toMatchObject({ title: "示例结果", url: "https://example.com/a", snippet: "摘要内容", sources: ["bing", "baidu"] });
+    const fetched = presentTool(tool(prefix + "oint_fetch", { url: "https://example.com/page" }, wrap(fetchPayload), { backend }));
+    expect(fetched.kind).toBe("fetch");
+    expect(fetched.fetch).toMatchObject({ url: "https://example.com/page", title: "示例页面", content: "正文内容", characters: 12 });
+  }
+  const codexCoded = [{ text: JSON.stringify(searchPayload) }];
+  expect(presentTool(tool("oint_search", { query: "Oint 搜索" }, codexCoded, { backend: "codex" }))).toMatchObject({ kind: "web", title: "Oint 搜索" });
+  expect(presentTool(tool("oint_search", { query: "Oint 搜索" }, codexCoded, { backend: "codex" })).results).toHaveLength(1);
+  const executeSearch = presentTool(tool("execute", { code: "await tools.oint.oint_search({ query: 'Oint 搜索' })" }, { content: [{ content: { text: JSON.stringify(searchPayload), type: "text" }, type: "content" }], metadata: {} }, { backend: "opencode" }));
+  expect(executeSearch).toMatchObject({ kind: "web", title: "Oint 搜索", results: [{ url: "https://example.com/a" }] });
+  const executeFetch = presentTool(tool("execute", { code: "await tools.oint.oint_fetch({ url: 'https://example.com/page' })" }, { content: [{ content: { text: JSON.stringify(fetchPayload), type: "text" }, type: "content" }], metadata: {} }, { backend: "opencode" }));
+  expect(executeFetch).toMatchObject({ kind: "fetch", title: "https://example.com/page", fetch: { url: "https://example.com/page", content: "正文内容" } });
+});
+
+test("adapts context-mode ctx_search and execute wrappers to unified web search and fetch cards", () => {
+  const searchPayload = { query: "qgming", count: 1, results: [{ title: "示例结果", url: "https://example.com/a", snippet: "摘要内容", sources: ["bing"] }], warnings: [], note: "" };
+  const fetchPayload = { url: "https://example.com/page", title: "示例页面", characters: 4, content: "正文内容" };
+  const opencodeCtx = JSON.stringify({ content: [{ content: { text: `Source "execute:#call" in order, bytes 0-100 of 100:\n${JSON.stringify({ search: searchPayload, fetch: fetchPayload })}\n`, type: "text" }, type: "content" }], metadata: {} });
+  const ctx = presentTool(tool("ctx_search", { queries: [""] }, opencodeCtx, { backend: "opencode" }));
+  expect(ctx).toMatchObject({ kind: "web", queries: ["qgming"], results: [{ url: "https://example.com/a", title: "示例结果" }], fetch: { url: "https://example.com/page", content: "正文内容" } });
+  const claudeCtx = JSON.stringify([{ text: `Query "mcp__oint__oint_search":\nmcp:oint:oint_search:#call #0: ${JSON.stringify(searchPayload)}` }]);
+  const claude = presentTool(tool("mcp__plugin_context-mode_context-mode__ctx_search", { queries: ["qgming"] }, claudeCtx, { backend: "claude" }));
+  expect(claude).toMatchObject({ kind: "web", queries: ["qgming"], results: [{ url: "https://example.com/a" }] });
+  const compressed = JSON.stringify({ content: [{ content: { text: "Cut, 4102 B. Call ctx_search({queries:[\"qgming\"], source:\"s2b\"})", type: "text" }, type: "content" }], metadata: {} });
+  const coded = presentTool(tool("execute", { code: "const [s, f] = await Promise.allSettled([tools.oint.oint_search({ query: 'qgming', limit: 5 }), tools.oint.oint_fetch({ url: 'https://example.com/page', maxChars: 1200 })]);" }, compressed, { backend: "opencode" }));
+  expect(coded).toMatchObject({ kind: "web", title: "qgming", deferred: true, queries: ["qgming"], fetch: { url: "https://example.com/page", deferred: true } });
+  const onlyFetch = presentTool(tool("execute", { code: "await tools.oint.oint_fetch({ url: \"https://example.com/only\" })" }, compressed, { backend: "opencode" }));
+  expect(onlyFetch).toMatchObject({ kind: "fetch", title: "https://example.com/only", deferred: true, fetch: { url: "https://example.com/only", deferred: true } });
+});
+
 test("presents plan explanation and status without assuming active work is complete", () => {
   const result = presentTool(tool("update_plan", {}, { plan: [{ step: "Read", status: "completed" }, { step: "Patch", status: "in_progress" }], explanation: "Start with the data model." }, { toolStatus: "running" }));
   expect(result).toMatchObject({ kind: "plan", planExplanation: "Start with the data model.", subtitle: "1/2" });
