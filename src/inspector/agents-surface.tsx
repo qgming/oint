@@ -17,7 +17,9 @@ import { backendLabel } from "../configuration";
 import { IconButton, QUIET_BUTTON, ROW } from "../design/controls";
 import { AgentIcon, Icon } from "../design/icons";
 import { createKeyedListSource } from "../list-source";
+import { reconcileCollaborationState } from "../collaboration/types";
 import { reuseRows } from "../records";
+import { utf8Bytes } from "../utf8";
 import { Hint } from "../design/hint";
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -43,7 +45,7 @@ export function agentDetailMessages(messages: Message[], agentId: string, state:
     const task = tasks.find((item) => (!item.turn || item.turn === message.turnId) && (item.task === message.text || !!item.prompt && (item.prompt === message.text || message.textTruncated && !!message.text && item.prompt.startsWith(message.text))));
     if (task) {
       representedTasks.add(task.taskId);
-      return [task.task === message.text ? message : { ...message, text: task.task, textBytes: new TextEncoder().encode(task.task).length, textTruncated: false }];
+      return [task.task === message.text ? message : { ...message, text: task.task, textBytes: utf8Bytes(task.task), textTruncated: false }];
     }
     const internal = /^\[Oint (?:团队消息|team messages)/.test(message.text);
     const payload = internal ? message.text.split("\n").slice(1).join("\n") : message.text;
@@ -57,7 +59,7 @@ export function agentDetailMessages(messages: Message[], agentId: string, state:
     return (internal ? available : available.slice(0, 1)).map((letter, index): Message => {
       representedLetters.add(letter.id);
       const text = incomingBody(letter.text, letter.kind);
-      return { ...message, id: index === 0 ? message.id : `${message.id}-letter-${letter.id}`, turnId: "", text, textBytes: new TextEncoder().encode(text).length, textTruncated: false };
+      return { ...message, id: index === 0 ? message.id : `${message.id}-letter-${letter.id}`, turnId: "", text, textBytes: utf8Bytes(text), textTruncated: false };
     });
   });
   if (!completeHistory) return normalized;
@@ -67,7 +69,7 @@ export function agentDetailMessages(messages: Message[], agentId: string, state:
     turnId: task.turn && normalized.some((message) => message.role === "user" && message.turnId === task.turn) ? "" : task.turn || `agent-task-${task.taskId}`, turnStartedAt: null, turnFinishedAt: task.finishedAt ?? null,
     backend: state?.agents.find((agent) => agent.id === agentId)?.backend ?? "", turnStatus: activeDelegation(task.status) ? "running" : task.status,
     toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0,
-    text: task.task, textBytes: new TextEncoder().encode(task.task).length, textTruncated: false,
+    text: task.task, textBytes: utf8Bytes(task.task), textTruncated: false,
   }));
   for (const letter of letters) {
     if (representedLetters.has(letter.id)) continue;
@@ -77,7 +79,7 @@ export function agentDetailMessages(messages: Message[], agentId: string, state:
       turnId: "", turnStartedAt: null, turnFinishedAt: null,
       backend: state?.agents.find((agent) => agent.id === agentId)?.backend ?? "", turnStatus: "completed",
       toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0,
-      text, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
+      text, textBytes: utf8Bytes(text), textTruncated: false,
     });
   }
   return synthetic.length ? [...synthetic, ...normalized].sort((first, second) => first.createdAt - second.createdAt || first.sequence - second.sequence) : normalized;
@@ -153,9 +155,12 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   const toggleTask = (id: string) => expanded.update((previous) => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const collaborationState = computed(() => timeline.page()?.collaborationState);
   const collaboration = computed(() => collaborationState() ?? view.state());
-  const detailCollaboration = computed(() => {
+  const detailCollaboration = computed((previous: ReturnType<typeof collaboration> | null | undefined) => {
     const state = collaboration();
-    return state ? { ...state, mailbox: state.mailbox.filter((letter) => letter.to !== agent()?.id || letter.kind === "receipt") } : null;
+    if (!state) return null;
+    const id = agent()?.id;
+    const next = { ...state, mailbox: state.mailbox.filter((letter) => letter.to !== id || letter.kind === "receipt") };
+    return reconcileCollaborationState(previous ?? null, next);
   });
   const messageItems = computed((previous: Message[] | undefined) => reuseRows(previous ?? EMPTY_MESSAGES, agentDetailMessages(timeline.page()?.items ?? EMPTY_MESSAGES, agent()?.id ?? "", collaboration(), !!timeline.page() && timeline.page()?.nextBefore == null && !timeline.loading()), (message) => message.id));
   const activeTurnId = computed(() => timeline.page()?.activeTurnId);

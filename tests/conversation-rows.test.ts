@@ -1,8 +1,11 @@
 import { expect, test } from "nsh/test";
+import { setLocale } from "nsh/i18n";
 import type { Message } from "../src/workbench";
 import { conversationRows, createConversationRows } from "../src/conversation/conversation-rows";
 import { conversationRunStatus } from "../src/conversation/timeline/run-status";
 import type { CollaborationState } from "../src/collaboration/types";
+
+setLocale("zh-CN");
 
 function message(id: string, role: string, overrides: Partial<Message> = {}): Message {
   return {
@@ -381,6 +384,25 @@ test("retains unchanged messages and rows while updating only the changed turn",
   expect(next[1]!.process[0]!.text).toBe("Updated output");
   expect(previous[1]!.process[0]!.text).toBe("second-tool");
   expect(next[1]!.timeline).toBe(next[1]!.process);
+});
+
+test("rebuilds cached collaboration titles when the language changes", () => {
+  const collaboration = {
+    root: "root",
+    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "running" }],
+    tasks: [{ taskId: "task-1", parent: "root", childSessionId: "child", requestId: "request-1", task: "Inspect changes", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null, notify: false, prompt: "Inspect changes", fingerprint: "", freshContext: false, restart: false }],
+    mailbox: [], board: [], receipts: [],
+  };
+  const messages = [message("user", "user", { createdAt: 100 })];
+  const build = createConversationRows();
+  const title = (rows: ReturnType<typeof build>) => (rows[1]?.process[0] as { collaborationTitle?: string } | undefined)?.collaborationTitle;
+  expect(title(build(messages, null, collaboration, "root"))).toBe("派遣@reviewer");
+  setLocale("en");
+  try {
+    expect(title(build(messages, null, collaboration, "root"))).toBe("Dispatch @reviewer");
+  } finally {
+    setLocale("zh-CN");
+  }
 });
 
 test("reuses synthetic collaboration rows until their task or letter actually changes", () => {

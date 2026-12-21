@@ -1,4 +1,5 @@
 import { openUrl, signal } from "nsh";
+import { currentLanguage, t } from "../i18n";
 import { checkForUpdate, downloadUpdate, installAndRestart, installOnQuit, type AppUpdate, type UpdateProgress } from "nsh/updater";
 
 export type UpdateStatus = "idle" | "checking" | "current" | "available" | "downloading" | "installing" | "readyOnQuit" | "error";
@@ -41,7 +42,7 @@ export function createUpdateController(options: UpdateControllerOptions = {}) {
     update.set(null);
     progress.set(null);
     try {
-      const available = options.development ? null : await dependencies.check({ locale: "zh-CN" });
+      const available = options.development ? null : await dependencies.check({ locale: currentLanguage() === "zh" ? "zh-CN" : "en" });
       if (disposed || request !== operation) return;
       update.set(available);
       status.set(available ? "available" : "current");
@@ -66,7 +67,7 @@ export function createUpdateController(options: UpdateControllerOptions = {}) {
     if (!available.canInstall) {
       try {
         const result = await dependencies.open(available.url);
-        if (!result.opened) throw new Error("无法打开浏览器，请手动访问 GitHub。");
+        if (!result.opened) throw new Error(t("settings.update.browserFailed"));
       } catch (reason) {
         if (!disposed && request === operation) error.set(errorMessage(reason));
       }
@@ -109,7 +110,7 @@ export function createUpdateController(options: UpdateControllerOptions = {}) {
   const restart = async () => {
     if (disposed || status() !== "readyOnQuit") return;
     if (options.hasActiveWork?.()) {
-      error.set("仍有运行中的任务或待处理交互，请完成后再重启。");
+      error.set(t("settings.update.restartBusy"));
       return;
     }
     status.set("installing");
@@ -117,7 +118,7 @@ export function createUpdateController(options: UpdateControllerOptions = {}) {
     try {
       await options.beforeRestart?.();
       if (disposed) return;
-      if (options.hasActiveWork?.()) throw new Error("仍有运行中的任务或待处理交互，请完成后再重启。");
+      if (options.hasActiveWork?.()) throw new Error(t("settings.update.restartBusy"));
       await dependencies.restart();
     } catch (reason) {
       if (disposed) return;
@@ -147,7 +148,7 @@ function errorMessage(reason: unknown): string {
 function updateCheckErrorMessage(reason: unknown): string {
   const message = errorMessage(reason);
   if (!isNetworkError(reason)) return message;
-  return `${message}。无法连接 GitHub Release 更新服务：更新清单 latest.json 和签名文件由 GitHub Release 提供，下载可能会重定向到 Release CDN；GitHub 页面可访问并不代表这条下载链路可达。请确认 VPN 的 TUN/全局模式覆盖 Oint 流量，或在启动 Oint 前设置 HTTPS_PROXY/ALL_PROXY（也可设置 HTTP_PROXY）后重试。`;
+  return t("settings.update.network", { message });
 }
 
 function isNetworkError(reason: unknown): boolean {

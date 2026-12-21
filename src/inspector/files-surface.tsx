@@ -8,6 +8,7 @@ import { CopyButton } from "../conversation/timeline/code-block";
 import type { SurfaceProps } from "./inspector-panel";
 import { listDirectory, openLocalImage, readImage, type FileEntryView } from "../workbench";
 import { Hint } from "../design/hint";
+import { t as translate } from "../i18n";
 
 function isImageFile(path: string) {
   return /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i.test(path);
@@ -36,7 +37,7 @@ function FileTreeNode(props: TreeBranchProps) {
         testID={`inspector-file-${props.entry.path}`}
         class={`${ROW} min-h-7 w-full gap-1.5`}
         style={{ paddingLeft: 8 + props.depth * 14 }}
-        tooltip={<Hint text={props.entry.link ? `${props.entry.path} (符号链接)` : props.entry.path} />}
+        tooltip={<Hint text={props.entry.link ? `${props.entry.path} (${translate("inspector.files.symbolicLink")})` : props.entry.path} />}
         disabled={props.entry.link}
         onPress={() => props.onSelectFile(props.entry.path)}
       >
@@ -89,7 +90,7 @@ function FileTreeNode(props: TreeBranchProps) {
           {loading() && children().length === 0 && (
             <View class="flex-row items-center gap-1.5 py-1" style={{ paddingLeft: 24 + props.depth * 14 }}>
               <Icon name="loader" size={12} class="animate-spin text-muted-foreground" />
-              <Text class="text-[11px] text-muted-foreground">读取中…</Text>
+              <Text class="text-[11px] text-muted-foreground">{translate("inspector.files.reading")}</Text>
             </View>
           )}
           {!!error() && (
@@ -99,7 +100,7 @@ function FileTreeNode(props: TreeBranchProps) {
           )}
           {!loading() && !error() && children().length === 0 && (
             <Text class="py-1 text-[11px] text-muted-foreground" style={{ paddingLeft: 24 + props.depth * 14 }}>
-              空文件夹
+              {translate("inspector.files.emptyFolder")}
             </Text>
           )}
           <Each of={children()} key={(child) => child.path}>
@@ -245,7 +246,7 @@ export function FilesSurface(props: SurfaceProps) {
         <IconButton testID="file-rendered" label={t().rendered} icon="eye" selected={rendered()} onPress={() => rendered.set(true)} />
       </>}
       {p.preview()?.kind === "text" && !!p.preview()?.text && (
-        <CopyButton value={p.preview()!.text} label="复制文件内容" size="sm" />
+        <CopyButton value={p.preview()!.text} label={translate("inspector.files.copyContent")} size="sm" />
       )}
       <Button testID="inspector-files-refresh" class={ICON_BUTTON} accessibilityLabel={t().refresh} tooltip={<Hint text={t().refresh} />} disabled={!p.project() || p.fileBusy() || imageBusy()} onPress={refresh}>
         <Icon name="refresh" size={15} />
@@ -284,8 +285,8 @@ export function FilesSurface(props: SurfaceProps) {
                     testID="inspector-file-image"
                     class="max-h-full max-w-full overflow-hidden rounded-lg border border-border bg-muted hover:border-muted-foreground"
                     style={{ cursor: "zoom-in" }}
-                    accessibilityLabel={`查看原图：${imagePath()}`}
-                    tooltip={<Hint text="点击全屏查看" />}
+                    accessibilityLabel={translate("inspector.files.viewOriginal", { path: imagePath() })}
+                    tooltip={<Hint text={translate("inspector.files.clickFullscreen")} />}
                     onPress={() => lightboxOpen.set(true)}
                   >
                     <Image src={imageSource()} accessibilityLabel={imagePath()} class="max-h-96 max-w-full object-contain" />

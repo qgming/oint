@@ -52,6 +52,7 @@ export function createKeyedListSource<Item>(key: (item: Item) => string) {
         const saved = byKey.get(identity);
         const row = saved ?? { key: identity, value: signal(item) };
         if (saved) saved.value.set(item);
+        else byKey.set(identity, row);
         if (row !== rows[index]) {
           incoming ??= [...rows];
           incoming[index] = row;
@@ -60,8 +61,12 @@ export function createKeyedListSource<Item>(key: (item: Item) => string) {
       if (items.length !== rows.length) incoming ??= [...rows];
       if (incoming) {
         incoming.length = items.length;
-        byKey = new Map(incoming.map((row) => [row.key, row]));
         source = listSnapshot(incoming, source);
+        // Keep byKey incremental on the streaming path; only compact when
+        // replaced rows leave enough stale keys behind.
+        if (items.length < rows.length || byKey.size > items.length * 2 + 64) {
+          byKey = new Map(incoming.map((row) => [row.key, row]));
+        }
       }
       savedItems = items;
       return source;

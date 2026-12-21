@@ -1,0 +1,19 @@
+{
+  "_version": 2,
+  "common": {
+    "cancel": { "en": "Cancel", "zh-CN": "取消" },
+    "save": { "en": "Save", "zh-CN": "保存" },
+    "close": { "en": "Close", "zh-CN": "关闭" },
+    "processing": { "en": "Working…", "zh-CN": "处理中…" },
+    "permission": {
+      "askForApproval": { "en": "Ask for approval", "zh-CN": "请求批准" },
+      "autoEdit": { "en": "Auto edit", "zh-CN": "自动编辑" },
+      "fullAccess": { "en": "Full access", "zh-CN": "完全访问" }
+    }
+  },
+  "conversation": {
+    "olderLoading": { "en": "Loading…", "zh-CN": "读取中…" },
+    "loadOlder": { "en": "Load earlier messages", "zh-CN": "加载更早的消息" },
+    "scrollLatest": { "en": "Back to latest messages", "zh-CN": "回到最新消息" }
+  }
+}

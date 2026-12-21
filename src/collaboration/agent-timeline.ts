@@ -1,6 +1,7 @@
 import { batch, cleanup, effect, signal, untracked } from "nsh";
 import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "../conversation/message-window";
 import { messages, watch } from "../workbench";
+import { t } from "../i18n";
 
 export function createAgentTimeline(session: () => string) {
   const page = signal<MessageWindow | null>(null);
@@ -34,7 +35,7 @@ export function createAgentTimeline(session: () => string) {
         const readOlder = async (cursor: number) => {
           const result = await messages(id, cursor);
           if (disposed || token !== request || id !== selected || result.runtimeId !== next.runtimeId || result.sessionId !== id) {
-            throw new Error("会话状态已变化，请重新读取消息。");
+            throw new Error(t("conversation.collaboration.sessionChanged"));
           }
           return result;
         };

@@ -5,6 +5,7 @@ import { FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
 import { setImageLightboxOpen } from "./image-lightbox-state";
 import { Hint } from "./hint";
+import { t } from "../i18n";
 
 export interface ImageLightboxProps {
   open: boolean;
@@ -72,7 +73,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       animation="fade"
       closeOnEscape
       closeOnBackdropPress
-      accessibilityLabel={props.label || "图片预览"}
+      accessibilityLabel={props.label || t("design.imagePreview.label")}
       backdropStyle={{ backgroundColor: "rgba(0, 0, 0, 0.88)" }}
       class="h-full w-full items-center justify-center bg-transparent"
     >
@@ -102,7 +103,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
               <CopyButton
                 testID="image-lightbox-copy-path"
                 value={props.filePath}
-                label="复制路径"
+                label={t("design.imagePreview.copyPath")}
                 size="sm"
                 class="h-9 rounded-full bg-white/10 px-3 text-white hover:bg-white/20"
               />
@@ -111,8 +112,8 @@ export function ImageLightbox(props: ImageLightboxProps) {
               <Button
                 testID="image-lightbox-open-external"
                 class={`h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 ${FOCUS}`}
-                accessibilityLabel="在系统查看器中打开"
-                tooltip={<Hint text="在系统查看器中打开" />}
+                accessibilityLabel={t("design.imagePreview.openExternal")}
+                tooltip={<Hint text={t("design.imagePreview.openExternal")} />}
                 onPress={props.onOpenExternal}
               >
                 <Icon name="external" size={16} />
@@ -121,8 +122,8 @@ export function ImageLightbox(props: ImageLightboxProps) {
             <Button
               testID="image-lightbox-close"
               class={`h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 ${FOCUS}`}
-              accessibilityLabel="关闭图片预览"
-              tooltip={<Hint text="关闭 (Esc)" />}
+              accessibilityLabel={t("design.imagePreview.close")}
+              tooltip={<Hint text={t("design.imagePreview.closeKey")} />}
               onPress={props.onClose}
             >
               <Icon name="close" size={18} />
@@ -155,8 +156,8 @@ export function ImageLightbox(props: ImageLightboxProps) {
             <Button
               testID="image-lightbox-zoom-out"
               class={`h-8 w-8 items-center justify-center rounded-full text-white hover:bg-white/15 disabled:opacity-40 ${FOCUS}`}
-              accessibilityLabel="缩小"
-              tooltip={<Hint text="缩小 (-)" />}
+              accessibilityLabel={t("design.imagePreview.zoomOut")}
+              tooltip={<Hint text={t("design.imagePreview.zoomOutKey")} />}
               disabled={scale() <= 0.15}
               onPress={zoomOut}
             >
@@ -165,8 +166,8 @@ export function ImageLightbox(props: ImageLightboxProps) {
             <Button
               testID="image-lightbox-reset"
               class={`h-8 min-w-14 items-center justify-center rounded-full px-2 text-xs font-medium text-white hover:bg-white/15 ${FOCUS}`}
-              accessibilityLabel="适应窗口"
-              tooltip={<Hint text="适应窗口 (0)" />}
+              accessibilityLabel={t("design.imagePreview.fit")}
+              tooltip={<Hint text={t("design.imagePreview.fitKey")} />}
               onPress={reset}
             >
               <Text class="text-xs text-white">{displayPercent()}%</Text>
@@ -174,8 +175,8 @@ export function ImageLightbox(props: ImageLightboxProps) {
             <Button
               testID="image-lightbox-zoom-in"
               class={`h-8 w-8 items-center justify-center rounded-full text-white hover:bg-white/15 disabled:opacity-40 ${FOCUS}`}
-              accessibilityLabel="放大"
-              tooltip={<Hint text="放大 (+)" />}
+              accessibilityLabel={t("design.imagePreview.zoomIn")}
+              tooltip={<Hint text={t("design.imagePreview.zoomInKey")} />}
               disabled={scale() >= 8}
               onPress={zoomIn}
             >

@@ -1,6 +1,7 @@
 import { cleanup, colorScheme, effect, signal, Text, View } from "nsh";
 import { Terminal, type TerminalPalette, type TerminalRef } from "nsh/base";
 import { terminalClose, terminalOpen, terminalResize, terminalWrite, type TerminalChunk } from "../workbench";
+import { t } from "../i18n";
 
 const LIGHT_PALETTE: TerminalPalette = {
   foreground: "#262626",
@@ -52,7 +53,7 @@ export function TerminalSurface(props: TerminalSurfaceProps) {
         }
         if (chunk.closed) {
           exited.set(true);
-          const notice = "\r\n\x1b[2m终端已退出\x1b[0m\r\n";
+          const notice = "\r\n\x1b[2m" + t("inspector.terminal.exited") + "\x1b[0m\r\n";
           if (termRef) termRef.write(notice);
           else pendingChunks.push(notice);
         }
@@ -98,7 +99,7 @@ export function TerminalSurface(props: TerminalSurfaceProps) {
         scrollback={5000}
         cursorBlink={!exited()}
         palette={palette()}
-        accessibilityLabel="内置终端"
+        accessibilityLabel={t("inspector.terminal.label")}
         onData={({ data }) => {
           if (!sessionId || exited()) return;
           try { terminalWrite(sessionId, data); } catch {}

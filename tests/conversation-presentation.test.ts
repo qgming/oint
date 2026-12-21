@@ -15,7 +15,7 @@ async function openLongTool(sample: LongToolSample, failNative = false) {
     return new TextDecoder().decode(bytes.slice(offset, offset + 64 * 1024), { stream: true });
   };
   const app = await open("./fixtures/long-tool.tsx", {
-    width: 1000, height: 720, platform: "windows", modules: {
+    width: 1000, height: 720, platform: "windows", localeSettings: { languages: ["zh-CN"] }, modules: {
       ...workbench.modules,
       "oint-workbench": {
         ...workbench.modules["oint-workbench"],
@@ -94,7 +94,7 @@ async function openTraceRow(sample: "collaboration" | "classification" | "proces
   const reads: number[] = [];
   let failures = 1;
   const app = await open("./fixtures/trace-row.tsx", {
-    width: 1000, height: 720, platform: "windows", modules: {
+    width: 1000, height: 720, platform: "windows", localeSettings: { languages: ["zh-CN"] }, modules: {
       ...workbench.modules,
       "oint-workbench": {
         ...workbench.modules["oint-workbench"],
@@ -177,7 +177,7 @@ async function openNativeTraceRow() {
   type NativePage = { items: { id: string; sequence: number; source: string; role: string; createdAt: number; text: string; textBytes: number; textTruncated: boolean }[]; nextBefore: null };
   const reads: { agent: string; resolve(page: NativePage): void; reject(reason: Error): void }[] = [];
   const app = await open("./fixtures/trace-row.tsx", {
-    width: 1_000, height: 720, platform: "windows", modules: {
+    width: 1_000, height: 720, platform: "windows", localeSettings: { languages: ["zh-CN"] }, modules: {
       ...workbench.modules,
       "oint-workbench": {
         ...workbench.modules["oint-workbench"],

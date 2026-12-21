@@ -3,6 +3,7 @@ import { readFile, stat } from "fs/promises";
 import { basename } from "path";
 import { fileURLToPath } from "url";
 import { importAttachment, readAttachment, type Attachment } from "../workbench";
+import { t } from "../i18n";
 import type { PasteEvent } from "nsh";
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -70,11 +71,11 @@ export async function pickAttachments(existing: Attachment[]): Promise<Attachmen
   const picked = await Picker.pickFiles({ multiple: true, maxSize: MAX_ATTACHMENT_BYTES });
   if (!picked.length) return existing;
   for (const item of picked) {
-    if (item.status === "tooLarge" || item.size > MAX_ATTACHMENT_BYTES) throw new Error(`${item.name} 超过 10 MiB，请选择更小的文件`);
-    if (!item.file || item.status !== "read" || !Number.isSafeInteger(item.size) || item.size <= 0) throw new Error(`${item.name} 为空或无法读取`);
+    if (item.status === "tooLarge" || item.size > MAX_ATTACHMENT_BYTES) throw new Error(t("conversation.attachment.tooLarge", { name: item.name }));
+    if (!item.file || item.status !== "read" || !Number.isSafeInteger(item.size) || item.size <= 0) throw new Error(t("conversation.attachment.empty", { name: item.name }));
   }
   const totalBytes = existing.reduce((total, attachment) => total + attachment.size, 0) + picked.reduce((total, item) => total + item.size, 0);
-  if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error("每条消息的附件总大小不能超过 10 MiB");
+  if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error(t("conversation.attachment.total"));
   return addAttachmentFiles(existing, picked.map((item) => ({ file: item.file!, name: item.name, mediaType: item.type, size: item.size })));
 }
 
@@ -83,21 +84,21 @@ export async function pasteAttachments(existing: Attachment[], paste: PasteEvent
   const files: { file?: File; name: string; mediaType: string; size: number; path?: string }[] = paste.files.map((file) => ({ file, name: file.name, mediaType: file.type, size: file.size }));
   if (paste.tooLarge.length) {
     const file = paste.tooLarge[0]!;
-    throw new Error(`${file.name} 超过 10 MiB，请选择更小的文件`);
+    throw new Error(t("conversation.attachment.tooLarge", { name: file.name }));
   }
   for (const file of files) {
-    if (file.size > attachmentLimit) throw new Error(`${file.name} 超过 10 MiB，请选择更小的文件`);
+    if (file.size > attachmentLimit) throw new Error(t("conversation.attachment.tooLarge", { name: file.name }));
   }
   for (const uri of paste.uris) {
     let path: string;
     try { path = fileURLToPath(uri); }
-    catch { throw new Error("剪贴板中的文件路径无效"); }
+    catch { throw new Error(t("conversation.attachment.invalidPath")); }
     const name = basename(path);
     if (!name) continue;
     const metadata = await stat(path);
     if (!metadata.isFile()) continue;
-    if (!Number.isSafeInteger(metadata.size) || metadata.size <= 0) throw new Error(`${name} 为空或无法读取`);
-    if (metadata.size > attachmentLimit) throw new Error(`${name} 超过 10 MiB，请选择更小的文件`);
+    if (!Number.isSafeInteger(metadata.size) || metadata.size <= 0) throw new Error(t("conversation.attachment.empty", { name }));
+    if (metadata.size > attachmentLimit) throw new Error(t("conversation.attachment.tooLarge", { name }));
     files.push({ name, mediaType: attachmentMediaType(name), size: metadata.size, path });
   }
   return addAttachmentFiles(existing, files);
@@ -106,16 +107,16 @@ export async function pasteAttachments(existing: Attachment[], paste: PasteEvent
 async function addAttachmentFiles(existing: Attachment[], items: { file?: File; name: string; mediaType: string; size: number; path?: string }[]): Promise<Attachment[]> {
   if (!items.length) return existing;
   for (const item of items) {
-    if (item.size > MAX_ATTACHMENT_BYTES) throw new Error(`${item.name} 超过 10 MiB，请选择更小的文件`);
-    if (!Number.isSafeInteger(item.size) || item.size <= 0) throw new Error(`${item.name} 为空或无法读取`);
-    if (!item.file && !item.path) throw new Error(`${item.name} 无法读取`);
+    if (item.size > MAX_ATTACHMENT_BYTES) throw new Error(t("conversation.attachment.tooLarge", { name: item.name }));
+    if (!Number.isSafeInteger(item.size) || item.size <= 0) throw new Error(t("conversation.attachment.empty", { name: item.name }));
+    if (!item.file && !item.path) throw new Error(t("conversation.attachment.unreadable", { name: item.name }));
   }
   const totalBytes = existing.reduce((total, attachment) => total + attachment.size, 0) + items.reduce((total, item) => total + item.size, 0);
-  if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error("每条消息的附件总大小不能超过 10 MiB");
+  if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error(t("conversation.attachment.total"));
   const prepared: { name: string; mediaType: string; bytes: Uint8Array }[] = [];
   for (const item of items) {
     const bytes = item.file ? await item.file.arrayBuffer() : await readFile(item.path!);
-    if (bytes.byteLength !== item.size) throw new Error(`${item.name} 未能完整读取，请重新选择`);
+    if (bytes.byteLength !== item.size) throw new Error(t("conversation.attachment.incomplete", { name: item.name }));
     prepared.push({ name: item.name, mediaType: attachmentMediaType(item.name, item.mediaType), bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) });
   }
   const merged = new Map(existing.map((attachment) => [attachment.hash, attachment]));

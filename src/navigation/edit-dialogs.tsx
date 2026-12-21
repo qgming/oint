@@ -5,6 +5,7 @@ import { Icon, ProjectIcon, PROJECT_ICON_CATEGORIES, PROJECT_ICONS, type Project
 import { ModalDialog as EditDialogFrame } from "../design/modal-dialog";
 import { renameSession, updateProject, type Project, type Session } from "../workbench";
 import { Hint } from "../design/hint";
+import { t, type TranslationKey } from "../i18n";
 
 /**
  * Controlled selection: return null to close. Drafts are captured on opening or
@@ -44,27 +45,39 @@ export interface ConfirmationDialogProps {
 }
 
 const COPY = {
-  editProject: "编辑项目",
-  projectName: "显示名称",
-  projectNamePlaceholder: "为项目起个名字",
-  projectAvatar: "项目头像",
-  chooseProjectIcon: "选择项目头像",
-  changeProjectIcon: "更换项目头像",
-  externalProjectIcon: "选择外部图片",
-  resetProjectIcon: "恢复文字头像",
-  rename: "重命名会话",
-  sessionTitle: "会话名称",
-  delete: "删除会话",
-  removeProject: "移除项目",
-  deleteDescription: "永久删除此会话和消息记录。项目文件和原生 CLI 历史会保留。",
-  removeProjectDescription: "永久删除 Oint 中此项目的所有会话，包括已归档的会话。项目文件和原生 CLI 历史会保留。重新添加项目无法恢复这些记录。",
-  confirmDelete: "确认删除",
-  confirmRemove: "确认移除",
-  cancel: "取消",
-  close: "关闭",
-  save: "保存",
-  saving: "正在保存…",
-} as const;
+  editProject: "navigation.dialog.editProject",
+  projectName: "navigation.dialog.projectName",
+  projectNamePlaceholder: "navigation.dialog.projectNamePlaceholder",
+  projectAvatar: "navigation.dialog.projectAvatar",
+  chooseProjectIcon: "navigation.dialog.chooseProjectIcon",
+  changeProjectIcon: "navigation.dialog.changeProjectIcon",
+  externalProjectIcon: "navigation.dialog.externalProjectIcon",
+  resetProjectIcon: "navigation.dialog.resetProjectIcon",
+  rename: "navigation.dialog.rename",
+  sessionTitle: "navigation.dialog.sessionTitle",
+  delete: "navigation.dialog.delete",
+  removeProject: "navigation.dialog.removeProject",
+  deleteDescription: "navigation.dialog.deleteDescription",
+  removeProjectDescription: "navigation.dialog.removeProjectDescription",
+  confirmDelete: "navigation.dialog.confirmDelete",
+  confirmRemove: "navigation.dialog.confirmRemove",
+  cancel: "navigation.dialog.cancel",
+  close: "navigation.dialog.close",
+  save: "navigation.dialog.save",
+  saving: "navigation.dialog.saving",
+} as const satisfies Record<string, TranslationKey>;
+
+const CATEGORY_LABELS: Record<ProjectIconCategory, TranslationKey> = {
+  "常用": "navigation.dialog.category.common",
+  "表情": "navigation.dialog.category.emoji",
+  "人物": "navigation.dialog.category.people",
+  "动物自然": "navigation.dialog.category.animals",
+  "食物": "navigation.dialog.category.food",
+  "活动": "navigation.dialog.category.activity",
+  "旅行": "navigation.dialog.category.travel",
+  "物品": "navigation.dialog.category.objects",
+  "符号": "navigation.dialog.category.symbols",
+};
 
 const INPUT = "h-[35px] min-w-0 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring/60 disabled:opacity-50";
 const EMOJI_TAB = "min-h-8 flex-row items-center justify-center gap-1 rounded-md bg-muted-surface px-2 text-[11px] text-muted-foreground hover:bg-accent dark:hover:bg-muted/50 selected:bg-accent dark:selected:bg-muted/60 selected:text-foreground focus-visible:ring-1 focus-visible:ring-ring/60";
@@ -156,8 +169,8 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
     try {
       const [image] = await Picker.pickImages({ multiple: false, maxDimension: 1024, quality: 0.9, format: "compatible" });
       if (!current() || !image) return;
-      if (!image.file.size || image.file.size > 10 * 1024 * 1024) throw new Error("请选择 10 MiB 以内的项目图片");
-      if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.file.type)) throw new Error("请选择 PNG、JPEG、GIF 或 WebP 图片");
+      if (!image.file.size || image.file.size > 10 * 1024 * 1024) throw new Error(t("navigation.dialog.projectImageTooLarge"));
+      if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(image.file.type)) throw new Error(t("navigation.dialog.projectImageType"));
       const encoded = Buffer.from(await image.file.arrayBuffer()).toString("base64");
       if (current()) icon.set(`data:${image.file.type};base64,${encoded}`);
     } catch (error) {
@@ -180,16 +193,16 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
     <EditDialogFrame
       testID="project-edit-dialog"
       open={() => state.target() != null}
-      title={() => COPY.editProject}
+      title={() => t(COPY.editProject)}
       state={{ saving: locked, error: state.error }}
       onClose={props.onClose}
       onOpen={() => { nameInput?.focus(); nameInput?.setSelection(0, name().length); }}
-      confirmLabel={() => COPY.save}
+      confirmLabel={() => t(COPY.save)}
       confirmDisabled={() => !canSave()}
       onConfirm={save}
     >
       <View class="self-center items-center gap-2 pb-1">
-        <Text class="text-xs font-medium">{COPY.projectAvatar}</Text>
+        <Text class="text-xs font-medium">{t(COPY.projectAvatar)}</Text>
           <Menu
             open={iconMenuOpen() && !locked() && state.target() != null}
             presentation="popover"
@@ -198,8 +211,8 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
             trigger={<Button
               testID="project-edit-icon"
               class="relative h-16 w-16 shrink-0 items-center justify-center rounded-[14px] focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-50"
-              accessibilityLabel={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon}
-              tooltip={<Hint text={icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon} />}
+              accessibilityLabel={t(icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon)}
+              tooltip={<Hint text={t(icon() === "folder" ? COPY.chooseProjectIcon : COPY.changeProjectIcon)} />}
               disabled={locked()}
             >
               <ProjectIcon icon={icon()} name={name()} projectId={state.target()?.id} size={64} />
@@ -207,40 +220,40 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
             </Button>}
           >
             <View testID="project-edit-emoji-categories" class="flex-row flex-wrap gap-1 pb-1">
-              {PROJECT_ICON_CATEGORIES.map((category) => <Button testID={`project-edit-emoji-category-${category}`} accessibilityLabel={category} selected={iconCategory() === category}
-                class={EMOJI_TAB} onPress={() => iconCategory.set(category)}><Text class="text-base">{PROJECT_ICONS.find((item) => item.category === category)?.emoji}</Text><Text>{category}</Text></Button>)}
+              {PROJECT_ICON_CATEGORIES.map((category) => <Button testID={`project-edit-emoji-category-${category}`} accessibilityLabel={t(CATEGORY_LABELS[category])} selected={iconCategory() === category}
+                class={EMOJI_TAB} onPress={() => iconCategory.set(category)}><Text class="text-base">{PROJECT_ICONS.find((item) => item.category === category)?.emoji}</Text><Text>{t(CATEGORY_LABELS[category])}</Text></Button>)}
             </View>
             <Scroll class="max-h-[276px]" contentClass="flex-row flex-wrap gap-1.5 p-1">
               {PROJECT_ICONS.filter((item) => item.category === iconCategory()).map((item) => <MenuItem
                 testID={`project-edit-icon-${item.id}`} role="menuitemradio" checked={icon() === item.id}
                 class={`h-[60px] w-[60px] items-center justify-center rounded-lg focus:bg-accent hover:bg-accent ${icon() === item.id ? "bg-accent" : ""}`}
-                accessibilityLabel={item.label} tooltip={<Hint text={item.label} />} disabled={locked()}
+                accessibilityLabel={t(item.label)} tooltip={<Hint text={t(item.label)} />} disabled={locked()}
                 onSelect={() => { if (!locked()) { icon.set(item.id); state.error.set(""); iconMenuOpen.set(false); } }}
               ><ProjectIcon icon={item.id} name={name()} projectId={state.target()?.id} size={52} /></MenuItem>)}
             </Scroll>
             <View class="mt-1 flex-row gap-2">
             <Button testID="project-edit-external-icon" class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-40"
-              disabled={locked()} onPress={() => { iconMenuOpen.set(false); void pickImage(); }}><Icon name="image" size={16} /><Text>{COPY.externalProjectIcon}</Text></Button>
+              disabled={locked()} onPress={() => { iconMenuOpen.set(false); void pickImage(); }}><Icon name="image" size={16} /><Text>{t(COPY.externalProjectIcon)}</Text></Button>
             {icon() !== "folder" && <Button testID="project-edit-reset-icon"
               class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-40"
-              disabled={locked()} onPress={() => { icon.set("folder"); state.error.set(""); iconMenuOpen.set(false); }}><Icon name="rotateCcw" size={16} /><Text>{COPY.resetProjectIcon}</Text></Button>}
+              disabled={locked()} onPress={() => { icon.set("folder"); state.error.set(""); iconMenuOpen.set(false); }}><Icon name="rotateCcw" size={16} /><Text>{t(COPY.resetProjectIcon)}</Text></Button>}
             </View>
           </Menu>
       </View>
       <View class="min-w-0 gap-2">
-        <Text class="text-xs font-medium">{COPY.projectName}</Text>
+        <Text class="text-xs font-medium">{t(COPY.projectName)}</Text>
         <Input
           ref={(value) => { nameInput = value; }}
           testID="project-edit-name"
           class={INPUT}
-          accessibilityLabel={COPY.projectName}
+          accessibilityLabel={t(COPY.projectName)}
           autoFocus
           selectTextOnFocus
           autoComplete="off"
           autoCorrect={false}
           maxLength={160}
           submitBehavior="submit"
-          placeholder={COPY.projectNamePlaceholder}
+          placeholder={t(COPY.projectNamePlaceholder)}
           value={name()}
           disabled={locked()}
           onChange={({ value }) => { name.set(value); state.error.set(""); }}
@@ -275,21 +288,21 @@ export function SessionRenameDialog(props: SessionRenameDialogProps) {
     <EditDialogFrame
       testID="session-rename-dialog"
       open={() => state.target() != null}
-      title={() => COPY.rename}
+      title={() => t(COPY.rename)}
       state={state}
       onClose={props.onClose}
       onOpen={() => { titleInput?.focus(); titleInput?.setSelection(0, title().length); }}
-      confirmLabel={() => COPY.save}
+      confirmLabel={() => t(COPY.save)}
       confirmDisabled={() => !canSave()}
       onConfirm={save}
     >
       <View class="gap-2">
-        <Text class="text-xs font-medium">{COPY.sessionTitle}</Text>
+        <Text class="text-xs font-medium">{t(COPY.sessionTitle)}</Text>
         <Input
           ref={(value) => { titleInput = value; }}
           testID="session-rename-title"
           class={INPUT}
-          accessibilityLabel={COPY.sessionTitle}
+          accessibilityLabel={t(COPY.sessionTitle)}
           autoFocus
           selectTextOnFocus
           autoComplete="off"
@@ -312,7 +325,7 @@ export function ConfirmationDialog(props: ConfirmationDialogProps) {
   let cancelButton: ViewRef | undefined;
   const state = dialogState(props.confirmation, confirmationKey, () => cancelButton?.focus());
   const isDelete = () => state.target()?.kind === "delete";
-  const description = () => isDelete() ? COPY.deleteDescription : COPY.removeProjectDescription;
+  const description = () => t(isDelete() ? COPY.deleteDescription : COPY.removeProjectDescription);
   const targetName = () => {
     const target = state.target();
     return target?.kind === "delete" ? target.session.title : target?.project.name ?? "";
@@ -330,14 +343,14 @@ export function ConfirmationDialog(props: ConfirmationDialogProps) {
     <EditDialogFrame
       testID="confirmation-dialog"
       open={() => state.target() != null}
-      title={() => isDelete() ? COPY.delete : COPY.removeProject}
+      title={() => t(isDelete() ? COPY.delete : COPY.removeProject)}
       description={() => `${description()}\n${targetName()}`}
       state={state}
       destructive
       onClose={props.onClose}
       onOpen={() => cancelButton?.focus()}
       cancelRef={(value) => { cancelButton = value; }}
-      confirmLabel={() => isDelete() ? COPY.confirmDelete : COPY.confirmRemove}
+      confirmLabel={() => t(isDelete() ? COPY.confirmDelete : COPY.confirmRemove)}
       onConfirm={confirm}
     >
       <Text class="text-xs leading-relaxed">{description()}</Text>

@@ -1,6 +1,9 @@
 import { expect, test } from "nsh/test";
+import { setLocale } from "nsh/i18n";
 import type { Attachment, SessionPage } from "../src/workbench";
 import { fillLatestGap, latestWindow, mergeMessages, olderWindow, refreshCachedActivity, type MessageWindow } from "../src/conversation/message-window";
+
+setLocale("zh-CN");
 
 function page(items: SessionPage["items"], nextBefore: number | null): SessionPage {
   return {

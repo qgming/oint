@@ -1,5 +1,8 @@
 import { expect, test } from "nsh/test";
+import { setLocale } from "nsh/i18n";
 import { createImageUrlCache } from "../src/design/image-urls";
+
+setLocale("zh-CN");
 
 test("image URL cache deduplicates concurrent reads and keeps leased URLs alive", async () => {
   const revoked: string[] = [];

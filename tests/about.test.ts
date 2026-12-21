@@ -41,7 +41,7 @@ async function openAbout(modules: NonNullable<OpenOptions["modules"]> = {}, save
 async function openStandaloneAbout(modules: NonNullable<OpenOptions["modules"]> = {}) {
   const workbench = fakeWorkbench();
   const app = await open("./fixtures/about.tsx", {
-    width: 1180, height: 780, platform: "windows", modules: {
+    width: 1180, height: 780, platform: "windows", localeSettings: { languages: ["zh-CN"] }, modules: {
       ...workbench.modules, ...modules,
       nsh: { appInfo: { name: "Oint", version: "0.2.0", development: false }, ...modules.nsh },
     },

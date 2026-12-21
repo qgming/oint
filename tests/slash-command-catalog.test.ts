@@ -1,6 +1,9 @@
 import { expect, test } from "nsh/test";
+import { setLocale } from "nsh/i18n";
 import { canExecuteCommand, commandSourceKey, createCommandCatalogCache, insertCommand, slashContext, type CommandSource } from "../src/conversation/slash-commands/command-catalog";
 import type { CliCommand, CommandCatalog } from "../src/workbench";
+
+setLocale("zh-CN");
 
 const source: CommandSource = { sessionId: "session", projectId: "project", backend: "pi", model: "model", identity: "config", runtimeId: "runtime", revision: 1 };
 const command: CliCommand = { name: "review", description: "Review changes", argumentHint: "", insertText: "/review", source: "extension" };

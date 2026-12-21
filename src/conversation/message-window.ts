@@ -1,5 +1,7 @@
 import type { Message, SessionPage } from "../workbench";
+import { reconcileCollaborationState } from "../collaboration/types";
 import { sameRecord } from "../records";
+import { t } from "../i18n";
 
 export type MessageWindow = SessionPage & { atLatest: boolean };
 
@@ -70,7 +72,7 @@ export async function fillLatestGap<Page extends { items: { sequence: number }[]
     const before = nextBefore;
     const older = await readOlder(before);
     if ((older.nextBefore != null && older.nextBefore >= before) || older.items.some((item) => item.sequence >= before) || (older.items.length === 0 && older.nextBefore != null)) {
-      throw new Error("消息分页游标未向更早位置推进。");
+      throw new Error(t("conversation.pagination.noProgress"));
     }
     for (const item of older.items) {
       if (!items.has(item.sequence)) items.set(item.sequence, item);
@@ -101,11 +103,11 @@ export async function refreshCachedActivity(
   for (const target of targets) {
     if (items.has(target)) continue;
     const before = target + 1;
-    if (before >= previousBefore) throw new Error("消息分页游标未向更早位置推进。");
+    if (before >= previousBefore) throw new Error(t("conversation.pagination.noProgress"));
     const older = await readOlder(before);
-    if (older.runtimeId !== latest.runtimeId || older.sessionId !== latest.sessionId) throw new Error("会话记录来源已变化，请重新加载。");
+    if (older.runtimeId !== latest.runtimeId || older.sessionId !== latest.sessionId) throw new Error(t("workspace.error.historyChanged"));
     if ((older.nextBefore != null && older.nextBefore >= before) || older.items.some((item) => item.sequence >= before) || !older.items.some((item) => item.sequence === target)) {
-      throw new Error("缓存消息分页未覆盖目标位置。");
+      throw new Error(t("conversation.pagination.cacheMiss"));
     }
     for (const item of older.items) items.set(item.sequence, item);
     const oldest = older.items[0]?.sequence;
@@ -122,6 +124,7 @@ export function latestWindow(latest: SessionPage, current?: MessageWindow | null
   const extendsHistory = latest.items[0] != null && (current.items[0] == null || latest.items[0].sequence < current.items[0].sequence);
   return {
     ...latest,
+    collaborationState: reconcileCollaborationState(current.collaborationState, latest.collaborationState),
     items: mergeMessages(current.items, latest.items),
     nextBefore: extendsHistory ? latest.nextBefore : current.nextBefore,
     atLatest: current.atLatest,
@@ -134,6 +137,7 @@ export function olderWindow(current: MessageWindow, older: SessionPage): Message
   const items = [...older.items.filter((item) => item.sequence < first), ...current.items];
   return {
     ...current,
+    collaborationState: reconcileCollaborationState(current.collaborationState, older.collaborationState),
     items,
     nextBefore: older.nextBefore,
     atLatest: false,

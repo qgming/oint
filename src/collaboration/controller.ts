@@ -1,6 +1,6 @@
 import { batch, cleanup, effect, signal, untracked } from "nsh";
 import { collaborationAction, collaborationState, watch, type Session } from "../workbench";
-import type { CollaborationInput, CollaborationResult, CollaborationState, CollaborationTool } from "./types";
+import { reconcileCollaborationState, type CollaborationInput, type CollaborationResult, type CollaborationState, type CollaborationTool } from "./types";
 
 export function createCollaborationView(session: () => Session | null | undefined) {
   const state = signal<CollaborationState | null>(null);
@@ -24,7 +24,7 @@ export function createCollaborationView(session: () => Session | null | undefine
     loading.set(true);
     try {
       const next = await collaborationState(id);
-      if (!disposed && token === generation && selected === id) batch(() => { state.set(next); error.set(""); });
+      if (!disposed && token === generation && selected === id) batch(() => { state.set(reconcileCollaborationState(state(), next)); error.set(""); });
     } catch (reason) {
       if (!disposed && token === generation && selected === id) error.set(reason instanceof Error ? reason.message : String(reason));
     } finally {

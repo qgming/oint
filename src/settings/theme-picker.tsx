@@ -3,8 +3,9 @@ import { Button } from "nsh/base";
 import { Icon } from "../design/icons";
 import { FOCUS } from "../design/controls";
 import { PALETTES, STYLES, type ThemeMode, type ThemeSelection, type ThemeStyle } from "../design/theme";
+import { t, type TranslationKey } from "../i18n";
 
-const LABELS = { classic: "经典灰", blue: "雾蓝", green: "松绿", sand: "暖砂" };
+const LABELS: Record<ThemeStyle, TranslationKey> = { classic: "settings.theme.classic", blue: "settings.theme.blue", green: "settings.theme.green", sand: "settings.theme.sand" };
 
 function Preview(props: { style: ThemeStyle }) {
   const palette = () => PALETTES[props.style][colorScheme()];
@@ -36,15 +37,15 @@ export function ThemePicker(props: {
 }) {
   const current = () => props.value[colorScheme()];
   return <View class="mt-4 gap-3">
-    <Text class="text-[13px] font-medium">配色样式</Text>
+    <Text class="text-[13px] font-medium">{t("settings.theme.title")}</Text>
     <View class="flex-row gap-2.5">
-      {STYLES.map((style) => <Button testID={"theme-" + style} accessibilityLabel={LABELS[style]}
+      {STYLES.map((style) => <Button testID={"theme-" + style} accessibilityLabel={t(LABELS[style])}
         selected={current() === style} disabled={props.disabled}
         class={"min-w-0 flex-1 gap-2.5 rounded-[9px] border-0 bg-muted-surface p-1.5 pb-[9px] hover:bg-accent dark:hover:bg-muted/50 selected:bg-muted-surface " + FOCUS}
         onPress={() => props.onChange(colorScheme(), style)}>
         <Preview style={style} />
         <View class="flex-row items-center justify-between px-[3px]">
-          <Text class="text-xs leading-[18px]">{LABELS[style]}</Text>
+          <Text class="text-xs leading-[18px]">{t(LABELS[style])}</Text>
           {current() === style && <Icon name="check" size={14} />}
         </View>
       </Button>)}

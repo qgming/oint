@@ -1,5 +1,6 @@
 import type { NativeCollaborationAgentView } from "oint-workbench";
 import { NATIVE_TRANSCRIPT_MESSAGE_PREFIX, type Message } from "../../workbench";
+import { utf8Bytes } from "../../utf8";
 
 export interface NativeMessage {
   id: string;
@@ -22,7 +23,7 @@ export function nativeSelection(agent: NativeAgent): string {
 }
 
 export function nativeMessages(agent: NativeAgent): Message[] {
-  const size = (text: string) => new TextEncoder().encode(text).length;
+  const size = (text: string) => utf8Bytes(text);
   const legacy = agent.messages ?? [];
   const rows = agent.instruction && !legacy.some((message) => message.role === "user") ? [{ id: "instruction", role: "user", createdAt: agent.startedAt, text: agent.instruction, toolName: "", toolStatus: "", toolInput: "", version: 0 }, ...legacy] : legacy;
   let turnId = nativeSelection(agent);

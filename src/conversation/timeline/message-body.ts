@@ -1,5 +1,7 @@
-import { batch, cleanup, computed, effect, signal } from "nsh";
+import { batch, cleanup, computed, effect, signal, untracked } from "nsh";
 import { messageText, toolInput, NATIVE_TRANSCRIPT_MESSAGE_PREFIX, type Message } from "../../workbench";
+import { utf8Bytes } from "../../utf8";
+import { t } from "../../i18n";
 
 export function canRetainLoadedBody(
   previousId: string,
@@ -22,7 +24,7 @@ export function useMessageBody(message: () => Message, input = false, automatic:
   const preview = computed(() => input ? message().toolInput : message().text);
   const total = computed(() => input ? message().toolInputBytes : message().textBytes);
   const text = computed(() => body() ?? preview());
-  const previewBytes = computed(() => !input && !message().textTruncated ? total() : new TextEncoder().encode(preview()).length);
+  const previewBytes = computed(() => !input && !message().textTruncated ? total() : utf8Bytes(preview()));
   const offset = computed(() => loaded() || previewBytes());
   const remaining = computed(() => offset() < total());
   let previousPreview = "";
@@ -42,11 +44,15 @@ export function useMessageBody(message: () => Message, input = false, automatic:
     previousTotal = currentTotal;
     if (!appended) {
       generation += 1;
-      body.set(null);
-      loaded.set(0);
-      reading.set(false);
+      // Most streaming deltas retain the loaded body; skip no-op writes so the
+      // effect does not invalidate the surrounding graph on every token.
+      untracked(() => {
+        if (body() !== null) body.set(null);
+        if (loaded() !== 0) loaded.set(0);
+        if (reading()) reading.set(false);
+      });
     }
-    error.set("");
+    untracked(() => { if (error()) error.set(""); });
   });
 
   const loadMore = async () => {
@@ -61,10 +67,10 @@ export function useMessageBody(message: () => Message, input = false, automatic:
     try {
       const chunk = await (input ? toolInput(id, start) : messageText(id, start));
       if (!valid()) return;
-      if (!chunk) throw new Error(input ? "未能读取工具输入" : "未能读取剩余正文");
+      if (!chunk) throw new Error(input ? t("timeline.readInputFailed") : t("timeline.readTextFailed"));
       batch(() => {
         body.set(current + chunk);
-        loaded.set(start + new TextEncoder().encode(chunk).length);
+        loaded.set(start + utf8Bytes(chunk));
       });
     } catch (reason) {
       if (valid()) error.set(reason instanceof Error ? reason.message : String(reason));

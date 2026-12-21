@@ -4,6 +4,7 @@ import { AgentIcon, Icon } from "../design/icons";
 import { IconButton } from "../design/controls";
 import type { AgentCatalog, Session } from "../workbench";
 import { SessionStatus, type SessionStatusProps } from "./status/session-status";
+import { t } from "../i18n";
 
 export function WorkbenchHeader(props: {
   projectName?: string;
@@ -20,12 +21,12 @@ export function WorkbenchHeader(props: {
     <If when={!!props.session}>
       <Icon name="chevronRight" size={13} class="text-muted-foreground" />
       <Text class="min-w-0 flex-1 text-[13px] font-medium line-clamp-1">{props.session!.title}</Text>
-      <If when={!!props.session?.archived}><Text class="text-xs text-muted-foreground">已归档会话为只读</Text></If>
+      <If when={!!props.session?.archived}><Text class="text-xs text-muted-foreground">{t("workspace.header.archivedReadOnly")}</Text></If>
       <If when={!!props.statusActions}><SessionStatus {...props.statusActions!} session={props.session!} open={props.statusOpen} /></If>
     </If>
     <If when={!props.session}><View class="flex-1" /></If>
-    {!props.inspectorOpen && <IconButton testID="toggle-inspector" label="展开右侧栏" expanded={false} icon="panelRightOpen" onPress={props.showInspector} />}
-  </View>{!props.sidebarOpen && <View class="absolute left-2 top-2"><IconButton testID="toggle-sidebar" label="展开侧边栏" icon="panelLeftOpen" onPress={props.showSidebar} /></View>}</TitleBar>;
+    {!props.inspectorOpen && <IconButton testID="toggle-inspector" label={t("workspace.header.expandInspector")} expanded={false} icon="panelRightOpen" onPress={props.showInspector} />}
+  </View>{!props.sidebarOpen && <View class="absolute left-2 top-2"><IconButton testID="toggle-sidebar" label={t("workspace.header.expandSidebar")} icon="panelLeftOpen" onPress={props.showSidebar} /></View>}</TitleBar>;
 }
 
 export function EmptySessionPrompt(props: { catalog: AgentCatalog; projectName?: string }) {
@@ -36,7 +37,7 @@ export function EmptySessionPrompt(props: { catalog: AgentCatalog; projectName?:
           <AgentIcon backend={backend.id} size={19} />
         </View>)}
       </View>
-      <Text class="text-[26px] font-medium leading-tight text-center">{props.projectName ? `你想让我们在${props.projectName}中构建什么？` : "我们要构建什么？"}</Text>
+      <Text class="text-[26px] font-medium leading-tight text-center">{props.projectName ? t("workspace.header.emptyPrompt", { project: props.projectName }) : t("workspace.header.emptyPromptNoProject")}</Text>
     </View>
   </View>;
 }

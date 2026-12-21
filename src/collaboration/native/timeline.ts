@@ -4,6 +4,7 @@ import { nativeTranscriptMessageId, nativeSelection, type NativeAgent } from "./
 import { fillLatestGap, mergeMessages } from "../../conversation/message-window";
 import { reuseRows } from "../../records";
 import { activeDelegation } from "../types";
+import { t } from "../../i18n";
 
 export function createNativeTimeline(agent: () => NativeAgent) {
   const messages = signal<Message[]>([]);
@@ -51,7 +52,7 @@ export function createNativeTimeline(agent: () => NativeAgent) {
           if (known.has(target)) continue;
           const refreshed = await nativeTranscriptPage(current.owner, current.backend, current.id, target + 1);
           if (disposed || token !== generation || identity !== selected) return;
-          if (!refreshed.items.some((message) => message.sequence === target) || refreshed.items.some((message) => message.sequence > target)) throw new Error("缓存原生消息分页未覆盖目标位置。");
+          if (!refreshed.items.some((message) => message.sequence === target) || refreshed.items.some((message) => message.sequence > target)) throw new Error(t("conversation.collaboration.nativePageCache"));
           for (const message of refreshed.items) known.set(message.sequence, message);
           const oldest = refreshed.items[0]?.sequence;
           if (oldest != null && oldest < first) { first = oldest; page = { ...page, nextBefore: refreshed.nextBefore }; }

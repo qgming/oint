@@ -1,0 +1,33 @@
+{
+  "_version": 2,
+  "workspace": {
+    "header": {
+      "archivedReadOnly": { "en": "Archived conversations are read-only", "zh-CN": "已归档会话为只读" },
+      "expandInspector": { "en": "Show right sidebar", "zh-CN": "展开右侧栏" },
+      "expandSidebar": { "en": "Show sidebar", "zh-CN": "展开侧边栏" },
+      "emptyPrompt": { "en": "What should we build in %{project}?", "zh-CN": "你想让我们在%{project}中构建什么？" },
+      "emptyPromptNoProject": { "en": "What should we build?", "zh-CN": "我们要构建什么？" }
+    },
+    "error": {
+      "attachmentTotal": { "en": "Attachments in one message cannot exceed 10 MiB in total", "zh-CN": "每条消息的附件总大小不能超过 10 MiB" },
+      "historyChanged": { "en": "The conversation record source changed. Reload it.", "zh-CN": "会话记录来源已变化，请重新加载。" },
+      "deleteFailed": { "en": "The record could not be deleted. Try again.", "zh-CN": "未能删除记录，请重试。" },
+      "stateChanged": { "en": "The conversation state changed. The message remains in the queue.", "zh-CN": "会话状态已变化，消息仍保留在队列中。" },
+      "stillStopping": { "en": "The current reply is still stopping. Send again shortly.", "zh-CN": "当前回复仍在停止，请稍后再发送。" },
+      "stopFailed": { "en": "The current reply could not be stopped. Try again shortly.", "zh-CN": "当前回复未能停止，请稍后重试。" },
+      "stillProcessing": { "en": "The conversation is still processing. The message remains in the queue.", "zh-CN": "会话仍在处理中，消息已保留在队列中。" }
+    },
+    "newSession": { "en": "New conversation", "zh-CN": "新会话" },
+    "status": {
+      "title": { "en": "Conversation status", "zh-CN": "会话状态" },
+      "explorer": { "en": "File explorer", "zh-CN": "文件资源管理器" },
+      "detachedHead": { "en": "Detached HEAD", "zh-CN": "分离的 HEAD" },
+      "runningCount": { "en": "%{count} running", "zh-CN": "%{count} 个运行中" },
+      "totalCount": { "en": "%{count} total", "zh-CN": "共 %{count} 个" },
+      "showAllAgents": { "en": "Show all subagents", "zh-CN": "查看所有子智能体" },
+      "nativeAgent": { "en": "Native subagent", "zh-CN": "原生子智能体" },
+      "diff": { "en": "Diff", "zh-CN": "差异" },
+      "diffValue": { "en": "Diff: +%{added} −%{removed}", "zh-CN": "差异: +%{added} −%{removed}" }
+    }
+  }
+}

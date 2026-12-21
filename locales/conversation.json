@@ -1,0 +1,125 @@
+{
+  "_version": 2,
+  "conversation": {
+    "composer": {
+      "paused": { "en": "Queued messages paused", "zh-CN": "待发送队列已暂停" },
+      "resumeLabel": { "en": "Resume queued messages", "zh-CN": "继续发送待发送消息" },
+      "resume": { "en": "Resume", "zh-CN": "继续发送" },
+      "attachmentMessage": { "en": "Attachment", "zh-CN": "附件消息" },
+      "sendNowLabel": { "en": "Send queued message now", "zh-CN": "立即发送待发送消息" },
+      "sendNowHint": { "en": "Send now (pauses the current reply)", "zh-CN": "立即发送（暂停当前回复）" },
+      "retryLabel": { "en": "Retry queued message", "zh-CN": "重试发送待发送消息" },
+      "retryHint": { "en": "Retry sending", "zh-CN": "重试发送" },
+      "editLabel": { "en": "Edit queued message", "zh-CN": "编辑待发送消息" },
+      "deleteLabel": { "en": "Remove queued message", "zh-CN": "删除待发送消息" },
+      "inputLabel": { "en": "Message", "zh-CN": "消息内容" },
+      "readOnly": { "en": "Archived conversations are read-only", "zh-CN": "已归档会话为只读" },
+      "queuedPlaceholder": { "en": "Describe the next task; press Enter to queue it…", "zh-CN": "描述后续任务，按 Enter 加入队列…" },
+      "placeholder": { "en": "Describe a task, or ask the current Agent to dispatch another Agent…", "zh-CN": "描述任务，或让当前 Agent 派遣另一位 Agent…" },
+      "attachLabel": { "en": "Add files or images", "zh-CN": "添加文件或图片" },
+      "attaching": { "en": "Adding attachments…", "zh-CN": "正在添加附件…" },
+      "sendLabel": { "en": "Send message", "zh-CN": "发送消息" },
+      "sendHint": { "en": "Send message (Enter; Shift+Enter for a new line)", "zh-CN": "发送消息（Enter；Shift+Enter 换行）" },
+      "queueLabel": { "en": "Queue message", "zh-CN": "排队发送消息" },
+      "queueHint": { "en": "Send after the current reply finishes", "zh-CN": "当前回复完成后发送" },
+      "stopLabel": { "en": "Stop generating", "zh-CN": "停止生成" }
+    },
+    "attachment": {
+      "file": { "en": "FILE", "zh-CN": "文件" },
+      "preview": { "en": "Preview image: %{name}", "zh-CN": "预览图片：%{name}" },
+      "remove": { "en": "Remove attachment: %{name}", "zh-CN": "移除附件：%{name}" },
+      "removeShort": { "en": "Remove attachment", "zh-CN": "移除附件" },
+      "tooLarge": { "en": "%{name} is over 10 MiB; choose a smaller file", "zh-CN": "%{name} 超过 10 MiB，请选择更小的文件" },
+      "empty": { "en": "%{name} is empty or could not be read", "zh-CN": "%{name} 为空或无法读取" },
+      "invalidPath": { "en": "The file path in the clipboard is invalid", "zh-CN": "剪贴板中的文件路径无效" },
+      "unreadable": { "en": "%{name} could not be read", "zh-CN": "%{name} 无法读取" },
+      "incomplete": { "en": "%{name} was not read completely; choose it again", "zh-CN": "%{name} 未能完整读取，请重新选择" },
+      "total": { "en": "Attachments in one message cannot exceed 10 MiB in total", "zh-CN": "每条消息的附件总大小不能超过 10 MiB" }
+    },
+    "approval": {
+      "needsAnswer": { "en": "Needs answers", "zh-CN": "需要回答" },
+      "needsConfirm": { "en": "Needs confirmation", "zh-CN": "需要确认" },
+      "from": { "en": "Request from %{name}", "zh-CN": "请求来自 %{name}" },
+      "unsupportedForm": { "en": "This input form contains unsupported fields and cannot be submitted.", "zh-CN": "此输入表单包含不支持的字段，无法提交。" }
+    },
+    "permission": {
+      "label": { "en": "Permission mode", "zh-CN": "权限模式" }
+    },
+    "model": {
+      "select": { "en": "Select model", "zh-CN": "选择模型" },
+      "unavailableSuffix": { "en": " · Unavailable", "zh-CN": " · 不可用" },
+      "unavailableModel": { "en": "%{label} (unavailable)", "zh-CN": "%{label}（不可用）" },
+      "unavailableDescription": { "en": "The current conversation model is not in the catalog returned by the CLI", "zh-CN": "当前会话模型未出现在 CLI 返回的目录中" },
+      "search": { "en": "Search options", "zh-CN": "搜索选项" },
+      "searchPlaceholder": { "en": "Search options…", "zh-CN": "搜索选项…" },
+      "loading": { "en": "Loading CLI options…", "zh-CN": "正在读取 CLI 选项…" },
+      "retry": { "en": "Retry", "zh-CN": "重试" },
+      "noMatches": { "en": "No matching options", "zh-CN": "没有匹配的选项" },
+      "refresh": { "en": "Refresh models", "zh-CN": "刷新模型" },
+      "close": { "en": "Close model picker", "zh-CN": "关闭模型选择" },
+      "closeHint": { "en": "Close", "zh-CN": "关闭" }
+    },
+    "reasoning": {
+      "title": { "en": "Reasoning effort", "zh-CN": "思考强度" },
+      "default": { "en": "Default", "zh-CN": "Default" },
+      "unavailable": { "en": " (unavailable)", "zh-CN": "（不可用）" },
+      "cliDefault": { "en": "CLI default: %{value}", "zh-CN": "CLI 默认：%{value}" }
+    },
+    "slash": {
+      "title": { "en": "%{backend} commands", "zh-CN": "%{backend} 指令" },
+      "refreshLabel": { "en": "Refresh CLI commands", "zh-CN": "刷新 CLI 指令" },
+      "refreshHint": { "en": "Reload CLI commands", "zh-CN": "重新读取 CLI 指令" },
+      "closeLabel": { "en": "Close CLI commands", "zh-CN": "关闭 CLI 指令" },
+      "closeHint": { "en": "Close (Esc)", "zh-CN": "关闭（Esc）" },
+      "loading": { "en": "Loading CLI commands…", "zh-CN": "正在读取 CLI 指令…" },
+      "listLabel": { "en": "Commands the current CLI can run", "zh-CN": "当前 CLI 可执行的指令" },
+      "error": { "en": "Click refresh to retry, or press Esc to keep editing.", "zh-CN": "点击刷新重试，或按 Esc 继续编辑。" },
+      "notReady": { "en": "Enable and configure the current CLI first.", "zh-CN": "请先启用并配置当前 CLI。" },
+      "noMatches": { "en": "No matching commands", "zh-CN": "没有匹配的指令" },
+      "unsupported": { "en": "The current CLI does not provide a command catalog", "zh-CN": "当前 CLI 未提供可执行的指令目录" },
+      "hint": { "en": "Click or press Enter to insert; ↑ ↓ to select; Esc to close", "zh-CN": "点击或 Enter 填入；↑ ↓ 选择；Esc 关闭" },
+      "executeLabel": { "en": "Run the selected CLI command now", "zh-CN": "立即执行所选 CLI 指令" },
+      "executeHint": { "en": "Send to the current CLI now (fill in required arguments first)", "zh-CN": "立即发送给当前 CLI（需要参数的指令请先填入）" },
+      "execute": { "en": "Run now", "zh-CN": "立即执行" },
+      "busy": { "en": "CLI commands are loading. Try again shortly.", "zh-CN": "CLI 指令正在读取，请稍后重试。" }
+    },
+    "validation": {
+      "required": { "en": "Required", "zh-CN": "必填" },
+      "chooseOption": { "en": "Choose an option from the list.", "zh-CN": "请选择列表中的选项。" },
+      "minItems": { "en": "Minimum selections: %{count}", "zh-CN": "最少选项数: %{count}" },
+      "maxItems": { "en": "Maximum selections: %{count}", "zh-CN": "最多选项数: %{count}" },
+      "validNumber": { "en": "Enter a valid number.", "zh-CN": "请输入有效数字。" },
+      "integer": { "en": "Enter an integer.", "zh-CN": "请输入整数。" },
+      "minimum": { "en": "Minimum: %{value}", "zh-CN": "最小值: %{value}" },
+      "maximum": { "en": "Maximum: %{value}", "zh-CN": "最大值: %{value}" },
+      "minLength": { "en": "Minimum characters: %{count}", "zh-CN": "最少字符数: %{count}" },
+      "maxLength": { "en": "Maximum characters: %{count}", "zh-CN": "最多字符数: %{count}" }
+    },
+    "field": {
+      "required": { "en": " (required)", "zh-CN": " (必填)" },
+      "multiple": { "en": " (select multiple)", "zh-CN": "（可多选）" },
+      "other": { "en": "Other answer", "zh-CN": "其他回答" },
+      "placeholder": { "en": "Enter an answer", "zh-CN": "输入回答" },
+      "clearLabel": { "en": "Clear selection: %{label}", "zh-CN": "清除选择: %{label}" },
+      "clear": { "en": "Clear selection", "zh-CN": "清除选择" }
+    },
+    "pagination": {
+      "noProgress": { "en": "The message page cursor did not move earlier.", "zh-CN": "消息分页游标未向更早位置推进。" },
+      "cacheMiss": { "en": "The cached message page does not cover the target position.", "zh-CN": "缓存消息分页未覆盖目标位置。" }
+    },
+    "collaboration": {
+      "defaultAgentName": { "en": "Subagent", "zh-CN": "子智能体" },
+      "stateInvalid": { "en": "The collaboration state is malformed. Reload it.", "zh-CN": "协作状态格式无效，请重新加载。" },
+      "operationInvalid": { "en": "The collaboration operation returned an invalid result.", "zh-CN": "协作操作返回了无效结果。" },
+      "sessionChanged": { "en": "The conversation state changed. Reload the messages.", "zh-CN": "会话状态已变化，请重新读取消息。" },
+      "nativeIdentityInvalid": { "en": "The native message identifier is invalid.", "zh-CN": "原生消息标识无效" },
+      "nativePageCache": { "en": "The cached native message page does not cover the target position.", "zh-CN": "缓存原生消息分页未覆盖目标位置。" },
+      "nativeBodyMissing": { "en": "Could not read the subagent message body.", "zh-CN": "未能读取子智能体消息正文" },
+      "nativePageNoProgress": { "en": "The subagent message page cursor did not move earlier.", "zh-CN": "子智能体消息分页未向前推进" }
+    },
+    "link": {
+      "openFailed": { "en": "Could not open the link. Copy the address into a browser.", "zh-CN": "无法打开链接，请复制地址到浏览器打开。" },
+      "open": { "en": "Open authorization link", "zh-CN": "打开授权链接" }
+    }
+  }
+}

@@ -15,6 +15,7 @@ import { readNativeToolContent } from "../../collaboration/native/tool-content";
 import { nativeSelection } from "../../collaboration/native/types";
 import { conversationRunStatus } from "./run-status";
 import { AttachmentCards } from "../attachment-cards";
+import { t } from "../../i18n";
 import {
   SubagentTrace,
   Trace,
@@ -59,14 +60,14 @@ function nativeStatusPhase(status?: string) {
 
 function toolStatus(message: Message, streaming: boolean): { label: string; status: TraceStatus } {
   const raw = `${message.toolStatus} ${message.text}`.toLowerCase();
-  if (message.role === "error" || /approval.*denied|permission.*denied|\bdenied\b/.test(raw)) return { label: "已拒绝", status: "error" };
-  if (["error", "failed", "errored"].includes(message.toolStatus) || message.role === "tool" && /\b(error|failed|failure)\b/.test(raw)) return { label: "处理未完成", status: "error" };
-  if (["cancelled", "canceled", "interrupted", "stopped"].includes(message.toolStatus) || /\b(interrupted|cancelled)\b/.test(message.turnStatus.toLowerCase())) return { label: "处理已停止", status: "stopped" };
-  if (/approval.*(requested|pending)|awaitingapproval/.test(raw) || message.turnStatus === "awaitingApproval") return { label: "等待权限确认", status: "pending" };
-  if (["running", "input-available", "pending", "queued", "dispatching"].includes(message.toolStatus)) return streaming ? { label: "执行中…", status: "running" } : { label: "正在处理…", status: "pending" };
-  if (["completed", "output-available", "success"].includes(message.toolStatus)) return { label: "已完成", status: "completed" };
-  if (message.role === "tool") return { label: "已完成", status: "completed" };
-  return streaming ? { label: "执行中…", status: "running" } : { label: "已完成", status: "completed" };
+  if (message.role === "error" || /approval.*denied|permission.*denied|\bdenied\b/.test(raw)) return { label: t("timeline.status.rejected"), status: "error" };
+  if (["error", "failed", "errored"].includes(message.toolStatus) || message.role === "tool" && /\b(error|failed|failure)\b/.test(raw)) return { label: t("timeline.status.failed"), status: "error" };
+  if (["cancelled", "canceled", "interrupted", "stopped"].includes(message.toolStatus) || /\b(interrupted|cancelled)\b/.test(message.turnStatus.toLowerCase())) return { label: t("timeline.status.stopped"), status: "stopped" };
+  if (/approval.*(requested|pending)|awaitingapproval/.test(raw) || message.turnStatus === "awaitingApproval") return { label: t("timeline.status.awaitingPermission"), status: "pending" };
+  if (["running", "input-available", "pending", "queued", "dispatching"].includes(message.toolStatus)) return streaming ? { label: t("timeline.status.running"), status: "running" } : { label: t("timeline.status.processing"), status: "pending" };
+  if (["completed", "output-available", "success"].includes(message.toolStatus)) return { label: t("timeline.status.completed"), status: "completed" };
+  if (message.role === "tool") return { label: t("timeline.status.completed"), status: "completed" };
+  return streaming ? { label: t("timeline.status.running"), status: "running" } : { label: t("timeline.status.completed"), status: "completed" };
 }
 
 function traceLineStatus(status: TraceStatus): TraceLineStatus | undefined {
@@ -91,7 +92,7 @@ function ReasoningBody(props: { message: Message; streaming: boolean }) {
       <If when={!!body.text()}><MarkdownView markdown={body.text()} streaming={props.streaming || body.remaining()} muted /></If>
       {body.remaining() && (!props.message.id.startsWith("nsh-native:") || !!body.error()) && (
         <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
-          {body.reading() ? "读取中…" : body.error() ? "重试读取正文" : "展开更多"}
+          {body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMore")}
         </Button>
       )}
       {!!body.error() && <Text class="text-xs text-destructive">{body.error()}</Text>}
@@ -105,7 +106,7 @@ function ReasoningStep(props: { messages: Message[]; streaming: boolean; turnAct
   // While thinking, the step stays open. Once the next step (tool call, answer
   // or any later content) starts, the step collapses unless the user pinned it open.
   const open = () => expanded() ?? (props.streaming || (props.turnActive && !props.collapseAfterContent));
-  const title = () => props.streaming ? "思考中…" : "思考过程";
+  const title = () => props.streaming ? t("timeline.thinkingNow") : t("timeline.thinking");
 
   return (
     <TraceCollapsible
@@ -159,28 +160,28 @@ function ToolStep(props: {
   const traceStatus = (): { label: string; status: TraceStatus } => {
     if (props.message.collaborationKind && props.message.toolStatus) {
       const raw = props.message.toolStatus.toLowerCase();
-      if (["error", "failed", "errored"].includes(raw)) return { label: "处理未完成", status: "error" };
-      if (["cancelled", "canceled", "interrupted", "stopped"].includes(raw)) return { label: "处理已停止", status: "stopped" };
-      if (["running", "dispatching"].includes(raw)) return { label: "执行中…", status: "running" };
-      if (["queued", "waiting", "pending"].includes(raw)) return { label: "正在处理…", status: "pending" };
-      return { label: "已完成", status: "completed" };
+      if (["error", "failed", "errored"].includes(raw)) return { label: t("timeline.status.failed"), status: "error" };
+      if (["cancelled", "canceled", "interrupted", "stopped"].includes(raw)) return { label: t("timeline.status.stopped"), status: "stopped" };
+      if (["running", "dispatching"].includes(raw)) return { label: t("timeline.status.running"), status: "running" };
+      if (["queued", "waiting", "pending"].includes(raw)) return { label: t("timeline.status.processing"), status: "pending" };
+      return { label: t("timeline.status.completed"), status: "completed" };
     }
     if (props.message.collaborationKind === "delegation") {
       const raw = delegation()?.status || props.message.toolStatus;
-      if (["error", "failed", "errored"].includes(raw)) return { label: "处理未完成", status: "error" };
-      if (["cancelled", "canceled", "interrupted", "stopped"].includes(raw)) return { label: "处理已停止", status: "stopped" };
+      if (["error", "failed", "errored"].includes(raw)) return { label: t("timeline.status.failed"), status: "error" };
+      if (["cancelled", "canceled", "interrupted", "stopped"].includes(raw)) return { label: t("timeline.status.stopped"), status: "stopped" };
       if (["running", "dispatching", "queued", "waiting"].includes(raw)) {
-        return { label: raw === "running" ? "执行中…" : "正在处理…", status: raw === "running" ? "running" : "pending" };
+        return { label: raw === "running" ? t("timeline.status.running") : t("timeline.status.processing"), status: raw === "running" ? "running" : "pending" };
       }
-      return { label: "已完成", status: "completed" };
+      return { label: t("timeline.status.completed"), status: "completed" };
     }
     if (details().agent?.action === "dispatch" && selectedNative()) {
       const raw = selectedNative()!.status;
-      if (["failed", "error", "errored"].includes(raw)) return { label: "处理未完成", status: "error" };
-      if (["cancelled", "canceled", "interrupted", "stopped"].includes(raw)) return { label: "处理已停止", status: "stopped" };
-      if (raw === "running") return { label: "执行中…", status: "running" };
-      if (["starting", "waiting", "paused", "awaitingApproval"].includes(raw)) return { label: "正在处理…", status: "pending" };
-      return { label: "已完成", status: "completed" };
+      if (["failed", "error", "errored"].includes(raw)) return { label: t("timeline.status.failed"), status: "error" };
+      if (["cancelled", "canceled", "interrupted", "stopped"].includes(raw)) return { label: t("timeline.status.stopped"), status: "stopped" };
+      if (raw === "running") return { label: t("timeline.status.running"), status: "running" };
+      if (["starting", "waiting", "paused", "awaitingApproval"].includes(raw)) return { label: t("timeline.status.processing"), status: "pending" };
+      return { label: t("timeline.status.completed"), status: "completed" };
     }
     return baseStatus();
   };
@@ -192,13 +193,13 @@ function ToolStep(props: {
   const targetName = () => {
     const selectedName = selected()?.name || selectedNative()?.name || "";
     const nativeName = details().agent?.name || details().agent?.childSessionId || props.message.collaborationAgentId || "";
-    return agentDisplayName(selectedName || nativeName) || "子智能体";
+    return agentDisplayName(selectedName || nativeName) || t("timeline.agent.fallback");
   };
   const collaborationTitle = () => {
     if (props.message.collaborationTitle) return props.message.collaborationTitle;
-    if (kind() === "received" || details().agent?.action === "received") return `消息来自@${targetName()}`;
-    if (kind() === "message" || details().agent?.action === "sent") return `发送给@${targetName()}`;
-    if (kind() === "delegation" || details().kind === "agent") return `派遣@${targetName()}`;
+    if (kind() === "received" || details().agent?.action === "received") return t("timeline.agent.received", { name: targetName() });
+    if (kind() === "message" || details().agent?.action === "sent") return t("timeline.agent.sent", { name: targetName() });
+    if (kind() === "delegation" || details().kind === "agent") return t("timeline.agent.dispatch", { name: targetName() });
     return targetName();
   };
   const backend = () => selected()?.backend || selectedNative()?.backend || (details().kind === "agent" ? props.message.backend : "");
@@ -284,10 +285,10 @@ function ToolStep(props: {
     return delegation()?.task || agent?.task || outputText;
   };
   const missingBodyText = () => details().agent?.action === "sent"
-    ? "尚未读取到发送的消息正文。"
+    ? t("timeline.agent.noSentBody")
     : details().agent?.action === "dispatch"
-      ? "原生记录中暂无任务提示词。"
-      : "尚未收到子智能体消息正文。";
+      ? t("timeline.agent.noTaskPrompt")
+      : t("timeline.agent.noReplyBody");
   const icon = () => backend()
     ? <AgentIcon backend={backend()} size={16} />
     : <Icon name={kind() === "received" || kind() === "message" ? "messageSquare" : "inspectorAgents"} size={16} />;
@@ -295,12 +296,12 @@ function ToolStep(props: {
   const title = () => {
     const info = details();
     if (info.kind === "image") {
-      if (props.message.toolName === "imageGeneration") return "已生成图片";
-      return traceStatus().status === "running" ? "正在查看图片…" : "已查看图片";
+      if (props.message.toolName === "imageGeneration") return t("timeline.agent.generatedImage");
+      return traceStatus().status === "running" ? t("timeline.agent.viewingImage") : t("timeline.agent.viewedImage");
     }
-    if (info.kind === "plan") return "计划";
-    if (info.kind === "web" && !info.title) return "网络搜索";
-    return info.title || props.message.toolName || "工具调用";
+    if (info.kind === "plan") return t("timeline.agent.plan");
+    if (info.kind === "web" && !info.title) return t("timeline.agent.webSearch");
+    return info.title || props.message.toolName || t("timeline.agent.toolCall");
   };
 
   const open = () => expanded() ?? false;
@@ -328,14 +329,14 @@ function ToolStep(props: {
         accessibilityDescription={status().label}
         status={traceLineStatus(status().status)}
         icon={icon()}
-        inspectLabel={`查看执行: ${targetName()}`}
+        inspectLabel={t("timeline.viewExecution", { title: targetName() })}
         onInspect={inspectId() && props.onInspectAgent ? () => props.onInspectAgent?.(inspectId()!) : undefined}
       >
         <View testID={kind() === "message" || kind() === "received" ? `collaboration-message-${props.message.id}` : undefined} class="min-w-0 gap-2">
           <If when={!!bodyText()}><MarkdownView markdown={bodyText()} muted /></If>
-          {(parentLoading() || nativeLoading()) && !bodyText() && <Text class="text-xs text-muted-foreground">{details().agent?.action === "dispatch" ? "正在读取任务提示词…" : "正在读取子智能体消息…"}</Text>}
-          {!!parentError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{parentError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} disabled={parentLoading()} onPress={() => { if (input.remaining()) void input.loadMore(); if (output.remaining()) void output.loadMore(); }}>重试读取工具正文</Button></View>}
-          {!!nativeError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{nativeError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} onPress={() => nativeRetry.update((value) => value + 1)}>重试读取子智能体消息</Button></View>}
+          {(parentLoading() || nativeLoading()) && !bodyText() && <Text class="text-xs text-muted-foreground">{details().agent?.action === "dispatch" ? t("timeline.agent.readingTask") : t("timeline.agent.readingMessage")}</Text>}
+          {!!parentError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{parentError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} disabled={parentLoading()} onPress={() => { if (input.remaining()) void input.loadMore(); if (output.remaining()) void output.loadMore(); }}>{t("timeline.agent.retryToolBody")}</Button></View>}
+          {!!nativeError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{nativeError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} onPress={() => nativeRetry.update((value) => value + 1)}>{t("timeline.agent.retryAgent")}</Button></View>}
           {!bodyText() && !parentPending() && !parentError() && !nativeLoading() && !nativeError() && details().agent?.action !== "other" && <Text class="text-xs text-muted-foreground">{missingBodyText()}</Text>}
         </View>
       </SubagentTrace>
@@ -357,7 +358,7 @@ function ToolStep(props: {
             <TraceDiffCounts additions={details().additions!} deletions={details().deletions!} />
           )}
           {!!extraDetail() && <TraceDescription>{extraDetail()}</TraceDescription>}
-          {nonZeroExit() && <TraceDescription>{`退出码: ${details().shell!.exitCode}`}</TraceDescription>}
+          {nonZeroExit() && <TraceDescription>{t("timeline.agent.exitCode", { code: details().shell!.exitCode! })}</TraceDescription>}
           {badge() && (
             <TraceIcon>
               <Icon
@@ -397,7 +398,7 @@ function ToolGroup(props: {
   const expanded = rowExpansion(`tool-group-${first().id}`);
   const open = () => expanded() ?? false;
   const running = () => props.streaming && props.tools.some((item) => toolStatus(item, true).status === "running");
-  const title = () => `${props.tools.length} 次工具调用`;
+  const title = () => t("timeline.toolCalls", { count: props.tools.length });
 
   return (
     <TraceCollapsible
@@ -484,9 +485,9 @@ function OutputStep(props: { message: ConversationMessage; streaming: boolean })
   const body = useMessageBody(() => props.message, false, () => props.streaming);
   return (
     <View class="min-w-0 gap-2">
-      {props.message.role === "error" && <View class="flex-row items-center gap-1.5 text-destructive"><Icon name="circleAlert" size={14} /><Text class="text-xs font-medium text-destructive">处理未完成</Text></View>}
+      {props.message.role === "error" && <View class="flex-row items-center gap-1.5 text-destructive"><Icon name="circleAlert" size={14} /><Text class="text-xs font-medium text-destructive">{t("timeline.status.failed")}</Text></View>}
       <If when={!!body.text()}><MarkdownView markdown={body.text()} streaming={props.streaming || body.remaining()} class={props.message.role === "error" ? "text-destructive" : undefined} /></If>
-      {body.remaining() && (!props.message.id.startsWith("nsh-native:") || !!body.error()) && <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>{body.reading() ? "读取中…" : body.error() ? "重试读取正文" : "展开更多正文"}</Button>}
+      {body.remaining() && (!props.message.id.startsWith("nsh-native:") || !!body.error()) && <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>{body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMoreBody")}</Button>}
       {!!body.error() && <Text class="text-xs text-destructive">{body.error()}</Text>}
     </View>
   );
@@ -530,7 +531,13 @@ function duration(milliseconds: number) {
   const hours = Math.floor((total % 86_400) / 3_600);
   const minutes = Math.floor((total % 3_600) / 60);
   const seconds = total % 60;
-  return `用时${days ? `${days}天` : ""}${days || hours ? `${hours}小时` : ""}${minutes || hours || days ? `${minutes}分` : ""}${seconds}秒`;
+  const parts = [
+    days ? t("timeline.duration.days", { count: days }) : "",
+    days || hours ? t("timeline.duration.hours", { count: hours }) : "",
+    minutes || hours || days ? t("timeline.duration.minutes", { count: minutes }) : "",
+    t("timeline.duration.seconds", { count: seconds }),
+  ].join("");
+  return t("timeline.duration.took", { duration: parts });
 }
 
 function messageDuration(row: ConversationRow) {
@@ -540,7 +547,7 @@ function messageDuration(row: ConversationRow) {
   const user = row.timeline.find((item) => item.role === "user");
   return user?.turnStartedAt != null && row.message.turnFinishedAt != null && row.message.turnFinishedAt >= user.turnStartedAt
     ? duration(row.message.turnFinishedAt - user.turnStartedAt)
-    : "处理过程";
+    : t("timeline.process");
 }
 
 function ConversationRunStatus(props: { row: ConversationRow }) {
@@ -636,7 +643,7 @@ export function TraceRow(props: {
       </If>
       {body.remaining() && (!message().id.startsWith("nsh-native:") || !!body.error()) && (
         <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
-          {body.reading() ? "读取中…" : body.error() ? "重试读取正文" : "展开更多正文"}
+          {body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMoreBody")}
         </Button>
       )}
       {!!body.error() && <Text class="text-xs text-destructive">{body.error()}</Text>}
@@ -682,7 +689,7 @@ export function TraceRow(props: {
           </If>
           {body.remaining() && (!message().id.startsWith("nsh-native:") || !!body.error()) && (
             <Button class={QUIET_BUTTON + " mt-1 self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
-              {body.reading() ? "读取中…" : body.error() ? "重试读取正文" : "展开更多正文"}
+              {body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMoreBody")}
             </Button>
           )}
         </View>
@@ -729,18 +736,18 @@ export function TraceRow(props: {
           </View>
         </If>
 
-        {streaming() && !processOwnsStatus() && (
+        <If when={streaming() && !processOwnsStatus()}>
           <ConversationRunStatus row={props.row} />
-        )}
-        {!streaming() && !terminal() && props.row.process.length > 0 && !message().text && (
+        </If>
+        <If when={!streaming() && !terminal() && props.row.process.length > 0 && !message().text}>
           <ConversationRunStatus row={props.row} />
-        )}
+        </If>
 
-        {!streaming() && !error() && own() && !!body.text().trim() && (
+        <If when={!streaming() && !error() && own() && !!body.text().trim()}>
           <View class="flex-row items-center">
             <CopyButton value={body.text()} size="sm" />
           </View>
-        )}
+        </If>
       </View>
     </View>
     </If>

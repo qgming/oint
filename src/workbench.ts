@@ -27,6 +27,7 @@ import {
 import { createImageUrlCache, type ImageUrlLease } from "./design/image-urls";
 import { parseCollaborationResult, type CollaborationInput, type CollaborationTool } from "./collaboration/types";
 import { watchWorkbench, type ChangeScope } from "./workbench-changes";
+import { t } from "./i18n";
 export { hasWorkbenchChange } from "./workbench-changes";
 
 // Rust's generated DTOs are the only wire contract, including Option/null.
@@ -52,7 +53,7 @@ export const NATIVE_TRANSCRIPT_MESSAGE_PREFIX = "nsh-native:";
 function nativeMessageParts(id: string): string[] | null {
   if (!id.startsWith(NATIVE_TRANSCRIPT_MESSAGE_PREFIX)) return null;
   const parts: unknown = JSON.parse(decodeURIComponent(id.slice(NATIVE_TRANSCRIPT_MESSAGE_PREFIX.length)));
-  if (!Array.isArray(parts) || parts.length !== 4 || !parts.every((part) => typeof part === "string")) throw new Error("原生消息标识无效");
+  if (!Array.isArray(parts) || parts.length !== 4 || !parts.every((part) => typeof part === "string")) throw new Error(t("conversation.collaboration.nativeIdentityInvalid"));
   return parts;
 }
 

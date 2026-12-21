@@ -8,6 +8,7 @@ import { isActive } from "../navigation/navigation";
 import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "../conversation/message-window";
 import { seedPrewarmedCatalogs } from "../agents/models";
 import { sessionDefaults } from "../configuration";
+import { applyLanguage, LANGUAGE_PREFERENCE, languageRevision, shouldApplyStartupLanguage, t } from "../i18n";
 import { reconcileOverview } from "./overview";
 import { MAX_TOTAL_ATTACHMENT_BYTES, pasteAttachments, pickAttachments } from "../conversation/attachments";
 import type { PasteEvent } from "nsh";
@@ -53,6 +54,7 @@ export function createWorkspace() {
   const editTarget = signal<EditTarget>(null);
   const page = signal<MessageWindow | null>(null);
   const ready = signal(false);
+  const languageReady = signal(false);
   const busy = signal(false);
   const configurationBusy = signal(false);
   const error = signal(EMPTY);
@@ -160,7 +162,7 @@ export function createWorkspace() {
     || state().sessions.some((session) => session.id === sessionId && !session.archived);
   const mergeAttachments = (existing: Attachment[], incoming: Attachment[]) => {
     const merged = [...new Map([...existing, ...incoming].map((attachment) => [attachment.id, attachment])).values()];
-    if (merged.reduce((total, attachment) => total + attachment.size, 0) > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error("每条消息的附件总大小不能超过 10 MiB");
+    if (merged.reduce((total, attachment) => total + attachment.size, 0) > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error(t("workspace.error.attachmentTotal"));
     return merged;
   };
   const addAttachments = async () => {
@@ -295,7 +297,7 @@ export function createWorkspace() {
             ensureCurrent();
             const older = await messages(id, before);
             ensureCurrent();
-            if (older.runtimeId !== incoming.runtimeId || older.sessionId !== id) throw new Error("会话记录来源已变化，请重新加载。");
+            if (older.runtimeId !== incoming.runtimeId || older.sessionId !== id) throw new Error(t("workspace.error.historyChanged"));
             return older;
           };
           let result = await fillLatestGap(incoming, current, readOlder);
@@ -368,6 +370,7 @@ export function createWorkspace() {
         if (catalogChanged) void loadCatalog();
       }, "all");
       void loadCatalog();
+      const startupLanguageRevision = languageRevision();
       const saved = await preferences().catch((reason) => { showError(reason); return []; });
       if (disposed) return;
       const values = new Map(saved.map(({ key, value }) => [key, value]));
@@ -381,6 +384,8 @@ export function createWorkspace() {
         ?? current.sessions.reduce<Session | undefined>((latest, item) => !item.archived && !item.collaborationRootId
           && (!latest || item.updatedAt > latest.updatedAt) ? item : latest, undefined);
       batch(() => {
+        if (shouldApplyStartupLanguage(startupLanguageRevision, touchedPreferences.has(LANGUAGE_PREFERENCE))) applyLanguage(values.get(LANGUAGE_PREFERENCE));
+        languageReady.set(true);
         if (!touchedPreferences.has("sidebarWidth") && sidebarWidth() == null && storedWidth >= SIDEBAR.min && storedWidth <= SIDEBAR.max) sidebarWidth.set(storedWidth);
         if (!touchedPreferences.has("inspectorWidth") && inspectorWidth() == null && storedInspector >= INSPECTOR.min && storedInspector <= INSPECTOR.max) inspectorWidth.set(storedInspector);
         if (!touchedPreferences.has("sidebarOpen")) sidebarOpen.set(values.get("sidebarOpen") !== "false");
@@ -395,7 +400,7 @@ export function createWorkspace() {
             if (storedSession !== initialSession.id) persist("selectedSession", initialSession.id);
           } else {
             const session = {
-              id: DRAFT_HOME_SESSION_ID, projectId: EMPTY, title: "新会话", ...sessionDefaults(catalog()),
+              id: DRAFT_HOME_SESSION_ID, projectId: EMPTY, title: t("workspace.newSession"), ...sessionDefaults(catalog()),
               reasoningEffort: "", executionMode: "native", status: "idle", createdAt: Date.now(), updatedAt: Date.now(), archived: false,
             };
             pendingSession.set(session);
@@ -511,7 +516,7 @@ export function createWorkspace() {
     const ids = new Set(target.kind === "delete" ? [target.session.id, ...state().sessions.filter((item) => item.collaborationRootId === target.session.id).map((item) => item.id)]
       : state().sessions.filter((item) => item.projectId === projectId).map((item) => item.id));
     const removed = target.kind === "delete" ? await deleteSession(target.session.id) : await removeProject(target.project.id);
-    if (!removed) throw new Error("未能删除记录，请重试。");
+    if (!removed) throw new Error(t("workspace.error.deleteFailed"));
     drafts.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
     attachmentDrafts.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
     queued.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
@@ -654,7 +659,7 @@ export function createWorkspace() {
     error.set(EMPTY);
     try {
       const currentSession = state().sessions.find((entry) => entry.id === id);
-      if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) throw new Error("会话状态已变化，消息仍保留在队列中。");
+      if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) throw new Error(t("workspace.error.stateChanged"));
       await startTurn(id, command, item.text, item.attachments ?? []);
       queued.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== item.id) }));
       if (selectedSession() === id) {
@@ -678,7 +683,7 @@ export function createWorkspace() {
       if (current?.sessionId === id && !current.activeTurnId && !isActive(state().sessions.find((entry) => entry.id === id)?.status ?? "")) return;
       await new Promise<void>((resolve) => setTimeout(resolve, 100));
     }
-    throw new Error("当前回复仍在停止，请稍后再发送。");
+    throw new Error(t("workspace.error.stillStopping"));
   };
   const sendQueuedNow = async (messageId: string) => {
     if (queueTask || disposed) return;
@@ -695,14 +700,14 @@ export function createWorkspace() {
       const activeTurnId = page()?.sessionId === id ? page()?.activeTurnId : null;
       if (activeTurnId) {
         const cancelled = await cancelTurn(id, activeTurnId);
-        if (!cancelled) throw new Error("当前回复未能停止，请稍后重试。");
+        if (!cancelled) throw new Error(t("workspace.error.stopFailed"));
         await waitForTurnToStop(id);
       } else {
         await refresh();
       }
       const currentSession = state().sessions.find((entry) => entry.id === id);
       if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) {
-        throw new Error("会话仍在处理中，消息已保留在队列中。");
+        throw new Error(t("workspace.error.stillProcessing"));
       }
       await startTurn(id, command, item.text, item.attachments ?? []);
       queued.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== messageId) }));
@@ -729,7 +734,7 @@ export function createWorkspace() {
   });
 
   return {
-    state, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded,
+    state, projects, sessions, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
     inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
     sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, search, searchOpen, archivedView,
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,

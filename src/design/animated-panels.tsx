@@ -1,6 +1,7 @@
 import { cleanup, reduceMotion, signal, View, type JSX } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { drawerShellStyle, SIDEBAR_DURATION_MS } from "./motion";
+import { t } from "../i18n";
 
 export interface DrawerAnimator {
   mounted(): boolean;
@@ -78,7 +79,7 @@ export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
     <ResizablePanelGroup testID="workbench-panels" axis="horizontal" class="min-h-0 flex-1 overflow-hidden"
       onLayout={({ bounds }) => height.set(bounds.size.height)}
       handleClass="bg-transparent group-hover:bg-muted-foreground/50 group-active:bg-primary group-focus-visible:bg-muted-foreground"
-      handleAccessibilityLabel="调整工作区侧边栏宽度"
+      handleAccessibilityLabel={t("design.resizeSidebar")}
       renderHandle={({ index }) => <View
         testID={`workbench-resize-${props.sidebarAnimator.visible() && index === 0 ? "sidebar" : "inspector"}`}
         focusable={false}

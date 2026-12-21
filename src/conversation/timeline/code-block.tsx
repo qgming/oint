@@ -4,6 +4,7 @@ import { FOCUS } from "../../design/controls";
 import { Icon } from "../../design/icons";
 import type { ToolDiff } from "./tool-presentation";
 import { Hint } from "../../design/hint";
+import { t } from "../../i18n";
 
 export function CopyButton(props: {
   value: string;
@@ -31,7 +32,7 @@ export function CopyButton(props: {
 
   const buttonSize = props.size === "sm" ? "h-7 w-7 rounded-md" : "h-6 w-6 rounded-[5px]";
   const iconSize = props.size === "sm" ? 14 : 13;
-  const label = () => copied() ? (props.copiedLabel ?? "已复制") : (props.label ?? "复制");
+  const label = () => copied() ? (props.copiedLabel ?? t("timeline.copied")) : (props.label ?? t("timeline.copy"));
 
   return (
     <Button
@@ -130,7 +131,7 @@ export function DiffCodeBlock(props: { diff: ToolDiff; testID?: string }) {
     >
       <View class="flex-row items-center gap-2 px-2.5 pt-2.5 pb-1.5">
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-          {props.diff.path || "输出"}
+          {props.diff.path || t("timeline.detail.output")}
         </Text>
         <View class="shrink-0 flex-row items-center gap-1.5">
           <Text class="text-[11px] font-medium text-[#157347] dark:text-[#3fb950]">+{props.diff.additions}</Text>

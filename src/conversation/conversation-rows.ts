@@ -2,6 +2,8 @@ import type { CollaborationState, TeamLetter } from "../collaboration/types";
 import type { Message } from "../workbench";
 import { presentTool } from "./timeline/tool-presentation";
 import { reuseRows, sameItems, sameRecord } from "../records";
+import { utf8Bytes } from "../utf8";
+import { locale, t } from "../i18n";
 
 export interface ConversationRow {
   key: string;
@@ -103,9 +105,9 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
         backend: agent?.backend || "", turnStatus: letter.error ? "failed" : letter.delivered ? "completed" : "running",
         toolName: letter.kind === "receipt" ? "oint_delegate.received" : "oint_team",
         toolStatus: letter.error ? "error" : letter.delivered ? "completed" : letter.turn === "dispatching" ? "running" : "queued", toolInput: input,
-        toolInputBytes: new TextEncoder().encode(input).length, contentVersion: 0, text,
-        textBytes: new TextEncoder().encode(text).length, textTruncated: body.length > text.length,
-        collaborationTitle: `消息来自@${agent?.name || letter.from}`,
+        toolInputBytes: utf8Bytes(input), contentVersion: 0, text,
+        textBytes: utf8Bytes(text), textTruncated: body.length > text.length,
+        collaborationTitle: t("timeline.agent.received", { name: agent?.name || letter.from }),
         collaborationKind: letter.kind === "receipt" ? "received" : "message",
         collaborationAgentId: letter.from,
       } as ConversationMessage;
@@ -119,9 +121,9 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
       id: `delegation-${task.taskId}`, sequence: sequence + 1, role: "tool", createdAt: task.createdAt,
       turnId: taskTurnId(task, indexes), turnStartedAt: null, turnFinishedAt: null,
       backend: agent?.backend || "", turnStatus: "completed",
-      toolName: "spawn_agent", toolStatus: task.status, toolInput: input, toolInputBytes: new TextEncoder().encode(input).length,
-      contentVersion: 0, text, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
-      collaborationTitle: `派遣@${agent?.name || task.childSessionId}`, collaborationKind: "delegation",
+      toolName: "spawn_agent", toolStatus: task.status, toolInput: input, toolInputBytes: utf8Bytes(input),
+      contentVersion: 0, text, textBytes: utf8Bytes(text), textTruncated: false,
+      collaborationTitle: t("timeline.agent.dispatch", { name: agent?.name || task.childSessionId }), collaborationKind: "delegation",
       collaborationAgentId: task.childSessionId,
     } as ConversationMessage;
   });
@@ -206,9 +208,12 @@ export function createConversationRows() {
   let savedTurn: string | null | undefined;
   let savedCollaboration: CollaborationState | null | undefined;
   let savedSession = "";
+  let savedLocale = locale();
   return (messages: Message[], activeTurnId?: string | null, collaboration?: CollaborationState | null, sessionId = collaboration?.root ?? ""): ConversationRow[] => {
     let next: ConversationRow[] | undefined;
-    if (savedTurn === activeTurnId && savedCollaboration === collaboration && savedSession === sessionId) {
+    const displayLocale = locale();
+    const languageChanged = displayLocale !== savedLocale;
+    if (!languageChanged && savedTurn === activeTurnId && savedCollaboration === collaboration && savedSession === sessionId) {
       let changedAt = 0;
       while (changedAt < savedMessages.length && changedAt < messages.length && savedMessages[changedAt] === messages[changedAt]) changedAt += 1;
       if (changedAt === savedMessages.length && changedAt === messages.length) next = savedRows;
@@ -255,6 +260,7 @@ export function createConversationRows() {
     savedTurn = activeTurnId;
     savedCollaboration = collaboration;
     savedSession = sessionId;
+    savedLocale = displayLocale;
     return savedRows;
   };
 }

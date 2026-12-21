@@ -3,6 +3,7 @@ import { Button, Input } from "nsh/base";
 import { FIELD, OUTLINE_BUTTON, QUIET_BUTTON } from "../../design/controls";
 import { Icon } from "../../design/icons";
 import type { Approval } from "../../workbench";
+import { t } from "../../i18n";
 
 export type FormAnswers = (string[] | null)[];
 
@@ -28,7 +29,7 @@ export function ApprovalFields(props: ApprovalFieldsProps) {
   };
   return <>
     {props.request.questions.map((question, index) => <View class="gap-2">
-      <Text class="text-xs font-medium">{question.label}{question.required ? " (必填)" : ""}{question.multiple ? "（可多选）" : ""}</Text>
+      <Text class="text-xs font-medium">{question.label}{question.required ? t("conversation.field.required") : ""}{question.multiple ? t("conversation.field.multiple") : ""}</Text>
       {!!question.description && <Text class="text-xs text-muted-foreground">{question.description}</Text>}
       {question.options.map((option, position) => <Button testID={`option-${props.request.id}-${index}-${position}`}
         class={OUTLINE_BUTTON + " justify-start selected:bg-accent"} selected={selected(index, option.id)}
@@ -38,11 +39,11 @@ export function ApprovalFields(props: ApprovalFieldsProps) {
       </Button>)}
       {!question.field?.hasOptions && <Input testID={`answer-${props.request.id}-${index}`} class={FIELD}
         value={question.options.length && question.options.some((option) => selected(index, option.id)) ? "" : props.answers[index]?.[0] ?? ""}
-        accessibilityLabel={question.label} placeholder={question.options.length ? "其他回答" : "输入回答"}
+        accessibilityLabel={question.label} placeholder={question.options.length ? t("conversation.field.other") : t("conversation.field.placeholder")}
         masked={question.secret} disabled={props.disabled} onChange={({ value }) => props.onChange(index, [value])} />}
       {!question.required && props.answers[index] != null && <Button class={QUIET_BUTTON + " self-start"}
-        testID={`clear-${props.request.id}-${index}`} accessibilityLabel={"清除选择: " + question.label}
-        disabled={props.disabled} onPress={() => props.onChange(index, null)}>清除选择</Button>}
+        testID={`clear-${props.request.id}-${index}`} accessibilityLabel={t("conversation.field.clearLabel", { label: question.label })}
+        disabled={props.disabled} onPress={() => props.onChange(index, null)}>{t("conversation.field.clear")}</Button>}
       {!!props.issues[index] && <Text accessibilityLiveRegion="polite" class="text-xs text-destructive">{props.issues[index]}</Text>}
     </View>)}
   </>;

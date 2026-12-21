@@ -1,5 +1,9 @@
-import { expect, test } from "nsh/test";
+import { afterEach, beforeEach, expect, test } from "nsh/test";
+import { applyLanguage } from "../src/i18n";
 import { createUpdateController, type UpdateDependencies } from "../src/settings/update-controller";
+
+beforeEach(() => applyLanguage("zh-CN"));
+afterEach(() => applyLanguage(null));
 
 const availableUpdate = { version: "0.2.1", url: "https://example.test/oint.zip", canInstall: true, shell: false };
 
@@ -29,6 +33,18 @@ test("update checks start only when requested and startup is idempotent", async 
   expect(controller.status()).toBe("available");
   await controller.check();
   expect(calls.checks).toBe(2);
+  controller.dispose();
+});
+
+test("update checks request release notes in the app language", async () => {
+  const locales: string[] = [];
+  const { controller } = controllerFixture({
+    check: async (options) => { locales.push(options?.locale ?? ""); return availableUpdate; },
+  });
+  await controller.check();
+  applyLanguage("en");
+  await controller.check();
+  expect(locales).toEqual(["zh-CN", "en"]);
   controller.dispose();
 });
 

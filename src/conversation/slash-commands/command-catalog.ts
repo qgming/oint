@@ -1,4 +1,5 @@
 import type { CliCommand, CommandCatalog } from "../../workbench";
+import { t } from "../../i18n";
 
 export interface CommandSource {
   sessionId: string;
@@ -60,7 +61,7 @@ export function createCommandCatalogCache(
     if (pending) return pending;
     const saved = !refresh && peek(source);
     if (saved) return Promise.resolve(saved);
-    if (requests.size >= limit) return Promise.reject(new Error("CLI 指令正在读取，请稍后重试。"));
+    if (requests.size >= limit) return Promise.reject(new Error(t("conversation.slash.busy")));
     const request = Promise.resolve().then(() => loader(source, refresh)).then((catalog) => {
       entries.delete(key);
       entries.set(key, { catalog, updatedAt: now() });

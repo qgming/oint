@@ -8,10 +8,11 @@ import { createGitView } from "./controller";
 import type { ChangeRow } from "./changes";
 import { listSnapshot, type ListSnapshot } from "../../list-source";
 import { Hint } from "../../design/hint";
+import { t } from "../../i18n";
 
 function Counts(props: { value?: ChangeStats | null }) {
   return <View class="shrink-0 flex-row gap-1.5 text-[11px]">
-    {props.value?.binary ? <Text class="text-muted-foreground">二进制</Text> : props.value && <>
+    {props.value?.binary ? <Text class="text-muted-foreground">{t("inspector.git.binary")}</Text> : props.value && <>
       <Text class="text-emerald-600 dark:text-emerald-400">+{props.value.added}</Text>
       <Text class="text-destructive">−{props.value.removed}</Text>
     </>}
@@ -54,13 +55,13 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
   });
   const canCommit = () => !!props.project && !busy() && commitMessage().trim().length > 0 && (stagedCount() > 0 || amend());
   const notice = () => {
-    if (!props.project) return "请先选择项目。";
+    if (!props.project) return t("inspector.git.selectProject");
     if (error()) return error();
-    if (busy()) return "正在读取…";
-    if (selected()?.file.conflicted) return "请先在项目中解决合并冲突。";
-    if (selected()?.stats?.binary) return "二进制文件无法显示文本差异。";
-    if (selected() && !patch().includes("@@ ")) return "没有可显示的文本差异。";
-    if (!selected() && !summary()?.files.length) return "没有文件更改。";
+    if (busy()) return t("inspector.git.reading");
+    if (selected()?.file.conflicted) return t("inspector.git.conflicts");
+    if (selected()?.stats?.binary) return t("inspector.git.binaryDiff");
+    if (selected() && !patch().includes("@@ ")) return t("inspector.git.noTextDiff");
+    if (!selected() && !summary()?.files.length) return t("inspector.git.noChanges");
     return "";
   };
 
@@ -68,10 +69,10 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
     <View class="min-h-10 min-w-0 flex-row items-center gap-1.5 border-b border-border px-2">
       {selected() ? (
         <>
-          <IconButton testID="git-back" icon="arrowLeft" label="返回更改列表" onPress={view.back} />
+          <IconButton testID="git-back" icon="arrowLeft" label={t("inspector.git.back")} onPress={view.back} />
           <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium" accessibilityLabel={caption()} tooltip={<Hint text={caption()} />}>{caption()}</Text>
           <Counts value={selected()?.stats} />
-          <IconButton testID="git-layout" icon="panelRight" selected={split()} label={split() ? "统一视图" : "并排视图"} onPress={() => split.set(!split())} />
+          <IconButton testID="git-layout" icon="panelRight" selected={split()} label={split() ? t("inspector.git.unified") : t("inspector.git.split")} onPress={() => split.set(!split())} />
         </>
       ) : props.grouped && props.project && summary() ? (
         <>
@@ -99,7 +100,7 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
           )}
         </>
       )}
-      <IconButton testID="git-refresh" label="刷新更改" icon="refresh" disabled={!props.project || busy()} onPress={view.refresh} />
+      <IconButton testID="git-refresh" label={t("inspector.git.refresh")} icon="refresh" disabled={!props.project || busy()} onPress={view.refresh} />
     </View>
 
     {!!notice() && <Text testID="git-notice" accessibilityLiveRegion="polite" class={"px-3 py-3 text-xs " + (error() ? "text-destructive" : "text-muted-foreground")}>{notice()}</Text>}
@@ -111,7 +112,7 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
             {!!item().group && <Text class="px-1.5 pb-1 pt-3 text-[11px] font-medium text-muted-foreground">{item().group}</Text>}
             <View class="min-w-0 flex-row items-center">
               {props.grouped && !item().file.conflicted && <Button testID={"git-toggle-" + item().mode + "-" + item().file.path}
-                class="h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-accent" accessibilityLabel={(item().mode === "staged" ? "取消暂存：" : "暂存：") + item().file.path}
+                class="h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-accent" accessibilityLabel={item().mode === "staged" ? t("inspector.git.unstage", { path: item().file.path }) : t("inspector.git.stage", { path: item().file.path })}
                 disabled={busy()} onPress={() => view.stage(item())}>
                 <View class={`h-4 w-4 items-center justify-center rounded border ${item().mode === "staged" ? "border-primary bg-primary text-primary-foreground" : "border-input bg-background text-muted-foreground"}`}>
                   {item().mode === "staged" ? <Icon name="check" size={11} /> : <Icon name="plus" size={10} />}
@@ -137,8 +138,8 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
           testID="git-commit-message"
           multiline
           class="min-h-14 max-h-28 rounded-lg border border-input bg-card px-2.5 py-2 text-xs leading-4"
-          placeholder="输入提交信息…"
-          accessibilityLabel="提交信息"
+          placeholder={t("inspector.git.commitPlaceholder")}
+          accessibilityLabel={t("inspector.git.commitMessage")}
           value={commitMessage()}
           onChange={({ value }) => commitMessage.set(value)}
           disabled={busy()}
@@ -151,10 +152,10 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
             class="flex-row items-center gap-1.5"
             indicatorClass="h-4 w-4 items-center justify-center rounded border border-input bg-background checked:border-primary checked:bg-primary"
             indicator={amend() ? <Icon name="check" size={11} class="text-primary-foreground" /> : undefined}
-            accessibilityLabel="修补上次提交 (Amend)"
+            accessibilityLabel={t("inspector.git.amendAccessibility")}
             onChange={({ checked }) => amend.set(checked)}
           >
-            <Text class="text-[11px] text-muted-foreground">修补上次提交</Text>
+            <Text class="text-[11px] text-muted-foreground">{t("inspector.git.amend")}</Text>
           </Checkbox>
           <Button
             testID="git-commit-submit"
@@ -162,7 +163,7 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
             disabled={!canCommit()}
             onPress={view.commit}
           >
-            {stagedCount() > 0 ? `提交 (${stagedCount()})` : "提交"}
+            {stagedCount() > 0 ? t("inspector.git.commitWithCount", { count: stagedCount() }) : t("inspector.git.commit")}
           </Button>
         </View>
       </View>

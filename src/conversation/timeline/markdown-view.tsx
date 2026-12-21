@@ -1,4 +1,5 @@
 import { TextView, type TextViewClasses } from "nsh/base";
+import { t } from "../../i18n";
 
 const MARKDOWN_CLASSES: TextViewClasses = {
   root: "gap-2.5 text-sm leading-6",
@@ -18,7 +19,7 @@ const MUTED_MARKDOWN_CLASSES: TextViewClasses = {
   root: "gap-2 text-sm leading-6 text-muted-foreground",
 };
 
-const CODE_BLOCK_ACTIONS = [{ id: "copy", label: "复制" }];
+const codeBlockActions = () => [{ id: "copy", label: t("timeline.copy") }];
 const STREAMING_OPTIONS = { streaming: true };
 
 export function MarkdownView(props: {
@@ -32,7 +33,7 @@ export function MarkdownView(props: {
       markdown={props.markdown}
       options={props.streaming ? STREAMING_OPTIONS : undefined}
       classes={props.muted ? MUTED_MARKDOWN_CLASSES : MARKDOWN_CLASSES}
-      codeBlockActions={CODE_BLOCK_ACTIONS}
+      codeBlockActions={codeBlockActions()}
       links="open"
       selectable
       class={props.class}

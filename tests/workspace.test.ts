@@ -1,4 +1,5 @@
-import { expect, test } from "nsh/test";
+import { afterEach, expect, test } from "nsh/test";
+import { setLocale } from "nsh/i18n";
 import { resolve } from "path";
 import { pathToFileURL } from "url";
 import { pasteAttachments } from "../src/conversation/attachments";
@@ -7,7 +8,11 @@ import type { Message, Project, Session, SessionPage } from "../src/workbench";
 import { groupHistory, isActive, sessionStatus, visibleSessions } from "../src/navigation/navigation";
 import { latestWindow, olderWindow, type MessageWindow } from "../src/conversation/message-window";
 import { backendChoices, sessionDefaults } from "../src/configuration";
+import { applyLanguage } from "../src/i18n";
 import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
+
+setLocale("zh-CN");
+afterEach(() => { applyLanguage("zh-CN"); });
 
 test("renders an empty workbench, opens a project and creates a local session", async () => {
   const { app, model } = await openApp();
@@ -38,6 +43,40 @@ test("sidebar new session creates a user-home conversation without a project", a
   expect(model.overview.projects).toHaveLength(0);
   expect(model.overview.sessions).toHaveLength(1);
   expect(model.overview.sessions[0]?.projectId).toBe("");
+});
+
+test("saved English preference renders the workbench and settings in English", async () => {
+  const { app } = await openApp((model) => model.preferences.set("language", "en"));
+  expect(app.texts()).toContain("What should we build?");
+  expect(app.texts()).not.toContain("我们要构建什么？");
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-general");
+  await app.waitFor("id:settings-language");
+  expect(app.texts()).toContain("General");
+  expect(app.texts()).toContain("Language");
+  expect(app.texts()).toContain("Theme");
+  applyLanguage("zh-CN");
+});
+
+test("settings language switches the app to English and persists", async () => {
+  const { app, model } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-general");
+  await app.waitFor("id:settings-language");
+  expect(app.texts()).toContain("通用");
+  await app.press("id:settings-language");
+  await app.waitFor("text:English");
+  await app.press("text:English");
+  await app.waitUntil(() => model.preferences.get("language") === "en");
+  await app.waitUntil(() => app.texts().includes("General"));
+  expect(app.texts()).toContain("Language");
+  expect(app.texts()).toContain("Theme");
+  expect(app.texts()).not.toContain("通用");
+  await app.press("id:settings-language");
+  await app.waitFor("text:简体中文");
+  await app.press("text:简体中文");
+  await app.waitUntil(() => model.preferences.get("language") === "zh-CN");
+  await app.waitUntil(() => app.texts().includes("通用"));
 });
 
 test("built-in agent tools persist independent automatic-call switches", async () => {

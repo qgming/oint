@@ -59,7 +59,7 @@ const COPY = {
   zh: {
     openSurface: "打开侧栏内容", addSurface: "选择侧栏内容", openSurfaces: "已打开的内容",
     files: "文件", diff: "差异", git: "Git", agents: "子智能体", team: "Agent 团队", terminal: "终端",
-    close: "关闭", inspector: "右侧栏", unavailable: "当前版本尚未接入此功能",
+    close: "关闭", inspector: "右侧栏", collapse: "收起右侧栏", unavailable: "当前版本尚未接入此功能",
     selectProject: "选择文件项目", noProject: "添加项目后可浏览文件。", openFiles: "打开项目文件",
     parent: "返回上一级", refresh: "刷新文件", reading: "读取中…", retry: "重试",
     emptyDirectory: "此文件夹为空。", directoryTruncated: "此目录仅显示前 500 项。",
@@ -69,7 +69,7 @@ const COPY = {
   en: {
     openSurface: "Open a surface", addSurface: "Choose sidebar content", openSurfaces: "Open surfaces",
     files: "Files", diff: "Changes", git: "Git", agents: "Subagents", team: "Agent team", terminal: "Terminal",
-    close: "Close", inspector: "Right sidebar", unavailable: "This feature is not connected in the current version.",
+    close: "Close", inspector: "Right sidebar", collapse: "Collapse right sidebar", unavailable: "This feature is not connected in the current version.",
     selectProject: "Choose file project", noProject: "Add a project to browse its files.", openFiles: "Open project files",
     parent: "Go to parent directory", refresh: "Refresh files", reading: "Loading…", retry: "Retry",
     emptyDirectory: "This folder is empty.", directoryTruncated: "Only the first 500 entries are shown.",
@@ -292,7 +292,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
             testID={props.open() ? "toggle-inspector" : ""}
             icon="panelRightClose"
             expanded
-            label={props.language?.() === "en" ? "Collapse right sidebar" : "收起右侧栏"}
+            label={text().collapse}
             onPress={() => props.onOpenChange(false)}
           />
         </View>

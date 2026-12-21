@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { collaborationCopy, collaborationStatus } from "../src/collaboration/copy";
-import { activeDelegation, descendantAgents, descendantNativeAgents, parseCollaborationState, type CollaborationAgent } from "../src/collaboration/types";
+import { activeDelegation, descendantAgents, descendantNativeAgents, parseCollaborationState, reconcileCollaborationState, type CollaborationAgent } from "../src/collaboration/types";
 import { teamGraph } from "../src/inspector/team/graph";
 import { nativeMessages, nativeSelection } from "../src/collaboration/native/types";
 
@@ -96,4 +96,26 @@ test("native CLI child sessions remain distinct from Oint delegation and expose 
   expect(nativeMessages(native)[2]).toMatchObject({ toolName: "Read", toolStatus: "completed", toolInput: '{"path":"main.rs"}' });
   expect(nativeSelection(native)).toBe(JSON.stringify(["native", "root", "claude", "native-child"]));
   expect(() => parseCollaborationState(JSON.stringify({ ...empty, nativeAgents: [{ ...native, messages: [{ id: "bad" }] }] }))).toThrow();
+});
+
+test("collaboration reconciliation keeps previous identities for equal fresh snapshots", () => {
+  const agent = { id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "D:/work", status: "idle" };
+  const previous = { ...empty, nativeAgents: [], team: { id: "team-1", name: "Review", status: "active", minutes: "" }, agents: [agent] };
+  const equalSnapshot = {
+    ...previous,
+    nativeAgents: [] as typeof previous.nativeAgents,
+    board: [] as typeof previous.board,
+    receipts: [] as typeof previous.receipts,
+    agents: [{ ...agent }],
+  };
+  expect(reconcileCollaborationState(previous, equalSnapshot)).toBe(previous);
+
+  const nextAgent = { ...agent, status: "running" };
+  const changed = { ...equalSnapshot, agents: [nextAgent, { ...agent, id: "second" }] };
+  const reconciled = reconcileCollaborationState(previous, changed);
+  expect(reconciled).not.toBe(previous);
+  expect(reconciled.agents[0]).toBe(nextAgent);
+  expect(reconciled.nativeAgents).toBe(previous.nativeAgents);
+  expect(reconciled.team).toBe(previous.team);
+  expect(reconcileCollaborationState<null | typeof previous>(null, null)).toBe(null);
 });

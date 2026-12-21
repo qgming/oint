@@ -13,6 +13,7 @@ import { ThemePicker } from "./theme-picker";
 import { BuiltinTools } from "./builtin-tools";
 import { AboutSection } from "./about-section";
 import type { UpdateController } from "./update-controller";
+import { applyLanguage, LANGUAGE_PREFERENCE, t, type LanguagePreference, type TranslationKey } from "../i18n";
 
 export type SettingsPage = "general" | "cli" | "tools" | "archive" | "about";
 export type SettingsAppearance = "system" | "light" | "dark";
@@ -55,18 +56,18 @@ export interface SettingsDialogProps {
 const EMPTY_CATALOG: AgentCatalog = {
   backends: [], defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native",
 };
-const PAGES: readonly { id: SettingsPage; label: string; icon: IconName }[] = [
-  { id: "general", label: "通用", icon: "settings" },
-  { id: "cli", label: "Agent CLI", icon: "terminal" },
-  { id: "tools", label: "内置工具", icon: "code" },
-  { id: "archive", label: "归档", icon: "archive" },
-  { id: "about", label: "关于", icon: "file" },
-];
-const APPEARANCES: readonly { id: SettingsAppearance; label: string; icon: IconName }[] = [
-  { id: "light", label: "浅色", icon: "sun" },
-  { id: "dark", label: "深色", icon: "moon" },
-  { id: "system", label: "跟随系统", icon: "monitor" },
-];
+const PAGES = [
+  { id: "general", label: "settings.page.general", icon: "settings" },
+  { id: "cli", label: "settings.page.cli", icon: "terminal" },
+  { id: "tools", label: "settings.page.tools", icon: "code" },
+  { id: "archive", label: "settings.page.archive", icon: "archive" },
+  { id: "about", label: "settings.page.about", icon: "file" },
+] as const satisfies readonly { id: SettingsPage; label: TranslationKey; icon: IconName }[];
+const APPEARANCES = [
+  { id: "light", label: "settings.appearance.light", icon: "sun" },
+  { id: "dark", label: "settings.appearance.dark", icon: "moon" },
+  { id: "system", label: "settings.appearance.system", icon: "monitor" },
+] as const satisfies readonly { id: SettingsAppearance; label: TranslationKey; icon: IconName }[];
 const POPUP = "rounded-lg border border-border bg-background p-1 text-foreground shadow-lg";
 const OPTION = `h-9 flex-row items-center rounded-md px-3 text-left text-sm hover:bg-accent disabled:opacity-40 ${FOCUS}`;
 export function SettingsDialog(props: SettingsDialogProps) {
@@ -85,6 +86,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const discardPrompt = signal(false);
   const styles = signal<ThemeSelection>({ light: "classic", dark: "classic" });
   const appearance = signal<SettingsAppearance>("system");
+  const language = signal<LanguagePreference>("system");
   const preferencesReady = signal(false);
   const preferencesLoading = signal(false);
   const preferenceSaving = signal(false);
@@ -148,6 +150,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
       styles.set(readTheme(values));
       appearance.set(mode);
       setColorScheme(mode);
+      const storedLanguage = values.get(LANGUAGE_PREFERENCE);
+      const preference = storedLanguage === "zh-CN" || storedLanguage === "en" ? storedLanguage : "system";
+      language.set(preference);
+      applyLanguage(preference);
       preferencesReady.set(true);
     } catch (reason) {
       if (!disposed && request === preferenceRequest) preferenceError.set(message(reason));
@@ -217,7 +223,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     }
   };
   const saveBackend: SettingsDialogActions["configureBackend"] = async (...configuration) => {
-    if (catalogBusy() || !catalogReady()) throw new Error("请等待当前 CLI 操作完成后重试。");
+    if (catalogBusy() || !catalogReady()) throw new Error(t("settings.retryAfterCli"));
     saving.set(configuration[0]);
     try {
       const next = await props.actions.configureBackend(...configuration);
@@ -235,7 +241,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     preferenceSaving.set(true);
     preferenceError.set("");
     try {
-      if (!await props.actions.setPreference(key, value)) throw new Error("偏好设置未保存，请重试。");
+      if (!await props.actions.setPreference(key, value)) throw new Error(t("settings.preferenceFailed"));
       if (disposed) return;
       apply();
     } catch (reason) {
@@ -244,6 +250,14 @@ export function SettingsDialog(props: SettingsDialogProps) {
       if (!disposed) preferenceSaving.set(false);
     }
   };
+  const chooseLanguage = (next: LanguagePreference) => {
+    if (language() === next) return;
+    void writePreference(LANGUAGE_PREFERENCE, next, () => {
+      language.set(next);
+      applyLanguage(next);
+    });
+  };
+  const languageLabel = (value: LanguagePreference) => value === "zh-CN" ? t("settings.language.zh") : value === "en" ? t("settings.language.en") : t("settings.language.system");
   const chooseAppearance = (mode: SettingsAppearance) => {
     if (appearance() === mode) return;
     void writePreference("appearance", mode, () => {
@@ -275,7 +289,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     archiveSaved.set("");
     try {
       await props.onRestoreSession(id);
-      if (!disposed) archiveSaved.set("会话已恢复，可在最近会话中继续查看。");
+      if (!disposed) archiveSaved.set(t("settings.archive.restored"));
     } catch (reason) {
       if (!disposed) archiveError.set(message(reason));
     } finally {
@@ -283,71 +297,77 @@ export function SettingsDialog(props: SettingsDialogProps) {
     }
   };
 
-  return <Dialog testID="settings-dialog" open={props.open} animation="fade" accessibilityLabel="设置"
-    accessibilityDescription="通用、Agent CLI、内置工具、归档与关于。"
+  return <Dialog testID="settings-dialog" open={props.open} animation="fade" accessibilityLabel={t("settings.title")}
+    accessibilityDescription={t("settings.description")}
     closeOnEscape={!dirty() && !working()} closeOnBackdropPress={!dirty() && !working()}
     closeOnSwipe={!dirty() && !working()} onCancel={() => { if (dirty() && !working()) discardPrompt.set(true); }}
     onOpenChange={({ open }) => props.onOpenChange(open)} backdropClass="bg-black/30"
     class="m-auto h-[86%] max-h-[640px] w-[92%] max-w-[880px] overflow-hidden rounded-2xl border border-border bg-background text-foreground shadow-xl">
     <View class="min-h-0 flex-1 flex-row">
       <View class="w-[200px] shrink-0 bg-sidebar max-md:w-[156px]">
-        <View class="h-[60px] justify-center px-5"><Text role="header" class="text-[17px] font-semibold">设置</Text></View>
+        <View class="h-[60px] justify-center px-5"><Text role="header" class="text-[17px] font-semibold">{t("settings.title")}</Text></View>
         <Scroll class="min-h-0 flex-1" contentClass="px-2 pb-3">
-          <Tabs orientation="vertical" accessibilityLabel="设置页面" class="gap-0.5">
-            {PAGES.map((item) => <Tab testID={`settings-tab-${item.id}`} accessibilityLabel={item.label} selected={page() === item.id}
+          <Tabs orientation="vertical" accessibilityLabel={t("settings.tabsLabel")} class="gap-0.5">
+            {PAGES.map((item) => <Tab testID={`settings-tab-${item.id}`} accessibilityLabel={t(item.label)} selected={page() === item.id}
               class={`group min-h-8 flex-row items-center gap-2 rounded-lg px-3 py-2 text-muted-foreground hover:bg-accent hover:text-foreground selected:bg-accent selected:text-foreground ${FOCUS}`}
-              onPress={() => selectPage(item.id)}><Icon name={item.icon} size={16} /><Text class="text-[13px]">{item.label}</Text></Tab>)}
+              onPress={() => selectPage(item.id)}><Icon name={item.icon} size={16} /><Text class="text-[13px]">{t(item.label)}</Text></Tab>)}
           </Tabs>
         </Scroll>
         <Text class="px-5 pb-4 text-[11px] text-muted-foreground">Oint</Text>
       </View>
       <View class="min-h-0 min-w-0 flex-1">
         <View class="h-[60px] shrink-0 flex-row items-center gap-3 px-5">
-          <Text role="header" class="flex-1 text-[17px] font-semibold">{PAGES.find((item) => item.id === page())?.label}</Text>
-          <Button testID="settings-close" accessibilityLabel="关闭设置" disabled={working()} class={`h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={close}><Icon name="close" size={16} /></Button>
+          <Text role="header" class="flex-1 text-[17px] font-semibold">{t(PAGES.find((item) => item.id === page())!.label)}</Text>
+          <Button testID="settings-close" accessibilityLabel={t("settings.close")} disabled={working()} class={`h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={close}><Icon name="close" size={16} /></Button>
         </View>
         <Scroll ref={body} testID="settings-body" class="min-h-0 flex-1" contentClass="px-5 pb-6">
-          <View class="flex-col" role="tabpanel" accessibilityLabel="通用" testID="settings-page-general" style={{ display: page() === "general" ? "flex" : "none" }}>
-            <SettingRow label="主题">
-              <Tabs orientation="horizontal" accessibilityLabel="主题" class="shrink-0 flex-row gap-0.5 rounded-full bg-muted p-1">
-                {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={item.label} selected={appearance() === item.id} disabled={preferenceDisabled()}
+          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.general")} testID="settings-page-general" style={{ display: page() === "general" ? "flex" : "none" }}>
+            <SettingRow label={t("settings.general.language")}>
+              <Select testID="settings-language" accessibilityLabel={t("settings.general.language")} class="w-[180px]" value={language()} items={(["system", "zh-CN", "en"] as const).map((value) => ({ value, title: languageLabel(value) }))} disabled={preferenceDisabled()}
+                onChange={({ value }) => { if (value === "system" || value === "zh-CN" || value === "en") chooseLanguage(value); }}
+                trigger={<View class={FIELD + " h-9 w-[180px] flex-row items-center gap-2"}><Icon name="globe" size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{languageLabel(language())}</Text><Icon name="chevronDown" size={13} /></View>}
+                popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
+            </SettingRow>
+            <SettingRow label={t("settings.general.theme")}>
+              <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted p-1">
+                {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={t(item.label)} selected={appearance() === item.id} disabled={preferenceDisabled()}
                   class={`group min-h-8 flex-row items-center gap-1.5 rounded-full px-3 text-muted-foreground selected:bg-background selected:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
-                  <Icon name={item.icon} size={13} /><Text class="text-xs">{item.label}</Text>
+                  <Icon name={item.icon} size={13} /><Text class="text-xs">{t(item.label)}</Text>
                 </Tab>)}
               </Tabs>
             </SettingRow>
             <PreferenceFeedback error={preferenceError()} onRetry={() => { void loadPreferences(); }} />
             <ThemePicker value={styles()} disabled={preferenceDisabled()} onChange={chooseStyle} />
           </View>
-          <View class="flex-col" role="tabpanel" accessibilityLabel="Agent CLI" testID="settings-page-cli" style={{ display: page() === "cli" ? "flex" : "none" }}>
+          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.cli")} testID="settings-page-cli" style={{ display: page() === "cli" ? "flex" : "none" }}>
             <View testID="settings-defaults-card" class="rounded-xl bg-muted-surface px-4 py-1">
-              <SettingRow label="默认 CLI">
-                <Select testID="default-backend" accessibilityLabel="默认 CLI" class="w-[224px]" value={backendDraft()} items={backendChoices(catalog())} disabled={catalogBusy() || !catalogReady()}
+              <SettingRow label={t("settings.cli.defaultCli")}>
+                <Select testID="default-backend" accessibilityLabel={t("settings.cli.defaultCli")} class="w-[224px]" value={backendDraft()} items={backendChoices(catalog())} disabled={catalogBusy() || !catalogReady()}
                   onChange={({ value }) => { if (value) { backendDraft.set(value); void saveDefaults(value, permissionDraft()); } }}
                   trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><AgentIcon backend={backendDraft()} size={16} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{backendLabel(backendDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
                   popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View testID={"default-backend-option-" + item.value} class="h-9 flex-row items-center gap-2"><AgentIcon backend={item.value} size={16} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
               </SettingRow>
-              <SettingRow label="默认权限">
-                <Select testID="default-permission" accessibilityLabel="默认权限模式" class="w-[224px]" value={permissionDraft()} items={PERMISSION_MODES.map((mode) => ({ value: mode.id, title: mode.label }))} disabled={catalogBusy() || !catalogReady()}
+              <SettingRow label={t("settings.cli.defaultPermission")}>
+                <Select testID="default-permission" accessibilityLabel={t("settings.cli.defaultPermissionLabel")} class="w-[224px]" value={permissionDraft()} items={PERMISSION_MODES.map((mode) => ({ value: mode.id, title: permissionLabel(mode.id) }))} disabled={catalogBusy() || !catalogReady()}
                   onChange={({ value }) => { if (value) { permissionDraft.set(value); void saveDefaults(backendDraft(), value); } }}
                   trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><Icon name={permissionIcon(permissionDraft())} size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{permissionLabel(permissionDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
                   popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Icon name={permissionIcon(item.value)} size={15} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
               </SettingRow>
-              {catalogReady() && !catalog().backends.some((backend) => backend.id === backendDraft() && backend.enabled && backend.available) && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">所选 CLI 不可用，请启用并检测。</Text>}
+              {catalogReady() && !catalog().backends.some((backend) => backend.id === backendDraft() && backend.enabled && backend.available) && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{t("settings.cli.unavailable")}</Text>}
               {!!defaultsError() && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{defaultsError()}</Text>}
             </View>
             <View testID="cli-group-enabled" class="mb-1 mt-5 flex-row items-center gap-2">
-              <Text testID="cli-group-enabled-title" class="flex-1 text-xs text-muted-foreground">已启用</Text>
-              <Button testID="refresh-agents" class={QUIET_BUTTON} disabled={catalogBusy()} onPress={() => { void loadCatalog(true); }}><Icon name="refresh" size={14} /><Text>{catalogLoading() ? "检测中…" : "重新检测"}</Text></Button>
+              <Text testID="cli-group-enabled-title" class="flex-1 text-xs text-muted-foreground">{t("settings.cli.enabled")}</Text>
+              <Button testID="refresh-agents" class={QUIET_BUTTON} disabled={catalogBusy()} onPress={() => { void loadCatalog(true); }}><Icon name="refresh" size={14} /><Text>{catalogLoading() ? t("settings.cli.detecting") : t("settings.cli.redetect")}</Text></Button>
             </View>
             {!!catalogError() && <Text role="alert" class="py-2 text-xs leading-5 text-destructive">{catalogError()}</Text>}
-            {catalogLoading() && !catalogReady() && <Text class="py-4 text-xs text-muted-foreground">检测本机 CLI…</Text>}
-            {catalogReady() && catalog().backends.length === 0 && <Text class="py-4 text-xs text-muted-foreground">未找到可用 CLI。</Text>}
+            {catalogLoading() && !catalogReady() && <Text class="py-4 text-xs text-muted-foreground">{t("settings.cli.detectingMachine")}</Text>}
+            {catalogReady() && catalog().backends.length === 0 && <Text class="py-4 text-xs text-muted-foreground">{t("settings.cli.notFound")}</Text>}
             {visitedCli() && <>
               <CliBackendList
                 testID="cli-list-enabled"
                 backends={enabledCli}
-                emptyText={catalogReady() ? "暂无已启用的 CLI。" : ""}
+                emptyText={catalogReady() ? t("settings.cli.noEnabled") : ""}
                 resetKey={resetKey()}
                 disabled={catalogBusy() || !catalogReady()}
                 onSave={saveBackend}
@@ -355,12 +375,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 onDirtyChanged={markBackendDirty}
               />
               <View testID="cli-group-disabled" class="mb-1 mt-5">
-                <Text testID="cli-group-disabled-title" class="text-xs text-muted-foreground">未启用</Text>
+                <Text testID="cli-group-disabled-title" class="text-xs text-muted-foreground">{t("settings.cli.disabled")}</Text>
               </View>
               <CliBackendList
                 testID="cli-list-disabled"
                 backends={disabledCli}
-                emptyText={catalogReady() ? "没有已识别但未启用的 CLI。" : ""}
+                emptyText={catalogReady() ? t("settings.cli.noDisabled") : ""}
                 resetKey={resetKey()}
                 disabled={catalogBusy() || !catalogReady()}
                 onSave={saveBackend}
@@ -368,12 +388,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 onDirtyChanged={markBackendDirty}
               />
               <View testID="cli-group-supported" class="mb-1 mt-5">
-                <Text testID="cli-group-supported-title" class="text-xs text-muted-foreground">已支持</Text>
+                <Text testID="cli-group-supported-title" class="text-xs text-muted-foreground">{t("settings.cli.supported")}</Text>
               </View>
               <CliBackendList
                 testID="cli-list-supported"
                 backends={supportedCli}
-                emptyText={catalogReady() ? "所有已支持的 CLI 均已完成检测。" : ""}
+                emptyText={catalogReady() ? t("settings.cli.allDetected") : ""}
                 resetKey={resetKey()}
                 disabled={catalogBusy() || !catalogReady()}
                 onSave={saveBackend}
@@ -382,39 +402,39 @@ export function SettingsDialog(props: SettingsDialogProps) {
               />
             </>}
           </View>
-          <View class="flex-col" role="tabpanel" accessibilityLabel="内置工具" testID="settings-page-tools" style={{ display: page() === "tools" ? "flex" : "none" }}>
+          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.tools")} testID="settings-page-tools" style={{ display: page() === "tools" ? "flex" : "none" }}>
             <BuiltinTools actions={props.actions} />
           </View>
-          <View class="flex-col" role="tabpanel" accessibilityLabel="归档" testID="settings-page-archive" style={{ display: page() === "archive" ? "flex" : "none" }}>
-            {props.sessions === undefined ? <EmptyState icon="archive" title="归档尚未接入" /> : <>
-              <Input testID="settings-archive-search" accessibilityLabel="搜索归档会话" class={`${FIELD} mb-3`} placeholder="搜索会话或项目" value={archiveSearch()} onChange={({ value }) => { archiveSearch.set(value); archiveLimit.set(40); }} />
+          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.archive")} testID="settings-page-archive" style={{ display: page() === "archive" ? "flex" : "none" }}>
+            {props.sessions === undefined ? <EmptyState icon="archive" title={t("settings.archive.unavailable")} /> : <>
+              <Input testID="settings-archive-search" accessibilityLabel={t("settings.archive.searchLabel")} class={`${FIELD} mb-3`} placeholder={t("settings.archive.searchPlaceholder")} value={archiveSearch()} onChange={({ value }) => { archiveSearch.set(value); archiveLimit.set(40); }} />
               {!!archiveError() && <Text role="alert" class="mb-3 text-xs text-destructive">{archiveError()}</Text>}
               {!!archiveSaved() && <Text accessibilityLiveRegion="polite" class="mb-3 text-xs text-muted-foreground">{archiveSaved()}</Text>}
               <Each of={archived().slice(0, archiveLimit())} key={(session) => session.id}>
                 {(session) => <View testID={`settings-archived-${session().id}`} class="mb-2 flex-row items-center gap-3 rounded-xl bg-muted-surface p-3">
                   <AgentIcon backend={session().backend} size={18} />
-                  <View class="min-w-0 flex-1 gap-1"><Text class="text-[13px] font-medium line-clamp-1">{session().title}</Text><Text class="text-[11px] text-muted-foreground line-clamp-1">{props.projects?.find((project) => project.id === session().projectId)?.name ?? "未提供项目信息"} · {archiveDate(session().updatedAt)}</Text></View>
+                  <View class="min-w-0 flex-1 gap-1"><Text class="text-[13px] font-medium line-clamp-1">{session().title}</Text><Text class="text-[11px] text-muted-foreground line-clamp-1">{props.projects?.find((project) => project.id === session().projectId)?.name ?? t("settings.archive.noProject")} · {archiveDate(session().updatedAt)}</Text></View>
                   <View class="flex-row flex-wrap justify-end gap-1">
-                    {props.onOpenSession && <Button testID={`settings-open-archive-${session().id}`} class={QUIET_BUTTON} disabled={!!restoring()} onPress={() => props.onOpenSession?.(session().id)}>查看</Button>}
-                    {props.onDeleteSession && <Button testID={"settings-delete-" + session().id} class={QUIET_BUTTON + " text-destructive"} disabled={!!restoring() || isActive(session().status)} onPress={() => props.onDeleteSession?.(session())}>删除</Button>}
-                    {props.onRestoreSession && <Button testID={`settings-restore-${session().id}`} class={OUTLINE_BUTTON} disabled={!!restoring() || isActive(session().status)} onPress={() => { void restore(session().id); }}>{restoring() === session().id ? "恢复中…" : "恢复"}</Button>}
+                    {props.onOpenSession && <Button testID={`settings-open-archive-${session().id}`} class={QUIET_BUTTON} disabled={!!restoring()} onPress={() => props.onOpenSession?.(session().id)}>{t("settings.archive.view")}</Button>}
+                    {props.onDeleteSession && <Button testID={"settings-delete-" + session().id} class={QUIET_BUTTON + " text-destructive"} disabled={!!restoring() || isActive(session().status)} onPress={() => props.onDeleteSession?.(session())}>{t("settings.archive.delete")}</Button>}
+                    {props.onRestoreSession && <Button testID={`settings-restore-${session().id}`} class={OUTLINE_BUTTON} disabled={!!restoring() || isActive(session().status)} onPress={() => { void restore(session().id); }}>{restoring() === session().id ? t("settings.archive.restoring") : t("settings.archive.restore")}</Button>}
                   </View>
                 </View>}
               </Each>
-              {archived().length === 0 && <EmptyState icon="archive" title={archiveSearch().trim() ? "没有匹配的归档会话" : "没有已归档会话"} description={archiveSearch().trim() ? "试试其他会话名称或项目名称。" : "在工作台中归档的会话会显示在这里。"} />}
-              {archived().length > archiveLimit() && <Button class={`${QUIET_BUTTON} mt-3 self-start`} onPress={() => archiveLimit.update((value) => value + 40)}>显示更多会话</Button>}
+              {archived().length === 0 && <EmptyState icon="archive" title={archiveSearch().trim() ? t("settings.archive.noMatches") : t("settings.archive.empty")} description={archiveSearch().trim() ? t("settings.archive.noMatchesHint") : t("settings.archive.emptyHint")} />}
+              {archived().length > archiveLimit() && <Button class={`${QUIET_BUTTON} mt-3 self-start`} onPress={() => archiveLimit.update((value) => value + 40)}>{t("settings.archive.showMore")}</Button>}
             </>}
           </View>
-          <View class="flex-col" role="tabpanel" accessibilityLabel="关于" testID="settings-page-about" style={{ display: page() === "about" ? "flex" : "none" }}>
+          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.about")} testID="settings-page-about" style={{ display: page() === "about" ? "flex" : "none" }}>
             <AboutSection version={props.version} updater={props.updater} />
           </View>
         </Scroll>
         {(discardPrompt() || working() || dirty()) && <View class="min-h-11 shrink-0 justify-center px-5 py-2">
           {discardPrompt() ? <View class="flex-row flex-wrap items-center justify-end gap-2">
-            <Text class="min-w-0 flex-1 text-xs">放弃未保存的修改？</Text>
-            <Button testID="settings-keep-editing" class={QUIET_BUTTON} onPress={() => discardPrompt.set(false)}>继续编辑</Button>
-            <Button testID="settings-discard" class={OUTLINE_BUTTON} onPress={() => props.onOpenChange(false)}>放弃并关闭</Button>
-          </View> : <Text accessibilityLiveRegion="polite" class="text-[11px] text-muted-foreground">{working() ? "正在保存…" : "有未保存的修改"}</Text>}
+            <Text class="min-w-0 flex-1 text-xs">{t("settings.discardPrompt")}</Text>
+            <Button testID="settings-keep-editing" class={QUIET_BUTTON} onPress={() => discardPrompt.set(false)}>{t("settings.keepEditing")}</Button>
+            <Button testID="settings-discard" class={OUTLINE_BUTTON} onPress={() => props.onOpenChange(false)}>{t("settings.discardClose")}</Button>
+          </View> : <Text accessibilityLiveRegion="polite" class="text-[11px] text-muted-foreground">{working() ? t("settings.saving") : t("settings.unsaved")}</Text>}
         </View>}
       </View>
     </View>
@@ -423,7 +443,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
 
 function PreferenceFeedback(props: { error: string; onRetry: () => void }) {
   return <View accessibilityLiveRegion="polite">
-    {!!props.error && <View class="flex-row items-center gap-2"><Text role="alert" class="min-w-0 flex-1 text-xs leading-5 text-destructive">{props.error}</Text><Button class={QUIET_BUTTON} onPress={props.onRetry}>重新读取</Button></View>}
+    {!!props.error && <View class="flex-row items-center gap-2"><Text role="alert" class="min-w-0 flex-1 text-xs leading-5 text-destructive">{props.error}</Text><Button class={QUIET_BUTTON} onPress={props.onRetry}>{t("settings.reload")}</Button></View>}
   </View>;
 }
 

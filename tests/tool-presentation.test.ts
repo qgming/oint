@@ -1,6 +1,9 @@
 import { expect, test } from "nsh/test";
+import { setLocale } from "nsh/i18n";
 import type { Message } from "../src/workbench";
 import { presentTool, relativeProjectPath, safeUrl } from "../src/conversation/timeline/tool-presentation";
+
+setLocale("zh-CN");
 
 function tool(toolName: string, input: unknown, output: unknown = "", overrides: Partial<Message> = {}): Message {
   const toolInput = typeof input === "string" ? input : JSON.stringify(input);

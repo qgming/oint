@@ -1,4 +1,5 @@
 import type { Project, Session } from "../workbench";
+import { locale, t } from "../i18n";
 
 const ACTIVE_STATUSES = new Set(["running", "awaitingApproval", "waiting-approval", "queued", "waiting-child", "stopping"]);
 const compareSessions = (first: Session, second: Session) => second.updatedAt - first.updatedAt || first.id.localeCompare(second.id);
@@ -44,10 +45,10 @@ export function groupSortedHistory(sessions: readonly Session[], now = Date.now(
     return date.getTime();
   };
   const boundaries = [
-    { id: "today", label: "今天", start: today.getTime() },
-    { id: "yesterday", label: "昨天", start: daysAgo(1) },
-    { id: "week", label: "过去 7 天", start: daysAgo(6) },
-    { id: "month", label: "过去 30 天", start: daysAgo(29) },
+    { id: "today", label: t("navigation.history.today"), start: today.getTime() },
+    { id: "yesterday", label: t("navigation.history.yesterday"), start: daysAgo(1) },
+    { id: "week", label: t("navigation.history.week"), start: daysAgo(6) },
+    { id: "month", label: t("navigation.history.month"), start: daysAgo(29) },
   ];
   const groups = new Map<string, HistoryGroup>();
   for (const session of sessions) {
@@ -56,7 +57,7 @@ export function groupSortedHistory(sessions: readonly Session[], now = Date.now(
     const id = boundary?.id ?? `${date!.getFullYear()}-${date!.getMonth() + 1}`;
     let group = groups.get(id);
     if (!group) {
-      group = { id, label: boundary?.label ?? `${date!.getFullYear()}年${date!.getMonth() + 1}月`, sessions: [] };
+      group = { id, label: boundary?.label ?? new Intl.DateTimeFormat(locale(), { year: "numeric", month: "long" }).format(date!), sessions: [] };
       groups.set(id, group);
     }
     group.sessions.push(session);
@@ -67,16 +68,16 @@ export function groupSortedHistory(sessions: readonly Session[], now = Date.now(
 // Session status plus the current turn's terminal status from SessionPage.
 export function sessionStatus(status: string | null | undefined): string {
   switch (status) {
-    case "running": return "执行中";
+    case "running": return t("navigation.status.running");
     case "awaitingApproval":
-    case "waiting-approval": return "等待审批";
-    case "queued": return "排队中";
-    case "waiting-child": return "等待子智能体";
-    case "stopping": return "正在停止";
-    case "cancelled": return "已取消";
-    case "completed": return "已完成";
-    case "interrupted": return "已中断";
-    case "failed": return "失败";
-    default: return "就绪";
+    case "waiting-approval": return t("navigation.status.awaitingApproval");
+    case "queued": return t("navigation.status.queued");
+    case "waiting-child": return t("navigation.status.waitingChild");
+    case "stopping": return t("navigation.status.stopping");
+    case "cancelled": return t("navigation.status.cancelled");
+    case "completed": return t("navigation.status.completed");
+    case "interrupted": return t("navigation.status.interrupted");
+    case "failed": return t("navigation.status.failed");
+    default: return t("navigation.status.ready");
   }
 }

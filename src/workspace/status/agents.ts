@@ -1,4 +1,4 @@
-import { descendantAgents, descendantNativeAgents, type CollaborationState, type Delegation } from "../../collaboration/types";
+import { descendantOwners, type CollaborationState, type Delegation } from "../../collaboration/types";
 import { nativeSelection } from "../../collaboration/native/types";
 import { agentDisplayName } from "../../collaboration/agent-name";
 
@@ -15,8 +15,11 @@ export interface StatusAgent {
   completedAt?: number | null;
 }
 
+const ACTIVE_STATUSES = new Set(["running", "busy", "queued", "dispatching", "starting", "pendingInit", "waiting", "awaitingApproval", "waiting-approval", "waiting-child", "waiting_child", "stopping"]);
+const COMPLETED_STATUSES = new Set(["completed", "failed", "interrupted", "cancelled", "stopped", "errored", "error", "notFound"]);
+
 export function statusActive(status: string) {
-  return ["running", "busy", "queued", "dispatching", "starting", "pendingInit", "waiting", "awaitingApproval", "waiting-approval", "waiting-child", "waiting_child", "stopping"].includes(status);
+  return ACTIVE_STATUSES.has(status);
 }
 
 export function statusAgentName(name: string) {
@@ -24,24 +27,35 @@ export function statusAgentName(name: string) {
 }
 
 export function statusAgents(state: CollaborationState | null, sessionId: string): StatusAgent[] {
+  const agentsById = new Map((state?.agents ?? []).map((agent) => [agent.id, agent]));
+  const latestTasks = new Map<string, Delegation>();
+  for (const task of state?.tasks ?? []) {
+    const latest = latestTasks.get(task.childSessionId);
+    if (!latest || task.createdAt >= latest.createdAt) latestTasks.set(task.childSessionId, task);
+  }
   const parentName = (parent: string) => {
-    const name = parent !== sessionId ? state?.agents.find((agent) => agent.id === parent)?.name ?? "" : "";
+    const name = parent !== sessionId ? agentsById.get(parent)?.name ?? "" : "";
     return name ? statusAgentName(name) : "";
   };
-  const delegated = descendantAgents(state, sessionId).map((agent): StatusAgent => {
-    const task = state?.tasks.filter((task) => task.childSessionId === agent.id).reduce<Delegation | undefined>((latest, task) => !latest || task.createdAt >= latest.createdAt ? task : latest, undefined);
+  const owners = descendantOwners(state, sessionId);
+  const delegated = (state?.agents ?? []).filter((agent) => agent.id !== sessionId && owners.has(agent.id)).map((agent): StatusAgent => {
+    const task = latestTasks.get(agent.id);
     return {
       id: agent.id, selection: agent.id, name: statusAgentName(agent.name), backend: agent.backend, status: agent.status,
       native: false, member: agent.member, parentName: parentName(agent.parent),
       startedAt: task?.createdAt, completedAt: statusActive(agent.status) ? undefined : task?.finishedAt,
     };
   });
-  const native = descendantNativeAgents(state, sessionId).map((agent): StatusAgent => ({
+  const native = (state?.nativeAgents ?? []).filter((agent) => owners.has(agent.owner)).map((agent): StatusAgent => ({
     id: agent.id, selection: nativeSelection(agent), name: statusAgentName(agent.name), backend: agent.backend, status: agent.status,
     native: true, member: false, parentName: parentName(agent.owner), startedAt: agent.startedAt,
-    completedAt: ["completed", "failed", "interrupted", "cancelled", "stopped", "errored", "error", "notFound"].includes(agent.status) ? agent.updatedAt : undefined,
+    completedAt: COMPLETED_STATUSES.has(agent.status) ? agent.updatedAt : undefined,
   }));
-  return [...delegated, ...native].sort((first, second) => Number(statusActive(second.status)) - Number(statusActive(first.status)));
+  const running: StatusAgent[] = [];
+  const idle: StatusAgent[] = [];
+  for (const agent of delegated) (statusActive(agent.status) ? running : idle).push(agent);
+  for (const agent of native) (statusActive(agent.status) ? running : idle).push(agent);
+  return [...running, ...idle];
 }
 
 export function statusElapsed(entry: StatusAgent, now: number) {

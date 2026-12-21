@@ -2,6 +2,7 @@ import { Text, View } from "nsh";
 import { Select } from "nsh/base";
 import { PERMISSION_MODES, permissionIcon, permissionLabel } from "../configuration";
 import { Icon } from "../design/icons";
+import { t } from "../i18n";
 
 interface PermissionPickerProps {
   value: string;
@@ -11,7 +12,7 @@ interface PermissionPickerProps {
   onChange(value: string): void;
 }
 
-const choices = PERMISSION_MODES.map((mode) => ({ value: mode.id, title: mode.label }));
+const choices = () => PERMISSION_MODES.map((mode) => ({ value: mode.id, title: permissionLabel(mode.id) }));
 
 export function PermissionPicker(props: PermissionPickerProps) {
   const containerClass = props.iconOnly
@@ -23,8 +24,8 @@ export function PermissionPicker(props: PermissionPickerProps) {
     ? "h-8 w-8 shrink-0 flex-row items-center justify-center rounded-full border border-border hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring/60"
     : "h-8 min-w-0 w-full shrink flex-row items-center gap-1.5 rounded-md border border-input px-2";
   return <View class={containerClass}>
-    {!props.compact && !props.iconOnly && <Text class="text-xs font-medium">权限模式</Text>}
-    <Select testID="session-permission" accessibilityLabel="权限模式" value={props.value} items={choices}
+    {!props.compact && !props.iconOnly && <Text class="text-xs font-medium">{t("conversation.permission.label")}</Text>}
+    <Select testID="session-permission" accessibilityLabel={t("conversation.permission.label")} value={props.value} items={choices()}
       placement="top" align="start" offset={0} margin={8}
       disabled={props.disabled} onChange={({ value }) => { if (value && value !== props.value) props.onChange(value); }}
       class="min-w-0 w-full"

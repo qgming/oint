@@ -7,6 +7,7 @@ import {
   type GitBranchesView, type GitBranchItem, type GitOverview, type GitSyncAction,
 } from "../../workbench";
 import { Hint } from "../../design/hint";
+import { locale, t } from "../../i18n";
 
 interface GitBranchMenuProps {
   projectId: string;
@@ -22,7 +23,7 @@ interface GitBranchMenuProps {
 function formatDate(timestamp: number) {
   if (!timestamp) return "";
   try {
-    return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(timestamp);
+    return new Intl.DateTimeFormat(locale(), { month: "short", day: "numeric" }).format(timestamp);
   } catch {
     return "";
   }
@@ -124,7 +125,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
               <Text class="min-w-0 flex-1 truncate text-xs">{item.name}</Text>
               <Text class="shrink-0 text-[10px] text-muted-foreground">{item.current && item.upstream ? item.upstream : formatDate(item.updatedAt)}</Text>
             </Button>
-          )) : <Text class="px-3 py-1 text-[11px] text-muted-foreground">没有匹配的分支</Text>
+          )) : <Text class="px-3 py-1 text-[11px] text-muted-foreground">{t("inspector.branch.noMatches")}</Text>
         )}
       </View>
     );
@@ -144,7 +145,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
           testID="git-branch-trigger"
           class={`h-7 max-w-[190px] flex-row items-center gap-1.5 rounded-md px-2 text-xs text-foreground hover:bg-accent focus-visible:bg-accent disabled:opacity-40 ${FOCUS}`}
           disabled={props.disabled || !props.projectId}
-          accessibilityLabel={`切换分支：${props.branch || "HEAD"}`}
+          accessibilityLabel={t("inspector.branch.switch", { branch: props.branch || "HEAD" })}
           tooltip={<Hint text={props.upstream ? `${props.branch} → ${props.upstream}` : props.branch} />}
         >
           <Icon name="git" size={14} class="shrink-0 text-muted-foreground" />
@@ -160,7 +161,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
           <Input
             testID="git-branch-search"
             class="min-w-0 flex-1 text-xs"
-            placeholder="搜索或新建分支…"
+            placeholder={t("inspector.branch.searchPlaceholder")}
             value={query()}
             onChange={({ value }) => query.set(value)}
             disabled={busy()}
@@ -168,8 +169,8 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
           <Button
             testID="git-sync-fetch"
             class={ICON_BUTTON}
-            accessibilityLabel="获取远程 (Fetch)"
-            tooltip={<Hint text="获取远程 (Fetch)" />}
+            accessibilityLabel={t("inspector.branch.fetch")}
+            tooltip={<Hint text={t("inspector.branch.fetch")} />}
             disabled={busy()}
             onPress={() => { void runAction(() => gitSync(props.projectId, "fetch" as GitSyncAction), false); }}
           >
@@ -178,8 +179,8 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
           <Button
             testID="git-sync-pull"
             class={ICON_BUTTON}
-            accessibilityLabel="拉取 (Pull)"
-            tooltip={<Hint text="拉取 (Pull)" />}
+            accessibilityLabel={t("inspector.branch.pull")}
+            tooltip={<Hint text={t("inspector.branch.pull")} />}
             disabled={busy()}
             onPress={() => { void runAction(() => gitSync(props.projectId, "pull" as GitSyncAction), false); }}
           >
@@ -188,8 +189,8 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
           <Button
             testID="git-sync-push"
             class={ICON_BUTTON}
-            accessibilityLabel="推送 (Push)"
-            tooltip={<Hint text="推送 (Push)" />}
+            accessibilityLabel={t("inspector.branch.push")}
+            tooltip={<Hint text={t("inspector.branch.push")} />}
             disabled={busy()}
             onPress={() => { void runAction(() => gitSync(props.projectId, "push" as GitSyncAction), false); }}
           >
@@ -205,20 +206,20 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
             onPress={() => { void runAction(() => gitCreateBranch(props.projectId, trimmedQuery())); }}
           >
             <Icon name="plus" size={13} />
-            <Text class="min-w-0 flex-1 truncate text-xs">新建分支：{trimmedQuery()}</Text>
+            <Text class="min-w-0 flex-1 truncate text-xs">{t("inspector.branch.create", { name: trimmedQuery() })}</Text>
           </Button>
         )}
         <Scroll class="min-h-0 max-h-[270px]" contentClass="gap-1 p-1.5">
           {loading() && !data() ? (
             <View class="flex-row items-center gap-2 px-2 py-3">
               <Icon name="loader" size={13} class="animate-spin text-muted-foreground" />
-              <Text class="text-xs text-muted-foreground">正在读取分支…</Text>
+              <Text class="text-xs text-muted-foreground">{t("inspector.branch.reading")}</Text>
             </View>
           ) : data() && (
             <>
-              {renderSection("local", "本地分支", data()!.local)}
-              {data()!.remote.length > 0 && renderSection("remote", "远程分支", data()!.remote)}
-              {data()!.tags.length > 0 && renderSection("tags", "标签", data()!.tags)}
+              {renderSection("local", t("inspector.branch.local"), data()!.local)}
+              {data()!.remote.length > 0 && renderSection("remote", t("inspector.branch.remote"), data()!.remote)}
+              {data()!.tags.length > 0 && renderSection("tags", t("inspector.branch.tags"), data()!.tags)}
             </>
           )}
         </Scroll>

@@ -1,13 +1,15 @@
 import type { UpdateProgress } from "nsh/updater";
+import { t } from "../i18n";
 
 function formatBytes(bytes: number): string {
   return bytes >= 1_000_000 ? (bytes / 1_000_000).toFixed(1) + " MB" : Math.max(0, Math.round(bytes / 1_000)) + " KB";
 }
 
 export function downloadStatusText(progress: UpdateProgress | null): string {
-  if (!progress) return "正在下载更新…";
+  if (!progress) return t("settings.update.downloading") + "…";
   const received = formatBytes(progress.received);
-  return "正在下载更新… " + received + (progress.total ? " / " + formatBytes(progress.total) : "");
+  const total = progress.total ? t("settings.update.ofTotal", { total: formatBytes(progress.total) }) : "";
+  return t("settings.update.downloadingWithBytes", { received, total });
 }
 
 export function downloadPercentage(progress: UpdateProgress | null): number {

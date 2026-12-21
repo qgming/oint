@@ -8,6 +8,7 @@ import type { Backend } from "../workbench";
 import type { SettingsDialogActions } from "./settings-dialog";
 import { message, TOGGLE, TOGGLE_THUMB, TOGGLE_TRACK } from "./fields";
 import { ModalDialog } from "../design/modal-dialog";
+import { t } from "../i18n";
 
 export function BackendEditor(props: {
   backend: () => Backend;
@@ -63,7 +64,7 @@ export function BackendEditor(props: {
       const next = await props.onSave(props.backend().id, enabled(), path().trim(), "", launchMode(), magpieExecutable().trim());
       if (disposed) return;
       const backend = next.backends.find((item) => item.id === props.backend().id);
-      if (!backend) throw new Error("保存结果中未找到此 CLI，请重新检测。");
+      if (!backend) throw new Error(t("settings.backend.notFound"));
       path.set(backend.configuredPath);
       enabled.set(backend.enabled);
       launchMode.set(backend.launchMode);
@@ -92,7 +93,7 @@ export function BackendEditor(props: {
     magpieExecutable.set(backend.magpieExecutable);
   };
   const label = () => backendLabel(props.backend().id);
-  const displayPath = () => props.backend().configuredPath || props.backend().executablePath || "未检测到路径";
+  const displayPath = () => props.backend().configuredPath || props.backend().executablePath || t("settings.backend.noPath");
 
   return <View testID={"backend-row-" + props.backend().id} class="flex-row items-center gap-3 rounded-xl bg-muted-surface px-4 py-3">
     <AgentIcon backend={props.backend().id} size={24} />
@@ -103,16 +104,16 @@ export function BackendEditor(props: {
       </View>
       <Text class="line-clamp-1 text-[11px] text-muted-foreground">{displayPath()}</Text>
     </View>
-    <Button testID={"edit-backend-" + props.backend().id} class={ICON_BUTTON} accessibilityLabel={"设置 " + label()} disabled={props.disabled} onPress={() => { editing.set(true); error.set(""); }}><Icon name="settings" size={16} /></Button>
-    <Switch testID={"toggle-backend-" + props.backend().id} accessibilityLabel={"启用 " + label()} checked={enabled()} disabled={props.disabled || pending()} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={({ checked }) => { void toggleBackend(checked); }} />
+    <Button testID={"edit-backend-" + props.backend().id} class={ICON_BUTTON} accessibilityLabel={t("settings.backend.configure", { name: label() })} disabled={props.disabled} onPress={() => { editing.set(true); error.set(""); }}><Icon name="settings" size={16} /></Button>
+    <Switch testID={"toggle-backend-" + props.backend().id} accessibilityLabel={t("settings.backend.enable", { name: label() })} checked={enabled()} disabled={props.disabled || pending()} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={({ checked }) => { void toggleBackend(checked); }} />
     {!editing() && !!error() && <Text role="alert" class="text-xs text-destructive">{error()}</Text>}
-    <ModalDialog open={editing} title={() => "设置 " + label()} description={() => "配置 " + label() + " 的可执行路径与启动选项。"}
+    <ModalDialog open={editing} title={() => t("settings.backend.configure", { name: label() })} description={() => t("settings.backend.description", { name: label() })}
       testID={"edit-backend-dialog-" + props.backend().id} state={{ saving: pending, error }} onClose={close}
-      confirmLabel={() => pending() ? "保存中…" : "保存配置"} confirmDisabled={() => props.disabled || !dirty()}
+      confirmLabel={() => pending() ? t("settings.backend.saving") : t("settings.backend.save")} confirmDisabled={() => props.disabled || !dirty()}
       onConfirm={() => { void save(); }}>
       <View class="gap-2">
-        <Text class="text-xs">可执行路径</Text>
-        <Input testID={"backend-path-" + props.backend().id} accessibilityLabel={label() + " 可执行路径"} class={FIELD} placeholder="可选" disabled={props.disabled || pending()} value={path()} onChange={({ value }) => { path.set(value); edited(); }} onSubmit={() => { void save(); }} />
+        <Text class="text-xs">{t("settings.backend.executablePath")}</Text>
+        <Input testID={"backend-path-" + props.backend().id} accessibilityLabel={t("settings.backend.pathLabel", { name: label() })} class={FIELD} placeholder={t("settings.backend.optional")} disabled={props.disabled || pending()} value={path()} onChange={({ value }) => { path.set(value); edited(); }} onSubmit={() => { void save(); }} />
       </View>
       {props.backend().id === "antigravity" && <AntigravitySettings
         mode={launchMode()} path={magpieExecutable()}

@@ -1,11 +1,12 @@
 import type { AgentCatalog, Backend } from "./workbench";
 import type { IconName } from "./design/icons";
+import { t, type TranslationKey } from "./i18n";
 
 export const PERMISSION_MODES = [
-  { id: "ask-for-approval", label: "请求批准", icon: "shieldCheck" },
-  { id: "auto-edit", label: "自动编辑", icon: "squarePen" },
-  { id: "full-access", label: "完全访问", icon: "shieldOff" },
-] as const;
+  { id: "ask-for-approval", label: "common.permission.askForApproval", icon: "shieldCheck" },
+  { id: "auto-edit", label: "common.permission.autoEdit", icon: "squarePen" },
+  { id: "full-access", label: "common.permission.fullAccess", icon: "shieldOff" },
+] as const satisfies readonly { id: string; label: TranslationKey; icon: IconName }[];
 
 export const BACKEND_LABELS: Record<string, string> = {
   claude: "Claude Code",
@@ -16,7 +17,8 @@ export const BACKEND_LABELS: Record<string, string> = {
 };
 
 export function permissionLabel(id: string): string {
-  return PERMISSION_MODES.find((mode) => mode.id === id)?.label ?? id;
+  const label = PERMISSION_MODES.find((mode) => mode.id === id)?.label;
+  return label ? t(label) : id;
 }
 
 export function permissionIcon(id: string): IconName {

@@ -1,5 +1,6 @@
 import { batch, cleanup, effect, signal, untracked } from "nsh";
 import { backendModels, preferences, setPreference, type AgentCatalog, type ModelCatalog } from "../workbench";
+import { utf8Bytes } from "../utf8";
 
 export interface BackendModelSource {
   projectId: string;
@@ -72,7 +73,7 @@ function persistableEntries() {
     .slice(0, CACHE_LIMIT);
   while (entries.length > 0) {
     const value = JSON.stringify(entries);
-    if (new TextEncoder().encode(value).length <= CACHE_BYTES_LIMIT) return value;
+    if (utf8Bytes(value) <= CACHE_BYTES_LIMIT) return value;
     if (entries.length > 1) {
       entries.pop();
       continue;

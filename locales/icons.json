@@ -1,0 +1,443 @@
+{
+  "_version": 2,
+  "design": {
+    "emoji": {
+      "rocket": {
+        "en": "Rocket",
+        "zh-CN": "火箭"
+      },
+      "sparkles": {
+        "en": "Sparkles",
+        "zh-CN": "闪光"
+      },
+      "laptop": {
+        "en": "Laptop",
+        "zh-CN": "电脑"
+      },
+      "art": {
+        "en": "Creative",
+        "zh-CN": "创作"
+      },
+      "plant": {
+        "en": "Seedling",
+        "zh-CN": "幼苗"
+      },
+      "globe": {
+        "en": "Globe",
+        "zh-CN": "地球"
+      },
+      "book": {
+        "en": "Books",
+        "zh-CN": "书籍"
+      },
+      "coffee": {
+        "en": "Coffee",
+        "zh-CN": "咖啡"
+      },
+      "robot": {
+        "en": "Robot",
+        "zh-CN": "机器人"
+      },
+      "lightbulb": {
+        "en": "Idea",
+        "zh-CN": "灵感"
+      },
+      "target": {
+        "en": "Target",
+        "zh-CN": "目标"
+      },
+      "puzzle": {
+        "en": "Puzzle",
+        "zh-CN": "拼图"
+      },
+      "cube": {
+        "en": "Blocks",
+        "zh-CN": "积木"
+      },
+      "music": {
+        "en": "Music",
+        "zh-CN": "音乐"
+      },
+      "star": {
+        "en": "Star",
+        "zh-CN": "星星"
+      },
+      "mountain": {
+        "en": "Mountain",
+        "zh-CN": "山峰"
+      },
+      "smile": {
+        "en": "Smile",
+        "zh-CN": "微笑"
+      },
+      "grin": {
+        "en": "Grin",
+        "zh-CN": "大笑"
+      },
+      "joy": {
+        "en": "Laughing",
+        "zh-CN": "笑哭"
+      },
+      "rolling-laugh": {
+        "en": "ROFL",
+        "zh-CN": "笑翻"
+      },
+      "blush": {
+        "en": "Blush",
+        "zh-CN": "害羞"
+      },
+      "heart-eyes": {
+        "en": "Heart eyes",
+        "zh-CN": "爱心眼"
+      },
+      "kiss": {
+        "en": "Kiss",
+        "zh-CN": "飞吻"
+      },
+      "thinking": {
+        "en": "Thinking",
+        "zh-CN": "思考"
+      },
+      "sunglasses": {
+        "en": "Cool",
+        "zh-CN": "酷"
+      },
+      "party": {
+        "en": "Party",
+        "zh-CN": "派对"
+      },
+      "cry": {
+        "en": "Cry",
+        "zh-CN": "流泪"
+      },
+      "sob": {
+        "en": "Sob",
+        "zh-CN": "大哭"
+      },
+      "angry": {
+        "en": "Angry",
+        "zh-CN": "生气"
+      },
+      "sleep": {
+        "en": "Sleep",
+        "zh-CN": "睡觉"
+      },
+      "mind-blown": {
+        "en": "Mind blown",
+        "zh-CN": "震惊"
+      },
+      "hug": {
+        "en": "Hug",
+        "zh-CN": "拥抱"
+      },
+      "wave": {
+        "en": "Wave",
+        "zh-CN": "挥手"
+      },
+      "thumbs-up": {
+        "en": "Thumbs up",
+        "zh-CN": "赞"
+      },
+      "clap": {
+        "en": "Clap",
+        "zh-CN": "鼓掌"
+      },
+      "pray": {
+        "en": "Thanks",
+        "zh-CN": "感谢"
+      },
+      "muscle": {
+        "en": "Strength",
+        "zh-CN": "力量"
+      },
+      "eyes": {
+        "en": "Eyes",
+        "zh-CN": "关注"
+      },
+      "technologist": {
+        "en": "Developer",
+        "zh-CN": "开发者"
+      },
+      "astronaut": {
+        "en": "Astronaut",
+        "zh-CN": "宇航员"
+      },
+      "artist": {
+        "en": "Artist",
+        "zh-CN": "艺术家"
+      },
+      "scientist": {
+        "en": "Scientist",
+        "zh-CN": "科学家"
+      },
+      "teacher": {
+        "en": "Teacher",
+        "zh-CN": "老师"
+      },
+      "dog": {
+        "en": "Dog",
+        "zh-CN": "小狗"
+      },
+      "cat": {
+        "en": "Cat",
+        "zh-CN": "小猫"
+      },
+      "fox": {
+        "en": "Fox",
+        "zh-CN": "狐狸"
+      },
+      "panda": {
+        "en": "Panda",
+        "zh-CN": "熊猫"
+      },
+      "bear": {
+        "en": "Bear",
+        "zh-CN": "熊"
+      },
+      "unicorn": {
+        "en": "Unicorn",
+        "zh-CN": "独角兽"
+      },
+      "butterfly": {
+        "en": "Butterfly",
+        "zh-CN": "蝴蝶"
+      },
+      "bee": {
+        "en": "Bee",
+        "zh-CN": "蜜蜂"
+      },
+      "fish": {
+        "en": "Fish",
+        "zh-CN": "小鱼"
+      },
+      "flower": {
+        "en": "Flower",
+        "zh-CN": "花朵"
+      },
+      "cherry-blossom": {
+        "en": "Cherry blossom",
+        "zh-CN": "樱花"
+      },
+      "sunflower": {
+        "en": "Sunflower",
+        "zh-CN": "向日葵"
+      },
+      "leaf": {
+        "en": "Leaf",
+        "zh-CN": "叶子"
+      },
+      "cactus": {
+        "en": "Cactus",
+        "zh-CN": "仙人掌"
+      },
+      "rainbow": {
+        "en": "Rainbow",
+        "zh-CN": "彩虹"
+      },
+      "sun": {
+        "en": "Sun",
+        "zh-CN": "太阳"
+      },
+      "moon": {
+        "en": "Moon",
+        "zh-CN": "月亮"
+      },
+      "cloud": {
+        "en": "Cloud",
+        "zh-CN": "云朵"
+      },
+      "fire": {
+        "en": "Fire",
+        "zh-CN": "火焰"
+      },
+      "water": {
+        "en": "Water drop",
+        "zh-CN": "水滴"
+      },
+      "apple": {
+        "en": "Apple",
+        "zh-CN": "苹果"
+      },
+      "avocado": {
+        "en": "Avocado",
+        "zh-CN": "牛油果"
+      },
+      "pizza": {
+        "en": "Pizza",
+        "zh-CN": "披萨"
+      },
+      "burger": {
+        "en": "Burger",
+        "zh-CN": "汉堡"
+      },
+      "sushi": {
+        "en": "Sushi",
+        "zh-CN": "寿司"
+      },
+      "cake": {
+        "en": "Cake",
+        "zh-CN": "蛋糕"
+      },
+      "donut": {
+        "en": "Donut",
+        "zh-CN": "甜甜圈"
+      },
+      "boba": {
+        "en": "Boba tea",
+        "zh-CN": "奶茶"
+      },
+      "wine": {
+        "en": "Drink",
+        "zh-CN": "饮品"
+      },
+      "soccer": {
+        "en": "Soccer",
+        "zh-CN": "足球"
+      },
+      "basketball": {
+        "en": "Basketball",
+        "zh-CN": "篮球"
+      },
+      "game": {
+        "en": "Game",
+        "zh-CN": "游戏"
+      },
+      "dice": {
+        "en": "Dice",
+        "zh-CN": "骰子"
+      },
+      "trophy": {
+        "en": "Trophy",
+        "zh-CN": "奖杯"
+      },
+      "medal": {
+        "en": "Medal",
+        "zh-CN": "奖牌"
+      },
+      "camera": {
+        "en": "Camera",
+        "zh-CN": "相机"
+      },
+      "microphone": {
+        "en": "Microphone",
+        "zh-CN": "麦克风"
+      },
+      "plane": {
+        "en": "Plane",
+        "zh-CN": "飞机"
+      },
+      "car": {
+        "en": "Car",
+        "zh-CN": "汽车"
+      },
+      "train": {
+        "en": "Train",
+        "zh-CN": "火车"
+      },
+      "bicycle": {
+        "en": "Bicycle",
+        "zh-CN": "自行车"
+      },
+      "compass": {
+        "en": "Compass",
+        "zh-CN": "指南针"
+      },
+      "camping": {
+        "en": "Camping",
+        "zh-CN": "露营"
+      },
+      "beach": {
+        "en": "Beach",
+        "zh-CN": "海滩"
+      },
+      "city": {
+        "en": "City",
+        "zh-CN": "城市"
+      },
+      "house": {
+        "en": "House",
+        "zh-CN": "房屋"
+      },
+      "phone": {
+        "en": "Phone",
+        "zh-CN": "手机"
+      },
+      "keyboard": {
+        "en": "Keyboard",
+        "zh-CN": "键盘"
+      },
+      "mouse": {
+        "en": "Mouse",
+        "zh-CN": "鼠标"
+      },
+      "floppy": {
+        "en": "Save",
+        "zh-CN": "保存"
+      },
+      "folder": {
+        "en": "Folder",
+        "zh-CN": "文件夹"
+      },
+      "clipboard": {
+        "en": "Clipboard",
+        "zh-CN": "剪贴板"
+      },
+      "pencil": {
+        "en": "Pencil",
+        "zh-CN": "铅笔"
+      },
+      "wrench": {
+        "en": "Tools",
+        "zh-CN": "工具"
+      },
+      "lock": {
+        "en": "Lock",
+        "zh-CN": "安全"
+      },
+      "gift": {
+        "en": "Gift",
+        "zh-CN": "礼物"
+      },
+      "heart": {
+        "en": "Heart",
+        "zh-CN": "爱心"
+      },
+      "orange-heart": {
+        "en": "Orange heart",
+        "zh-CN": "橙心"
+      },
+      "green-heart": {
+        "en": "Green heart",
+        "zh-CN": "绿心"
+      },
+      "blue-heart": {
+        "en": "Blue heart",
+        "zh-CN": "蓝心"
+      },
+      "purple-heart": {
+        "en": "Purple heart",
+        "zh-CN": "紫心"
+      },
+      "check": {
+        "en": "Done",
+        "zh-CN": "完成"
+      },
+      "warning": {
+        "en": "Warning",
+        "zh-CN": "警告"
+      },
+      "question": {
+        "en": "Question",
+        "zh-CN": "疑问"
+      },
+      "infinity": {
+        "en": "Infinity",
+        "zh-CN": "无限"
+      },
+      "peace": {
+        "en": "Peace",
+        "zh-CN": "和平"
+      }
+    }
+  }
+}

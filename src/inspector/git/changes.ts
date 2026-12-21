@@ -1,4 +1,5 @@
 import type { ChangeFile, ChangeStats, GitMode } from "../../workbench";
+import { t } from "../../i18n";
 
 export type ChangeRow = {
   file: ChangeFile;
@@ -17,12 +18,12 @@ export function changeRows(files: ChangeFile[], grouped: boolean) {
     });
   };
   if (grouped) {
-    group("合并冲突", "combined", files.filter((file) => file.conflicted));
-    group("已暂存", "staged", files.filter((file) => !file.conflicted && ![" ", "?"].includes(file.index)));
-    group("更改", "changes", files.filter((file) => !file.conflicted && ![" ", "?"].includes(file.worktree)));
-    group("未跟踪", "changes", files.filter((file) => file.index === "?"));
+    group(t("inspector.changeGroup.conflicts"), "combined", files.filter((file) => file.conflicted));
+    group(t("inspector.changeGroup.staged"), "staged", files.filter((file) => !file.conflicted && ![" ", "?"].includes(file.index)));
+    group(t("inspector.changeGroup.changes"), "changes", files.filter((file) => !file.conflicted && ![" ", "?"].includes(file.worktree)));
+    group(t("inspector.changeGroup.untracked"), "changes", files.filter((file) => file.index === "?"));
   } else {
-    group("更改的文件", "combined", files);
+    group(t("inspector.changeGroup.files"), "combined", files);
   }
   return rows;
 }

@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
 test("project and session context menus match their hover action menus", async () => {
-  const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560 });
+  const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560, localeSettings: { languages: ["zh-CN"] } });
 
   await app.press("id:navigation-project-fixture-project");
   await app.rightClick("id:navigation-project-fixture-project");
@@ -29,7 +29,7 @@ test("project and session context menus match their hover action menus", async (
 });
 
 test("session reminders share the loading slot and the update action sits beside settings", async () => {
-  const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560 });
+  const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560, localeSettings: { languages: ["zh-CN"] } });
   const row = "navigation-project-session-fixture-session";
 
   expect(app.shows(`id:${row}-loading`)).toBe(true);
@@ -56,7 +56,7 @@ test("session reminders share the loading slot and the update action sits beside
 });
 
 test("sidebar sections collapse independently and new session uses the home workspace", async () => {
-  const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560 });
+  const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560, localeSettings: { languages: ["zh-CN"] } });
   expect(app.layout("id:navigation-new-session")?.height).toBe(30);
   expect(app.layout("id:navigation-project-session-fixture-session")?.height).toBe(30);
 

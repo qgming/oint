@@ -12,7 +12,9 @@ export function fakeWorkbench() {
   const sessionSequences = new Map<string, number>();
   let nextId = 1;
   let nextHomeSession = 1;
-  const savedPreferences = new Map<string, string>();
+  // Tests assert the Chinese UI; production follows the device until a
+  // language is chosen in Settings.
+  const savedPreferences = new Map<string, string>([["language", "zh-CN"]]);
   const storedAttachments = new Map<string, Uint8Array>();
   const defaultBackends: Backend[] = [
     { id: "claude", label: "Claude", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
@@ -36,7 +38,6 @@ export function fakeWorkbench() {
     initializeRequests: 0,
     overviewRequests: 0,
     preferenceRequests: 0,
-    preferenceGate: undefined as Promise<void> | undefined,
     stampRequests: 0,
     watchRequests: 0,
     messageRequests: [] as { sessionId: string; before?: number }[],
@@ -247,9 +248,7 @@ export function fakeWorkbench() {
       },
       "Workbench.preferences": async () => {
         model.preferenceRequests += 1;
-        const saved = [...savedPreferences].map(([key, value]) => ({ key, value }));
-        await model.preferenceGate;
-        return saved;
+        return [...savedPreferences].map(([key, value]) => ({ key, value }));
       },
 
       "Workbench.setPreference": async (key: string, value: string) => {

@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { activeModel, modelLabel, usesMagpie } from "../../agents/antigravity";
 import { backendCatalogIdentity, useBackendModels } from "../../agents/models";
 import { backendLabel } from "../../configuration";
+import { t } from "../../i18n";
 import type { AgentCatalog, ModelCatalog, Session } from "../../workbench";
 
 export interface ModelPickerProps {
@@ -69,7 +70,7 @@ export function useModelPicker(props: ModelPickerProps) {
   const blocked = () => props.disabled || props.saving || !available() || !ready();
   const items = () => {
     const models = options().models.map((item) => ({ id: item.id, label: item.label || item.id, description: item.description, disabled: false }));
-    if (selection() && !currentModel()) models.unshift({ id: selection(), label: modelLabel(selection()) + "（不可用）", description: "当前会话模型未出现在 CLI 返回的目录中", disabled: true });
+    if (selection() && !currentModel()) models.unshift({ id: selection(), label: t("conversation.model.unavailableModel", { label: modelLabel(selection()) }), description: t("conversation.model.unavailableDescription"), disabled: true });
     const search = query().trim().toLocaleLowerCase();
     return models.filter((item) => !search || (item.label + " " + item.id).toLocaleLowerCase().includes(search));
   };

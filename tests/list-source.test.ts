@@ -81,6 +81,21 @@ test("keyed list structure changes preserve row signals across prepend reorder a
   expect(build(items).at(0)).not.toBe(first.at(0));
 });
 
+test("keyed list middle removal retains surviving rows on later updates", () => {
+  const build = createKeyedListSource<{ id: string; text: string }>((item) => item.id);
+  const first = build([
+    { id: "one", text: "first" },
+    { id: "two", text: "second" },
+    { id: "three", text: "third" },
+  ]);
+  const retained = first.at(2);
+  const removed = build([first.at(0).value(), first.at(2).value()]);
+  expect(removed.at(1)).toBe(retained);
+  const updated = { id: "three", text: "updated" };
+  expect(build([first.at(0).value(), updated]).at(1)).toBe(retained);
+  expect(retained.value()).toBe(updated);
+});
+
 test("native keyed lists update visible content without rereading or remounting their cells", async () => {
   const app = await open("./fixtures/keyed-list-source.tsx", { width: 420, height: 600 });
   await app.waitFor("id:keyed-row-9999");

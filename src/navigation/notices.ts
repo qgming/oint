@@ -1,4 +1,5 @@
 import { statusTone } from "../design/status-dot";
+import { t } from "../i18n";
 import { isActive } from "./navigation";
 
 export type SessionNotice = "completed" | "attention" | "failed";
@@ -7,9 +8,9 @@ type ObservedSession = { id: string; status: string; archived?: boolean; collabo
 
 export function sessionNoticeLabel(notice: SessionNotice): string {
   switch (notice) {
-    case "completed": return "有未查看的完成结果";
-    case "attention": return "需要交互";
-    case "failed": return "异常终止";
+    case "completed": return t("navigation.notice.completed");
+    case "attention": return t("navigation.notice.attention");
+    case "failed": return t("navigation.notice.failed");
   }
 }
 

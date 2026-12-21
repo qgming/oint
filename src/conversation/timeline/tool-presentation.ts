@@ -1,4 +1,5 @@
 import type { IconName } from "../../design/icons";
+import { locale, t, type TranslationKey } from "../../i18n";
 import type { Message } from "../../workbench";
 
 export type ToolKind = "terminal" | "read" | "write" | "edit" | "delete" | "search" | "web" | "fetch" | "agent" | "image" | "plan" | "message" | "mcp" | "compaction" | "tool";
@@ -22,10 +23,10 @@ const icons: Record<ToolKind, IconName> = {
   search: "search", web: "webSearch", fetch: "webFetch", agent: "inspectorAgents",
   image: "images", plan: "plan", message: "messageSquare", mcp: "plug", compaction: "brain", tool: "wrench",
 };
-const labels: Record<ToolKind, string> = {
-  terminal: "运行命令", read: "读取文件", write: "新增文件", edit: "编辑文件", delete: "删除文件",
-  search: "搜索文件", web: "网页搜索", fetch: "读取网页", agent: "派遣子智能体", image: "查看图片",
-  plan: "执行计划", message: "协作消息", mcp: "外部工具", compaction: "上下文压缩", tool: "工具调用",
+const labels: Record<ToolKind, TranslationKey> = {
+  terminal: "timeline.tool.terminal", read: "timeline.tool.read", write: "timeline.tool.write", edit: "timeline.tool.edit", delete: "timeline.tool.delete",
+  search: "timeline.tool.search", web: "timeline.tool.web", fetch: "timeline.tool.fetch", agent: "timeline.tool.agent", image: "timeline.tool.image",
+  plan: "timeline.tool.plan", message: "timeline.tool.message", mcp: "timeline.tool.mcp", compaction: "timeline.tool.compaction", tool: "timeline.tool.fallback",
 };
 const rasterTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
 const imageExtensions = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i;
@@ -40,8 +41,11 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function outputRecord(value: unknown): Record<string, unknown> | undefined { return record(record(value)?.tool_use_result) ?? record(value); }
 
+const DELEGATE_TOOL = /(?:^|__|\s*\/\s*|\.)oint_delegate$/i;
+const TEAM_TOOL = /(?:^|__|\s*\/\s*|\.)oint_team$/i;
+
 function managedTool(name: string): "delegate" | "team" | undefined {
-  return /(?:^|__|\s*\/\s*|\.)oint_delegate$/i.test(name) ? "delegate" : /(?:^|__|\s*\/\s*|\.)oint_team$/i.test(name) ? "team" : undefined;
+  return DELEGATE_TOOL.test(name) ? "delegate" : TEAM_TOOL.test(name) ? "team" : undefined;
 }
 
 function managedOutput(value: unknown): Record<string, unknown> | undefined {
@@ -200,18 +204,31 @@ function executeIntent(name: string, input: unknown): { query: string; url: stri
   return query || url ? { query, url } : undefined;
 }
 
+const propertyPatterns = new Map<string, RegExp>();
+const toolSuffixPatterns = new Map<string, RegExp>();
+
 function jsStringProperty(code: string, functionName: string, key: string): string {
   const start = code.indexOf(functionName);
   if (start < 0) return "";
   const segment = code.slice(start, start + 800);
-  const match = segment.match(new RegExp(`${key}\\s*:\\s*["'\`]([^"'\`]+)["'\`]`));
+  let pattern = propertyPatterns.get(key);
+  if (!pattern) {
+    pattern = new RegExp(`${key}\\s*:\\s*["'\`]([^"'\`]+)["'\`]`);
+    propertyPatterns.set(key, pattern);
+  }
+  const match = segment.match(pattern);
   if (!match) return "";
   return (match[1] ?? "").replace(/\\(["'`\\])/g, "$1").slice(0, 8_192);
 }
 
 function matchesToolSuffix(name: string, tool: string): boolean {
-  const escaped = tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[^a-z0-9])${escaped}$`, "i").test(name.trim());
+  let pattern = toolSuffixPatterns.get(tool);
+  if (!pattern) {
+    const escaped = tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    pattern = new RegExp(`(?:^|[^a-z0-9])${escaped}$`, "i");
+    toolSuffixPatterns.set(tool, pattern);
+  }
+  return pattern.test(name.trim());
 }
 
 function isOintSearchName(name: string): boolean {
@@ -606,7 +623,7 @@ function titleFor(kind: ToolKind, name: string, input: unknown, shell: ToolPrese
   const item = record(input);
   const file = field(item, "file_path", "filePath", "target_file", "notebook_path", "path", "file");
   const simple = (value: string) => (value.split(/\r?\n/, 1)[0] ?? "").trim().slice(0, 240);
-  if (kind === "compaction") return status === "completed" ? "压缩已完成" : status === "error" ? "上下文压缩失败" : status === "stopped" ? "上下文压缩已停止" : "上下文压缩中";
+  if (kind === "compaction") return status === "completed" ? t("timeline.compaction.completed") : status === "error" ? t("timeline.compaction.failed") : status === "stopped" ? t("timeline.compaction.stopped") : t("timeline.compaction.running");
   if (kind === "terminal") return simple(displayShellCommand(shell?.command ?? ""));
   if (kind === "edit" || kind === "write" || kind === "delete" || kind === "read") return file || diffs[0]?.path || name;
   if (kind === "web" || kind === "search") return search.queries[0] || search.page || search.files[0]?.path || field(item, "pattern", "glob", "regex") || name;
@@ -616,31 +633,32 @@ function titleFor(kind: ToolKind, name: string, input: unknown, shell: ToolPrese
   if (kind === "plan") return "";
   if (kind === "message") return field(item, "to", "recipient", "agent", "target") || name;
   if (kind === "mcp") return (name.split("__").slice(2).join(" ") || name).replace(/[-_]/g, " ");
-  return field(item, "command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url") || name || "工具调用";
+  return field(item, "command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url") || name || t("timeline.tool.fallback");
 }
 
 function statusFor(message: Message, output: unknown, shell?: ToolPresentation["shell"]): { status: ToolStatus; label: string } {
   const native = field(record(output)?.native_task, "status");
   const explicit = (message.toolStatus || native || field(output, "status") || message.turnStatus).toLowerCase();
-  if (["denied", "output-denied", "rejected"].includes(explicit) || /(?:approval|permission).{0,24}(?:denied|rejected)|(?:denied|rejected).{0,24}(?:approval|permission)/i.test(text(output))) return { status: "error", label: "已拒绝" };
-  if (message.role === "error" || ["error", "failed", "errored", "failure"].includes(explicit) || record(output)?.isError === true || record(output)?.is_error === true || !!field(output, "error") || (shell?.exitCode !== undefined && shell.exitCode !== 0)) return { status: "error", label: "执行失败" };
-  if (["cancelled", "canceled", "interrupted", "stopped", "killed"].includes(explicit)) return { status: "stopped", label: "已停止" };
-  if (["running", "in_progress", "inprogress", "pending", "queued", "dispatching", "starting"].includes(explicit)) return { status: explicit === "running" || explicit === "in_progress" || explicit === "inprogress" ? "running" : "pending", label: explicit === "running" || explicit === "in_progress" || explicit === "inprogress" ? "执行中" : "等待执行" };
-  if (["completed", "complete", "success", "succeeded", "done"].includes(explicit)) return { status: "completed", label: "已完成" };
-  if (shell?.exitCode === 0) return { status: "completed", label: "已完成" };
-  return { status: "pending", label: "状态未知" };
+  if (["denied", "output-denied", "rejected"].includes(explicit) || /(?:approval|permission).{0,24}(?:denied|rejected)|(?:denied|rejected).{0,24}(?:approval|permission)/i.test(text(output))) return { status: "error", label: t("timeline.status.rejected") };
+  if (message.role === "error" || ["error", "failed", "errored", "failure"].includes(explicit) || record(output)?.isError === true || record(output)?.is_error === true || !!field(output, "error") || (shell?.exitCode !== undefined && shell.exitCode !== 0)) return { status: "error", label: t("timeline.status.toolFailed") };
+  if (["cancelled", "canceled", "interrupted", "stopped", "killed"].includes(explicit)) return { status: "stopped", label: t("timeline.status.toolStopped") };
+  if (["running", "in_progress", "inprogress", "pending", "queued", "dispatching", "starting"].includes(explicit)) return { status: explicit === "running" || explicit === "in_progress" || explicit === "inprogress" ? "running" : "pending", label: explicit === "running" || explicit === "in_progress" || explicit === "inprogress" ? t("timeline.status.toolRunning") : t("timeline.status.toolWaiting") };
+  if (["completed", "complete", "success", "succeeded", "done"].includes(explicit)) return { status: "completed", label: t("timeline.status.completed") };
+  if (shell?.exitCode === 0) return { status: "completed", label: t("timeline.status.completed") };
+  return { status: "pending", label: t("timeline.status.unknown") };
 }
 
-type ToolSnapshot = Pick<Message, "toolName" | "toolInput" | "text" | "textTruncated" | "role" | "toolStatus" | "turnStatus"> & { presentation: ToolPresentation };
+type ToolSnapshot = Pick<Message, "toolName" | "toolInput" | "text" | "textTruncated" | "role" | "toolStatus" | "turnStatus"> & { presentation: ToolPresentation; locale: string };
 const presentations = new WeakMap<Message, ToolSnapshot>();
 
 export function presentTool(message: Message): ToolPresentation {
   const { toolName, toolInput, text, textTruncated, role, toolStatus, turnStatus } = message;
+  const language = locale();
   const previous = presentations.get(message);
-  if (previous && previous.toolName === toolName && previous.toolInput === toolInput && previous.text === text
+  if (previous && previous.locale === language && previous.toolName === toolName && previous.toolInput === toolInput && previous.text === text
     && previous.textTruncated === textTruncated && previous.role === role && previous.toolStatus === toolStatus && previous.turnStatus === turnStatus) return previous.presentation;
   const presentation = createToolPresentation(message);
-  presentations.set(message, { toolName, toolInput, text, textTruncated, role, toolStatus, turnStatus, presentation });
+  presentations.set(message, { toolName, toolInput, text, textTruncated, role, toolStatus, turnStatus, presentation, locale: language });
   return presentation;
 }
 
@@ -698,8 +716,8 @@ function createToolPresentation(message: Message): ToolPresentation {
   const deletions = diffs.reduce((sum, value) => sum + value.deletions, 0);
   const planExplanation = planResult?.explanation ?? "";
   const completed = planResult?.steps.filter((step) => step.status === "completed").length ?? 0;
-  const counts = additions + deletions ? "+" + additions + " / −" + deletions : planResult ? completed + "/" + planResult.steps.length : shell?.exitCode !== undefined ? "退出代码 " + shell.exitCode : "";
-  return { kind, icon: icons[kind], title, label: labels[kind], displayLabel: labels[kind], status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, warnings: search.warnings, note: search.note, ...(search.deferred || fetch?.deferred ? { deferred: true } : {}), ...(fetch ? { fetch } : {}), images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
+  const counts = additions + deletions ? "+" + additions + " / −" + deletions : planResult ? completed + "/" + planResult.steps.length : shell?.exitCode !== undefined ? t("timeline.exitCodeSubtitle", { code: shell.exitCode }) : "";
+  return { kind, icon: icons[kind], title, label: t(labels[kind]), displayLabel: t(labels[kind]), status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, warnings: search.warnings, note: search.note, ...(search.deferred || fetch?.deferred ? { deferred: true } : {}), ...(fetch ? { fetch } : {}), images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
 }
 
 export function relativeProjectPath(projectRoot: string, target: string): string | null {

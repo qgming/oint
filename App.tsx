@@ -7,6 +7,7 @@ import { ApprovalPanel } from "./src/conversation/approval-panel";
 import { ConversationMessageRow } from "./src/conversation/message-row";
 import { createConversationRows, type ConversationRow } from "./src/conversation/conversation-rows";
 import { InspectorPanel } from "./src/inspector/inspector-panel";
+import { currentLanguage, t } from "./src/i18n";
 import { ConfirmationDialog, ProjectEditDialog, SessionRenameDialog } from "./src/navigation/edit-dialogs";
 import { SettingsDialog } from "./src/settings/settings-dialog";
 import { AnimatedWorkbenchPanels } from "./src/design/animated-panels";
@@ -35,7 +36,7 @@ function App() {
   let momentumMessages = false;
   let messageScrollIntentUntil = 0;
   const {
-    state, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded,
+    state, projects, sessions, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
     inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
     sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, search, searchOpen, archivedView,
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
@@ -48,16 +49,27 @@ function App() {
   } = createWorkspace();
   const appUpdater = createUpdateController({
     development: appInfo().development,
-    hasActiveWork: () => busy() || state().sessions.some((session) => ["running", "awaitingApproval"].includes(session.status)),
+    hasActiveWork: () => busy() || sessions().some((session) => ["running", "awaitingApproval"].includes(session.status)),
   });
   const sessionNoticeRegistry = createNavNoticeRegistry();
+  const noticeRevision = signal(0);
   const sessionStatusOpen = signal(false);
-  const sessionNotices = signal(sessionNoticeRegistry.update(state().sessions, selectedSession()));
-  effect(() => {
-    sessionNotices.set(sessionNoticeRegistry.update(state().sessions, selectedSession()));
+  const sessionNotices = computed(() => {
+    noticeRevision();
+    return sessionNoticeRegistry.update(sessions(), selectedSession());
   });
+  const updateHint = computed(() => {
+    const update = appUpdater.update();
+    return update ? { version: update.version, status: appUpdater.status() } : undefined;
+  });
+  const acknowledgeSession = (id: string) => {
+    sessionNoticeRegistry.acknowledge(id);
+    noticeRevision.update((value) => value + 1);
+  };
   cleanup(appUpdater.dispose);
-  appUpdater.start();
+  // Wait for the saved language before the startup update check so release
+  // notes are requested in the language the app shows.
+  effect(() => { if (languageReady()) appUpdater.start(); });
   const {
     inspectorOpen, setInspectorOpen, panel, surfaces, showSurface, openProjectFiles,
     directory, preview, fileBusy, fileError, openFiles, selectFile,
@@ -107,8 +119,8 @@ function App() {
         sidebar={
           <NavigationSidebar
             open={sidebarOpen()}
-            projects={state().projects}
-            sessions={state().sessions}
+            projects={projects()}
+            sessions={sessions()}
             selectedProjectId={currentProjectId()}
             selectedSessionId={selectedSession()}
             searchQuery={search()}
@@ -117,9 +129,9 @@ function App() {
             settingsOpen={settingsOpen()}
             archivedView={archivedView()}
             sessionNotices={sessionNotices()}
-            updateHint={appUpdater.update() ? { version: appUpdater.update()!.version, status: appUpdater.status() } : undefined}
+            updateHint={updateHint()}
             onUpdatePress={() => { if (appUpdater.status() === "readyOnQuit") settingsOpen.set(true); else if (appUpdater.update()) void appUpdater.download(); }}
-            onAcknowledgeSession={(id) => { sessionNotices.set(sessionNoticeRegistry.acknowledge(id)); }}
+            onAcknowledgeSession={acknowledgeSession}
             onSearchQueryChange={(value) => search.set(value)}
             onSearchOpenChange={(value) => searchOpen.set(value)}
             onExpandedProjectsChange={(value) => saveExpanded(new Set(value))}
@@ -158,10 +170,11 @@ function App() {
             onPanelChange={inspector.selectPanel}
             onSurfacesChange={surfaces.set}
             project={fileProject}
-            projects={() => state().projects}
+            projects={() => projects()}
             session={selected}
             catalog={catalog}
-            sessions={() => state().sessions}
+            sessions={() => sessions()}
+            language={currentLanguage}
             selectedAgentId={inspector.selectedAgentId}
             agentSelectionVersion={inspector.agentSelectionVersion}
             onSelectSession={chooseSession}
@@ -210,7 +223,7 @@ function App() {
                     setFollowingLatest(contentSize.height - size.height - offset.y <= 48);
                   }
                 }}
-                header={() => <View class="items-center">{page()?.nextBefore != null && <Button testID="older-messages" class={`${QUIET_BUTTON} my-2 text-muted-foreground`} disabled={olderLoading()} onPress={() => { setFollowingLatest(false); void loadOlderMessages(); }}>{olderLoading() ? "读取中…" : "加载更早的消息"}</Button>}</View>}
+                header={() => <View class="items-center">{page()?.nextBefore != null && <Button testID="older-messages" class={`${QUIET_BUTTON} my-2 text-muted-foreground`} disabled={olderLoading()} onPress={() => { setFollowingLatest(false); void loadOlderMessages(); }}>{olderLoading() ? t("conversation.olderLoading") : t("conversation.loadOlder")}</Button>}</View>}
                 empty={() => <EmptySessionPrompt catalog={catalog()} projectName={currentProject()?.name} />} >
                 {(row) => <ConversationMessageRow row={row().value()} sessionId={selectedSession()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspector.inspectAgent} />}
               </List>
@@ -223,8 +236,8 @@ function App() {
                 <Button
                   testID={showLatestButton() ? "latest-messages" : undefined}
                   class={`h-8 w-8 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-sm transition-colors hover:bg-muted ${FOCUS}`}
-                  accessibilityLabel="回到最新消息"
-                  tooltip={<Hint text="回到最新消息" />}
+                  accessibilityLabel={t("conversation.scrollLatest")}
+                  tooltip={<Hint text={t("conversation.scrollLatest")} />}
                   onPress={() => { resetMessageScroll(); returnToLatest(); }}
                 >
                   <Icon name="arrowDown" size={15} />
@@ -289,8 +302,8 @@ function App() {
         actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference, searchCredentialConfigured, setSearchCredential, removeSearchCredential }}
         catalog={catalog()}
         onCatalogChange={acceptCatalog}
-        sessions={state().sessions}
-        projects={state().projects}
+        sessions={sessions()}
+        projects={projects()}
         onDeleteSession={confirmDelete}
         onRestoreSession={async (id) => { await archiveSession(id, false); await refresh(); }}
         onOpenSession={(id) => { settingsOpen.set(false); chooseSession(id); }}

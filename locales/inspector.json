@@ -1,0 +1,78 @@
+{
+  "_version": 2,
+  "inspector": {
+    "collapse": { "en": "Collapse right sidebar", "zh-CN": "收起右侧栏" },
+    "files": {
+      "symbolicLink": { "en": "symbolic link", "zh-CN": "符号链接" },
+      "reading": { "en": "Loading…", "zh-CN": "读取中…" },
+      "emptyFolder": { "en": "Empty folder", "zh-CN": "空文件夹" },
+      "copyContent": { "en": "Copy file contents", "zh-CN": "复制文件内容" },
+      "viewOriginal": { "en": "View original: %{path}", "zh-CN": "查看原图：%{path}" },
+      "clickFullscreen": { "en": "Click to view full screen", "zh-CN": "点击全屏查看" }
+    },
+    "git": {
+      "binary": { "en": "Binary", "zh-CN": "二进制" },
+      "selectProject": { "en": "Select a project first.", "zh-CN": "请先选择项目。" },
+      "reading": { "en": "Loading…", "zh-CN": "正在读取…" },
+      "conflicts": { "en": "Resolve merge conflicts in the project first.", "zh-CN": "请先在项目中解决合并冲突。" },
+      "binaryDiff": { "en": "Binary files cannot be shown as text diffs.", "zh-CN": "二进制文件无法显示文本差异。" },
+      "noTextDiff": { "en": "No text diff to show.", "zh-CN": "没有可显示的文本差异。" },
+      "noChanges": { "en": "No file changes.", "zh-CN": "没有文件更改。" },
+      "back": { "en": "Back to changes", "zh-CN": "返回更改列表" },
+      "unified": { "en": "Unified view", "zh-CN": "统一视图" },
+      "split": { "en": "Side-by-side view", "zh-CN": "并排视图" },
+      "refresh": { "en": "Refresh changes", "zh-CN": "刷新更改" },
+      "stage": { "en": "Stage: %{path}", "zh-CN": "暂存：%{path}" },
+      "unstage": { "en": "Unstage: %{path}", "zh-CN": "取消暂存：%{path}" },
+      "commitPlaceholder": { "en": "Commit message…", "zh-CN": "输入提交信息…" },
+      "commitMessage": { "en": "Commit message", "zh-CN": "提交信息" },
+      "amend": { "en": "Amend last commit", "zh-CN": "修补上次提交" },
+      "amendAccessibility": { "en": "Amend last commit (Amend)", "zh-CN": "修补上次提交 (Amend)" },
+      "commit": { "en": "Commit", "zh-CN": "提交" },
+      "commitWithCount": { "en": "Commit (%{count})", "zh-CN": "提交 (%{count})" }
+    },
+    "branch": {
+      "switch": { "en": "Switch branch: %{branch}", "zh-CN": "切换分支：%{branch}" },
+      "searchPlaceholder": { "en": "Search or create a branch…", "zh-CN": "搜索或新建分支…" },
+      "fetch": { "en": "Fetch from remote (Fetch)", "zh-CN": "获取远程 (Fetch)" },
+      "pull": { "en": "Pull (Pull)", "zh-CN": "拉取 (Pull)" },
+      "push": { "en": "Push (Push)", "zh-CN": "推送 (Push)" },
+      "create": { "en": "Create branch: %{name}", "zh-CN": "新建分支：%{name}" },
+      "reading": { "en": "Loading branches…", "zh-CN": "正在读取分支…" },
+      "local": { "en": "Local branches", "zh-CN": "本地分支" },
+      "remote": { "en": "Remote branches", "zh-CN": "远程分支" },
+      "tags": { "en": "Tags", "zh-CN": "标签" },
+      "noMatches": { "en": "No matching branches", "zh-CN": "没有匹配的分支" }
+    },
+    "changeGroup": {
+      "conflicts": { "en": "Merge conflicts", "zh-CN": "合并冲突" },
+      "staged": { "en": "Staged", "zh-CN": "已暂存" },
+      "changes": { "en": "Changes", "zh-CN": "更改" },
+      "untracked": { "en": "Untracked", "zh-CN": "未跟踪" },
+      "files": { "en": "Changed files", "zh-CN": "更改的文件" }
+    },
+    "terminal": {
+      "exited": { "en": "Terminal exited", "zh-CN": "终端已退出" },
+      "label": { "en": "Built-in terminal", "zh-CN": "内置终端" }
+    }
+  },
+  "design": {
+    "imagePreview": {
+      "label": { "en": "Image preview", "zh-CN": "图片预览" },
+      "copyPath": { "en": "Copy path", "zh-CN": "复制路径" },
+      "openExternal": { "en": "Open in system viewer", "zh-CN": "在系统查看器中打开" },
+      "close": { "en": "Close image preview", "zh-CN": "关闭图片预览" },
+      "closeKey": { "en": "Close (Esc)", "zh-CN": "关闭 (Esc)" },
+      "zoomOut": { "en": "Zoom out", "zh-CN": "缩小" },
+      "zoomOutKey": { "en": "Zoom out (-)", "zh-CN": "缩小 (-)" },
+      "fit": { "en": "Fit to window", "zh-CN": "适应窗口" },
+      "fitKey": { "en": "Fit to window (0)", "zh-CN": "适应窗口 (0)" },
+      "zoomIn": { "en": "Zoom in", "zh-CN": "放大" },
+      "zoomInKey": { "en": "Zoom in (+)", "zh-CN": "放大 (+)" }
+    },
+    "renderError": { "en": "This workspace hit a rendering error", "zh-CN": "此工作区遇到渲染错误" },
+    "reloadWorkspace": { "en": "Reload workspace", "zh-CN": "重新加载工作区" },
+    "resizeSidebar": { "en": "Resize the workspace sidebar", "zh-CN": "调整工作区侧边栏宽度" },
+    "imageCacheFull": { "en": "The image cache is full", "zh-CN": "图片缓存已满" }
+  }
+}

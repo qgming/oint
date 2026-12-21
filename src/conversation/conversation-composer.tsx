@@ -10,6 +10,7 @@ import type { AgentCatalog, Attachment, Session } from "../workbench";
 import { Hint } from "../design/hint";
 import { AttachmentCards } from "./attachment-cards";
 import { MAX_ATTACHMENT_BYTES } from "./attachments";
+import { t } from "../i18n";
 
 export interface ConversationComposerProps {
   session: Session;
@@ -95,17 +96,17 @@ export function ConversationComposer(props: ConversationComposerProps) {
         <View testID="queued-messages" class="mb-2 gap-1.5">
           {props.queuePaused && (
             <View class="flex-row items-center justify-between gap-2 px-1">
-              <Text class="text-[11px] text-[#b2802d] dark:text-[#d4ad67]">待发送队列已暂停</Text>
+              <Text class="text-[11px] text-[#b2802d] dark:text-[#d4ad67]">{t("conversation.composer.paused")}</Text>
               <Button
                 testID="resume-queued-messages"
                 class={`h-7 flex-row items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-40 ${FOCUS}`}
-                accessibilityLabel="继续发送待发送消息"
-                tooltip={<Hint text="继续发送待发送消息" />}
+                accessibilityLabel={t("conversation.composer.resumeLabel")}
+                tooltip={<Hint text={t("conversation.composer.resumeLabel")} />}
                 disabled={props.sending || props.session.archived}
                 onPress={props.onResumeQueued}
               >
                 <Icon name="arrowUp" size={13} />
-                <Text>继续发送</Text>
+                <Text>{t("conversation.composer.resume")}</Text>
               </Button>
             </View>
           )}
@@ -130,15 +131,15 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       <Icon name="circleAlert" size={13} class="text-destructive" />
                     )}
                     <Text class="min-w-0 flex-1 line-clamp-2 text-xs leading-5 text-foreground">
-                      {message().text || (message().attachments?.length ? "附件消息" : "")}
+                      {message().text || (message().attachments?.length ? t("conversation.composer.attachmentMessage") : "")}
                     </Text>
                     <View class="shrink-0 flex-row items-center gap-0.5">
                       {message().status === "queued" && (
                         <Button
                           testID={"send-queued-now-" + message().id}
                           class={QUEUE_ACTION + " text-primary hover:bg-primary/10"}
-                          accessibilityLabel="立即发送待发送消息"
-                          tooltip={<Hint text="立即发送（暂停当前回复）" />}
+                          accessibilityLabel={t("conversation.composer.sendNowLabel")}
+                          tooltip={<Hint text={t("conversation.composer.sendNowHint")} />}
                           disabled={props.sending || props.session.archived}
                           onPress={() => props.onSendQueuedNow(message().id)}
                         >
@@ -149,8 +150,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
                         <Button
                           testID={"retry-queued-" + message().id}
                           class={QUEUE_ACTION}
-                          accessibilityLabel="重试发送待发送消息"
-                          tooltip={<Hint text="重试发送" />}
+                          accessibilityLabel={t("conversation.composer.retryLabel")}
+                          tooltip={<Hint text={t("conversation.composer.retryHint")} />}
                           disabled={props.sending || props.session.archived}
                           onPress={() => props.onRetryQueued(message().id)}
                         >
@@ -159,8 +160,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       )}
                       <Button
                         class={QUEUE_ACTION}
-                        accessibilityLabel="编辑待发送消息"
-                        tooltip={<Hint text="编辑待发送消息" />}
+                        accessibilityLabel={t("conversation.composer.editLabel")}
+                        tooltip={<Hint text={t("conversation.composer.editLabel")} />}
                         disabled={message().status === "sending" || props.session.archived}
                         onPress={() => props.onEditQueued(message())}
                       >
@@ -168,8 +169,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       </Button>
                       <Button
                         class={`${QUEUE_ACTION} hover:text-destructive`}
-                        accessibilityLabel="删除待发送消息"
-                        tooltip={<Hint text="删除待发送消息" />}
+                        accessibilityLabel={t("conversation.composer.deleteLabel")}
+                        tooltip={<Hint text={t("conversation.composer.deleteLabel")} />}
                         disabled={message().status === "sending" || props.session.archived}
                         onPress={() => props.onRemoveQueued(message().id)}
                       >
@@ -199,13 +200,13 @@ export function ConversationComposer(props: ConversationComposerProps) {
           submitBehavior="submit"
           pasteMaxSize={MAX_ATTACHMENT_BYTES}
           class="min-h-14 max-h-64 bg-transparent px-3 pt-3 pb-1.5 text-sm leading-5"
-          accessibilityLabel="消息内容"
+          accessibilityLabel={t("conversation.composer.inputLabel")}
           placeholder={
             props.session.archived
-              ? "已归档会话为只读"
+              ? t("conversation.composer.readOnly")
               : props.active
-                ? "描述后续任务，按 Enter 加入队列…"
-                : "描述任务，或让当前 Agent 派遣另一位 Agent…"
+                ? t("conversation.composer.queuedPlaceholder")
+                : t("conversation.composer.placeholder")
           }
           value={props.value}
           onChange={({ value }) => { slash.selection.set(null); props.onChange(value); }}
@@ -227,8 +228,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
             testID="composer-attach"
             class={CARD_ICON_BUTTON}
             disabled={sendDisabled()}
-            accessibilityLabel="添加文件或图片"
-            tooltip={<Hint text={props.pickingAttachments ? "正在添加附件…" : "添加文件或图片"} />}
+            accessibilityLabel={t("conversation.composer.attachLabel")}
+            tooltip={<Hint text={props.pickingAttachments ? t("conversation.composer.attaching") : t("conversation.composer.attachLabel")} />}
             onPress={props.onAttach}
           >
             <Icon name={props.pickingAttachments ? "loader" : "plus"} size={16} class={props.pickingAttachments ? "animate-spin motion-reduce:animate-none" : ""} />
@@ -243,35 +244,13 @@ export function ConversationComposer(props: ConversationComposerProps) {
               onConfigure={props.onConfigure}
             />
           </View>
-          {showStop() ? (
-            <Button
-              testID="cancel-turn"
-              class={CARD_ICON_BUTTON}
-              disabled={props.sending}
-              accessibilityLabel="停止生成"
-              tooltip={<Hint text="停止生成" />}
-              onPress={props.onCancel}
-            >
-              <Icon name="stop" size={13} />
-            </Button>
-          ) : props.active ? (
-            <Button
-              testID="queue-message"
-              class={CARD_ICON_BUTTON + " text-primary"}
-              disabled={sendDisabled() || !hasContent()}
-              accessibilityLabel="排队发送消息"
-              tooltip={<Hint text="当前回复完成后发送" />}
-              onPress={props.onQueue}
-            >
-              <Icon name="arrowUp" size={16} />
-            </Button>
-          ) : (
+          <If when={showStop()} else={<If when={props.active} else={
             <Button
               testID="send-message"
               class={CARD_ICON_BUTTON + " text-primary"}
               disabled={sendDisabled() || !hasContent()}
-              accessibilityLabel="发送消息"
-              tooltip={<Hint text="发送消息（Enter；Shift+Enter 换行）" />}
+              accessibilityLabel={t("conversation.composer.sendLabel")}
+              tooltip={<Hint text={t("conversation.composer.sendHint")} />}
               onPress={props.onSend}
             >
               {props.sending ? (
@@ -280,7 +259,29 @@ export function ConversationComposer(props: ConversationComposerProps) {
                 <Icon name="arrowUp" size={16} />
               )}
             </Button>
-          )}
+          }>
+            <Button
+              testID="queue-message"
+              class={CARD_ICON_BUTTON + " text-primary"}
+              disabled={sendDisabled() || !hasContent()}
+              accessibilityLabel={t("conversation.composer.queueLabel")}
+              tooltip={<Hint text={t("conversation.composer.queueHint")} />}
+              onPress={props.onQueue}
+            >
+              <Icon name="arrowUp" size={16} />
+            </Button>
+          </If>}>
+            <Button
+              testID="cancel-turn"
+              class={CARD_ICON_BUTTON}
+              disabled={props.sending}
+              accessibilityLabel={t("conversation.composer.stopLabel")}
+              tooltip={<Hint text={t("conversation.composer.stopLabel")} />}
+              onPress={props.onCancel}
+            >
+              <Icon name="stop" size={13} />
+            </Button>
+          </If>
         </View>
       </View>
     </View>

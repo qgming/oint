@@ -11,6 +11,7 @@ import { MarkdownView } from "./markdown-view";
 import { presentTool, safeUrl, type ToolDiff, type ToolFetch, type ToolPlan, type ToolSearchFile, type ToolSearchResult } from "./tool-presentation";
 import { Trace, TraceCollapsible, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "./trace";
 import { Hint } from "../../design/hint";
+import { locale, t } from "../../i18n";
 
 const detailExpansion = new Map<string, ReturnType<typeof signal<boolean>>>();
 
@@ -93,13 +94,13 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
         })
         .catch((reason) => {
           if (id !== request) return;
-          error.set(reason instanceof Error ? reason.message : "读取图片失败");
+          error.set(reason instanceof Error ? reason.message : t("timeline.detail.imageReadFailed"));
           loading.set(false);
         });
     });
   });
 
-  const label = () => props.path?.split(/[\\/]/).at(-1) || "工具结果图片";
+  const label = () => props.path?.split(/[\\/]/).at(-1) || t("timeline.detail.toolImage");
   const thumbSize = () => {
     const size = natural();
     if (!size || size.width <= 0 || size.height <= 0) {
@@ -120,8 +121,8 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
             testID="tool-image-trigger"
             class={`overflow-hidden rounded-[10px] border border-border bg-muted hover:border-muted-foreground ${FOCUS}`}
             style={{ cursor: "zoom-in" }}
-            accessibilityLabel={`查看原图：${label()}`}
-            tooltip={<Hint text={`点击全屏查看 · ${props.path || label()}`} />}
+            accessibilityLabel={t("timeline.detail.viewImage", { label: label() })}
+            tooltip={<Hint text={t("timeline.detail.imageHint", { path: props.path || label() })} />}
             onPress={() => lightboxOpen.set(true)}
           >
             <Image
@@ -129,7 +130,7 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
               accessibilityLabel={label()}
               style={{ width: thumbSize().width, height: thumbSize().height, objectFit: "contain" }}
               onLoad={({ size }) => natural.set(size)}
-              onError={() => { error.set("无法解码此图片"); image.set(""); releaseImage(); }}
+              onError={() => { error.set(t("timeline.detail.imageDecodeFailed")); image.set(""); releaseImage(); }}
             />
           </Button>
           <ImageLightbox
@@ -149,7 +150,7 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
       ) : (
         <View class="flex-row items-center gap-2 rounded-[10px] border border-border bg-muted/30 px-3 py-2.5">
           {loading() && <Icon name="loader" size={14} class="animate-spin text-muted-foreground" />}
-          <Text class="text-xs text-muted-foreground">正在加载图片…</Text>
+          <Text class="text-xs text-muted-foreground">{t("timeline.detail.imageLoading")}</Text>
         </View>
       )}
     </View>
@@ -167,12 +168,12 @@ function PlanDetails(props: { id: string; steps: ToolPlan; explanation: string; 
         testID={`tool-plan-toggle-${props.id}`}
         open={open() ?? false}
         onToggle={() => open.set(!open())}
-        accessibilityLabel="计划"
+        accessibilityLabel={t("timeline.detail.plan")}
         status={active() ? (props.streaming ? "running" : "pending") : undefined}
         trigger={
           <>
             <TraceIcon><Icon name="route" size={16} /></TraceIcon>
-            <TraceTitle running={active() && props.streaming}>计划</TraceTitle>
+            <TraceTitle running={active() && props.streaming}>{t("timeline.detail.plan")}</TraceTitle>
             <TraceDescription>{`${completed()}/${props.steps.length}`}</TraceDescription>
           </>
         }
@@ -201,7 +202,7 @@ function PlanDetails(props: { id: string; steps: ToolPlan; explanation: string; 
 }
 
 function sourceLabel(id: string) {
-  const labels: Record<string, string> = { bing: "Bing", baidu: "百度", sogou: "搜狗", "360": "360", anysearch: "AnySearch", tavily: "Tavily", ddg: "DuckDuckGo", wiki: "Wikipedia" };
+  const labels: Record<string, string> = { bing: "Bing", baidu: t("timeline.detail.sourceBaidu"), sogou: t("timeline.detail.sourceSogou"), "360": "360", anysearch: "AnySearch", tavily: "Tavily", ddg: "DuckDuckGo", wiki: "Wikipedia" };
   return labels[id] ?? id;
 }
 
@@ -232,10 +233,10 @@ function SearchCard(props: {
     <View testID={`tool-search-${props.id}`} class="min-w-0 overflow-hidden rounded-xl border border-border bg-card/70 dark:bg-input/20">
       <View class="min-w-0 flex-row items-center gap-2 px-3 pt-2.5 pb-2">
         <Icon name="webSearch" size={16} class="text-muted-foreground" />
-        <Text class="min-w-0 flex-1 truncate text-[13px] leading-5 font-medium text-foreground">{props.queries.join(" · ") || "搜索"}</Text>
+        <Text class="min-w-0 flex-1 truncate text-[13px] leading-5 font-medium text-foreground">{props.queries.join(" · ") || t("timeline.detail.search")}</Text>
         {props.results.length > 0 && <Text class="min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-center text-[11px] leading-5 font-medium text-muted-foreground">{props.results.length}</Text>}
       </View>
-      {props.warnings.length > 0 && <Text class="min-w-0 px-3 pb-2 -mt-1 text-[11px] leading-4 text-[#b2802d] dark:text-[#d4ad67]">部分来源不可用：{props.warnings.join("；")}</Text>}
+      {props.warnings.length > 0 && <Text class="min-w-0 px-3 pb-2 -mt-1 text-[11px] leading-4 text-[#b2802d] dark:text-[#d4ad67]">{t("timeline.detail.warnings", { warnings: props.warnings.join(t("timeline.detail.warningSeparator")) })}</Text>}
       {props.results.length > 0 ? (
         <View class="min-w-0 gap-1 px-1.5 pb-1.5">
           {props.results.map((result, position) => (
@@ -244,7 +245,7 @@ function SearchCard(props: {
                 <Text class="w-4 shrink-0 text-right text-[11px] leading-5 text-muted-foreground/70">{position + 1}</Text>
                 <Button
                   class={`group min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md text-left ${FOCUS}`}
-                  accessibilityLabel={`打开 ${result.title || domainOf(result.url)}`}
+                  accessibilityLabel={t("timeline.detail.open", { title: result.title || domainOf(result.url) })}
                   tooltip={<Hint text={result.url} />}
                   onPress={() => props.onOpenUrl(result.url)}
                 >
@@ -260,7 +261,7 @@ function SearchCard(props: {
       ) : (
         <View class="min-w-0 flex-row items-center gap-2 px-3 py-3">
           {props.loading && <Icon name="loader" size={14} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
-          <Text class={`min-w-0 flex-1 text-xs leading-5 ${props.errorText ? "text-destructive" : "text-muted-foreground"}`}>{props.errorText || (props.loading ? "正在搜索…" : props.deferred ? "搜索结果已写入上下文索引" : "没有找到相关结果")}</Text>
+          <Text class={`min-w-0 flex-1 text-xs leading-5 ${props.errorText ? "text-destructive" : "text-muted-foreground"}`}>{props.errorText || (props.loading ? t("timeline.detail.searching") : props.deferred ? t("timeline.detail.resultsDeferred") : t("timeline.detail.noResults"))}</Text>
         </View>
       )}
     </View>
@@ -285,14 +286,14 @@ function FetchCard(props: {
             {props.fetch.url ? (
               <Button
                 class={`group min-w-0 flex-1 flex-row items-center gap-1 rounded-md text-left ${FOCUS}`}
-                accessibilityLabel={`打开网页 ${props.fetch.url}`}
+                accessibilityLabel={t("timeline.detail.openPage", { url: props.fetch.url })}
                 tooltip={<Hint text={props.fetch.url} />}
                 onPress={() => { if (target()) props.onOpenUrl(props.fetch.url); }}
               >
                 <Text class="min-w-0 flex-1 truncate font-mono text-xs leading-5 text-foreground group-hover:text-primary">{props.fetch.url}</Text>
               </Button>
-            ) : <Text class="min-w-0 flex-1 text-xs text-muted-foreground">未提供网页地址</Text>}
-            {props.fetch.characters > 0 && <Text class="shrink-0 text-[10px] leading-4 text-muted-foreground/75">{props.fetch.characters.toLocaleString()} 字符</Text>}
+            ) : <Text class="min-w-0 flex-1 text-xs text-muted-foreground">{t("timeline.detail.noUrl")}</Text>}
+            {props.fetch.characters > 0 && <Text class="shrink-0 text-[10px] leading-4 text-muted-foreground/75">{t("timeline.detail.characters", { count: props.fetch.characters.toLocaleString(locale()) })}</Text>}
             {!!content() && <CopyButton value={props.fetch.content} size="sm" class="-my-1 -mr-1" />}
           </View>
           {!!props.fetch.title && <Text class="min-w-0 truncate text-[11px] leading-4 text-muted-foreground">{props.fetch.title}</Text>}
@@ -312,7 +313,7 @@ function FetchCard(props: {
       ) : (
         <View class="min-w-0 flex-row items-center gap-2 border-t border-border/60 px-3 py-2.5">
           {props.loading && <Icon name="loader" size={14} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
-          <Text class="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">{props.loading ? "正在读取网页…" : props.fetch.deferred ? "网页正文已写入上下文索引" : "网页没有可读取的正文内容"}</Text>
+          <Text class="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">{props.loading ? t("timeline.detail.readingPage") : props.fetch.deferred ? t("timeline.detail.pageDeferred") : t("timeline.detail.noContent")}</Text>
         </View>
       )}
     </View>
@@ -359,11 +360,11 @@ function SearchDetails(props: {
           <TraceCollapsible
             open={sourcesOpen() ?? false}
             onToggle={() => sourcesOpen.set(!sourcesOpen())}
-            accessibilityLabel={`来源 ${props.results.length}`}
+            accessibilityLabel={t("timeline.detail.sourcesCount", { count: props.results.length })}
             trigger={
               <>
                 <TraceIcon><Icon name="globe" size={16} /></TraceIcon>
-                <TraceTitle>来源</TraceTitle>
+                <TraceTitle>{t("timeline.detail.sources")}</TraceTitle>
                 <TraceDescription>{String(props.results.length)}</TraceDescription>
               </>
             }
@@ -443,14 +444,14 @@ export function ToolDetails(props: {
   const showRawInput = () => !special() && !!formattedInput() && (detail().kind === "tool" || detail().kind === "mcp" || detail().status === "error");
   const showOutputHeader = () => detail().kind === "tool" || detail().kind === "mcp";
   const showRawOutput = () => !special() && !!detail().outputText;
-  const outputHeaderLabel = () => showOutputHeader() ? "输出" : (detail().title || "输出");
+  const outputHeaderLabel = () => showOutputHeader() ? t("timeline.detail.output") : (detail().title || t("timeline.detail.output"));
 
   return (
     <View class="min-w-0 gap-2">
       {detail().shell && (
         <View testID={`tool-command-${props.message.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
           <View class="flex-row items-center gap-2 px-2.5 pt-2 pb-1.5">
-            <Text class="shrink-0 text-xs font-medium text-foreground">完整命令</Text>
+            <Text class="shrink-0 text-xs font-medium text-foreground">{t("timeline.detail.fullCommand")}</Text>
             {!!detail().shell!.cwd && (
               <View class="min-w-0 flex-1 flex-row items-center gap-1">
                 <Icon name="folderOpen" size={12} class="shrink-0 text-muted-foreground" />
@@ -465,7 +466,7 @@ export function ToolDetails(props: {
             <>
               <View class="h-px bg-border/70" />
               <View class="flex-row items-center gap-2 px-2.5 pt-2 pb-1.5">
-                <Text class="min-w-0 flex-1 text-xs font-medium text-foreground">输出</Text>
+                <Text class="min-w-0 flex-1 text-xs font-medium text-foreground">{t("timeline.detail.output")}</Text>
                 <CopyButton value={detail().shell!.output} class="-my-1 -mr-1" />
               </View>
               <CodeBlockContent code={detail().shell!.output} language="text" contentClass="px-2.5 pb-2.5" maxHeightClass="max-h-72" />
@@ -534,7 +535,7 @@ export function ToolDetails(props: {
           {showRawInput() && (
             <>
               <View class="flex-row items-center gap-2 px-2.5 pt-2 pb-1.5">
-                <Text class="min-w-0 flex-1 text-xs font-medium text-foreground">输入</Text>
+                <Text class="min-w-0 flex-1 text-xs font-medium text-foreground">{t("timeline.detail.input")}</Text>
                 <CopyButton value={formattedInput()} class="-my-1 -mr-1" />
               </View>
               <CodeBlockContent code={formattedInput()} language="json" contentClass="px-2.5 pb-2.5" maxHeightClass="max-h-64" />
@@ -555,13 +556,13 @@ export function ToolDetails(props: {
 
       {input.remaining() && (!props.message.id.startsWith("nsh-native:") || !!input.error()) && (
         <Button testID={`tool-input-more-${props.message.id}`} class={QUIET_BUTTON + " self-start text-primary"} disabled={input.reading()} onPress={() => { void input.loadMore(); }}>
-          {input.reading() ? "读取中…" : input.error() ? "重试读取输入" : "展开更多输入"}
+          {input.reading() ? t("timeline.reading") : input.error() ? t("timeline.detail.retryInput") : t("timeline.detail.expandInput")}
         </Button>
       )}
       {!!input.error() && <Text class="text-xs text-destructive">{input.error()}</Text>}
       {output.remaining() && (!props.message.id.startsWith("nsh-native:") || !!output.error()) && (
         <Button testID={`tool-output-more-${props.message.id}`} class={QUIET_BUTTON + " self-start text-primary"} disabled={output.reading()} onPress={() => { void output.loadMore(); }}>
-          {output.reading() ? "读取中…" : output.error() ? "重试读取输出" : "展开更多输出"}
+          {output.reading() ? t("timeline.reading") : output.error() ? t("timeline.detail.retryOutput") : t("timeline.detail.expandOutput")}
         </Button>
       )}
       {!!output.error() && <Text class="text-xs text-destructive">{output.error()}</Text>}

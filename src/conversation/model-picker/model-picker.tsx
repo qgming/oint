@@ -6,6 +6,7 @@ import { PermissionPicker } from "../permission-picker";
 import { ReasoningOptions } from "./reasoning-options";
 import { reasoningEffortLabel, useModelPicker, type ModelPickerProps } from "./use-model-picker";
 import { Hint } from "../../design/hint";
+import { t } from "../../i18n";
 
 export function ModelPicker(props: ModelPickerProps) {
   const picker = useModelPicker(props);
@@ -37,7 +38,7 @@ export function ModelPicker(props: ModelPickerProps) {
         <Button
           testID="session-model"
           class="h-7 max-w-[232px] flex-row items-center gap-1.5 rounded-md px-2 text-xs hover:bg-accent focus-visible:bg-accent disabled:opacity-40"
-          accessibilityLabel="选择模型"
+          accessibilityLabel={t("conversation.model.select")}
           tooltip={<Hint text={triggerTooltip()} />}
           disabled={props.disabled || props.saving}
         >
@@ -66,7 +67,7 @@ export function ModelPicker(props: ModelPickerProps) {
                   selected={active}
                   disabled={!item.enabled || !item.available || props.disabled || props.saving}
                   accessibilityLabel={backendLabel(item.id)}
-                  tooltip={<Hint text={`${backendLabel(item.id)}${!item.enabled || !item.available ? " · 不可用" : ""}`} />}
+                  tooltip={<Hint text={`${backendLabel(item.id)}${!item.enabled || !item.available ? t("conversation.model.unavailableSuffix") : ""}`} />}
                   onPress={() => picker.browse(item.id)}
                 >
                   <AgentIcon backend={item.id} size={20} />
@@ -81,15 +82,15 @@ export function ModelPicker(props: ModelPickerProps) {
             <Input
               testID="model-search"
               class="min-w-0 flex-1 text-xs"
-              accessibilityLabel="搜索选项"
-              placeholder="搜索选项…"
+              accessibilityLabel={t("conversation.model.search")}
+              placeholder={t("conversation.model.searchPlaceholder")}
               value={picker.query()}
               onChange={({ value }) => picker.query.set(value)}
             />
           </View>
           {picker.native.pending() && !picker.ready() && (
             <Text class="shrink-0 px-4 py-2 text-[11px] text-muted-foreground" accessibilityLiveRegion="polite">
-              正在读取 CLI 选项…
+              {t("conversation.model.loading")}
             </Text>
           )}
           {!!picker.native.error() && (
@@ -102,7 +103,7 @@ export function ModelPicker(props: ModelPickerProps) {
                 onPress={() => { void picker.native.refresh(); }}
               >
                 <Icon name="refresh" size={12} />
-                <Text>重试</Text>
+                <Text>{t("conversation.model.retry")}</Text>
               </Button>
             </View>
           )}
@@ -124,7 +125,7 @@ export function ModelPicker(props: ModelPickerProps) {
               )}
             </Each>
             {picker.items().length === 0 && !picker.native.pending() && (
-              <Text class="px-1.5 py-3 text-xs text-muted-foreground">没有匹配的选项</Text>
+              <Text class="px-1.5 py-3 text-xs text-muted-foreground">{t("conversation.model.noMatches")}</Text>
             )}
           </Scroll>
         </View>
@@ -140,8 +141,8 @@ export function ModelPicker(props: ModelPickerProps) {
         <Button
           testID="model-refresh"
           class="h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent disabled:opacity-40"
-          accessibilityLabel="刷新模型"
-          tooltip={<Hint text="刷新模型" />}
+          accessibilityLabel={t("conversation.model.refresh")}
+          tooltip={<Hint text={t("conversation.model.refresh")} />}
           disabled={picker.native.pending() || !picker.available()}
           onPress={() => { void picker.native.refresh(); }}
         >
@@ -157,8 +158,8 @@ export function ModelPicker(props: ModelPickerProps) {
         <Button
           testID="model-dismiss"
           class="h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent"
-          accessibilityLabel="关闭模型选择"
-          tooltip={<Hint text="关闭" />}
+          accessibilityLabel={t("conversation.model.close")}
+          tooltip={<Hint text={t("conversation.model.closeHint")} />}
           onPress={() => picker.setOpen(false)}
         >
           <Icon name="close" size={13} />

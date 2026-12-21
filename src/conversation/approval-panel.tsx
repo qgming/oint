@@ -7,6 +7,7 @@ import { ApprovalFields, initialAnswers, type FormAnswers } from "./approval/fie
 import { formIssues } from "./approval/validation";
 import { ApprovalLink } from "./approval/link";
 import type { Approval, ApprovalAnswer } from "../workbench";
+import { t } from "../i18n";
 
 interface ApprovalPanelProps {
   backend: string;
@@ -35,10 +36,10 @@ function ApprovalCard(props: Omit<ApprovalPanelProps, "approvals"> & { request: 
         <Icon name="shieldQuestion" size={19} class="mt-0.5 text-foreground" />
         <View class="min-w-0 flex-1 gap-0.5">
           <Text class="text-[13px] font-semibold" accessibilityLiveRegion="polite">
-            {props.request.questions.length ? "需要回答" : "需要确认"}
+            {props.request.questions.length ? t("conversation.approval.needsAnswer") : t("conversation.approval.needsConfirm")}
           </Text>
           <Text class="text-[11px] text-muted-foreground">
-            请求来自 {props.request.sourceName || backendLabel(props.backend)}
+            {t("conversation.approval.from", { name: props.request.sourceName || backendLabel(props.backend) })}
           </Text>
         </View>
       </View>
@@ -54,7 +55,7 @@ function ApprovalCard(props: Omit<ApprovalPanelProps, "approvals"> & { request: 
       {!!props.request.url && <ApprovalLink url={props.request.url} disabled={props.disabled} id={props.request.id} />}
       {!!props.request.formErrors.length && (
         <View class="gap-1">
-          <Text class="text-xs text-destructive">此输入表单包含不支持的字段，无法提交。</Text>
+          <Text class="text-xs text-destructive">{t("conversation.approval.unsupportedForm")}</Text>
           {props.request.formErrors.map((error) => <Text class="text-xs text-destructive">{error}</Text>)}
         </View>
       )}

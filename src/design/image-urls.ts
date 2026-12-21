@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 export interface ImageUrlLease {
   readonly source: string;
   release(): void;
@@ -60,7 +62,7 @@ export function createImageUrlCache<T>(options: ImageUrlCacheOptions<T>) {
       const result = Promise.resolve().then(load).then((value) => {
         const bytes = options.sizeOf(value);
         if (!Number.isFinite(bytes) || bytes <= 0 || bytes > options.maxBytes || !evict(bytes)) {
-          throw new Error("图片缓存已满");
+          throw new Error(t("design.imageCacheFull"));
         }
         const created: ImageUrlEntry = { source: options.createUrl(value), bytes, leases: reservation.leases, retain };
         totalBytes += bytes;

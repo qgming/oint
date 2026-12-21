@@ -4,6 +4,7 @@ import { FOCUS } from "../../design/controls";
 import { Icon, type IconName } from "../../design/icons";
 import { chevronStyle, COLLAPSIBLE_SPRING } from "../../design/motion";
 import { Hint } from "../../design/hint";
+import { t } from "../../i18n";
 
 export type TraceLineStatus = "running" | "error" | "pending";
 
@@ -186,8 +187,8 @@ export function SubagentTrace(props: {
         props.onInspect ? (
           <Button
             class={`h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${FOCUS}`}
-            accessibilityLabel={props.inspectLabel ?? `查看执行: ${props.title}`}
-            tooltip={<Hint text={props.inspectLabel ?? `查看执行: ${props.title}`} />}
+            accessibilityLabel={props.inspectLabel ?? t("timeline.viewExecution", { title: props.title })}
+            tooltip={<Hint text={props.inspectLabel ?? t("timeline.viewExecution", { title: props.title })} />}
             onPress={props.onInspect}
           >
             <Icon name="arrowUpRight" size={14} />
