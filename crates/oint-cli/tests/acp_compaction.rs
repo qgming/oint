@@ -1,0 +1,165 @@
+use oint_cli::{Backend, NativeEvent, Protocol, ProtocolOptions, ProtocolOutput, TurnStatus};
+use serde_json::{Value, json};
+
+fn session(backend: Backend) -> (Protocol, Value, Value) {
+    let mut native = Protocol::new(
+        backend,
+        ProtocolOptions {
+            restricted: false,
+            ..ProtocolOptions::default()
+        },
+    );
+    let initialize = native.initialize().unwrap().outbound.remove(0);
+    native
+        .ingest(json!({
+            "id":initialize["id"],
+            "result":{"protocolVersion":1}
+        }))
+        .unwrap();
+    let start = native.start("D:/project").unwrap().outbound.remove(0);
+    native
+        .ingest(json!({
+            "id":start["id"],
+            "result":{"sessionId":"root"}
+        }))
+        .unwrap();
+    let prompt = native
+        .prompt("Continue the task.")
+        .unwrap()
+        .outbound
+        .remove(0);
+    (native, initialize, prompt["id"].clone())
+}
+
+fn update(native: &mut Protocol, update: Value) -> (String, String, Option<String>, bool) {
+    let ProtocolOutput { mut events, .. } = native
+        .ingest(json!({
+            "method":"session/update",
+            "params":{"sessionId":"root","update":update}
+        }))
+        .unwrap();
+    assert_eq!(events.len(), 1, "summary must remain on its tool card");
+    match events.remove(0) {
+        NativeEvent::ToolUpdate {
+            call_id,
+            name,
+            status,
+            output,
+            append_output,
+            ..
+        } => {
+            assert_eq!(name.as_deref(), Some("context_compaction"));
+            (call_id, status, output, append_output)
+        }
+        event => panic!("expected compaction tool, received {event:?}"),
+    }
+}
+
+#[test]
+fn acp_negotiates_compaction_and_retains_the_actual_completed_result() {
+    for backend in [Backend::OpenCode, Backend::Antigravity] {
+        let (mut native, initialize, prompt_id) = session(backend);
+        assert_eq!(
+            initialize.pointer("/params/clientCapabilities/session/compaction"),
+            Some(&json!({})),
+            "{backend:?} must opt in before an ACP agent may send compaction notifications"
+        );
+        let started = update(
+            &mut native,
+            json!({
+                "sessionUpdate":"compaction_update",
+                "compactionId":"compact-1",
+                "status":"in_progress"
+            }),
+        );
+        assert_eq!(started.1, "running");
+        assert_eq!(started.2, None);
+        let streamed = update(
+            &mut native,
+            json!({
+                "sessionUpdate":"compaction_summary_chunk",
+                "compactionId":"compact-1",
+                "content":{"type":"text","text":"Draft summary."}
+            }),
+        );
+        assert_eq!(streamed.0, started.0);
+        assert_eq!(streamed.2.as_deref(), Some("Draft summary."));
+        assert!(streamed.3);
+        let completed = update(
+            &mut native,
+            json!({
+                "sessionUpdate":"compaction_update",
+                "compactionId":"compact-1",
+                "status":"completed",
+                "summary":[
+                    {"type":"text","text":"## Retained context\n\n"},
+                    {"type":"text","text":"User requested the verified fix."}
+                ]
+            }),
+        );
+        assert_eq!(completed.0, started.0);
+        assert_eq!(completed.1, "completed");
+        assert_eq!(
+            completed.2.as_deref(),
+            Some("## Retained context\n\nUser requested the verified fix.")
+        );
+        assert!(!completed.3, "the authoritative summary replaces its draft");
+        let settled = native
+            .ingest(json!({"id":prompt_id,"result":{"stopReason":"end_turn"}}))
+            .unwrap();
+        assert!(matches!(
+            settled.events.as_slice(),
+            [NativeEvent::TurnCompleted {
+                status: TurnStatus::Completed,
+                ..
+            }]
+        ));
+    }
+}
+
+#[test]
+fn acp_completed_summary_can_arrive_without_a_start_notification() {
+    for backend in [Backend::OpenCode, Backend::Antigravity] {
+        let (mut native, _, _) = session(backend);
+        let completed = update(
+            &mut native,
+            json!({
+                "sessionUpdate":"compaction_update",
+                "compactionId":"compact-completed-only",
+                "status":"completed",
+                "summary":[{"type":"text","text":"The actual retained context."}]
+            }),
+        );
+        assert_eq!(completed.0, "context-compaction:compact-completed-only");
+        assert_eq!(completed.1, "completed");
+        assert_eq!(completed.2.as_deref(), Some("The actual retained context."));
+        assert!(!completed.3);
+    }
+}
+
+#[test]
+fn acp_status_only_compaction_does_not_fabricate_a_summary() {
+    for backend in [Backend::OpenCode, Backend::Antigravity] {
+        let (mut native, _, _) = session(backend);
+        let started = update(
+            &mut native,
+            json!({
+                "sessionUpdate":"compaction_update",
+                "compactionId":"compact-status-only",
+                "status":"in_progress"
+            }),
+        );
+        let completed = update(
+            &mut native,
+            json!({
+                "sessionUpdate":"compaction_update",
+                "compactionId":"compact-status-only",
+                "status":"completed"
+            }),
+        );
+        assert_eq!(completed.0, started.0);
+        assert_eq!(completed.1, "completed");
+        assert_eq!(completed.2, None);
+        assert!(!completed.3);
+    }
+}

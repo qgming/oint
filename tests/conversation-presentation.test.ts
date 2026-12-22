@@ -331,9 +331,15 @@ test("streaming reasoning stays visible until the answer starts", async () => {
   await app.waitFor("id:trace-content-stream-reasoning");
   expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(true);
 
-  messages.push(msg("stream-answer", 3, "assistant", "任务已完成。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
+  messages.push(msg("stream-progress", 3, "assistant", "检查完成，正在整理结果。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
+  changed();
+  await app.waitFor("text:检查完成，正在整理结果。");
+  expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(false);
+
+  messages.push(msg("stream-answer", 4, "assistant", "任务已完成。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
   changed();
   await app.waitFor("text:任务已完成。");
+  expect(app.texts()).toContain("检查完成，正在整理结果。");
   expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(false);
   expect(app.shows("id:trace-content-stream-reasoning")).toBe(false);
 
@@ -343,6 +349,12 @@ test("streaming reasoning stays visible until the answer starts", async () => {
   changed();
   await app.waitFor("text:用时2秒");
   expect(app.shows("id:trace-content-stream-reasoning")).toBe(false);
+  expect(app.accessibility("id:process-" + turnId)?.expanded).toBe(false);
+  expect(app.texts()).not.toContain("检查完成，正在整理结果。");
+  expect(app.texts().filter((text) => text === "任务已完成。")).toHaveLength(1);
+  await app.press("id:process-" + turnId);
+  await app.waitFor("text:检查完成，正在整理结果。");
+  expect(app.texts().filter((text) => text === "任务已完成。")).toHaveLength(1);
 });
 
 test("reasoning collapses automatically when the next tool starts", async () => {
@@ -395,6 +407,8 @@ test("built-in web search and fetch tools render dedicated result cards", async 
     msg("e1", 4, "error", "完成", { turnStatus: "failed" }),
   ]);
   await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:process-turn-1");
+  await app.press("id:process-turn-1");
   await app.waitFor("id:tool-group-s1");
   await app.press("id:tool-group-s1");
   await app.waitFor("id:trace-step-s1");
@@ -487,22 +501,59 @@ test("FinalProcess renders clean duration trigger without a left vertical border
   await app.waitFor("id:tool-diff-t2-0");
 });
 
-test("conversation keeps earlier assistant and error blocks visible with the final response", async () => {
+test("completed turns fold intermediate assistant and error blocks above the final response", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  const turnId = "completed-intermediate-output";
+  model.messages.set("session-2", [
+    msg("u1", 1, "user", "请执行检查。", { turnId }),
+    msg("a1", 2, "assistant", "第一段阶段性回复。", { turnId }),
+    msg("e1", 3, "error", "中间遇到一个可恢复错误。", { turnId }),
+    msg("a2", 4, "assistant", "最终检查结果完整。", { turnId }),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:process-" + turnId);
+  expect(app.accessibility("id:process-" + turnId)?.expanded).toBe(false);
+  expect(app.texts()).not.toContain("第一段阶段性回复。");
+  expect(app.texts()).not.toContain("中间遇到一个可恢复错误。");
+  expect(app.texts().filter((text) => text === "最终检查结果完整。")).toHaveLength(1);
+  await app.press("id:process-" + turnId);
+  await app.waitFor("text:第一段阶段性回复。");
+  await app.waitFor("text:中间遇到一个可恢复错误。");
+  expect(app.texts().filter((text) => text === "最终检查结果完整。")).toHaveLength(1);
+});
+
+test("finished turns fold intermediate output without requiring timestamps or a final answer", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
   model.messages.set("session-2", [
-    msg("u1", 1, "user", "请执行检查。", { turnStatus: "failed", turnFinishedAt: 5_000 }),
-    msg("a1", 2, "assistant", "第一段阶段性回复。", { turnFinishedAt: 5_000 }),
-    msg("e1", 3, "error", "中间遇到一个可恢复错误。", { turnStatus: "failed", turnFinishedAt: 5_000 }),
-    msg("a2", 4, "assistant", "最终检查结果完整。", { turnStatus: "failed", turnFinishedAt: 5_000 }),
+    msg("untimed-user", 1, "user", "检查没有耗时的记录。", { turnId: "untimed", turnStartedAt: null, turnFinishedAt: null }),
+    msg("untimed-progress", 2, "assistant", "没有时间戳的阶段回复。", { turnId: "untimed", turnStartedAt: null, turnFinishedAt: null }),
+    msg("untimed-answer", 3, "assistant", "没有时间戳的最终回复。", { turnId: "untimed", turnStartedAt: null, turnFinishedAt: null }),
+    msg("cancelled-user", 4, "user", "检查取消的记录。", { turnId: "cancelled", turnStatus: "cancelled" }),
+    msg("cancelled-progress", 5, "assistant", "取消前的阶段回复。", { turnId: "cancelled", turnStatus: "cancelled" }),
+    msg("cancelled-tool", 6, "tool", "", { turnId: "cancelled", turnStatus: "cancelled", toolName: "shell", toolStatus: "cancelled" }),
+    msg("interrupted-user", 7, "user", "检查中断的记录。", { turnId: "interrupted", turnStatus: "interrupted" }),
+    msg("interrupted-progress", 8, "assistant", "中断前的阶段回复。", { turnId: "interrupted", turnStatus: "interrupted" }),
+    msg("interrupted-tool", 9, "tool", "", { turnId: "interrupted", turnStatus: "interrupted", toolName: "shell", toolStatus: "error" }),
+    msg("stopped-user", 10, "user", "检查停止的代理记录。", { turnId: "stopped", turnStatus: "stopped" }),
+    msg("stopped-progress", 11, "assistant", "停止前的阶段回复。", { turnId: "stopped", turnStatus: "stopped" }),
+    msg("stopped-tool", 12, "tool", "", { turnId: "stopped", turnStatus: "stopped", toolName: "shell", toolStatus: "stopped" }),
   ]);
   await app.press("id:navigation-project-session-session-2");
-  await app.waitFor("text:第一段阶段性回复。");
-  await app.waitFor("text:中间遇到一个可恢复错误。");
-  await app.waitFor("text:最终检查结果完整。");
+  for (const turnId of ["untimed", "cancelled", "interrupted", "stopped"]) {
+    await app.waitFor("id:process-" + turnId);
+    expect(app.accessibility("id:process-" + turnId)?.expanded).toBe(false);
+    expect(app.shows("id:process-content-" + turnId)).toBe(false);
+  }
+  expect(app.texts()).not.toContain("没有时间戳的阶段回复。");
+  expect(app.texts()).not.toContain("取消前的阶段回复。");
+  expect(app.texts()).not.toContain("中断前的阶段回复。");
+  expect(app.texts()).not.toContain("停止前的阶段回复。");
+  expect(app.texts()).toContain("没有时间戳的最终回复。");
 });
 
-test("failed turns keep process steps directly visible and render clean destructive error banners", async () => {
+test("failed turns fold process steps and keep the final destructive error banner visible", async () => {
   const cmdInput = JSON.stringify({ command: "cargo check" });
   const { app, model, changed } = await openApp();
 
@@ -521,14 +572,16 @@ test("failed turns keep process steps directly visible and render clean destruct
   await app.press("id:navigation-project-session-session-2");
   await app.waitFor("id:message-e1");
 
-  // Failed turns do not fold tools behind FinalProcess.
-  expect(app.shows("id:process-turn-1")).toBe(false);
-  expect(app.shows("id:trace-step-t1")).toBe(true);
-  expect(app.accessibility("id:trace-step-t1")?.expanded).toBe(false);
-  expect(app.texts()).toContain("退出码: 1");
+  expect(app.shows("id:process-turn-1")).toBe(true);
+  expect(app.accessibility("id:process-turn-1")?.expanded).toBe(false);
+  expect(app.shows("id:trace-step-t1")).toBe(false);
   expect(app.texts()).toContain("编译失败，请先修复语法错误。");
   // No redundant "处理未完成" header on error banners.
   expect(app.texts()).not.toContain("处理未完成");
+  await app.press("id:process-turn-1");
+  await app.waitFor("id:trace-step-t1");
+  expect(app.accessibility("id:trace-step-t1")?.expanded).toBe(false);
+  expect(app.texts()).toContain("退出码: 1");
   await app.press("id:trace-step-t1");
   await app.waitFor("id:trace-content-t1");
   expect(app.accessibility("id:trace-step-t1")?.expanded).toBe(true);
@@ -578,6 +631,8 @@ test("tool image renders compact thumbnail for outside-project paths and opens f
     }),
   ]);
   await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:process-turn-1");
+  await app.press("id:process-turn-1");
   await app.press("id:trace-step-t1");
   await app.waitFor("id:tool-image-trigger");
   expect(model.imageReads).toBeGreaterThanOrEqual(1);

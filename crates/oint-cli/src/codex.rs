@@ -117,6 +117,7 @@ impl Protocol {
             }
             if method == "rawResponseItem/completed" || method == "rawResponse/completed" {
                 if method == "rawResponseItem/completed" {
+                    self.codex_raw_compaction(&params, &mut out);
                     self.codex_raw_collab(&params, &mut out);
                 }
                 return Ok(out);
@@ -213,17 +214,35 @@ impl Protocol {
                     let Some(id) = string(item, "id").filter(|id| !id.is_empty()) else {
                         return Ok(out);
                     };
+                    let started = method == "item/started";
+                    let summary = codex_compaction_summary(item);
+                    if let Some(active) = self.active.as_mut() {
+                        if started {
+                            let terminal =
+                                active.compaction_statuses.get(id).is_some_and(|status| {
+                                    matches!(status.as_str(), "completed" | "error" | "cancelled")
+                                });
+                            if !terminal {
+                                active.compaction_id = Some(id.to_owned());
+                                active.compaction_outputs.remove(id);
+                            }
+                        }
+                    }
                     self.compaction(
                         id,
-                        Some(if method == "item/completed" {
-                            "completed"
-                        } else {
-                            "running"
-                        }),
-                        None,
+                        Some(if !started { "completed" } else { "running" }),
+                        summary,
                         false,
                         &mut out,
                     );
+                    if !started {
+                        if let Some(active) = self.active.as_mut() {
+                            if active.compaction_id.as_deref() == Some(id) {
+                                active.compaction_id = None;
+                            }
+                            active.compaction_completed_id = Some(id.to_owned());
+                        }
+                    }
                     return Ok(out);
                 }
                 if item_type == "reasoning" && method == "item/completed" {
@@ -460,6 +479,80 @@ impl Protocol {
             },
             out,
         );
+    }
+
+    fn codex_raw_compaction(&mut self, params: &Value, out: &mut ProtocolOutput) {
+        let Some(item) = params.get("item") else {
+            return;
+        };
+        let Some(summary) = codex_raw_compaction_summary(item) else {
+            return;
+        };
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        let Some(id) = active.compaction_id.clone() else {
+            return;
+        };
+        let append = !active.compaction_outputs.insert(id.clone());
+        self.compaction(&id, None, Some(summary), append, out);
+    }
+}
+
+fn codex_compaction_summary(item: &Value) -> Option<String> {
+    for key in [
+        "summary",
+        "compactSummary",
+        "compact_summary",
+        "output_text",
+        "outputText",
+        "output",
+        "text",
+        "content",
+    ] {
+        if let Some(value) = item.get(key) {
+            if let Some(text) = value.as_str().filter(|text| !text.is_empty()) {
+                return Some(text.to_owned());
+            }
+            if let Some(text) = codex_text_blocks(value) {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+fn codex_raw_compaction_summary(item: &Value) -> Option<String> {
+    let kind = string(item, "type").unwrap_or_default();
+    let role = string(item, "role").unwrap_or_default();
+    if !matches!(
+        kind,
+        "assistant_message" | "assistantMessage" | "message" | "output_text"
+    ) || !role.is_empty() && role != "assistant"
+    {
+        return None;
+    }
+    codex_compaction_summary(item)
+}
+
+fn codex_text_blocks(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Array(values) => {
+            let texts: Vec<_> = values.iter().filter_map(codex_text_blocks).collect();
+            (!texts.is_empty()).then(|| texts.join("\n"))
+        }
+        Value::Object(fields) => {
+            if let Some(text) = fields
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+            {
+                return Some(text.to_owned());
+            }
+            fields.get("content").and_then(codex_text_blocks)
+        }
+        _ => None,
     }
 }
 

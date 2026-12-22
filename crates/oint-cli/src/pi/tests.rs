@@ -1,0 +1,212 @@
+use super::*;
+
+fn protocol() -> Protocol {
+    let mut native = Protocol::new(
+        Backend::Pi,
+        ProtocolOptions {
+            restricted: false,
+            ..ProtocolOptions::default()
+        },
+    );
+    native.ready = true;
+    native.started = true;
+    native.prompt("Inspect").unwrap();
+    native
+}
+
+fn delta(text: &str) -> Value {
+    json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":text}})
+}
+
+fn end(id: Option<&str>, text: &str) -> Value {
+    let mut message = json!({"role":"assistant","content":[{"type":"text","text":text}]});
+    if let Some(id) = id {
+        message["id"] = json!(id);
+    }
+    json!({"type":"message_end","message":message})
+}
+
+fn text_source(output: ProtocolOutput, expected: &str) -> String {
+    assert_eq!(output.events.len(), 1);
+    match output.events.into_iter().next().unwrap() {
+        NativeEvent::TextDelta { text, source_id } => {
+            assert_eq!(text, expected);
+            source_id.filter(|source| !source.is_empty()).unwrap()
+        }
+        event => panic!("expected assistant text, got {event:?}"),
+    }
+}
+
+#[test]
+fn pi_consecutive_messages_without_ids_have_stable_distinct_sources() {
+    let mut native = protocol();
+    let start = json!({"type":"message_start","message":{"role":"assistant","content":[]}});
+    native.ingest(start.clone()).unwrap();
+    let first = text_source(native.ingest(delta("Same ")).unwrap(), "Same ");
+    assert_eq!(
+        text_source(native.ingest(delta("response🙂")).unwrap(), "response🙂"),
+        first
+    );
+    assert!(
+        native
+            .ingest(end(None, "Same response🙂"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert!(
+        native
+            .ingest(end(None, "Same response🙂"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert!(
+        native
+            .ingest(delta("late duplicate"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+
+    native.ingest(start).unwrap();
+    let second = text_source(
+        native.ingest(end(None, "Same response🙂")).unwrap(),
+        "Same response🙂",
+    );
+    assert_ne!(first, second);
+    assert!(
+        native
+            .ingest(end(None, "Same response🙂"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert!(
+        native
+            .ingest(json!({"type":"agent_settled"}))
+            .unwrap()
+            .events
+            .iter()
+            .any(|event| matches!(
+                event,
+                NativeEvent::TurnCompleted {
+                    status: TurnStatus::Completed,
+                    ..
+                }
+            ))
+    );
+}
+
+#[test]
+fn pi_native_message_ids_deduplicate_completed_fallbacks_and_late_streams() {
+    let mut native = protocol();
+    let first = text_source(native.ingest(end(Some("first"), "First")).unwrap(), "First");
+    let second = text_source(
+        native.ingest(end(Some("second"), "Second")).unwrap(),
+        "Second",
+    );
+    assert_ne!(first, second);
+    assert!(
+        native
+            .ingest(end(Some("first"), "First"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert!(
+        native
+            .ingest(end(Some("second"), "Second"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+
+    native
+        .ingest(json!({"type":"message_start","message":{"role":"assistant","id":"third"}}))
+        .unwrap();
+    let third = text_source(native.ingest(delta("Third")).unwrap(), "Third");
+    assert_ne!(second, third);
+    assert!(
+        native
+            .ingest(end(Some("third"), "Third"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    let mut late = delta("Third");
+    late["message"] = json!({"role":"assistant","id":"first"});
+    assert!(native.ingest(late).unwrap().events.is_empty());
+}
+
+#[test]
+fn pi_completion_can_supply_an_id_after_streaming_without_replaying_text() {
+    let mut native = protocol();
+    native
+        .ingest(json!({"type":"message_start","message":{"role":"assistant"}}))
+        .unwrap();
+    let first = text_source(native.ingest(delta("Partial")).unwrap(), "Partial");
+    assert!(
+        native
+            .ingest(end(Some("late-id"), "Partial"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert!(
+        native
+            .ingest(end(Some("late-id"), "Partial"))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    native
+        .ingest(json!({"type":"message_start","message":{"role":"assistant","id":"next-id"}}))
+        .unwrap();
+    let second = text_source(native.ingest(end(Some("next-id"), "Next")).unwrap(), "Next");
+    assert_ne!(first, second);
+}
+
+#[test]
+fn pi_completion_preserves_all_blocks_and_replayed_starts_do_not_reset_streamed_content() {
+    let mut native = protocol();
+    let message = json!({"id":"fallback","role":"assistant","content":[
+        {"type":"text","text":"First block"},
+        {"type":"text","text":"Second block"},
+        {"type":"thinking","thinking":"Reasoning block"}
+    ]});
+    let completed = json!({"type":"message_end","message":message});
+    let output = native.ingest(completed.clone()).unwrap();
+    assert_eq!(output.events.len(), 3);
+    let source = match &output.events[0] {
+        NativeEvent::TextDelta {
+            source_id: Some(source),
+            text,
+        } if text == "First block" => source,
+        event => panic!("expected first block, got {event:?}"),
+    };
+    assert!(
+        matches!(&output.events[1], NativeEvent::TextDelta { source_id: Some(id), text }
+        if id == source && text == "Second block")
+    );
+    assert!(
+        matches!(&output.events[2], NativeEvent::ReasoningDelta { source_id: Some(id), text }
+        if id == source && text == "Reasoning block")
+    );
+    assert!(native.ingest(completed).unwrap().events.is_empty());
+
+    let start = json!({"type":"message_start","message":{"role":"assistant","id":"streamed"}});
+    native.ingest(start.clone()).unwrap();
+    let source = text_source(native.ingest(delta("Streamed")).unwrap(), "Streamed");
+    native.ingest(start).unwrap();
+    let completed = json!({"type":"message_end","message":{"role":"assistant","id":"streamed","content":[
+        {"type":"text","text":"Streamed"},
+        {"type":"thinking","thinking":"Unstreamed reasoning"}
+    ]}});
+    let output = native.ingest(completed).unwrap();
+    assert_eq!(output.events.len(), 1);
+    assert!(
+        matches!(&output.events[0], NativeEvent::ReasoningDelta { source_id: Some(id), text }
+        if id == &source && text == "Unstreamed reasoning")
+    );
+}

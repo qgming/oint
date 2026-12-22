@@ -1395,6 +1395,51 @@ fn shutdown_interrupts_all_live_turns_before_disposing_owned_processes() {
 }
 
 #[test]
+fn text_events_preserve_native_assistant_boundaries_through_completion() {
+    let mut case = setup();
+    let session = case.session_id.clone();
+    case.actor
+        .start(&session, "source-boundaries", "Inspect", false, true)
+        .unwrap();
+    case.actor
+        .events(
+            &session,
+            vec![
+                oint_cli::NativeEvent::TextDelta {
+                    text: "Checking ".into(),
+                    source_id: Some("progress".into()),
+                },
+                oint_cli::NativeEvent::TextDelta {
+                    text: "files🙂".into(),
+                    source_id: Some("progress".into()),
+                },
+                oint_cli::NativeEvent::TextDelta {
+                    text: "Checking files🙂".into(),
+                    source_id: Some("answer".into()),
+                },
+                oint_cli::NativeEvent::TextDelta {
+                    text: "\nAll passed.".into(),
+                    source_id: Some("answer".into()),
+                },
+                oint_cli::NativeEvent::TurnCompleted {
+                    status: oint_cli::TurnStatus::Completed,
+                    detail: None,
+                },
+            ],
+        )
+        .unwrap();
+    let page = case.actor.page(&session, None).unwrap();
+    assert_eq!(page.items.len(), 3);
+    assert_eq!(page.items[1].role, "assistant");
+    assert_eq!(page.items[1].text, "Checking files🙂");
+    assert_eq!(page.items[2].role, "assistant");
+    assert_eq!(page.items[2].text, "Checking files🙂\nAll passed.");
+    assert_eq!(page.last_status.as_deref(), Some("completed"));
+    assert_eq!(page.active_turn_id, None);
+    case.actor.shutdown().unwrap();
+}
+
+#[test]
 fn start_streams_completion_and_replay_does_not_dispatch_again() {
     let mut case = setup();
     let session = case.session_id.clone();

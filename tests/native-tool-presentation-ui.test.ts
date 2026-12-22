@@ -95,7 +95,8 @@ test("native dispatch scans older pages and inspects the correct owner and backe
   await app.press("label:查看执行: 正确代理");
   await app.waitFor("id:native-agent-transcript");
   await app.waitFor("text:已保存历史记录 81");
-  await app.scroll("id:native-agent-messages", 50000);
+  await app.waitFor("id:native-agent-older-messages");
+  await app.press("id:native-agent-older-messages");
   await app.waitFor("text:正确代理的最新正文");
   expect(app.shows("id:agent-list")).toBe(false);
 });

@@ -1,6 +1,40 @@
 use super::*;
 
 impl Protocol {
+    // Pi messages do not always expose an ID. Keep a generated source until the
+    // next message_start, and remember a native ID supplied only by later frames.
+    fn pi_message_source(&mut self, message: &Value, start: bool) -> Option<String> {
+        let native_id = string(message, "id").filter(|id| !id.is_empty());
+        let active = self.active.as_mut()?;
+        if let Some(native_id) = native_id {
+            let source = format!("pi-native:{native_id}");
+            if active.streamed_blocks.contains(&source) {
+                return Some(source);
+            }
+        }
+        if let Some(source) = &active.pi_message_source
+            && ((!start
+                && (native_id.is_none()
+                    || active.pi_message_id.as_deref() == native_id
+                    || active.pi_message_id.is_none() && !active.streamed_blocks.contains(source)))
+                || start && native_id.is_some() && active.pi_message_id.as_deref() == native_id)
+        {
+            if active.pi_message_id.is_none() {
+                active.pi_message_id = native_id.map(str::to_owned);
+            }
+            return Some(source.clone());
+        }
+        let source = native_id
+            .map(|id| format!("pi-native:{id}"))
+            .unwrap_or_else(|| format!("pi-message:{}", self.id()));
+        let active = self.active.as_mut()?;
+        active.pi_message_source = Some(source.clone());
+        active.pi_message_id = native_id.map(str::to_owned);
+        active.has_text = false;
+        active.has_reasoning = false;
+        Some(source)
+    }
+
     pub(super) fn pi_approval(
         &self,
         approval: &Approval,
@@ -27,7 +61,10 @@ impl Protocol {
     pub(super) fn ingest_pi(&mut self, value: Value) -> Result<ProtocolOutput, ProtocolError> {
         let mut out = ProtocolOutput::default();
         match string(&value, "type").unwrap_or_default() {
-            "compaction_start" => {
+            // Pi renamed its automatic-only events when manual compaction
+            // joined the same lifecycle. Both versions carry the full result
+            // on the matching end event.
+            "compaction_start" | "auto_compaction_start" => {
                 let id = self
                     .active
                     .as_ref()
@@ -38,7 +75,7 @@ impl Protocol {
                 }
                 self.compaction(&id, Some("running"), None, false, &mut out);
             }
-            "compaction_end" => {
+            "compaction_end" | "auto_compaction_end" => {
                 let id = self
                     .active
                     .as_mut()
@@ -99,17 +136,25 @@ impl Protocol {
                 turn_id: self.turn_id().map(str::to_owned),
             }),
             "message_start" => {
-                if let Some(active) = &mut self.active {
-                    active.has_text = false;
-                    active.has_reasoning = false;
+                let message = &value["message"];
+                if string(message, "role").is_none_or(|role| role == "assistant") {
+                    self.pi_message_source(message, true);
                 }
             }
             "message_update" => {
                 let event = value.get("assistantMessageEvent").unwrap_or(&value);
+                let source = self.pi_message_source(&value["message"], false);
+                if source.as_ref().is_some_and(|source| {
+                    self.active
+                        .as_ref()
+                        .is_some_and(|active| active.streamed_blocks.contains(source))
+                }) {
+                    return Ok(out);
+                }
                 if string(event, "type") == Some("text_delta") {
-                    self.text(string(event, "delta").unwrap_or_default(), None, &mut out);
+                    self.text(string(event, "delta").unwrap_or_default(), source, &mut out);
                 } else if string(event, "type") == Some("thinking_delta") {
-                    self.reasoning(string(event, "delta").unwrap_or_default(), None, &mut out);
+                    self.reasoning(string(event, "delta").unwrap_or_default(), source, &mut out);
                 }
             }
             "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => {
@@ -139,6 +184,14 @@ impl Protocol {
             }
             "message_end" if string(&value["message"], "role") == Some("assistant") => {
                 let message = &value["message"];
+                let source = self.pi_message_source(message, false);
+                if source.as_ref().is_some_and(|source| {
+                    self.active
+                        .as_ref()
+                        .is_some_and(|active| active.streamed_blocks.contains(source))
+                }) {
+                    return Ok(out);
+                }
                 if let Some(active) = self.active.as_mut() {
                     active.failure = match string(message, "stopReason") {
                         Some("error") => Some(
@@ -157,19 +210,27 @@ impl Protocol {
                         .is_some_and(|active| active.has_reasoning);
                     for block in blocks {
                         if string(block, "type") == Some("text") && !streamed_text {
-                            self.text(string(block, "text").unwrap_or_default(), None, &mut out);
+                            self.text(
+                                string(block, "text").unwrap_or_default(),
+                                source.clone(),
+                                &mut out,
+                            );
                         } else if string(block, "type") == Some("thinking") && !streamed_reasoning {
                             self.reasoning(
                                 string(block, "thinking").unwrap_or_default(),
-                                None,
+                                source.clone(),
                                 &mut out,
                             );
                         }
                     }
                 }
                 if let Some(active) = self.active.as_mut() {
-                    active.has_text = false;
-                    active.has_reasoning = false;
+                    if let Some(source) = source {
+                        active.streamed_blocks.insert(source);
+                    }
+                    if let Some(id) = &active.pi_message_id {
+                        active.streamed_blocks.insert(format!("pi-native:{id}"));
+                    }
                 }
             }
             "agent_settled" if self.active.is_some() => {
@@ -227,3 +288,7 @@ impl Protocol {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[path = "pi/tests.rs"]
+mod tests;

@@ -24,6 +24,16 @@ struct Case {
 
 impl Case {
     fn open(backend: BackendId, effort: &str, permission: PermissionMode, script: &str) -> Self {
+        Self::open_with_history(backend, effort, permission, script, None)
+    }
+
+    fn open_with_history(
+        backend: BackendId,
+        effort: &str,
+        permission: PermissionMode,
+        script: &str,
+        context_history: Option<oint_core::NativeContextHistory>,
+    ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "oint-native-startup-{}-{}-{}",
@@ -78,6 +88,8 @@ impl Case {
             approvals: HashMap::new(),
             deadline: None,
             pending: None,
+            context_history,
+            context_dispatched: false,
             broken: false,
             cancelling: false,
             last_used: Instant::now(),
@@ -130,6 +142,94 @@ impl Case {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
+}
+
+#[test]
+fn native_history_is_sent_once_after_initialization_and_preserves_attachments() {
+    let script = r#"
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  appendFileSync("inputs.jsonl", line + "\n");
+  const data = frame.type === "get_state"
+    ? { sessionId: "native" }
+    : frame.type === "get_commands" ? { commands: [] } : { disposition: "handled" };
+  process.stdout.write(JSON.stringify({ type: "response", id: frame.id, command: frame.type, success: true, data }) + "\n");
+});
+"#;
+    let history = oint_core::NativeContextHistory {
+        messages: vec![
+            oint_core::NativeContextMessage {
+                role: "user".into(),
+                text: "previous request".into(),
+                truncated: false,
+            },
+            oint_core::NativeContextMessage {
+                role: "assistant".into(),
+                text: "previous answer".into(),
+                truncated: false,
+            },
+        ],
+        truncated: false,
+    };
+    let mut case = Case::open_with_history(
+        BackendId::Pi,
+        "",
+        PermissionMode::AutoEdit,
+        script,
+        Some(history),
+    );
+    let attachment = PromptAttachment {
+        name: "note.txt".into(),
+        media_type: "text/plain".into(),
+        text_content: Some("attachment body".into()),
+        ..PromptAttachment::default()
+    };
+    // Replace the unsent prompt to cover the same begin path used by prepared
+    // attachments while the CLI is still waiting for its permission gate.
+    case.connection
+        .begin(
+            "turn",
+            "original task",
+            std::slice::from_ref(&attachment),
+            Dispatch::default(),
+        )
+        .unwrap();
+    case.initialize();
+    let token = case.connection.bridge.as_ref().unwrap().config().token;
+    assert!(!case.connection.context_dispatched);
+    case.connection.permission_ready("pi", &token).unwrap();
+    while !case
+        .receive()
+        .iter()
+        .any(|event| matches!(event, NativeEvent::TurnCompleted { .. }))
+    {}
+    assert!(case.connection.context_dispatched);
+    assert!(case.connection.context_history.is_none());
+    case.connection.context_dispatched = false;
+    // An already initialized connection dispatches synchronously in begin.
+    case.connection
+        .begin("next-turn", "second task", &[], Dispatch::default())
+        .unwrap();
+    while !case
+        .receive()
+        .iter()
+        .any(|event| matches!(event, NativeEvent::TurnCompleted { .. }))
+    {}
+    assert!(!case.connection.context_dispatched);
+    let prompts: Vec<_> = case
+        .recorded("inputs.jsonl")
+        .into_iter()
+        .filter(|frame| frame["type"] == "prompt")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    let first = prompts[0]["message"].as_str().unwrap();
+    assert!(first.contains("previous request"));
+    assert!(first.contains("previous answer"));
+    assert_eq!(first.matches("original task").count(), 1);
+    assert!(first.contains("attachment body"));
+    assert_eq!(prompts[1]["message"], "second task");
 }
 
 impl Drop for Case {

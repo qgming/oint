@@ -225,7 +225,11 @@ impl Protocol {
                             {
                                 active.streamed_blocks.insert(source.clone());
                             }
-                            self.text(delta.unwrap_or_default(), source, &mut out);
+                            let message_source = self
+                                .active
+                                .as_ref()
+                                .and_then(|active| active.native_id.clone());
+                            self.text(delta.unwrap_or_default(), message_source, &mut out);
                         }
                     }
                     "content_block_start" => {
@@ -278,7 +282,7 @@ impl Protocol {
                         {
                             self.text(
                                 string(block, "text").unwrap_or_default(),
-                                Some(source.clone()),
+                                Some(id.clone()),
                                 &mut out,
                             );
                         }

@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { nativeInstructionMessages, nativeMessages, nativeTranscriptMessageId, type NativeAgent } from "../src/collaboration/native/types";
+import { nativeInstructionMessages, nativeMessages, nativeSelection, nativeTranscriptMessageId, type NativeAgent } from "../src/collaboration/native/types";
 import { agentDetailMessages } from "../src/inspector/agents-surface";
 import { conversationRows } from "../src/conversation/conversation-rows";
 import type { CollaborationState } from "../src/collaboration/types";
@@ -37,6 +37,11 @@ test("native agent UI: isolated persisted transcript exposes reasoning tool fail
   expect(app.shows("id:agent-followup")).toBe(false);
   expect(app.shows("id:agent-open-session")).toBe(false);
   const toolId = nativeTranscriptMessageId(nativeAgent(), "tool");
+  const process = "id:process-" + nativeSelection(nativeAgent());
+  await app.waitFor(process);
+  expect(app.accessibility(process)?.expanded).toBe(false);
+  expect(app.shows("id:trace-step-" + toolId)).toBe(false);
+  await app.press(process);
   await app.waitFor("id:trace-step-" + toolId);
   expect(app.shows("id:trace-content-" + toolId)).toBe(false);
   expect(app.texts()).not.toContain("读取失败：文件不存在。");
@@ -52,6 +57,28 @@ test("native agent UI: isolated persisted transcript exposes reasoning tool fail
   expect(model.collaborationRequests).toHaveLength(0);
   await app.press("id:agents-back");
   await app.waitFor("id:native-agent-row-native-worker");
+});
+
+test("stopped native agents fold their intermediate output while retaining the last reply", async () => {
+  const agent = nativeAgent({ status: "stopped", messages: [
+    { id: "progress", source: "progress", role: "assistant", createdAt: 110, text: "停止前的阶段性输出。", toolName: "", toolStatus: "", toolInput: "", version: 1 },
+    { id: "answer", source: "answer", role: "assistant", createdAt: 130, text: "代理已停止。", toolName: "", toolStatus: "", toolInput: "", version: 1 },
+  ] });
+  const { app } = await openApp((model) => {
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+  });
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-agents");
+  await app.waitFor("id:native-agent-row-native-worker");
+  await app.press("id:native-agent-row-native-worker");
+  await app.waitFor("text:代理已停止。");
+  const process = "id:process-" + nativeSelection(agent);
+  await app.waitFor(process);
+  expect(app.accessibility(process)?.expanded).toBe(false);
+  expect(app.texts()).not.toContain("停止前的阶段性输出。");
+  await app.press(process);
+  await app.waitFor("text:停止前的阶段性输出。");
+  expect(app.texts().filter((text) => text === "代理已停止。")).toHaveLength(1);
 });
 
 test("native dispatch inspect arrow opens the matching native agent transcript directly", async () => {
@@ -339,6 +366,7 @@ test("native agent UI: grouped reasoning loads the complete earlier large body r
   await app.waitFor("id:native-agent-row-native-worker");
   await app.press("id:native-agent-row-native-worker");
   await app.waitFor("text:思考已完成");
+  await app.press("id:process-" + nativeSelection(nativeAgent()));
   const thoughtStep = "id:trace-step-" + nativeTranscriptMessageId(nativeAgent(), "first-thought");
   await app.press(thoughtStep);
   await app.waitFor("text:第一段思考完整结束");
@@ -360,6 +388,10 @@ test("native agent UI: an earlier reasoning-only turn does not keep thinking whe
   await app.press("id:native-agent-row-native-worker");
   await app.waitFor("text:正在处理的后续任务");
   expect(app.texts().filter((text) => text === "思考中…")).toHaveLength(1);
+  const previousProcess = "id:process-" + nativeSelection(nativeAgent()) + ":instruction:1";
+  await app.waitFor(previousProcess);
+  expect(app.accessibility(previousProcess)?.expanded).toBe(false);
+  await app.press(previousProcess);
   const previousThought = "id:trace-step-" + nativeTranscriptMessageId(nativeAgent(), "thought-1");
   await app.waitFor(previousThought);
   expect(app.accessibility(previousThought)?.expanded).toBe(false);

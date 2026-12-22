@@ -32,6 +32,7 @@ mod attachments;
 mod collaboration;
 pub use collaboration::Participant;
 mod native_context;
+pub use native_context::{NativeContextHistory, NativeContextMessage};
 mod native_transcript;
 mod project_icons;
 mod timeline;
@@ -505,10 +506,20 @@ impl Workbench {
             return Ok(session);
         }
         let timestamp = now_millis();
+        // A backend or model switch starts a new native conversation. Keep the
+        // workbench transcript as the handoff source instead of reusing a
+        // native context that was created for a different model.
+        if session.backend != backend || session.model != model {
+            transaction.execute(
+                "INSERT INTO native_context_boundaries(session_id,sequence,handoff_pending) VALUES (?1,0,1)
+                 ON CONFLICT(session_id) DO UPDATE SET handoff_pending=1",
+                [id],
+            )?;
+        }
         transaction.execute(
             "UPDATE sessions SET backend = ?2, model = ?3, permission_mode = ?4,
                                  execution_mode = ?6, updated_at = ?5, reasoning_effort = ?7,
-                                 native_context = CASE WHEN backend = ?2 THEN native_context END
+                                 native_context = CASE WHEN backend = ?2 AND model = ?3 THEN native_context END
              WHERE id = ?1",
             params![
                 id,
@@ -1443,6 +1454,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
         timeline::create_schema(&transaction)?;
         collaboration::create_schema(&transaction)?;
         native_transcript::create_schema(&transaction)?;
+        native_context::create_schema(&transaction)?;
         transaction.commit()?;
         return Ok(());
     }
@@ -1471,7 +1483,9 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
     }
     project_icons::create_schema(connection)?;
     attachments::create_schema(connection)?;
+    timeline::create_schema(connection)?;
     native_transcript::create_schema(connection)?;
+    native_context::create_schema(connection)?;
     Ok(())
 }
 

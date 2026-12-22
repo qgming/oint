@@ -31,6 +31,9 @@ impl Actor {
                             self.fail(&session, error);
                             break;
                         }
+                        // The bridge handshake is complete. A transient store
+                        // error while clearing the marker must not fail the CLI.
+                        let _ = self.complete_context_handoff(&session);
                     }
                     BridgeRequest::Permission {
                         request_id,

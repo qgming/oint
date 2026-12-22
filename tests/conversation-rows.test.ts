@@ -61,6 +61,32 @@ test("streaming tools update the existing timeline while out of order appends us
   expect(build([updated, outOfOrder], "turn-1")).toEqual(conversationRows([updated, outOfOrder], "turn-1"));
 });
 
+test("incremental assistant blocks keep only the latest answer outside the process", () => {
+  const build = createConversationRows();
+  const ongoing = { turnStatus: "running", turnFinishedAt: null };
+  let messages = [
+    message("user", "user", { ...ongoing, createdAt: 1, sequence: 1 }),
+    message("progress", "assistant", { ...ongoing, text: "Progress output", createdAt: 2, sequence: 2 }),
+  ];
+  build(messages, "turn-1");
+  messages = [...messages, message("answer", "assistant", { ...ongoing, text: "Final", createdAt: 3, sequence: 3 })];
+  let rows = build(messages, "turn-1");
+  expect(rows).toEqual(conversationRows(messages, "turn-1"));
+  expect(rows[1].message.id).toBe("answer");
+  expect(rows[1].process.map((entry) => entry.id)).toEqual(["progress"]);
+  messages = [...messages.slice(0, -1), { ...messages.at(-1)!, text: "Final answer", contentVersion: 2 }];
+  rows = build(messages, "turn-1");
+  expect(rows).toEqual(conversationRows(messages, "turn-1"));
+  expect(rows[1].message.text).toBe("Final answer");
+  expect(rows[1].timeline.some((entry) => entry.id === "answer")).toBe(false);
+  messages = messages.map((entry) => ({ ...entry, turnStatus: "completed", turnFinishedAt: 500 }));
+  rows = build(messages, null);
+  expect(rows).toEqual(conversationRows(messages, null));
+  expect(rows[1].active).toBe(false);
+  expect(rows[1].message.id).toBe("answer");
+  expect(rows[1].timeline.map((entry) => entry.id)).toEqual(["progress"]);
+});
+
 test("groups turn activity under the final response without duplicating answer text", () => {
   const rows = conversationRows([
     message("user", "user"),

@@ -217,6 +217,10 @@ impl Actor {
             self.session_changed(session);
             return Err(error);
         }
+        // The prompt has already been accepted by the native CLI. Persisting
+        // the handoff boundary is cleanup and must not turn a successful send
+        // into an interrupted turn when SQLite is briefly busy.
+        let _ = self.complete_context_handoff(session);
         Ok(turn.into())
     }
 
@@ -262,6 +266,7 @@ impl Actor {
             self.session_changed(session);
             return Err(error);
         }
+        let _ = self.complete_context_handoff(session);
         Ok(turn.into())
     }
 
@@ -456,7 +461,11 @@ impl Actor {
         self.connections
             .get_mut(session)
             .ok_or("会话连接已关闭")?
-            .dispatch_pending()
+            .dispatch_pending()?;
+        // Sending the pending prompt succeeded; boundary cleanup is retried by
+        // later frames if the store is temporarily unavailable.
+        let _ = self.complete_context_handoff(session);
+        Ok(())
     }
 
     pub(super) fn events(&mut self, session: &str, events: Vec<NativeEvent>) -> Result<(), String> {
@@ -486,9 +495,9 @@ impl Actor {
                         .bind_native_context(session, connection.configuration.backend, &session_id)
                         .map_err(|error| error.to_string())?;
                 }
-                NativeEvent::TextDelta { text, .. } => {
+                NativeEvent::TextDelta { text, source_id } => {
                     self.store
-                        .append_text(turn?, &text)
+                        .append_text_from_source(turn?, &text, source_id.as_deref())
                         .map_err(|error| error.to_string())?;
                 }
                 NativeEvent::ReasoningDelta { text, .. } => {

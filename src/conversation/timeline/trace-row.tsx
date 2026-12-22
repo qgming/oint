@@ -650,16 +650,12 @@ export function TraceRow(props: {
     </View>
   );
 
-  const terminal = () => ["completed", "failed", "cancelled", "interrupted"].includes(message().turnStatus);
+  const terminal = () => ["completed", "failed", "cancelled", "interrupted", "stopped"].includes(message().turnStatus);
   const own = () => !user() && message().role !== "reasoning" && message().role !== "tool";
   const showFinalProcess = () =>
     props.row.process.length > 0 &&
-    !props.row.process.some((item) => item.role === "assistant" || item.role === "error") &&
-    message().role === "assistant" &&
-    message().turnStatus === "completed" &&
-    !!body.text().trim() &&
-    message().turnStartedAt != null &&
-    message().turnFinishedAt != null;
+    !!message().turnId &&
+    terminal();
 
   const processOwnsStatus = () => {
     const tail = props.row.timeline.at(-1);

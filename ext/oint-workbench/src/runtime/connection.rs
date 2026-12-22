@@ -13,6 +13,8 @@ use std::sync::mpsc::Sender;
 
 #[path = "connection/bridge.rs"]
 mod bridge;
+#[path = "connection/context.rs"]
+mod context;
 #[path = "connection/configuration.rs"]
 mod native_configuration;
 #[path = "connection/pi_startup.rs"]
@@ -62,6 +64,8 @@ pub(super) struct Connection {
     pub approvals: HashMap<String, super::approval::PendingApproval>,
     pub deadline: Option<Instant>,
     pub pending: Option<String>,
+    context_history: Option<oint_core::NativeContextHistory>,
+    context_dispatched: bool,
     pub broken: bool,
     pub cancelling: bool,
     pub last_used: Instant,
@@ -116,6 +120,20 @@ impl Connection {
         let cwd_text = working_directory_text(&project_path);
         let bridge = entry.as_ref().map(|_| Bridge::bind()).transpose()?;
         let mut pi_startup = None;
+        let context_history = if entry.is_some() {
+            Some(
+                actor
+                    .store
+                    .native_context_history(
+                        session,
+                        configuration.backend,
+                        oint_core::MAX_INPUT_BYTES,
+                    )
+                    .map_err(|error| error.to_string())?,
+            )
+        } else {
+            None
+        };
         let (process, driver, permission_gate) = match entry {
             Some(launcher) => {
                 let context = actor
@@ -183,6 +201,8 @@ impl Connection {
             approvals: HashMap::new(),
             deadline: None,
             pending: None,
+            context_history,
+            context_dispatched: false,
             broken: false,
             cancelling: false,
             last_used: Instant::now(),
@@ -244,9 +264,10 @@ impl Connection {
         text: &str,
         attachments: &[PromptAttachment],
     ) -> Result<(), String> {
+        let text = context::prompt(self.context_history.as_ref(), text);
         match &self.driver {
             Driver::Native { protocol, .. } => protocol
-                .validate_prompt(text, attachments)
+                .validate_prompt(&text, attachments)
                 .map_err(|error| error.to_string()),
             #[cfg(test)]
             Driver::Fixture => Ok(()),
@@ -265,6 +286,7 @@ impl Connection {
         self.last_used = Instant::now();
         match &self.driver {
             Driver::Native { .. } => {
+                let text = context::prompt(self.context_history.as_ref(), text);
                 self.pending = Some(serde_json::to_string(&serde_json::json!({"text":text,"attachments":attachments})).map_err(|error| error.to_string())?);
                 self.deadline = Some(Instant::now() + Duration::from_secs(45));
                 self.dispatch_pending()
@@ -292,6 +314,8 @@ impl Connection {
                         .map_err(|error| error.to_string())?;
                     self.pi_startup = None;
                     Self::send(&self.process, output, false)?;
+                    self.context_dispatched = self.context_history.is_some();
+                    self.context_history = None;
                     self.deadline = None;
                 }
             }
@@ -462,6 +486,21 @@ impl Connection {
 }
 
 impl Actor {
+    pub(in crate::runtime) fn complete_context_handoff(
+        &mut self,
+        session: &str,
+    ) -> Result<(), String> {
+        if let Some(connection) = self.connections.get_mut(session)
+            && connection.context_dispatched
+        {
+            self.store
+                .complete_native_context_handoff(session, connection.configuration.backend)
+                .map_err(|error| error.to_string())?;
+            connection.context_dispatched = false;
+        }
+        Ok(())
+    }
+
     pub(super) fn connection(
         &mut self,
         session: &str,

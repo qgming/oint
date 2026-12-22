@@ -173,6 +173,10 @@ test("collaboration UI: isolated completed timeline collapses reasoning and expa
   expect(app.texts()).not.toContain("共享项目工作区");
   expect(model.messageRequests.some((request) => request.sessionId === "isolated-child")).toBe(true);
   expect(app.texts()).toContain("已检查当前改动。");
+  await app.waitFor("id:process-isolated-turn");
+  expect(app.accessibility("id:process-isolated-turn")?.expanded).toBe(false);
+  expect(app.shows("id:trace-step-isolated-reasoning")).toBe(false);
+  await app.press("id:process-isolated-turn");
   await app.waitFor("id:trace-step-isolated-reasoning");
   expect(app.accessibility("label:思考过程")?.expanded).toBe(false);
   await app.press("label:git diff --check");

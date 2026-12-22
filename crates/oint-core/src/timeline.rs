@@ -11,6 +11,10 @@ pub(crate) fn create_schema(connection: &Connection) -> Result<()> {
             status TEXT NOT NULL,
             version INTEGER NOT NULL DEFAULT 0,
             UNIQUE(turn_id, call_id)
+        );
+        CREATE TABLE IF NOT EXISTS message_sources (
+            message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+            source_id TEXT NOT NULL
         );",
     )?;
     Ok(())
@@ -27,11 +31,22 @@ pub struct ToolUpdate<'a> {
 
 impl Workbench {
     pub fn append_text(&self, turn_id: &str, delta: &str) -> Result<()> {
-        self.append_block(turn_id, "assistant", delta)
+        self.append_text_from_source(turn_id, delta, None)
+    }
+
+    /// Keeps consecutive native assistant items separate while appending deltas
+    /// from the same item. Callers without native item IDs retain role grouping.
+    pub fn append_text_from_source(
+        &self,
+        turn_id: &str,
+        delta: &str,
+        source_id: Option<&str>,
+    ) -> Result<()> {
+        self.append_block(turn_id, "assistant", delta, source_id)
     }
 
     pub fn append_reasoning(&self, turn_id: &str, delta: &str) -> Result<()> {
-        self.append_block(turn_id, "reasoning", delta)
+        self.append_block(turn_id, "reasoning", delta, None)
     }
 
     pub fn append_error(&self, turn_id: &str, detail: &str) -> Result<()> {
@@ -39,11 +54,22 @@ impl Workbench {
             turn_id,
             "error",
             &truncate_utf8_bytes(detail, MAX_PREVIEW_BYTES),
+            None,
         )
     }
 
-    fn append_block(&self, turn_id: &str, role: &str, delta: &str) -> Result<()> {
+    fn append_block(
+        &self,
+        turn_id: &str,
+        role: &str,
+        delta: &str,
+        source_id: Option<&str>,
+    ) -> Result<()> {
         validate_text_bytes(delta, "text delta", MAX_DELTA_BYTES)?;
+        let source_id = source_id.filter(|source| !source.is_empty());
+        if let Some(source_id) = source_id {
+            validate_text_bytes(source_id, "text source id", MAX_PREVIEW_BYTES)?;
+        }
         if delta.is_empty() {
             return Ok(());
         }
@@ -51,8 +77,10 @@ impl Workbench {
             let continuing = if let Some(id) = &turn.assistant_message_id {
                 exists(
                     transaction,
-                    "SELECT 1 FROM messages WHERE id = ?1 AND role = ?2",
-                    [id.as_str(), role],
+                    "SELECT 1 FROM messages LEFT JOIN message_sources ON message_sources.message_id = messages.id
+                     WHERE messages.id = ?1 AND role = ?2
+                       AND (?3 IS NULL OR source_id IS NULL OR source_id = ?3)",
+                    params![id, role, source_id],
                 )?
             } else {
                 false
@@ -64,6 +92,12 @@ impl Workbench {
             } else {
                 begin_block(transaction, turn_id, &turn.session_id, role)?
             };
+            if let Some(source_id) = source_id {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO message_sources(message_id, source_id) VALUES (?1, ?2)",
+                    params![message_id, source_id],
+                )?;
+            }
             write_content(transaction, &message_id, delta, true)
         })
     }
@@ -194,3 +228,6 @@ fn write_content(transaction: &Transaction<'_>, id: &str, text: &str, append: bo
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

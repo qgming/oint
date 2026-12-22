@@ -246,6 +246,8 @@ struct Active {
     streamed_blocks: HashSet<String>,
     has_text: bool,
     has_reasoning: bool,
+    pi_message_source: Option<String>,
+    pi_message_id: Option<String>,
     failure: Option<String>,
     tool_blocks: HashMap<String, String>,
     tool_inputs: HashMap<String, String>,
@@ -257,6 +259,7 @@ struct Active {
     compaction_id: Option<String>,
     compaction_completed_id: Option<String>,
     compaction_statuses: HashMap<String, String>,
+    compaction_outputs: HashSet<String>,
     reasoning: reasoning::ReasoningState,
 }
 #[derive(Clone)]
@@ -403,8 +406,11 @@ impl Protocol {
             }
             Backend::Pi => json!({"type":"get_state","id":id}),
             Backend::Antigravity | Backend::OpenCode => {
-                let mut capabilities =
-                    json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false});
+                let mut capabilities = json!({
+                    "fs":{"readTextFile":false,"writeTextFile":false},
+                    "terminal":false,
+                    "session":{"compaction":{}}
+                });
                 if self.backend == Backend::OpenCode {
                     capabilities["_meta"] = json!({"opencode/child-session-updates":true});
                 }

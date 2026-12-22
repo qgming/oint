@@ -113,7 +113,7 @@ fn claude_child_stream_isolated_from_parent_with_reasoning_and_tools() {
     assert_eq!(native.turn_id(), Some("parent-message"));
     let parent = native.ingest(json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Parent answer"}}})).unwrap();
     assert!(
-        matches!(&parent.events[0], NativeEvent::TextDelta { text, source_id } if text == "Parent answer" && source_id.as_deref() == Some("parent-message:0"))
+        matches!(&parent.events[0], NativeEvent::TextDelta { text, source_id } if text == "Parent answer" && source_id.as_deref() == Some("parent-message"))
     );
 }
 
