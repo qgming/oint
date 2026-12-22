@@ -190,10 +190,10 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
             5
         }
         "language" => {
-            if !matches!(value, "zh" | "en") {
+            if !matches!(value, "system" | "zh-CN" | "en") {
                 return Err("语言设置无效".into());
             }
-            2
+            8
         }
         "expandedProjects" => {
             let projects: Vec<String> =
@@ -1164,6 +1164,16 @@ mod preference_tests {
     use super::validate_preference;
 
     #[test]
+    fn accepts_the_language_preferences_the_settings_ui_writes() {
+        for value in ["system", "zh-CN", "en"] {
+            assert!(validate_preference("language", value).is_ok(), "{value}");
+        }
+        for value in ["", "zh", "zh-cn", "EN", "fr"] {
+            assert!(validate_preference("language", value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
     fn allows_only_bounded_ui_keys_and_values() {
         for (key, value) in [
             ("selectedSession", ""),
@@ -1192,7 +1202,8 @@ mod preference_tests {
             ("builtinTool.oint_fetch", "true"),
             ("builtinTool.oint_fetch.timeoutSeconds", "10"),
             ("builtinTool.oint_fetch.maxChars", "12000"),
-            ("language", "zh"),
+            ("language", "system"),
+            ("language", "zh-CN"),
             ("language", "en"),
             ("expandedProjects", "[]"),
             ("expandedProjects", "[\"project-id\"]"),
@@ -1219,6 +1230,7 @@ mod preference_tests {
             ("builtinTool.oint_fetch.maxChars", "30000"),
             ("builtinTool.unknown", "true"),
             ("lightStyle", ""),
+            ("language", "zh"),
             ("language", "fr"),
             ("expandedProjects", "[1]"),
             ("expandedProjects", "[\"\"]"),
