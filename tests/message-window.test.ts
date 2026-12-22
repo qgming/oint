@@ -176,7 +176,7 @@ test("refreshes earlier tools in shared pages while preserving latest metadata a
   items[34] = { ...items[34]!, role: "tool", toolStatus: "queued", turnStatus: "running", text: "" };
   items[36] = { ...items[36]!, role: "tool", toolStatus: "running", turnStatus: "running", text: "" };
   const current: MessageWindow = { ...page(items, null), activeTurnId: "turn-1", atLatest: true };
-  const latestState = { root: "session", agents: [], nativeAgents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [] };
+  const latestState = { root: "session", agents: [], nativeAgents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [] };
   const latest: SessionPage = { ...page(items.slice(80), 81), sequence: 9, activeTurnId: "turn-1", lastStatus: "running", collaborationState: latestState };
   const cursors: number[] = [];
   const refreshed = await refreshCachedActivity(latest, current, async (before) => {

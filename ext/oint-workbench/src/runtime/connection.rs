@@ -77,6 +77,20 @@ pub(super) struct Connection {
     pub native_defaults: Option<(Option<String>, Option<String>)>,
     pub native_defaults_identity: Option<String>,
     pub persistent: Option<super::persistent::PersistentState>,
+    enabled_backends: Vec<String>,
+}
+
+fn enabled_collaboration_backends(catalog: Option<&AgentCatalog>) -> Vec<String> {
+    catalog
+        .map(|catalog| {
+            catalog
+                .backends
+                .iter()
+                .filter(|backend| backend.enabled && backend.available)
+                .map(|backend| backend.id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl Connection {
@@ -136,6 +150,7 @@ impl Connection {
             None
         };
         let is_persistent = configuration.session_mode == oint_core::SessionMode::Persistent;
+        let enabled_backends = enabled_collaboration_backends(actor.catalog.as_ref());
         let (process, driver, permission_gate) = match entry {
             Some(launcher) => {
                 let context = actor
@@ -166,6 +181,7 @@ impl Connection {
                     persistent_mode: is_persistent,
                     native_persistent_effort,
                     system_prompt,
+                    enabled_backends: enabled_backends.clone(),
                     ..ProtocolOptions::default()
                 };
                 if !session
@@ -229,6 +245,7 @@ impl Connection {
             native_defaults: None,
             native_defaults_identity,
             persistent: is_persistent.then(super::persistent::PersistentState::new),
+            enabled_backends,
         })
     }
 
@@ -248,12 +265,19 @@ impl Connection {
         Ok(output.events)
     }
 
-    pub fn matches(&self, config: &TurnConfiguration, entry: Option<&Launcher>) -> bool {
+    pub fn matches(
+        &self,
+        config: &TurnConfiguration,
+        entry: Option<&Launcher>,
+        enabled_backends: &[String],
+    ) -> bool {
         !self.broken
             && &self.configuration == config
             && match &self.driver {
                 Driver::Native { launcher, protocol } => {
-                    Some(launcher) == entry && protocol.gateway_is_current()
+                    Some(launcher) == entry
+                        && protocol.gateway_is_current()
+                        && self.enabled_backends == enabled_backends
                 }
                 #[cfg(test)]
                 Driver::Fixture => entry.is_none(),
@@ -280,8 +304,15 @@ impl Connection {
         text: &str,
         attachments: &[PromptAttachment],
         checkpoint: Option<&oint_core::PersistentCheckpoint>,
+        swarm_prefix: Option<&str>,
     ) -> Result<(), String> {
         let text = context::prompt(self.context_history.as_ref(), text);
+        let text = match swarm_prefix {
+            Some(prefix) if !prefix.is_empty() => {
+                std::borrow::Cow::Owned(format!("{prefix}\n\n{text}"))
+            }
+            _ => text,
+        };
         let text = match &self.persistent {
             Some(state) => std::borrow::Cow::Owned(super::persistent::decorate_prompt(
                 self.configuration.backend,
@@ -306,6 +337,7 @@ impl Connection {
         text: &str,
         attachments: &[PromptAttachment],
         checkpoint: Option<&oint_core::PersistentCheckpoint>,
+        swarm_prefix: Option<&str>,
         _options: Dispatch,
     ) -> Result<(), String> {
         self.cancelling = false;
@@ -317,6 +349,12 @@ impl Connection {
         match &self.driver {
             Driver::Native { .. } => {
                 let text = context::prompt(self.context_history.as_ref(), text);
+                let text = match swarm_prefix {
+                    Some(prefix) if !prefix.is_empty() => {
+                        std::borrow::Cow::Owned(format!("{prefix}\n\n{text}"))
+                    }
+                    _ => text,
+                };
                 let text = match &self.persistent {
                     Some(state) => std::borrow::Cow::Owned(super::persistent::decorate_prompt(
                         self.configuration.backend,
@@ -565,8 +603,9 @@ impl Actor {
             }
             Some(resolve(backend)?)
         };
+        let enabled_backends = enabled_collaboration_backends(self.catalog.as_ref());
         if let Some(previous) = self.connections.get_mut(session)
-            && !previous.matches(config, entry.as_ref())
+            && !previous.matches(config, entry.as_ref(), &enabled_backends)
         {
             if let Some(pending) = self.attachment_starts.remove(session) {
                 execution::settle_attachment_start(pending, "会话配置已变化，附件尚未发送");

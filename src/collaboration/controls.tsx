@@ -2,13 +2,8 @@ import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { OUTLINE_BUTTON } from "../design/controls";
 import type { CollaborationView } from "./controller";
-import { collaborationStatus, type CollaborationCopy } from "./copy";
-import { StatusDot } from "../design/status-dot";
+import type { CollaborationCopy } from "./copy";
 export { StatusDot } from "../design/status-dot";
-
-export function StatusLabel(props: { status: string; text: CollaborationCopy }) {
-  return <View class="shrink-0 flex-row items-center gap-1.5"><StatusDot status={props.status} /><Text class="text-[11px] text-muted-foreground">{collaborationStatus(props.status, props.text)}</Text></View>;
-}
 
 export function CollaborationNotice(props: { view: CollaborationView; text: CollaborationCopy }) {
   return <>

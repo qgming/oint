@@ -21,23 +21,23 @@ function introduction(prompt: string) {
 }
 
 function state(backend = "pi"): CollaborationState {
-  return { root: "session-2", agents: [{ id: "managed-child", parent: "session-2", name: "reviewer", backend, model: "", member: true, stopped: false, cwd: "C:/fixture/project", status: "completed" }], tasks: [], team: { id: "team", name: "Team", status: "active", minutes: "" }, board: [], receipts: [], mailbox: [
+  return { root: "session-2", agents: [{ id: "managed-child", parent: "session-2", name: "reviewer", backend, model: "", member: true, stopped: false, cwd: "C:/fixture/project", status: "completed", role: "reviewer", group: "qa", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }], tasks: [], swarm: { id: "swarm", name: "Swarm", status: "active", minutes: "", coordinatorMode: true, coordinatorReadSeq: 0, coordinatorWokenSeq: 0 }, posts: [], nextSeq: 0, board: [], receipts: [], mailbox: [
     { id: "initial", from: "session-2", to: "managed-child", text: introduction("实际团队任务提示词"), kind: "task", createdAt: 100, delivered: true, turn: "child-turn", error: "" },
     { id: "followup", from: "session-2", to: "managed-child", text: "中途传递的真实要求", kind: "text", createdAt: 150, delivered: true, turn: "followup-turn", error: "" },
   ] };
 }
 
-test("Oint delegate and team tool presentations work across every CLI result transport", () => {
+test("Oint delegate and swarm tool presentations work across every CLI result transport", () => {
   for (const backend of ["codex", "claude", "opencode", "antigravity", "pi"]) {
     const wrap = (value: unknown) => backend === "codex" ? value : backend === "claude"
       ? [{ type: "text", text: JSON.stringify(value) }] : { content: [{ type: "text", text: JSON.stringify(value) }], isError: false };
     const prefix = backend === "claude" ? "mcp__oint__" : backend === "opencode" || backend === "antigravity" ? "oint / " : "";
     const delegated = presentTool(message(prefix + "oint_delegate", { action: "delegate", task: "真实派遣提示词" }, wrap({ taskId: "task", childSessionId: "managed-child", status: "running", result: "" }), backend));
     expect(delegated).toMatchObject({ kind: "agent", outputText: "真实派遣提示词", agent: { action: "dispatch", task: "真实派遣提示词", childSessionId: "managed-child" } });
-    const spawned = presentTool(message(prefix + "oint_team", { action: "spawn", prompt: "真实团队提示词", name: "reviewer" }, wrap({ member: state(backend).agents[0], text: "已创建成员，不是任务正文" }), backend));
-    expect(spawned).toMatchObject({ kind: "agent", outputText: "真实团队提示词", agent: { action: "dispatch", task: "真实团队提示词", name: "reviewer", childSessionId: "managed-child" } });
-    const sent = presentTool(message(prefix + "oint_team", { action: "send", to: "reviewer", message: "真实追加消息" }, wrap({ to: ["managed-child"], text: "消息已进入团队邮箱。", status: "queued" }), backend));
-    expect(sent).toMatchObject({ kind: "agent", outputText: "真实追加消息", agent: { action: "sent", content: "真实追加消息", name: "reviewer", childSessionId: "managed-child" } });
+    const spawned = presentTool(message(prefix + "oint_swarm", { action: "spawn", brief: "真实蜂群简报", name: "reviewer", role: "reviewer" }, wrap({ member: state(backend).agents[0], text: "已创建成员，不是任务正文" }), backend));
+    expect(spawned).toMatchObject({ kind: "agent", outputText: "真实蜂群简报", agent: { action: "dispatch", task: "真实蜂群简报", name: "reviewer", childSessionId: "managed-child" } });
+    const posted = presentTool(message(prefix + "oint_board_post", { channel: "review", text: "@reviewer 真实追加消息" }, wrap({ seq: 3, channel: "review", mentions: ["managed-child"] }), backend));
+    expect(posted).toMatchObject({ kind: "message", title: "#review · @reviewer 真实追加消息", outputText: "@reviewer 真实追加消息" });
     for (const action of ["read", "status", "wait"]) {
       const received = presentTool(message(prefix + "oint_delegate", { action, taskId: "task" }, wrap({ taskId: "task", childSessionId: "managed-child", status: "completed", task: "不应代替回复的任务", result: "真实最后正文" }), backend));
       expect(received).toMatchObject({ kind: "agent", outputText: "真实最后正文", agent: { action: "received", result: "真实最后正文", childSessionId: "managed-child" } });
@@ -74,10 +74,10 @@ test("Oint team detail normalizes only exact persisted initial wrappers for all 
   }
 });
 
-test("Pi Oint team activity renders task text and opens member detail with incoming user messages", async () => {
+test("Pi Oint swarm activity renders task text and opens member detail with incoming user messages", async () => {
   const { app, model } = await openApp((model) => { model.collaborations.set("session-2", state()); });
   await createProjectAndSession(app);
-  const tool = message("oint_team", { action: "spawn", prompt: "实际团队任务提示词", name: "reviewer" }, { member: state().agents[0], text: "不应显示的创建回执" });
+  const tool = message("oint_swarm", { action: "spawn", brief: "实际团队任务提示词", name: "reviewer" }, { member: state().agents[0], text: "不应显示的创建回执" });
   model.messages.set("session-2", [
     { ...tool, id: "request", role: "user", sequence: 1, createdAt: 100, text: "创建团队成员。", toolName: "", toolInput: "" },
     tool,

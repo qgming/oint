@@ -81,6 +81,13 @@ fn agent(id: &str, cwd: &Path) -> Agent {
         cwd: cwd.to_string_lossy().into_owned(),
         workspace: None,
         status: String::from("queued"),
+        role: String::new(),
+        group: String::new(),
+        last_read_seq: 0,
+        last_woken_seq: 0,
+        last_activity_at: 0,
+        failed_notified: false,
+        stalled_notified: false,
     }
 }
 

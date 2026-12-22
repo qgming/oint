@@ -138,13 +138,17 @@ fn read_parallel(
     reader: &(impl Fn(&BackendView, &Path, &str) -> Result<ModelCatalogView, String> + Sync),
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> String {
+    let enabled: Vec<&BackendView> = query
+        .catalog
+        .backends
+        .iter()
+        .filter(|backend| backend.enabled && backend.available)
+        .collect();
     let next = AtomicUsize::new(0);
     let output = Mutex::new(
-        query
-            .catalog
-            .backends
+        enabled
             .iter()
-            .map(backend_value)
+            .map(|backend| backend_value(backend))
             .collect::<Vec<_>>(),
     );
     let work = || {
@@ -153,12 +157,9 @@ fn read_parallel(
                 break;
             }
             let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(backend) = query.catalog.backends.get(index) else {
+            let Some(backend) = enabled.get(index) else {
                 break;
             };
-            if !backend.enabled || !backend.available {
-                continue;
-            }
             let selected = if backend.id == query.backend {
                 &query.model
             } else {
@@ -184,7 +185,7 @@ fn read_parallel(
         }
     };
     thread::scope(|scope| {
-        for _ in 1..PARALLEL_READS.min(query.catalog.backends.len()) {
+        for _ in 1..PARALLEL_READS.min(enabled.len()) {
             if thread::Builder::new()
                 .name("oint-cli-options".into())
                 .spawn_scoped(scope, work)

@@ -44,8 +44,8 @@ test("session status stays open and refreshes the latest session snapshot", asyn
 test("session status preserves snapshots when a later poll fails", async () => {
   const { app, model } = await openApp((model) => {
     model.collaborations.set("session-2", {
-      root: "session-2", agents: [{ id: "visible-child", parent: "session-2", name: "reviewer", backend: "pi", model: "", member: false, stopped: false, cwd: "C:/fixture/project", status: "running" }],
-      tasks: [], team: null, mailbox: [], board: [], receipts: [],
+      root: "session-2", agents: [{ id: "visible-child", parent: "session-2", name: "reviewer", backend: "pi", model: "", member: false, stopped: false, cwd: "C:/fixture/project", status: "running", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
+      tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [],
     });
   });
   await createProjectAndSession(app);
@@ -79,10 +79,10 @@ test("session status displays only the final segment of qualified agent names", 
 
 test("session status descendants sort active native agents and use only their recorded times", () => {
   const group: CollaborationState = {
-    root: "root", agents: [{ id: "child", parent: "root", name: "verifier", backend: "pi", model: "", member: false, stopped: false, cwd: "C:/fixture/project", status: "completed" }],
+    root: "root", agents: [{ id: "child", parent: "root", name: "verifier", backend: "pi", model: "", member: false, stopped: false, cwd: "C:/fixture/project", status: "completed", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
     nativeAgents: [{ id: "native", owner: "child", backend: "codex", model: "", parentId: "", parentToolId: "", name: "native verifier", instruction: "Inspect code", status: "starting", startedAt: 10_000, updatedAt: 11_000, truncated: false, messages: [] }],
     tasks: [{ taskId: "task", parent: "root", childSessionId: "child", requestId: "request", task: "Inspect code", status: "completed", result: "Done", turn: "turn", createdAt: 0, finishedAt: 90_000, notify: false, prompt: "Inspect code", fingerprint: "fingerprint", freshContext: false, restart: false }],
-    board: [], mailbox: [], receipts: [],
+    posts: [], nextSeq: 0, board: [], mailbox: [], receipts: [],
   };
   const entries = statusAgents(group, "root");
   expect(entries.map((agent) => agent.id)).toEqual(["native", "child"]);

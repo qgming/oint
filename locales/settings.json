@@ -31,7 +31,8 @@
       "language": { "en": "Language", "zh-CN": "语言" },
       "languageDisplay": { "en": "Display language", "zh-CN": "显示语言" },
       "languageHint": { "en": "Changes take effect immediately; Follow system uses your system language.", "zh-CN": "更改后立即生效；跟随系统时使用系统语言。" },
-      "theme": { "en": "Theme", "zh-CN": "主题" }
+      "theme": { "en": "Theme", "zh-CN": "主题" },
+      "themeHint": { "en": "Choose Light, Dark, or follow your system appearance.", "zh-CN": "切换浅色、深色或跟随系统外观模式。" }
     },
     "language": {
       "system": { "en": "Follow system", "zh-CN": "跟随系统" },
@@ -40,7 +41,9 @@
     },
     "cli": {
       "defaultCli": { "en": "Default CLI", "zh-CN": "默认 CLI" },
+      "defaultCliHint": { "en": "The Agent CLI selected by default when creating a new conversation.", "zh-CN": "新建会话时默认选用的 Agent CLI。" },
       "defaultPermission": { "en": "Default permission", "zh-CN": "默认权限" },
+      "defaultPermissionHint": { "en": "Default approval and execution policy for new conversations, also inherited by Swarm and subagents.", "zh-CN": "新建会话默认采用的审批与执行权限，蜂群与子智能体也将沿用此策略。" },
       "defaultPermissionLabel": { "en": "Default permission mode", "zh-CN": "默认权限模式" },
       "unavailable": { "en": "The selected CLI is unavailable. Enable and detect it first.", "zh-CN": "所选 CLI 不可用，请启用并检测。" },
       "enabled": { "en": "Enabled", "zh-CN": "已启用" },
@@ -72,6 +75,12 @@
       "credentialWarning": { "en": "Could not read the API key status for %{names}; the other built-in tools can still be configured.", "zh-CN": "无法读取 %{names} 的 API Key 状态；其他内置工具仍可配置。" },
       "listSeparator": { "en": ", ", "zh-CN": "、" },
       "retry": { "en": "Retry", "zh-CN": "重试" },
+      "group": {
+        "swarm": { "en": "Swarm mode", "zh-CN": "蜂群模式" },
+        "search": { "en": "Web search", "zh-CN": "网络搜索" },
+        "persistent": { "en": "Persistent mode", "zh-CN": "持续模式" },
+        "other": { "en": "Other", "zh-CN": "其他" }
+      },
       "delegate": {
         "label": { "en": "Subagent collaboration", "zh-CN": "子智能体协作" },
         "summary": { "en": "Lets the Agent hand independent tasks to other CLI agents and track their progress and results.", "zh-CN": "让 Agent 将独立任务派发给其他 CLI 智能体，并跟踪任务进度与结果。" },
@@ -80,13 +89,27 @@
         "capability3": { "en": "Choose a shared workspace or an isolated worktree", "zh-CN": "选择共享工作区或隔离 worktree" },
         "capability4": { "en": "Reuse the current session's permission policy", "zh-CN": "复用当前会话的权限策略" }
       },
-      "team": {
-        "label": { "en": "Team collaboration", "zh-CN": "团队协作" },
-        "summary": { "en": "Create a team of multiple CLI agents that work together through team messages and a task board.", "zh-CN": "创建由多个 CLI 智能体组成的团队，通过团队消息和任务看板协同工作。" },
-        "capability1": { "en": "Create and manage team members", "zh-CN": "创建并管理团队成员" },
-        "capability2": { "en": "Send and receive team messages", "zh-CN": "收发团队消息" },
-        "capability3": { "en": "Create, claim, and update tasks", "zh-CN": "创建、认领和更新任务" },
-        "capability4": { "en": "Pause, resume, or end the team", "zh-CN": "暂停、恢复或结束团队" }
+      "swarm": {
+        "label": { "en": "Swarm coordination", "zh-CN": "蜂群协同管理" },
+        "summary": { "en": "Manage a native cross-CLI swarm: spawn workers/verifiers/reviewers with each CLI's default model, toggle coordinator mode, and track shared tasks.", "zh-CN": "管理原生跨 CLI 蜂群：按各 CLI 默认模型批量创建执行/验证/审查成员，切换协调者模式，并维护共享任务看板。" },
+        "capability1": { "en": "Spawn single or batch cross-CLI members with worker, verifier, or reviewer roles", "zh-CN": "按执行、验证、审查角色单个或批量创建跨 CLI 成员" },
+        "capability2": { "en": "Always uses each CLI's default model; switch models manually in a member session if needed", "zh-CN": "始终使用各 CLI 默认模型，如需切换可进入成员会话手动更改" },
+        "capability3": { "en": "Toggle Coordinator mode and manage pause, resume, shutdown, respawn, or close", "zh-CN": "支持协调者模式切换以及暂停、恢复、停止、重建与关闭蜂群" },
+        "capability4": { "en": "Maintain the shared task board with dependencies and progress updates", "zh-CN": "维护带依赖关系与进度的共享任务看板" }
+      },
+      "boardPost": {
+        "label": { "en": "Swarm shared board post", "zh-CN": "蜂群公告板发布" },
+        "summary": { "en": "Post messages, briefs, or verification verdicts to the append-only shared #seq board and wake target agents via @mentions.", "zh-CN": "向只追加共享 #seq 公告板发布消息、任务简报或验证结论，并通过 @提及 原生唤醒目标成员。" },
+        "capability1": { "en": "Assigns a monotonic #seq number and optional #channel to every post", "zh-CN": "为每条公告自动分配单调递增的 #seq 编号与可选 #channel 频道" },
+        "capability2": { "en": "Wakes parked cross-CLI members via @name, @group, @all, or @coordinator", "zh-CN": "通过 @成员、@分组、@all 或 @coordinator 零 token 原生唤醒待命成员" },
+        "capability3": { "en": "Supports non-waking 'fyi @name' references and structured post kinds", "zh-CN": "支持不唤醒的 fyi @成员 抄送与多种结构化公告类型" }
+      },
+      "boardRead": {
+        "label": { "en": "Swarm shared board read", "zh-CN": "蜂群公告板读取" },
+        "summary": { "en": "Read shared #seq board posts incrementally from the caller's read cursor or filter by channel, author, and kind.", "zh-CN": "按调用方的阅读游标增量读取共享 #seq 公告板，支持按频道、作者和类型筛选。" },
+        "capability1": { "en": "Defaults to reading only unread posts since the agent's last #seq cursor", "zh-CN": "默认仅增量读取上次已读游标之后的新公告" },
+        "capability2": { "en": "Filters by #channel, author, kind, or explicit sinceSeq", "zh-CN": "支持按 #channel、发布者、类型或指定 #seq 位置筛选" },
+        "capability3": { "en": "Advances the caller's read cursor automatically for accurate sync tracking", "zh-CN": "自动推进调用方阅读游标，便于准确追踪同步状态" }
       },
       "search": {
         "label": { "en": "Web search", "zh-CN": "网络搜索" },
@@ -188,6 +211,7 @@
     },
     "theme": {
       "title": { "en": "Color style", "zh-CN": "配色样式" },
+      "hint": { "en": "Choose an accent palette for the current light or dark mode.", "zh-CN": "为当前浅色或深色模式选择界面配色方案。" },
       "classic": { "en": "Classic gray", "zh-CN": "经典灰" },
       "blue": { "en": "Misty blue", "zh-CN": "雾蓝" },
       "green": { "en": "Pine green", "zh-CN": "松绿" },

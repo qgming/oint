@@ -20,7 +20,7 @@ function nativeAgent(overrides: Partial<NativeAgent> = {}): NativeAgent {
 
 test("native agent UI: isolated persisted transcript exposes reasoning tool failures and read-only ownership", async () => {
   const { app, model } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ truncated: true })] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ truncated: true })] });
   });
   await createProjectAndSession(app);
   await app.press("id:inspector-choose-agents");
@@ -66,7 +66,7 @@ test("stopped native agents fold their intermediate output while retaining the l
     { id: "answer", source: "answer", role: "assistant", createdAt: 130, text: "代理已停止。", toolName: "", toolStatus: "", toolInput: "", version: 1 },
   ] });
   const { app } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
   });
   await createProjectAndSession(app);
   await app.press("id:inspector-choose-agents");
@@ -84,7 +84,7 @@ test("stopped native agents fold their intermediate output while retaining the l
 
 test("native dispatch inspect arrow opens the matching native agent transcript directly", async () => {
   const { app, model } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent()] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent()] });
   });
   await createProjectAndSession(app);
   const input = JSON.stringify({ task: "检查原生子代理详情。", childSessionId: "native-worker" });
@@ -107,7 +107,7 @@ test("native dispatch inspect arrow opens the matching native agent transcript d
 
 test("native agent UI: isolated status selection reopens the original native transcript without creating a session", async () => {
   const { app, model } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ status: "running" })] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ status: "running" })] });
   });
   await createProjectAndSession(app);
   await app.press("id:session-status");
@@ -134,7 +134,7 @@ test("native agent UI: older pages remain available and refresh does not revive 
     id: "native-message-" + (index + 1), source: "source-" + (index + 1), role: "assistant", createdAt: index + 100,
     text: "完整记录 " + (index + 1), toolName: "", toolStatus: "", toolInput: "", version: 1,
   })) });
-  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
   const app = await open("./fixtures/native-transcript.tsx", { modules: fake.modules });
   await app.waitFor("text:46");
   await app.press("id:native-older");
@@ -156,7 +156,7 @@ test("native agent UI: refresh fills bursts spanning more than one transcript pa
     text: "记录 " + (index + 1), toolName: "", toolStatus: "", toolInput: "", version: 1,
   }));
   const agent = nativeAgent({ messages: messages.slice(0, 40) });
-  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
   const app = await open("./fixtures/native-transcript.tsx", { modules: fake.modules });
   await app.waitFor("text:40");
   agent.messages = messages;
@@ -171,7 +171,7 @@ test("native agent UI: full Unicode bodies and tool inputs over 64 KiB load auto
   const fake = fakeWorkbench();
   const body = "字".repeat(70_000) + "\n正文完整结束";
   const input = JSON.stringify({ path: "字".repeat(70_000) + "输入完整结束" });
-  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({
+  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({
     messages: [{ id: "large", source: "read", role: "tool", createdAt: 110, text: body, toolName: "Read", toolStatus: "completed", toolInput: input, version: 1 }],
   })] });
   const app = await open("./fixtures/native-transcript.tsx", { modules: fake.modules });
@@ -191,7 +191,7 @@ test("native agent UI: a cached running tool outside the latest page refreshes a
     text: index === 0 ? "正在读取" : "记录 " + (index + 1), toolName: index === 0 ? "Read" : "", toolStatus: index === 0 ? "running" : "", toolInput: "", version: 1,
   }));
   const agent = nativeAgent({ status: "running", messages: messages.slice(0, 40) });
-  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
   const app = await open("./fixtures/native-transcript.tsx", { modules: fake.modules });
   await app.waitFor("text:正在读取");
   await app.press("id:native-refresh");
@@ -208,7 +208,7 @@ test("native agent UI: a cached running tool outside the latest page refreshes a
 
 test("native agent UI: follow-up instructions preserve all earlier user prompts and answers", async () => {
   const { app } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({
       instruction: "后续任务", messages: [
         { id: "prompt-1", source: "instruction", role: "user", createdAt: 100, text: "第一条完整任务", toolName: "", toolStatus: "", toolInput: "", version: 1 },
         { id: "answer-1", source: "answer-1", role: "assistant", createdAt: 110, text: "第一轮完整回复", toolName: "", toolStatus: "", toolInput: "", version: 1 },
@@ -234,7 +234,7 @@ test("native agent UI: initial task and intermediate messages remain ordered use
     { id: "final-answer", source: "final-answer", role: "assistant", createdAt: 130, text: "边界条件也已验证", toolName: "", toolStatus: "", toolInput: "", version: 1 },
   ] });
   const { app } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
   });
   await createProjectAndSession(app);
   await app.press("id:inspector-choose-agents");
@@ -269,9 +269,9 @@ test("native agent detail: later transcript pages do not prepend the latest inst
 });
 
 test("agent detail messages show initial task and incoming mailbox bodies as user turns only once", () => {
-  const state: CollaborationState = { root: "parent", agents: [{ id: "child", parent: "parent", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "completed" }], tasks: [
+  const state: CollaborationState = { root: "parent", agents: [{ id: "child", parent: "parent", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "completed", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }], tasks: [
     { taskId: "initial-task", parent: "parent", childSessionId: "child", requestId: "spawn", task: "最初的任务提示词", status: "completed", result: "", turn: "first-turn", createdAt: 100, finishedAt: 115, notify: false, prompt: "[Oint 子代理 / independent child]\n工作说明\n\n最初的任务提示词", fingerprint: "", freshContext: false, restart: false },
-  ], mailbox: [{ id: "incoming", from: "parent", to: "child", text: "中途收到的新要求", kind: "message", createdAt: 120, delivered: true, turn: "second-turn", error: "" }], board: [], receipts: [], team: null };
+  ], mailbox: [{ id: "incoming", from: "parent", to: "child", text: "中途收到的新要求", kind: "message", createdAt: 120, delivered: true, turn: "second-turn", error: "" }], board: [], receipts: [], swarm: null, posts: [], nextSeq: 0 };
   const makeMessage = (id: string, sequence: number, role: string, text: string, turnId: string): Message => ({
     id, sequence, role, text, createdAt: sequence, turnId, turnStartedAt: null, turnFinishedAt: null, backend: "codex", turnStatus: "completed",
     toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
@@ -301,7 +301,7 @@ test("agent detail messages split batched shared-turn mail without retaining wra
     { id: "first-letter", from: "parent", to: "child", text: "核对保存链路\n保留完整提示词", kind: "message", createdAt: 120, delivered: true, turn: "shared-turn", error: "" },
     { id: "second-letter", from: "reviewer", to: "child", text: "补充检查边界条件", kind: "message", createdAt: 121, delivered: true, turn: "shared-turn", error: "" },
     { id: "missing-letter", from: "parent", to: "child", text: "最后核对回归结果", kind: "message", createdAt: 140, delivered: true, turn: "shared-turn", error: "" },
-  ], board: [], receipts: [], team: null };
+  ], board: [], receipts: [], swarm: null, posts: [], nextSeq: 0 };
   const makeMessage = (id: string, sequence: number, role: string, text: string): Message => ({
     id, sequence, role, text, createdAt: sequence, turnId: "shared-turn", turnStartedAt: null, turnFinishedAt: null, backend: "codex", turnStatus: "completed",
     toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
@@ -332,7 +332,7 @@ test("agent detail messages preserve real user prompts while matching separate s
   ], mailbox: [
     { id: "first-letter", from: "parent", to: "child", text: "第一条补充要求", kind: "message", createdAt: 120, delivered: true, turn: "shared-turn", error: "" },
     { id: "second-letter", from: "reviewer", to: "child", text: "第二条补充要求", kind: "message", createdAt: 121, delivered: true, turn: "shared-turn", error: "" },
-  ], board: [], receipts: [], team: null };
+  ], board: [], receipts: [], swarm: null, posts: [], nextSeq: 0 };
   const makeMessage = (id: string, sequence: number, text: string, turnId: string): Message => ({
     id, sequence, role: "user", text, createdAt: sequence, turnId, turnStartedAt: null, turnFinishedAt: null, backend: "codex", turnStatus: "completed",
     toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 1, textBytes: new TextEncoder().encode(text).length, textTruncated: false,
@@ -356,7 +356,7 @@ test("agent detail messages preserve real user prompts while matching separate s
 
 test("native agent UI: grouped reasoning loads the complete earlier large body rather than only its preview", async () => {
   const { app, model } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ messages: [
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ messages: [
       { id: "first-thought", source: "first", role: "reasoning", createdAt: 110, text: "字".repeat(22_000) + "\n\n第一段思考完整结束", toolName: "", toolStatus: "", toolInput: "", version: 1 },
       { id: "second-thought", source: "second", role: "reasoning", createdAt: 120, text: "第二段思考完整结束", toolName: "", toolStatus: "", toolInput: "", version: 1 },
       { id: "answer", source: "answer", role: "assistant", createdAt: 130, text: "思考已完成", toolName: "", toolStatus: "", toolInput: "", version: 1 },
@@ -377,7 +377,7 @@ test("native agent UI: grouped reasoning loads the complete earlier large body r
 
 test("native agent UI: an earlier reasoning-only turn does not keep thinking when a follow-up starts", async () => {
   const { app } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ status: "running", messages: [
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ status: "running", messages: [
       { id: "prompt-1", source: "instruction", role: "user", createdAt: 100, text: "前一轮任务", toolName: "", toolStatus: "", toolInput: "", version: 1 },
       { id: "thought-1", source: "thought", role: "reasoning", createdAt: 110, text: "前一轮只有思考内容", toolName: "", toolStatus: "", toolInput: "", version: 1 },
       { id: "prompt-2", source: "instruction", role: "user", createdAt: 120, text: "正在处理的后续任务", toolName: "", toolStatus: "", toolInput: "", version: 1 },
@@ -408,7 +408,7 @@ test("native agent UI: a failed automatic body read remains retryable", async ()
     if (attempts === 1) throw new Error("临时读取失败");
     return read(...args);
   };
-  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ messages: [
+  fake.model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent({ messages: [
     { id: "retry", source: "answer", role: "assistant", createdAt: 110, text: "字".repeat(7_000) + "\n\n重试后正文完整结束", toolName: "", toolStatus: "", toolInput: "", version: 1 },
   ] })] });
   const app = await open("../App.tsx", { width: 1180, height: 780, modules: fake.modules });

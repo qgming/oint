@@ -422,7 +422,7 @@ export function fakeWorkbench() {
       "Workbench.collaborationState": async (sessionId: string) => {
         model.collaborationReads.push(sessionId);
         if (model.collaborationError) throw new Error(model.collaborationError);
-        const state = model.collaborations.get(sessionId) ?? { root: sessionId, agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [] };
+        const state = model.collaborations.get(sessionId) ?? { root: sessionId, agents: [], nativeAgents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [] };
         return { ...state, nativeAgents: state.nativeAgents ?? [] };
       },
       "Workbench.persistentStatus": async (sessionId: string): Promise<PersistentStatus> => {

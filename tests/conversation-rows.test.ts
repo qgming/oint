@@ -201,7 +201,7 @@ test("new reasoning and approval states do not reuse a previous tool activity la
 
 test("synthetic delegation activity preserves the parent turn's approval state", () => {
   const collaboration: CollaborationState = {
-    root: "root", agents: [], mailbox: [], board: [], receipts: [],
+    root: "root", agents: [], posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [],
     tasks: [{
       taskId: "task", parent: "root", childSessionId: "child", requestId: "request",
       task: "Inspect", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,
@@ -225,8 +225,8 @@ test("keeps completed and failed status blocks visible as final output", () => {
 test("projects delivered messages for the selected session and avoids replaying represented receipts", () => {
   const collaboration = {
     root: "root",
-    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "idle" }],
-    tasks: [], team: null, board: [], receipts: [],
+    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "idle", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
+    tasks: [], swarm: null, posts: [], nextSeq: 0, board: [], receipts: [],
     mailbox: [
       { id: "incoming", from: "child", to: "root", text: "Finding", kind: "text", createdAt: 300, delivered: true, turn: "child-turn", error: "" },
       { id: "pending", from: "child", to: "root", text: "Not delivered", kind: "text", createdAt: 350, delivered: false, turn: "", error: "" },
@@ -242,8 +242,8 @@ test("projects delivered messages for the selected session and avoids replaying 
 
 test("renders internally delivered collaboration turns as a tool activity, not a user message", () => {
   const collaboration = {
-    root: "root", agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "idle" }],
-    tasks: [], team: null, board: [], receipts: [],
+    root: "root", agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "idle", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
+    tasks: [], swarm: null, posts: [], nextSeq: 0, board: [], receipts: [],
     mailbox: [{ id: "mail-1", from: "child", to: "root", text: "[Oint team messages]\nFinding", kind: "text", createdAt: 300, delivered: true, turn: "child-turn", error: "" }],
   };
   const rows = conversationRows([message("internal-user", "user", { turnId: "child-turn", createdAt: 300 }), message("internal-answer", "assistant", { turnId: "child-turn", createdAt: 500 })], null, collaboration, "root");
@@ -256,9 +256,9 @@ test("renders internally delivered collaboration turns as a tool activity, not a
 test("does not duplicate an Oint delegation already represented by the native tool trace", () => {
   const collaboration = {
     root: "root",
-    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "running" }],
+    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "running", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
     tasks: [{ taskId: "task-1", parent: "root", childSessionId: "child", requestId: "request-1", task: "Inspect changes", status: "running", result: "", turn: "child-turn", createdAt: 600, finishedAt: null, notify: false, prompt: "Inspect changes", fingerprint: "", freshContext: false, restart: false }],
-    mailbox: [], team: null, board: [], receipts: [],
+    mailbox: [], swarm: null, posts: [], nextSeq: 0, board: [], receipts: [],
   };
   const native = message("dispatch-tool", "tool", {
     createdAt: 200, toolName: "oint_delegate", toolStatus: "running", toolInput: JSON.stringify({ task: "Inspect changes" }),
@@ -271,9 +271,9 @@ test("does not duplicate an Oint delegation already represented by the native to
 test("keeps synthetic delegation activity outside assistant turns and duration tracking", () => {
   const collaboration = {
     root: "root",
-    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "running" }],
+    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "running", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
     tasks: [{ taskId: "task-1", parent: "root", childSessionId: "child", requestId: "request-1", task: "Inspect changes", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null, notify: false, prompt: "Inspect changes", fingerprint: "", freshContext: false, restart: false }],
-    mailbox: [], team: null, board: [], receipts: [],
+    mailbox: [], swarm: null, posts: [], nextSeq: 0, board: [], receipts: [],
   };
   const rows = conversationRows([
     message("user", "user", { createdAt: 100, turnStartedAt: 100, turnFinishedAt: 500 }),
@@ -289,10 +289,10 @@ test("keeps synthetic delegation activity outside assistant turns and duration t
 test("keeps delegation in its parent turn and displays delivered receipt as an independent tool", () => {
   const collaboration = {
     root: "root",
-    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "completed" }],
+    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "completed", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
     tasks: [{ taskId: "task-1", parent: "root", childSessionId: "child", requestId: "request-1", task: "Inspect changes", status: "completed", result: "Found one issue.", turn: "child-turn", createdAt: 300, finishedAt: 800, notify: false, prompt: "Inspect changes", fingerprint: "", freshContext: false, restart: false }],
     mailbox: [{ id: "receipt-1", from: "child", to: "root", text: "[Oint 子代理结果 / internal completion]\n这不是用户消息。\n任务 task-1 · completed\nInspect changes\nFound one issue.", kind: "receipt", createdAt: 610, delivered: true, turn: "receipt-turn", error: "" }],
-    team: null, board: [], receipts: [],
+    swarm: null, posts: [], nextSeq: 0, board: [], receipts: [],
   };
   const messages = [
     message("user", "user", { createdAt: 100, turnStartedAt: 100, turnFinishedAt: 500 }),
@@ -318,7 +318,7 @@ test("indexes mailbox turns once instead of scanning the transcript per letter",
     get turnId() { turnReads += 1; return "turn-" + index; },
   }));
   const collaboration: CollaborationState = {
-    root: "root", agents: [], tasks: [], board: [], receipts: [],
+    root: "root", agents: [], tasks: [], posts: [], nextSeq: 0, board: [], receipts: [],
     mailbox: Array.from({ length: 800 }, (_, index) => ({
       id: "letter-" + index, from: "child", to: "root", text: "Finding", kind: "text",
       createdAt: 3_999, delivered: true, turn: "turn-3999", error: "",
@@ -337,7 +337,7 @@ test("indexes mailbox turns once instead of scanning the transcript per letter",
 
 test("associates synthetic tasks with the latest enclosing turn and respects closed intervals", () => {
   const collaboration: CollaborationState = {
-    root: "root", agents: [], mailbox: [], board: [], receipts: [],
+    root: "root", agents: [], posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [],
     tasks: [200, 300, 600, 601].map((createdAt) => ({
       taskId: "task-" + createdAt, parent: "root", childSessionId: "child", requestId: "request-" + createdAt,
       task: "Inspect " + createdAt, status: "completed", result: "", turn: "child-turn", createdAt, finishedAt: 800,
@@ -357,7 +357,7 @@ test("associates synthetic tasks with the latest enclosing turn and respects clo
 
 test("matches repeated child delegations by task or a later wildcard trace", () => {
   const collaboration: CollaborationState = {
-    root: "root", agents: [], mailbox: [], board: [], receipts: [],
+    root: "root", agents: [], posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [],
     tasks: ["Another task", "Other child"].map((task, index) => ({
       taskId: "task-" + index, parent: "root", childSessionId: "child", requestId: "request-" + index,
       task, status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,
@@ -374,7 +374,7 @@ test("matches repeated child delegations by task or a later wildcard trace", () 
 
 test("unrelated child tool traces do not move a synthetic task into the wrong turn", () => {
   const collaboration: CollaborationState = {
-    root: "root", agents: [], mailbox: [], board: [], receipts: [],
+    root: "root", agents: [], posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [],
     tasks: [{
       taskId: "actual-task", parent: "root", childSessionId: "child", requestId: "actual-request",
       task: "Inspect", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,
@@ -415,9 +415,9 @@ test("retains unchanged messages and rows while updating only the changed turn",
 test("rebuilds cached collaboration titles when the language changes", () => {
   const collaboration = {
     root: "root",
-    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "running" }],
+    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "running", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
     tasks: [{ taskId: "task-1", parent: "root", childSessionId: "child", requestId: "request-1", task: "Inspect changes", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null, notify: false, prompt: "Inspect changes", fingerprint: "", freshContext: false, restart: false }],
-    mailbox: [], board: [], receipts: [],
+    mailbox: [], posts: [], nextSeq: 0, board: [], receipts: [],
   };
   const messages = [message("user", "user", { createdAt: 100 })];
   const build = createConversationRows();
@@ -433,7 +433,7 @@ test("rebuilds cached collaboration titles when the language changes", () => {
 
 test("reuses synthetic collaboration rows until their task or letter actually changes", () => {
   const collaboration: CollaborationState = {
-    root: "root", agents: [], board: [], receipts: [],
+    root: "root", agents: [], posts: [], nextSeq: 0, board: [], receipts: [],
     tasks: [{
       taskId: "task", parent: "root", childSessionId: "child", requestId: "request",
       task: "Inspect", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,

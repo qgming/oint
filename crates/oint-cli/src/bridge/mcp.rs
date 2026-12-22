@@ -22,6 +22,15 @@ pub fn install_mcp_with_persistent(
     config: &BridgeConfig,
     persistent: bool,
 ) -> Result<Value, String> {
+    install_mcp_with_options(directory, config, persistent, &[])
+}
+
+pub fn install_mcp_with_options(
+    directory: &Path,
+    config: &BridgeConfig,
+    persistent: bool,
+    enabled_backends: &[String],
+) -> Result<Value, String> {
     let node = node_executable()?;
     std::fs::create_dir_all(directory).map_err(|error| format!("无法创建协作桥接目录：{error}"))?;
     let entry = directory.join("oint-tools.cjs");
@@ -29,8 +38,11 @@ pub fn install_mcp_with_persistent(
         .map_err(|error| format!("无法写入协作工具入口：{error}"))?;
     std::fs::write(
         directory.join("oint-tools.json"),
-        serde_json::to_vec(&tools::definitions_for(persistent))
-            .map_err(|error| error.to_string())?,
+        serde_json::to_vec(&tools::definitions_for_backends(
+            persistent,
+            enabled_backends,
+        ))
+        .map_err(|error| error.to_string())?,
     )
     .map_err(|error| format!("无法写入协作工具定义：{error}"))?;
     Ok(json!({

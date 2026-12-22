@@ -27,7 +27,7 @@ interface MessageIndexes {
   nativeChildTasks: Map<string, Set<string>>;
 }
 
-const INTERNAL_MESSAGE = /^\[Oint (?:子智能体结果|子代理结果|团队消息|team messages)/;
+const INTERNAL_MESSAGE = /^\[Oint (?:子智能体结果|子代理结果|团队消息|team messages|蜂群|Swarm)/;
 
 function indexMessages(messages: Message[], includeDelegations: boolean): MessageIndexes {
   const turns = new Set<string>();
@@ -92,8 +92,8 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
     .filter((letter: TeamLetter) => letter.to === sessionId && (letter.delivered || !!letter.error || letter.turn === "dispatching") && (visible(letter.createdAt) || !!letter.error || letter.turn === "dispatching")
       && !(letter.kind === "receipt" && letter.delivered && letter.turn !== "dispatching" && indexes.turns.has(letter.turn) && !indexes.internalTurns.has(letter.turn)))
     .map((letter) => {
-      const input = JSON.stringify({ task: letter.kind === "receipt" ? "子智能体任务完成" : "团队消息", childSessionId: letter.from });
-      const marker = letter.kind === "receipt" ? "[Oint 子智能体结果 / internal completion]" : "[Oint 团队消息 / team messages]";
+      const input = JSON.stringify({ task: letter.kind === "receipt" ? "子智能体任务完成" : "蜂群消息", childSessionId: letter.from });
+      const marker = letter.kind === "receipt" ? "[Oint 子智能体结果 / internal completion]" : "[Oint 蜂群 / Swarm]";
       const body = letter.text.startsWith(marker) ? letter.text.split("\n").slice(letter.kind === "receipt" ? 3 : 2).join("\n") : letter.text;
       const text = body.slice(0, 24_000);
       const agent = agents.get(letter.from);
@@ -103,7 +103,7 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
         turnId: internal ? letter.turn : "",
         turnStartedAt: null, turnFinishedAt: null,
         backend: agent?.backend || "", turnStatus: letter.error ? "failed" : letter.delivered ? "completed" : "running",
-        toolName: letter.kind === "receipt" ? "oint_delegate.received" : "oint_team",
+        toolName: letter.kind === "receipt" ? "oint_delegate.received" : "oint_swarm",
         toolStatus: letter.error ? "error" : letter.delivered ? "completed" : letter.turn === "dispatching" ? "running" : "queued", toolInput: input,
         toolInputBytes: utf8Bytes(input), contentVersion: 0, text,
         textBytes: utf8Bytes(text), textTruncated: body.length > text.length,

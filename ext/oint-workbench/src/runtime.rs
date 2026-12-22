@@ -860,16 +860,39 @@ impl Actor {
                             &reasoning_effort,
                         ),
                     }
-                    .map(Into::into)
+                    .map(SessionView::from)
                     .map_err(|error| error.to_string())
                 };
-                if result.is_ok() {
+                if let Ok(ref updated) = result {
                     self.fail_attachment_start(&session, "会话配置已变化，附件尚未发送");
                     if let Some(connection) = self.connections.get_mut(&session) {
                         connection.deadline = None;
                     }
-                }
-                if result.is_ok() {
+                    // Dispose any idle child/Swarm member connections whose permission mode
+                    // no longer matches the root session so their next turn inherits the new mode.
+                    let stale_children: Vec<String> = self
+                        .groups
+                        .get(&session)
+                        .map(|group| {
+                            group
+                                .agents
+                                .iter()
+                                .filter(|agent| {
+                                    self.connections.get(&agent.id).is_some_and(|conn| {
+                                        conn.turn.is_none()
+                                            && conn.configuration.permission_mode.as_str()
+                                                != updated.permission_mode
+                                    })
+                                })
+                                .map(|agent| agent.id.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for child_id in stale_children {
+                        if let Some(mut connection) = self.connections.remove(&child_id) {
+                            let _ = connection.process.dispose();
+                        }
+                    }
                     self.changed();
                 }
                 let _ = reply.send(result);

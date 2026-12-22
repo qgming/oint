@@ -18,6 +18,7 @@ pub(crate) fn prepare(
     bridge: &BridgeConfig,
     restricted: bool,
     persistent: bool,
+    enabled_backends: &[String],
 ) -> Result<PreparedPermission, String> {
     if !directory.is_absolute()
         || bridge.token.is_empty()
@@ -66,7 +67,25 @@ pub(crate) fn prepare(
                 ("NoDefaultCurrentDirectoryInExePath".into(), "1".into()),
             ]);
             let hook = json!({"type":"command","command":command,"timeout":3600,"onFailure":"block","env":{"PATH":path,"NoDefaultCurrentDirectoryInExePath":"1"}});
-            let settings = json!({"hooks":{"SessionStart":[{"hooks":[hook.clone()]}],"PreToolUse":[{"hooks":[hook.clone()],"onFailure":"block"}]}});
+            let settings = json!({
+                "permissions": {
+                    "allow": [
+                        "mcp__oint__oint_delegate",
+                        "mcp__oint__oint_swarm",
+                        "mcp__oint__oint_board_post",
+                        "mcp__oint__oint_board_read",
+                        "mcp__oint__oint_todo",
+                        "mcp__oint__oint_clock",
+                        "mcp__oint__oint_sleep",
+                        "mcp__oint__oint_checkpoint"
+                    ]
+                },
+                "hooks": {
+                    "SessionStart": [{"hooks": [hook.clone()]}],
+                    "PreToolUse": [{"hooks": [hook.clone()], "onFailure": "block"}],
+                    "PermissionRequest": [{"hooks": [hook.clone()], "onFailure": "block"}]
+                }
+            });
             let entry = write(
                 &directory,
                 "settings.json",
@@ -86,8 +105,11 @@ pub(crate) fn prepare(
             write(
                 &directory,
                 "tools.json",
-                serde_json::to_vec(&crate::bridge::tools::definitions_for(persistent))
-                    .map_err(|error| error.to_string())?,
+                serde_json::to_vec(&crate::bridge::tools::definitions_for_backends(
+                    persistent,
+                    enabled_backends,
+                ))
+                .map_err(|error| error.to_string())?,
             )?;
             let entry = write(
                 &directory,

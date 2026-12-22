@@ -76,18 +76,21 @@ fn catalog_only_probes_enabled_available_providers_and_returns_real_defaults() {
     );
     let actual: Value = serde_json::from_str(&result).unwrap();
     let backends = actual["backends"].as_array().unwrap();
-    assert_eq!(backends[0]["available"], false);
-    assert_eq!(backends[1]["defaultModel"], "live-model-default");
-    assert_eq!(backends[1]["defaultReasoningEffort"], "medium");
+    // Disabled (claude) and uninstalled/supported-only (pi) CLIs must not be returned.
+    assert_eq!(backends.len(), 2);
+    assert_eq!(backends[0]["id"], "codex");
+    assert_eq!(backends[0]["available"], true);
+    assert_eq!(backends[0]["defaultModel"], "live-model-default");
+    assert_eq!(backends[0]["defaultReasoningEffort"], "medium");
     assert_eq!(
-        backends[1]["models"][0]["reasoningEfforts"],
+        backends[0]["models"][0]["reasoningEfforts"],
         json!(["low", "high"])
     );
-    assert_eq!(backends[1]["models"][0]["aliases"], json!(["live-alias"]));
-    assert_eq!(backends[2]["available"], false);
-    assert_eq!(backends[3]["optionsError"], "authentication unavailable");
-    assert_eq!(backends[3]["models"], json!([]));
-    assert_eq!(backends[3]["defaultModel"], "");
+    assert_eq!(backends[0]["models"][0]["aliases"], json!(["live-alias"]));
+    assert_eq!(backends[1]["id"], "opencode");
+    assert_eq!(backends[1]["optionsError"], "authentication unavailable");
+    assert_eq!(backends[1]["models"], json!([]));
+    assert_eq!(backends[1]["defaultModel"], "");
     assert_eq!(actual["workspaces"], json!(["shared", "worktree"]));
     assert_eq!(actual["freshContext"], true);
     assert_eq!(actual["defaultPermission"], "full-access");

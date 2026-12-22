@@ -31,7 +31,7 @@ test("native agent activity rows show transcript prompts and final replies inste
   });
   const { app, model } = await openApp((model) => {
     model.collaborations.set("session-2", {
-      root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent()],
+      root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent()],
     });
   });
   await createProjectAndSession(app);
@@ -74,7 +74,7 @@ test("native dispatch scans older pages and inspects the correct owner and backe
   const wrongOwner = { ...nativeAgent(), owner: "other-session", name: "其他会话代理" };
   const wrongBackend = { ...nativeAgent(), backend: "claude", name: "其他后端代理" };
   const { app, model } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [wrongOwner, wrongBackend, agent] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [wrongOwner, wrongBackend, agent] });
   });
   await createProjectAndSession(app);
   const activity = JSON.stringify({ type: "subAgentActivity", kind: "started", id: "paged-dispatch-call", agentThreadId: agent.id, agentPath: "/root/reviewer" });
@@ -105,7 +105,7 @@ test("native received rows prefer an explicit final result over a persisted noti
   const agent = nativeAgent();
   agent.messages = [agent.messages![0]!, { ...agent.messages![1]!, text: "不应替代完整结果的已保存通知" }];
   const { app, model } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
   });
   await createProjectAndSession(app);
   const activity = JSON.stringify({ type: "subAgentActivity", kind: "completed", id: "completion-event", agentThreadId: agent.id, completedAtMs: 260, result: "明确返回的真实完整正文", summary: "简短摘要不能替代正文" });
@@ -135,7 +135,7 @@ test("native received rows read the complete Unicode result across pages and chu
     ...Array.from({ length: 82 }, (_, index) => ({ ...agent.messages![3]!, id: "future-" + index, source: "future-" + index, createdAt: 300 + index, text: "不能显示的后续回复 " + index })),
   ];
   const { app, model } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
   });
   await createProjectAndSession(app);
   const activity = JSON.stringify({ type: "subAgentActivity", kind: "completed", id: "paged-completion-call", agentThreadId: agent.id, completedAtMs: 260 });
@@ -160,7 +160,7 @@ test("Codex send_input rows show the transmitted prompt instead of an earlier ag
   const input = { type: "collabAgentToolCall", tool: "send_input", receiverThreadIds: ["native-worker"], prompt: "中途发送的实际提示词" };
   const output = { ...input, agentsStates: { "native-worker": { status: "running", message: "之前的子代理回复不能替代发送正文" } } };
   const { app, model } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent()] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [nativeAgent()] });
   });
   await createProjectAndSession(app);
   model.messages.set("session-2", [
@@ -190,7 +190,7 @@ test("Codex interacted rows retrieve the sent prompt for the exact event", async
     ...agent.messages!.slice(1),
   ];
   const { app, model } = await openApp((model) => {
-    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
+    model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], nativeAgents: [agent] });
   });
   await createProjectAndSession(app);
   const activity = JSON.stringify({ type: "subAgentActivity", kind: "interacted", id: "interacted-call", agentThreadId: agent.id, agentPath: "/root/reviewer" });

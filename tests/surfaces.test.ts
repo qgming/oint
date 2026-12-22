@@ -88,10 +88,11 @@ test("borderless settings cards and shared buttons use a stronger light surface 
   await app.press("id:settings-tab-cli");
   await app.waitFor("id:backend-row-claude");
   expect(app.viewStyle("id:settings-defaults-card")?.backgroundColor).toBe("#edededff");
+  expect(app.viewStyle("id:settings-default-permission-card")?.backgroundColor).toBe("#edededff");
   expect(app.viewStyle("id:backend-row-claude")?.backgroundColor).toBe("#edededff");
   await app.press("id:settings-tab-tools");
   expect(app.viewStyle("id:builtin-tool-oint_delegate")?.backgroundColor).toBe("#edededff");
-  expect(app.viewStyle("id:builtin-tool-oint_team")?.backgroundColor).toBe("#edededff");
+  expect(app.viewStyle("id:builtin-tool-oint_swarm")?.backgroundColor).toBe("#edededff");
   await app.press("id:settings-tab-general");
   await app.press("id:settings-appearance-dark");
   await app.waitUntil(() => model.preferences.get("appearance") === "dark");

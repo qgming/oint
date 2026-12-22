@@ -4,18 +4,18 @@ import type { Message } from "../src/workbench";
 import { createProjectAndSession, openApp } from "./workbench";
 
 function isolatedState(overrides: Partial<CollaborationState> = {}): CollaborationState {
-  return { root: "session-2", agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [], ...overrides };
+  return { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [], ...overrides };
 }
 
 function isolatedAgent(overrides: Partial<CollaborationAgent> = {}): CollaborationAgent {
-  return { id: "isolated-child", parent: "session-2", name: "verifier", backend: "pi", model: "", member: false, stopped: false, cwd: "C:/fixture/project", status: "waiting-approval", ...overrides };
+  return { id: "isolated-child", parent: "session-2", name: "verifier", backend: "pi", model: "", member: false, stopped: false, cwd: "C:/fixture/project", status: "waiting-approval", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0, ...overrides };
 }
 
 function isolatedMessage(id: string, sequence: number, role: string, text: string, overrides: Partial<Message> = {}): Message {
   return { id, sequence, role, text, createdAt: sequence, turnId: "isolated-turn", turnStartedAt: null, turnFinishedAt: null, backend: "pi", turnStatus: "completed", toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0, textBytes: new TextEncoder().encode(text).length, textTruncated: false, ...overrides };
 }
 
-test("collaboration UI: Agents is read-only while Team retains management actions", async () => {
+test("collaboration UI: Agents and Swarm sidebars are read-only observers without redundant management forms", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
   expect(app.enabled("id:inspector-choose-agents")).toBe(true);
@@ -32,76 +32,112 @@ test("collaboration UI: Agents is read-only while Team retains management action
   expect(app.shows("id:inspector-panel")).toBe(false);
   await app.press("id:toggle-inspector");
   await app.press("id:inspector-choose-team");
-  await app.waitFor("text:还没有团队。在对话中让 Agent 创建成员，这个会话会成为 Lead。");
+  await app.waitFor("text:还没有蜂群成员。在主会话中输入 /swarm <任务> 或让智能体组建蜂群协作即可。");
   expect(app.shows("id:team-messages")).toBe(false);
-  expect(app.enabled("id:team-empty-create")).toBe(true);
+  expect(app.shows("id:swarm-coordinator-toggle")).toBe(false);
+  expect(app.shows("id:team-create-member")).toBe(false);
+  expect(app.shows("id:team-actions-menu")).toBe(false);
+  expect(app.shows("id:team-empty-create")).toBe(false);
+  expect(app.shows("id:team-spawn-form")).toBe(false);
+  expect(app.shows("id:team-refresh")).toBe(false);
   expect(model.collaborationRequests).toHaveLength(0);
 });
 
-test("collaboration UI: isolated Team creation submits member name task and shared workspace", async () => {
-  const { app, model } = await openApp();
-  await createProjectAndSession(app);
-  await app.press("id:inspector-choose-team");
-  await app.waitFor("id:team-empty-create");
-  await app.press("id:team-empty-create");
-  await app.waitFor("id:team-spawn-form");
-  await app.type("id:team-member-name", "  reviewer  ");
-  await app.type("id:collaboration-task", "  审查子代理工具执行和团队消息的实现。  ");
-  await app.press("id:collaboration-spawn-submit");
-  await app.waitUntil(() => model.collaborationRequests.length === 1);
-  await app.waitUntil(() => !app.shows("id:team-spawn-form"));
-  expect(model.collaborationRequests[0]).toMatchObject({ sessionId: "session-2", tool: "oint_team", input: { action: "spawn", cli: "pi", model: "", reasoningEffort: "", name: "reviewer", prompt: "审查子代理工具执行和团队消息的实现。", workspace: "shared" } });
-  expect(model.collaborationRequests[0].input.permissionMode).toBeUndefined();
-});
-
-test("collaboration UI: Team creation keeps its draft during snapshot refreshes", async () => {
-  const { app, model, changed } = await openApp();
-  await createProjectAndSession(app);
-  await app.press("id:inspector-choose-team");
-  await app.waitFor("id:team-empty-create");
-  await app.press("id:team-empty-create");
-  await app.waitFor("id:team-spawn-form");
-  await app.type("id:team-member-name", "snapshot reviewer");
-  await app.type("id:collaboration-task", "协作状态刷新时保留成员名称与任务草稿。");
-  const snapshotsBeforeRefresh = model.collaborationReads.length;
-  model.collaborations.set("session-2", isolatedState());
-  changed();
-  await app.waitUntil(() => model.collaborationReads.length > snapshotsBeforeRefresh);
-  expect(app.shows("id:team-spawn-form")).toBe(true);
-  expect(app.enabled("id:collaboration-spawn-submit")).toBe(true);
-  await app.press("id:collaboration-spawn-submit");
-  await app.waitUntil(() => model.collaborationRequests.length === 1);
-  await app.waitUntil(() => !app.shows("id:team-spawn-form"));
-  expect(model.collaborationRequests[0]).toMatchObject({
-    sessionId: "session-2", tool: "oint_team",
-    input: { action: "spawn", cli: "pi", name: "snapshot reviewer", prompt: "协作状态刷新时保留成员名称与任务草稿。", workspace: "shared" },
-  });
-});
-
-test("collaboration UI: Team shows its graph, minutes and messages without extra panels", async () => {
+test("collaboration UI: Swarm observer displays shared #seq board, minutes, channels, members roster, graph, and read-only task board", async () => {
   const { app, model } = await openApp((model) => {
     model.collaborations.set("session-2", isolatedState({
-      agents: [isolatedAgent({ id: "isolated-member", name: "reviewer", member: true, status: "running" })],
-      team: { id: "isolated-team", name: "隔离测试团队", status: "active", minutes: "核对会话和审批链路。" },
+      nextSeq: 3,
+      agents: [
+        isolatedAgent({ id: "isolated-active", name: "builder", backend: "codex", member: true, status: "running", role: "worker", group: "core", lastReadSeq: 2 }),
+        isolatedAgent({ id: "isolated-member", name: "reviewer", backend: "claude", member: true, status: "waiting", role: "reviewer", group: "qa", lastReadSeq: 1 }),
+        isolatedAgent({ id: "isolated-retired", name: "legacy", backend: "pi", member: true, stopped: true, status: "stopped", role: "worker", group: "", lastReadSeq: 1 }),
+      ],
+      swarm: { id: "isolated-swarm", name: "隔离测试蜂群", status: "active", minutes: "核对会话和审批链路。", coordinatorMode: true, coordinatorReadSeq: 1, coordinatorWokenSeq: 0 },
       board: [{ id: "isolated-card", subject: "核对权限控制", description: "检查完全访问模式。", owner: "isolated-member", status: "pending", result: "", blockedBy: [] }],
-      mailbox: Array.from({ length: 8 }, (_, index) => ({ id: `isolated-letter-${index}`, from: "session-2", to: "isolated-member", text: index === 0 ? "请核对 CLI 权限映射。" : `团队消息 ${index}。`.repeat(30), kind: "message", createdAt: index + 1, delivered: true, turn: "isolated-turn", error: "" })),
+      posts: [
+        { seq: 1, id: "post-1", author: "session-2", authorName: "coordinator", channel: "general", kind: "brief", text: "@reviewer 请核对 CLI 权限映射。", mentions: ["isolated-member"], mentionNames: ["reviewer"], fyi: [], createdAt: 1 },
+        { seq: 2, id: "post-2", author: "isolated-member", authorName: "reviewer", channel: "review", kind: "verdict", text: "@coordinator 已完成核对。", mentions: ["session-2"], mentionNames: ["coordinator"], fyi: [], createdAt: 2 },
+        { seq: 3, id: "post-3", author: "isolated-active", authorName: "builder", channel: "general", kind: "post", text: "@coordinator 正在执行构建检查。", mentions: ["session-2"], mentionNames: ["coordinator"], fyi: [], createdAt: 3 },
+      ],
     }));
   });
   await createProjectAndSession(app);
   await app.press("id:inspector-choose-team");
-  await app.waitFor("id:team-graph");
-  await app.waitFor("id:team-minutes");
-  await app.waitFor("id:team-message-isolated-letter-0");
-  expect(app.shows("id:team-refresh")).toBe(true);
-  expect(app.shows("id:team-replay")).toBe(true);
-  await app.scroll("id:team-messages", 500);
-  expect(app.layout("id:team-graph")!.y).toBeLessThan(0);
+  await app.waitFor("id:team-message-1");
+  await app.waitFor("id:team-message-2");
+  await app.waitFor("id:team-message-3");
+  // Header shows real swarm title, live status indicator, and read-only coordinator badge.
+  expect(app.texts()).toContain("隔离测试蜂群");
+  expect(app.shows("id:swarm-live-indicator")).toBe(true);
+  expect(app.shows("id:swarm-coordinator-badge")).toBe(true);
+  expect(app.shows("id:swarm-coordinator-toggle")).toBe(false);
   expect(app.shows("id:team-message-composer")).toBe(false);
-  expect(app.shows("id:team-board")).toBe(false);
-  expect(app.shows("id:team-member-list")).toBe(false);
-  expect(app.shows("id:team-tab-messages")).toBe(false);
+  expect(app.shows("id:team-create-member")).toBe(false);
+  expect(app.shows("id:team-actions-menu")).toBe(false);
+  expect(app.shows("id:team-refresh")).toBe(false);
+  // New unread divider appears before post #2 because coordinatorReadSeq is 1.
+  expect(app.shows("id:swarm-new-divider")).toBe(true);
+  expect(app.shows("id:swarm-board-follow")).toBe(true);
   expect(app.texts()).toContain("核对会话和审批链路。");
-  expect(app.texts()).toContain("请核对 CLI 权限映射。");
+  expect(app.texts()).toContain("@reviewer 请核对 CLI 权限映射。");
+  expect(app.texts()).toContain("@coordinator 已完成核对。");
+
+  // Search filter narrows board posts and clears cleanly.
+  await app.type("id:swarm-board-search", "构建检查");
+  await app.waitUntil(() => !app.shows("id:team-message-1") && !app.shows("id:team-message-2"));
+  expect(app.shows("id:team-message-3")).toBe(true);
+  await app.press("id:swarm-board-search-clear");
+  await app.waitFor("id:team-message-1");
+
+  // Member filter pill row is omitted; board defaults to all members.
+  expect(app.shows("id:swarm-filter-member-all")).toBe(false);
+  expect(app.shows("id:swarm-filter-member-lead")).toBe(false);
+  expect(app.shows("id:swarm-filter-member-isolated-member")).toBe(false);
+
+  // Channel filter works without mutating swarm state.
+  await app.press("id:swarm-channel-review");
+  await app.waitUntil(() => !app.shows("id:team-message-1"));
+  expect(app.shows("id:team-message-2")).toBe(true);
+
+  // Switch to Members tab: grouped into Active, Standing by, and collapsible Retired; supports search.
+  await app.press("id:swarm-tab-members");
+  await app.waitFor("id:team-members");
+  await app.waitFor("id:swarm-members-active");
+  await app.waitFor("id:swarm-members-waiting");
+  await app.waitFor("id:swarm-retired-toggle");
+  expect(app.shows("id:team-member-isolated-active")).toBe(true);
+  expect(app.shows("id:team-member-isolated-member")).toBe(true);
+  expect(app.shows("id:team-member-isolated-retired")).toBe(false);
+  await app.press("id:swarm-retired-toggle");
+  await app.waitFor("id:team-member-isolated-retired");
+  expect(app.shows("id:team-member-menu-isolated-member")).toBe(false);
+  expect(app.texts()).toContain("审查者 (reviewer)");
+  expect(app.texts()).toContain("@qa");
+  expect(app.texts()).toContain("#1/3");
+
+  await app.type("id:swarm-members-search", "reviewer");
+  await app.waitUntil(() => !app.shows("id:team-member-isolated-active"));
+  expect(app.shows("id:team-member-isolated-member")).toBe(true);
+  await app.press("id:swarm-members-search-clear");
+  await app.waitFor("id:team-member-isolated-active");
+
+  // Switch to Graph tab: weighted graph, step/live Replay controls, and read-only task board.
+  await app.press("id:swarm-tab-graph");
+  await app.waitFor("id:team-graph");
+  await app.waitFor("id:team-replay-controls");
+  await app.waitFor("id:team-board");
+  expect(app.shows("id:team-graph-refresh")).toBe(false);
+  expect(app.shows("id:team-task-create")).toBe(false);
+  expect(app.shows("id:team-task-edit-isolated-card")).toBe(false);
+  expect(app.shows("id:team-task-transition-isolated-card")).toBe(false);
+  expect(app.texts()).toContain("核对权限控制");
+
+  // Step backward enters Replay mode with post preview, then Live returns to live state.
+  await app.press("id:team-replay-prev");
+  await app.waitFor("id:team-replay-post");
+  expect(app.enabled("id:team-replay-live")).toBe(true);
+  await app.press("id:team-replay-live");
+  await app.waitUntil(() => !app.shows("id:team-replay-post"));
   expect(model.collaborationRequests).toHaveLength(0);
 });
 

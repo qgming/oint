@@ -102,9 +102,17 @@ impl Case {
             native_defaults: None,
             native_defaults_identity: None,
             persistent: None,
+            enabled_backends: Vec::new(),
         };
         connection
-            .begin("turn", "original task", &[], None, Dispatch::default())
+            .begin(
+                "turn",
+                "original task",
+                &[],
+                None,
+                None,
+                Dispatch::default(),
+            )
             .unwrap();
         Self { root, connection }
     }
@@ -196,6 +204,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             "original task",
             std::slice::from_ref(&attachment),
             None,
+            None,
             Dispatch::default(),
         )
         .unwrap();
@@ -213,7 +222,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case.connection.context_dispatched = false;
     // An already initialized connection dispatches synchronously in begin.
     case.connection
-        .begin("next-turn", "second task", &[], None, Dispatch::default())
+        .begin(
+            "next-turn",
+            "second task",
+            &[],
+            None,
+            None,
+            Dispatch::default(),
+        )
         .unwrap();
     while !case
         .receive()

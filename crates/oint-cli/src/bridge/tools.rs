@@ -1,6 +1,53 @@
 use serde_json::{Value, json};
 
+const ALL_COLLABORATION_BACKENDS: &[&str] = &["claude", "codex", "pi", "antigravity", "opencode"];
+
+fn collaboration_backends(enabled_backends: &[String]) -> (Vec<String>, bool) {
+    let mut selected = Vec::new();
+    for backend in enabled_backends {
+        let trimmed = backend.trim();
+        if !trimmed.is_empty() && !selected.iter().any(|existing| existing == trimmed) {
+            selected.push(trimmed.to_owned());
+        }
+    }
+    if selected.is_empty() {
+        (
+            ALL_COLLABORATION_BACKENDS
+                .iter()
+                .map(|backend| (*backend).to_owned())
+                .collect(),
+            false,
+        )
+    } else {
+        (selected, true)
+    }
+}
+
 pub fn definitions() -> Vec<Value> {
+    definitions_with_backends(&[])
+}
+
+pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
+    let (backends, filtered) = collaboration_backends(enabled_backends);
+    let backend_list = backends.join(", ");
+    let delegate_desc = if filtered {
+        format!(
+            "Orchestrate enabled local agents ({backend_list}). Only use these currently enabled CLIs; never select uninstalled or disabled CLIs. action=delegate creates an independent child conversation, including nested delegation. Default mode=async returns IDs immediately; completion is durably delivered as an internal notification after the parent's current turn. Use results without quoting receipt payloads or repeating an already delivered answer. mode=wait waits at most timeoutMs (default 30000, max 45000) then returns live status without cancelling. action=send continues childSessionId. action=list/read/status/wait/cancel inspect owned descendants; capabilities reports only enabled installed providers. Use taskId for one attempt and childSessionId for the conversation. Child agents inherit the root permission policy; omit permissionMode. Coordinate disjoint files in a shared workspace; workspace=worktree uses an isolated Git worktree from HEAD. Return concise results with verification evidence. Never poll in a tight loop."
+        )
+    } else {
+        format!(
+            "Orchestrate enabled local agents ({backend_list}). Only use CLIs that are installed and enabled in Agent CLI settings (check action=capabilities). action=delegate creates an independent child conversation, including nested delegation. Default mode=async returns IDs immediately; completion is durably delivered as an internal notification after the parent's current turn. Use results without quoting receipt payloads or repeating an already delivered answer. mode=wait waits at most timeoutMs (default 30000, max 45000) then returns live status without cancelling. action=send continues childSessionId. action=list/read/status/wait/cancel inspect owned descendants; capabilities reports only enabled installed providers. Use taskId for one attempt and childSessionId for the conversation. Child agents inherit the root permission policy; omit permissionMode. Coordinate disjoint files in a shared workspace; workspace=worktree uses an isolated Git worktree from HEAD. Return concise results with verification evidence. Never poll in a tight loop."
+        )
+    };
+    let swarm_desc = if filtered {
+        format!(
+            "Orchestrate a native cross-CLI Swarm of independent agent sessions using currently enabled CLIs ({backend_list}). Only use these enabled CLIs; never specify uninstalled or disabled CLIs. One conversation owns one persistent Swarm and shared Board across multiple waves. The calling root conversation is the coordinator. action=spawn creates one or a batch of named members (up to 10 active workers; supports title to name the swarm, names[] or name+count for numbered worker pools with auto @group, group for @group wakeups, role=worker|verifier|reviewer, workspace=shared|worktree). Spawned members always use their CLI's default model and inherit the coordinator's permission policy; never specify or switch models. The brief is posted publicly to the shared board and wakes the new members. Waiting members park at zero token cost and stay ready for follow-up waves via @mentions — you do not need to close the swarm between waves. action=shutdown permanently retires a worker (freeing its slot from the 10-worker cap). Even after close, calling spawn/resume/set_coordinator reactivates the swarm on the same board. Only the coordinator can spawn, set_coordinator, pause, resume, respawn, shutdown, or close. All members can inspect status and manage shared tasks (task_create/task_update/task_list/task_get)."
+        )
+    } else {
+        format!(
+            "Orchestrate a native cross-CLI Swarm of independent agent sessions ({backend_list}). Only use CLIs that are installed and enabled in Agent CLI settings. One conversation owns one persistent Swarm and shared Board across multiple waves. The calling root conversation is the coordinator. action=spawn creates one or a batch of named members (up to 10 active workers; supports title to name the swarm, names[] or name+count for numbered worker pools with auto @group, group for @group wakeups, role=worker|verifier|reviewer, workspace=shared|worktree). Spawned members always use their CLI's default model and inherit the coordinator's permission policy; never specify or switch models. The brief is posted publicly to the shared board and wakes the new members. Waiting members park at zero token cost and stay ready for follow-up waves via @mentions — you do not need to close the swarm between waves. action=shutdown permanently retires a worker (freeing its slot from the 10-worker cap). Even after close, calling spawn/resume/set_coordinator reactivates the swarm on the same board. Only the coordinator can spawn, set_coordinator, pause, resume, respawn, shutdown, or close. All members can inspect status and manage shared tasks (task_create/task_update/task_list/task_get)."
+        )
+    };
     vec![
         json!({
             "name":"oint_fetch",
@@ -30,12 +77,12 @@ pub fn definitions() -> Vec<Value> {
         }),
         json!({
             "name":"oint_delegate",
-            "description":"Orchestrate local agents (claude, codex, pi, antigravity, opencode). action=delegate creates an independent child conversation, including nested delegation. Default mode=async returns IDs immediately; completion is durably delivered as an internal notification after the parent's current turn. Use results without quoting receipt payloads or repeating an already delivered answer. mode=wait waits at most timeoutMs (default 30000, max 45000) then returns live status without cancelling. action=send continues childSessionId. action=list/read/status/wait/cancel inspect owned descendants; capabilities reports installed providers. Use taskId for one attempt and childSessionId for the conversation. Child agents inherit the root permission policy; omit permissionMode. Coordinate disjoint files in a shared workspace; workspace=worktree uses an isolated Git worktree from HEAD. Return concise results with verification evidence. Never poll in a tight loop.",
+            "description":delegate_desc,
             "inputSchema":{
                 "type":"object",
                 "properties":{
                     "action":{"type":"string","enum":["delegate","send","list","read","status","wait","cancel","capabilities"]},
-                    "backend":{"type":"string","enum":["claude","codex","pi","antigravity","opencode"]},
+                    "backend":{"type":"string","enum":backends},
                     "task":{"type":"string","maxLength":65536},
                     "context":{"type":"string"},
                     "files":{"type":"array","items":{"type":"string"}},
@@ -55,23 +102,24 @@ pub fn definitions() -> Vec<Value> {
             }
         }),
         json!({
-            "name":"oint_team",
-            "description":"Coordinate a team of independent agent sessions. The calling root conversation is the lead. action=spawn creates a named teammate using any installed CLI (up to 10); members inherit the lead's permission policy. Members share a task board (task_create/task_update/task_list/task_get), owners and blockedBy dependencies. action=send addresses lead or members by name. Every member can create or claim tasks and send messages. Only the lead can spawn, pause, resume, respawn, shutdown or close. action=status reports members, tasks and messages. close produces draft minutes. Keep the shared task board current and send concise messages.",
+            "name":"oint_swarm",
+            "description":swarm_desc,
             "inputSchema":{
                 "type":"object",
                 "properties":{
-                    "action":{"type":"string","enum":["spawn","send","task_create","task_update","task_list","task_get","shutdown","pause","resume","respawn","close","status"]},
-                    "teamId":{"type":"string"},
+                    "action":{"type":"string","enum":["spawn","status","pause","resume","respawn","shutdown","close","set_coordinator","task_create","task_update","task_list","task_get"]},
+                    "swarmId":{"type":"string"},
                     "leadSessionId":{"type":"string"},
+                    "title":{"type":"string","maxLength":120},
                     "name":{"type":"string","maxLength":64},
-                    "cli":{"type":"string","enum":["claude","codex","pi","antigravity","opencode"]},
-                    "model":{"type":"string"},
-                    "reasoningEffort":{"type":"string"},
+                    "names":{"type":"array","items":{"type":"string","maxLength":64},"minItems":1,"maxItems":10},
+                    "count":{"type":"integer","minimum":1,"maximum":10},
+                    "group":{"type":"string","maxLength":64},
+                    "role":{"type":"string","enum":["worker","verifier","reviewer"]},
+                    "cli":{"type":"string","enum":backends},
                     "workspace":{"type":"string","enum":["shared","worktree"]},
-                    "prompt":{"type":"string","maxLength":65536},
-                    "to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
-                    "message":{"type":"string","maxLength":65536},
-                    "summary":{"type":"string"},
+                    "brief":{"type":"string","maxLength":65536},
+                    "enabled":{"type":"boolean"},
                     "taskId":{"type":"string"},
                     "subject":{"type":"string","maxLength":500},
                     "description":{"type":"string","maxLength":65536},
@@ -82,6 +130,35 @@ pub fn definitions() -> Vec<Value> {
                     "status":{"type":"string","enum":["pending","in_progress","completed"]}
                 },
                 "required":["action"],
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"oint_board_post",
+            "description":"Append a message to the Swarm's shared append-only message board and assign the next monotonic #seq number. Mentions in text (@name, @group, @all, @coordinator) act as wake doorbells for parked idle members; prefixing with `fyi @name` informs without waking. Use optional channel (default `general`) and kind (`post`, `verdict`, `status`) to keep discussions structured.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "text":{"type":"string","minLength":1,"maxLength":49152},
+                    "channel":{"type":"string","maxLength":64},
+                    "kind":{"type":"string","enum":["post","verdict","status"]},
+                    "mentions":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":20},
+                    "fyi":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":20}
+                },
+                "required":["text"],
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"oint_board_read",
+            "description":"Incrementally read posts from the Swarm's shared message board and advance your read cursor. Omit sinceSeq to read all unread posts since your last read cursor; optionally filter by channel or limit the returned count.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "sinceSeq":{"type":"integer","minimum":0},
+                    "channel":{"type":"string","maxLength":64},
+                    "limit":{"type":"integer","minimum":1,"maximum":200}
+                },
                 "additionalProperties":false
             }
         }),
@@ -160,7 +237,11 @@ pub fn todo_definition() -> Value {
 }
 
 pub fn definitions_for(persistent: bool) -> Vec<Value> {
-    let mut items = definitions();
+    definitions_for_backends(persistent, &[])
+}
+
+pub fn definitions_for_backends(persistent: bool, enabled_backends: &[String]) -> Vec<Value> {
+    let mut items = definitions_with_backends(enabled_backends);
     if persistent {
         items.extend(persistent_definitions());
     } else {
@@ -172,6 +253,34 @@ pub fn definitions_for(persistent: bool) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn definitions_for_backends_restricts_enums_to_enabled_clis() {
+        let defs = definitions_for_backends(false, &["claude".into(), "codex".into()]);
+        let delegate = defs
+            .iter()
+            .find(|item| item["name"] == "oint_delegate")
+            .unwrap();
+        let swarm = defs
+            .iter()
+            .find(|item| item["name"] == "oint_swarm")
+            .unwrap();
+        assert_eq!(
+            delegate["inputSchema"]["properties"]["backend"]["enum"],
+            json!(["claude", "codex"])
+        );
+        assert_eq!(
+            swarm["inputSchema"]["properties"]["cli"]["enum"],
+            json!(["claude", "codex"])
+        );
+        assert!(
+            swarm["description"]
+                .as_str()
+                .unwrap()
+                .contains("claude, codex")
+        );
+        assert!(!swarm["description"].as_str().unwrap().contains("opencode"));
+    }
 
     #[test]
     fn definitions_for_appends_persistent_tools_only_when_enabled() {
@@ -186,7 +295,9 @@ mod tests {
                 "oint_fetch",
                 "oint_search",
                 "oint_delegate",
-                "oint_team",
+                "oint_swarm",
+                "oint_board_post",
+                "oint_board_read",
                 "oint_todo",
             ]
         );
@@ -202,7 +313,9 @@ mod tests {
                 "oint_fetch",
                 "oint_search",
                 "oint_delegate",
-                "oint_team",
+                "oint_swarm",
+                "oint_board_post",
+                "oint_board_read",
                 "oint_clock",
                 "oint_sleep",
                 "oint_checkpoint",

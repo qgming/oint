@@ -14,7 +14,16 @@ export function canRetainLoadedBody(
   return previousId === currentId && currentTotal >= previousTotal && currentPreview.startsWith(previousPreview);
 }
 
-export function useMessageBody(message: () => Message, input = false, automatic: () => boolean = () => false, nativeAutomatic = true) {
+export const DEFAULT_AUTO_BODY_BYTES = 256 * 1024;
+export const FULL_BODY_AUTO_BYTES = 16 * 1024 * 1024;
+
+export function useMessageBody(
+  message: () => Message,
+  input = false,
+  automatic: () => boolean = () => false,
+  nativeAutomatic = true,
+  maxAutoBytes = DEFAULT_AUTO_BODY_BYTES,
+) {
   const body = signal<string | null>(null);
   const loaded = signal(0);
   const reading = signal(false);
@@ -27,6 +36,7 @@ export function useMessageBody(message: () => Message, input = false, automatic:
   const previewBytes = computed(() => !input && !message().textTruncated ? total() : utf8Bytes(preview()));
   const offset = computed(() => loaded() || previewBytes());
   const remaining = computed(() => offset() < total());
+  const exceedsAutoLimit = computed(() => !message().id.startsWith(NATIVE_TRANSCRIPT_MESSAGE_PREFIX) && total() > maxAutoBytes);
   let previousPreview = "";
   let previousTotal = 0;
   cleanup(() => { generation += 1; });
@@ -81,8 +91,8 @@ export function useMessageBody(message: () => Message, input = false, automatic:
 
   effect(() => {
     const native = message().id.startsWith(NATIVE_TRANSCRIPT_MESSAGE_PREFIX);
-    if ((automatic() || native && nativeAutomatic) && remaining() && !reading() && !error() && (native || total() <= 256 * 1024)) void loadMore();
+    if ((automatic() || native && nativeAutomatic) && remaining() && !reading() && !error() && (native || total() <= maxAutoBytes)) void loadMore();
   });
 
-  return { text, remaining, reading, error, loadMore };
+  return { text, remaining, reading, error, exceedsAutoLimit, loadMore };
 }

@@ -2,6 +2,8 @@ use super::{state::*, *};
 use oint_core::Session;
 use serde_json::json;
 
+const STALL_THRESHOLD_MS: u64 = 15 * 60 * 1000;
+
 pub(super) fn session(actor: &Actor, id: &str) -> Result<Session, String> {
     actor
         .store
@@ -29,6 +31,56 @@ pub(super) fn commit(
             ));
         }
         return Err(error);
+    }
+    actor.changed();
+    Ok(())
+}
+
+pub(super) fn commit_many(
+    actor: &mut Actor,
+    group: Group,
+    participants: &[oint_core::Participant],
+) -> Result<(), String> {
+    if participants.is_empty() {
+        return commit(actor, group, None);
+    }
+    let created: Vec<Agent> = participants
+        .iter()
+        .filter_map(|p| group.find(&p.id).cloned())
+        .collect();
+    for (index, participant) in participants.iter().enumerate() {
+        let is_last = index + 1 == participants.len();
+        let save_result = if is_last {
+            actor
+                .groups
+                .commit(&actor.store, group.clone(), Some(participant))
+        } else {
+            group.validate().and_then(|()| {
+                let state = serde_json::to_string(&group).map_err(|e| e.to_string())?;
+                if state.len() > 8 * 1024 * 1024 {
+                    return Err("协作历史已达到容量上限".into());
+                }
+                actor
+                    .store
+                    .save_collaboration(&group.root, &state, Some(participant))
+                    .map_err(|e| e.to_string())
+            })
+        };
+        if let Err(error) = save_result {
+            let mut cleanup_errors = Vec::new();
+            for agent in &created {
+                if let Err(cleanup) = workspace::cleanup(actor, agent) {
+                    cleanup_errors.push(format!("{}：{cleanup}", agent.cwd));
+                }
+            }
+            if !cleanup_errors.is_empty() {
+                return Err(format!(
+                    "{error}\n新 worktree 未清理：{}",
+                    cleanup_errors.join("；")
+                ));
+            }
+            return Err(error);
+        }
     }
     actor.changed();
     Ok(())
@@ -133,6 +185,32 @@ pub(super) fn stop(actor: &mut Actor, sessions: &[String]) -> Result<(), String>
 }
 
 impl Actor {
+    pub(crate) fn activate_swarm_coordinator(
+        &mut self,
+        session_id: &str,
+        title: Option<&str>,
+    ) -> Result<(), String> {
+        teams::activate_coordinator(self, session_id, title)
+    }
+
+    pub(crate) fn swarm_prompt_prefix(&self, session_id: &str) -> Option<String> {
+        let root = self.groups.root_of(session_id);
+        let group = self.groups.get(&root)?;
+        let enabled_backends: Vec<String> = self
+            .catalog
+            .as_ref()
+            .map(|catalog| {
+                catalog
+                    .backends
+                    .iter()
+                    .filter(|backend| backend.enabled && backend.available)
+                    .map(|backend| backend.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        teams::swarm_prompt_prefix(group, session_id, &enabled_backends)
+    }
+
     pub(crate) fn cleanup_collaboration_workspaces(&self, roots: &[String]) -> Result<(), String> {
         let view = self.store.overview().map_err(|error| error.to_string())?;
         for root in roots {
@@ -185,7 +263,9 @@ impl Actor {
         let group = self.collaboration_group(caller, &input)?;
         match tool {
             "oint_delegate" => delegation::action(self, group, caller, &input),
-            "oint_team" => teams::action(self, group, caller, &input),
+            "oint_swarm" => teams::action(self, group, caller, &input),
+            "oint_board_post" => teams::board_post(self, group, caller, &input),
+            "oint_board_read" => teams::board_read(self, group, caller, &input),
             _ => Err("未知协作工具".into()),
         }
     }
@@ -205,7 +285,7 @@ impl Actor {
             ..Group::default()
         });
         if !group.allowed(caller) {
-            return Err("当前子智能体已停止或团队已暂停".into());
+            return Err("当前成员已停止或蜂群已暂停".into());
         }
         Ok(group)
     }
@@ -307,15 +387,19 @@ impl Actor {
             return Ok(());
         }
         let mut dirty = false;
+        let swarm_active = group
+            .swarm
+            .as_ref()
+            .is_some_and(|swarm| swarm.status == "active");
+
+        // 1. Reconcile member & delegation agent statuses
+        let mut newly_failed: Vec<(String, String)> = Vec::new();
+        let mut newly_stalled: Vec<String> = Vec::new();
+        let current_ts = now();
         for agent in &mut group.agents {
             let status = if agent.stopped {
                 "stopped"
-            } else if agent.member
-                && group
-                    .team
-                    .as_ref()
-                    .is_some_and(|team| team.status != "active")
-            {
+            } else if agent.member && !swarm_active {
                 "offline"
             } else if let Some(connection) = self.connections.get(&agent.id)
                 && connection.turn.is_some()
@@ -323,7 +407,7 @@ impl Actor {
                 if connection.approvals.is_empty() {
                     "running"
                 } else {
-                    "waiting"
+                    "awaiting_approval"
                 }
             } else if self
                 .last
@@ -331,14 +415,92 @@ impl Actor {
                 .is_some_and(|status| matches!(status.as_str(), "failed" | "interrupted"))
             {
                 "failed"
+            } else if agent.member {
+                "waiting"
             } else {
                 "idle"
             };
+            if agent.member && status == "running" {
+                let session_updated = view
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == agent.id)
+                    .map_or(0, |s| s.updated_at.max(0) as u64);
+                let latest = agent.last_activity_at.max(session_updated);
+                if latest > agent.last_activity_at {
+                    agent.last_activity_at = latest;
+                    agent.stalled_notified = false;
+                }
+                if swarm_active
+                    && !agent.stalled_notified
+                    && latest > 0
+                    && current_ts.saturating_sub(latest) >= STALL_THRESHOLD_MS
+                {
+                    agent.stalled_notified = true;
+                    newly_stalled.push(agent.name.clone());
+                    dirty = true;
+                }
+            }
+            if agent.member && swarm_active && status == "failed" && !agent.failed_notified {
+                agent.failed_notified = true;
+                let reason = self
+                    .failures
+                    .get(&agent.id)
+                    .cloned()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "执行中断或失败".into());
+                newly_failed.push((agent.name.clone(), reason));
+                dirty = true;
+            }
             if agent.status != status {
                 agent.status = status.into();
                 dirty = true;
             }
         }
+        if swarm_active {
+            if group
+                .agents
+                .iter()
+                .any(|a| a.member && !a.stopped && a.status == "running")
+                && let Some(swarm) = &mut group.swarm
+                && !swarm.had_busy_worker
+            {
+                swarm.had_busy_worker = true;
+                dirty = true;
+            }
+            // Watchdog: emit [error] and [stalled] posts
+            for (name, reason) in newly_failed {
+                let snippet: String = reason.chars().take(500).collect();
+                group.post_board(
+                    "watchdog",
+                    "watchdog",
+                    "general",
+                    "error",
+                    format!(
+                        "@coordinator 成员 @{name} 异常结束（{snippet}）。请检查其会话输出，或使用 oint_swarm respawn / resume 恢复。"
+                    ),
+                    &[],
+                    &[],
+                );
+                dirty = true;
+            }
+            for name in newly_stalled {
+                group.post_board(
+                    "watchdog",
+                    "watchdog",
+                    "general",
+                    "stalled",
+                    format!(
+                        "@coordinator 成员 @{name} 已超过 15 分钟无新进展，可能卡住，请查看其会话状态或介入处理。"
+                    ),
+                    &[],
+                    &[],
+                );
+                dirty = true;
+            }
+        }
+
+        // 2. Delegation task lifecycle (oint_delegate)
         for index in 0..group.tasks.len() {
             let child = group.tasks[index].child_session_id.clone();
             if matches!(group.tasks[index].status.as_str(), "running" | "waiting")
@@ -373,9 +535,63 @@ impl Actor {
                 dirty = true;
             }
         }
+
+        // 3. Watchdog: emit [idle] when all active workers returned to waiting with no pending wakes
+        if swarm_active
+            && let Some(swarm) = &group.swarm
+            && swarm.had_busy_worker
+            && !is_running(self, &group.root)
+        {
+            let active_members: Vec<&Agent> = group
+                .agents
+                .iter()
+                .filter(|a| a.member && !a.stopped)
+                .collect();
+            let all_parked = !active_members.is_empty()
+                && active_members
+                    .iter()
+                    .all(|a| matches!(a.status.as_str(), "waiting" | "failed"));
+            let any_pending_member_wake = active_members.iter().any(|a| {
+                group
+                    .posts
+                    .iter()
+                    .any(|p| p.seq > a.last_woken_seq && p.mentions.iter().any(|id| id == &a.id))
+            });
+            let coordinator_already_mentioned = group.posts.iter().any(|p| {
+                p.seq > swarm.coordinator_woken_seq && p.mentions.iter().any(|id| id == &group.root)
+            });
+            if all_parked
+                && !any_pending_member_wake
+                && !coordinator_already_mentioned
+                && swarm.idle_notified_seq < group.next_seq.max(1)
+            {
+                let latest = group.next_seq;
+                if let Some(swarm_mut) = &mut group.swarm {
+                    swarm_mut.had_busy_worker = false;
+                }
+                let post = group.post_board(
+                    "watchdog",
+                    "watchdog",
+                    "general",
+                    "idle",
+                    format!(
+                        "@coordinator 所有活跃蜂群成员已回到待命状态（看板最新 #{latest}），请决定下一步派发、验收或收尾。"
+                    ),
+                    &[],
+                    &[],
+                );
+                if let Some(swarm_mut) = &mut group.swarm {
+                    swarm_mut.idle_notified_seq = post.seq;
+                }
+                dirty = true;
+            }
+        }
+
         if dirty {
             commit(self, group.clone(), None)?;
         }
+
+        // 4. Dispatch queued oint_delegate tasks
         for index in 0..group.tasks.len() {
             if group.tasks[index].status != "queued" {
                 continue;
@@ -383,12 +599,7 @@ impl Actor {
             let task = group.tasks[index].clone();
             if !group.allowed(&task.child_session_id)
                 || is_running(self, &task.child_session_id)
-                || self
-                    .connections
-                    .values()
-                    .filter(|connection| connection.turn.is_some())
-                    .count()
-                    >= MAX_CONNECTIONS
+                || self.active_turn_count() >= MAX_CONNECTIONS
             {
                 continue;
             }
@@ -428,6 +639,8 @@ impl Actor {
             }
             commit(self, group.clone(), None)?;
         }
+
+        // 5. Deliver oint_delegate completion receipts via mailbox
         for index in 0..group.mailbox.len() {
             let letter = group.mailbox[index].clone();
             if letter.delivered
@@ -435,12 +648,7 @@ impl Actor {
                 || !letter.turn.is_empty()
                 || !group.allowed(&letter.to)
                 || is_running(self, &letter.to)
-                || self
-                    .connections
-                    .values()
-                    .filter(|connection| connection.turn.is_some())
-                    .count()
-                    >= MAX_CONNECTIONS
+                || self.active_turn_count() >= MAX_CONNECTIONS
             {
                 continue;
             }
@@ -448,7 +656,7 @@ impl Actor {
                 letter.text.clone()
             } else {
                 format!(
-                    "[Oint 团队消息 / team messages]\n来自 {}\n{}",
+                    "[Oint 蜂群通知 / swarm notice]\n来自 {}\n{}",
                     group.name(&letter.from),
                     letter.text
                 )
@@ -466,7 +674,118 @@ impl Actor {
             }
             commit(self, group.clone(), None)?;
         }
+
+        // 6. Coalesced Swarm Wakeup & Park Guard (members first, then coordinator)
+        if swarm_active {
+            let member_ids: Vec<String> = group
+                .agents
+                .iter()
+                .filter(|a| a.member && !a.stopped)
+                .map(|a| a.id.clone())
+                .collect();
+            for member_id in member_ids {
+                if is_running(self, &member_id) || self.active_turn_count() >= MAX_CONNECTIONS {
+                    continue;
+                }
+                let Some(agent_snapshot) = group.find(&member_id).cloned() else {
+                    continue;
+                };
+                let has_wake_mention = group.posts.iter().any(|p| {
+                    p.seq > agent_snapshot.last_woken_seq
+                        && p.mentions.iter().any(|id| id == &member_id)
+                });
+                if !has_wake_mention {
+                    continue;
+                }
+                let latest_seq = group.next_seq;
+                let unread: Vec<&BoardPost> = group
+                    .posts
+                    .iter()
+                    .filter(|p| p.seq > agent_snapshot.last_read_seq)
+                    .collect();
+                let start = unread.len().saturating_sub(30);
+                let prompt = teams::build_wake_prompt(
+                    &group,
+                    &member_id,
+                    agent_snapshot.last_woken_seq == 0,
+                    &unread[start..],
+                );
+                let wake_req = format!("swarm-wake-{}-{latest_seq}", member_id);
+                if let Some(agent_mut) = group.find_mut(&member_id) {
+                    agent_mut.last_woken_seq = latest_seq;
+                    agent_mut.last_read_seq = latest_seq;
+                    agent_mut.last_activity_at = now();
+                    agent_mut.failed_notified = false;
+                    agent_mut.stalled_notified = false;
+                }
+                commit(self, group.clone(), None)?;
+                match self.submit_text(&member_id, &wake_req, &prompt, Default::default()) {
+                    Ok(turn) => {
+                        if let Some(agent_mut) = group.find_mut(&member_id) {
+                            agent_mut.status = if terminal(&turn.status) {
+                                "waiting".into()
+                            } else {
+                                "running".into()
+                            };
+                        }
+                        if let Some(swarm_mut) = &mut group.swarm {
+                            swarm_mut.had_busy_worker = true;
+                        }
+                    }
+                    Err(error) => {
+                        self.failures.insert(member_id.clone(), error);
+                        if let Some(agent_mut) = group.find_mut(&member_id) {
+                            agent_mut.status = "failed".into();
+                        }
+                    }
+                }
+                commit(self, group.clone(), None)?;
+            }
+
+            // Coordinator coalesced wakeup
+            let root_id = group.root.clone();
+            if !is_running(self, &root_id)
+                && self.active_turn_count() < MAX_CONNECTIONS
+                && let Some(swarm_snapshot) = group.swarm.clone()
+            {
+                let has_coord_wake = group.posts.iter().any(|p| {
+                    p.seq > swarm_snapshot.coordinator_woken_seq
+                        && p.mentions.iter().any(|id| id == &root_id)
+                });
+                if has_coord_wake {
+                    let latest_seq = group.next_seq;
+                    let unread: Vec<&BoardPost> = group
+                        .posts
+                        .iter()
+                        .filter(|p| p.seq > swarm_snapshot.coordinator_read_seq)
+                        .collect();
+                    let start = unread.len().saturating_sub(30);
+                    let prompt =
+                        teams::build_wake_prompt(&group, &root_id, false, &unread[start..]);
+                    let wake_req = format!("swarm-wake-coord-{latest_seq}");
+                    if let Some(swarm_mut) = &mut group.swarm {
+                        swarm_mut.coordinator_woken_seq = latest_seq;
+                        swarm_mut.coordinator_read_seq = latest_seq;
+                    }
+                    commit(self, group.clone(), None)?;
+                    if let Err(error) =
+                        self.submit_text(&root_id, &wake_req, &prompt, Default::default())
+                    {
+                        self.error = Some(format!("唤醒协调者失败：{error}"));
+                        self.changed();
+                    }
+                }
+            }
+        }
+
         Ok(())
+    }
+
+    fn active_turn_count(&self) -> usize {
+        self.connections
+            .values()
+            .filter(|connection| connection.turn.is_some())
+            .count()
     }
 
     pub(crate) fn cancel_collaboration(&mut self, caller: &str) -> Result<(), String> {

@@ -20,7 +20,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 mod http;
 mod mcp;
 pub mod tools;
-pub use mcp::{install_mcp, install_mcp_with_persistent, node_executable};
+pub use mcp::{
+    install_mcp, install_mcp_with_options, install_mcp_with_persistent, node_executable,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct BridgeConfig {

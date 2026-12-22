@@ -66,10 +66,13 @@ test("general settings group language below appearance", async () => {
   expect(app.texts()).toContain("外观");
   expect(app.texts()).toContain("语言");
   const appearance = app.layout("id:settings-appearance-card");
+  const themeStyle = app.layout("id:settings-theme-style-card");
   const language = app.layout("id:settings-language-card");
   expect(appearance).not.toBeNull();
+  expect(themeStyle).not.toBeNull();
   expect(language).not.toBeNull();
-  expect(language!.y).toBeGreaterThan(appearance!.y);
+  expect(themeStyle!.y).toBeGreaterThan(appearance!.y);
+  expect(language!.y).toBeGreaterThan(themeStyle!.y);
 });
 
 test("settings language switches the app to English and persists", async () => {
@@ -93,18 +96,28 @@ test("settings language switches the app to English and persists", async () => {
   await app.waitUntil(() => app.texts().includes("通用"));
 });
 
-test("built-in agent tools persist independent automatic-call switches", async () => {
+test("built-in agent tools group cards under section headings and persist independent automatic-call switches", async () => {
   const { app, model } = await openApp();
   await app.press("id:navigation-settings");
   await app.press("id:settings-tab-tools");
-  await app.waitFor("id:toggle-builtin-tool-oint_delegate");
+  await app.waitFor("id:toggle-builtin-tool-oint_swarm");
+  expect(app.shows("id:settings-tools-group-swarm")).toBe(true);
+  expect(app.shows("id:settings-tools-group-search")).toBe(true);
+  expect(app.shows("id:settings-tools-group-persistent")).toBe(true);
+  expect(app.shows("id:settings-tools-group-other")).toBe(true);
+  expect(app.texts()).toContain("蜂群模式");
+  expect(app.texts()).toContain("网络搜索");
+  expect(app.texts()).toContain("持续模式");
+  expect(app.texts()).toContain("其他");
+  expect(app.accessibility("id:toggle-builtin-tool-oint_swarm")?.checked).toBe("true");
+  expect(app.accessibility("id:toggle-builtin-tool-oint_board_post")?.checked).toBe("true");
+  expect(app.accessibility("id:toggle-builtin-tool-oint_board_read")?.checked).toBe("true");
   expect(app.accessibility("id:toggle-builtin-tool-oint_delegate")?.checked).toBe("true");
-  expect(app.accessibility("id:toggle-builtin-tool-oint_team")?.checked).toBe("true");
 
   await app.press("id:toggle-builtin-tool-oint_delegate");
   await app.waitUntil(() => model.preferences.get("builtinTool.oint_delegate") === "false");
   expect(app.accessibility("id:toggle-builtin-tool-oint_delegate")?.checked).toBe("false");
-  expect(model.preferences.get("builtinTool.oint_team")).toBeUndefined();
+  expect(model.preferences.get("builtinTool.oint_swarm")).toBeUndefined();
 });
 
 test("built-in tool settings show details and edit automatic-call switches", async () => {

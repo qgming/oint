@@ -1,10 +1,11 @@
-import type { CollaborationAgentView, CollaborationCardView, CollaborationDelegationView, CollaborationLetterView, CollaborationReceiptView, CollaborationStateView, CollaborationTeamView } from "oint-workbench";
+import type { CollaborationAgentView, CollaborationBoardPostView, CollaborationCardView, CollaborationDelegationView, CollaborationLetterView, CollaborationReceiptView, CollaborationStateView, CollaborationSwarmView } from "oint-workbench";
 import { isNativeAgent, type NativeAgent } from "./native/types";
 import { t } from "../i18n";
 
 export type CollaborationAgent = CollaborationAgentView;
 export type Delegation = CollaborationDelegationView;
-export type CollaborationTeam = CollaborationTeamView;
+export type CollaborationSwarm = CollaborationSwarmView;
+export type BoardPost = CollaborationBoardPostView;
 export type TeamLetter = CollaborationLetterView;
 export type TeamCard = CollaborationCardView;
 export type ActionReceipt = CollaborationReceiptView;
@@ -13,8 +14,8 @@ export interface CollaborationState extends Omit<CollaborationStateView, "native
   nativeAgents?: NativeAgent[];
 }
 
-export type CollaborationTool = "oint_delegate" | "oint_team";
-export type CollaborationInput = { action: string } & Record<string, unknown>;
+export type CollaborationTool = "oint_delegate" | "oint_swarm" | "oint_board_post" | "oint_board_read";
+export type CollaborationInput = Record<string, unknown>;
 export type CollaborationResult = Record<string, unknown>;
 export type CollaborationLanguage = "zh" | "en";
 
@@ -36,7 +37,12 @@ export function parseCollaborationState(raw: string): CollaborationState {
       && (agent.workspace == null || fields(agent.workspace, ["mode", "branch", "baseCommit", "gitRoot"]) && agent.workspace.mode === "worktree"
         && !!agent.workspace.branch && !!agent.workspace.baseCommit && !!agent.workspace.gitRoot))
     || !Array.isArray(value.tasks) || !value.tasks.every((task) => fields(task, ["taskId", "parent", "childSessionId", "requestId", "task", "status", "result", "turn", "prompt", "fingerprint"], ["notify", "freshContext", "restart"], ["createdAt"]) && (task.finishedAt == null || typeof task.finishedAt === "number" && Number.isFinite(task.finishedAt)))
-    || value.team != null && !fields(value.team, ["id", "name", "status", "minutes"])
+    || value.swarm != null && !fields(value.swarm, ["id", "name", "status", "minutes"], ["coordinatorMode"], ["coordinatorReadSeq", "coordinatorWokenSeq"])
+    || !Array.isArray(value.posts) || !value.posts.every((post) => fields(post, ["id", "author", "authorName", "channel", "kind", "text"], [], ["seq", "createdAt"])
+      && Array.isArray(post.mentions) && post.mentions.every((item: unknown) => typeof item === "string")
+      && Array.isArray(post.mentionNames) && post.mentionNames.every((item: unknown) => typeof item === "string")
+      && Array.isArray(post.fyi) && post.fyi.every((item: unknown) => typeof item === "string"))
+    || typeof value.nextSeq !== "number" || !Number.isFinite(value.nextSeq)
     || !Array.isArray(value.mailbox) || !value.mailbox.every((letter) => fields(letter, ["id", "from", "to", "text", "kind", "turn", "error"], ["delivered"], ["createdAt"]))
     || !Array.isArray(value.board) || !value.board.every((card) => fields(card, ["id", "subject", "description", "owner", "status", "result"]) && Array.isArray(card.blockedBy) && card.blockedBy.every((id: unknown) => typeof id === "string"))
     || !Array.isArray(value.receipts) || !value.receipts.every((receipt) => fields(receipt, ["caller", "request", "fingerprint", "result"]))) {
@@ -95,7 +101,10 @@ function sameAgent(previous: CollaborationAgent, incoming: CollaborationAgent): 
     && previous.name === incoming.name && previous.backend === incoming.backend
     && previous.model === incoming.model && previous.member === incoming.member
     && previous.stopped === incoming.stopped && previous.cwd === incoming.cwd
-    && previous.status === incoming.status && sameWorkspace(previous.workspace, incoming.workspace);
+    && previous.status === incoming.status && previous.role === incoming.role
+    && previous.group === incoming.group && previous.lastReadSeq === incoming.lastReadSeq
+    && previous.lastWokenSeq === incoming.lastWokenSeq && previous.lastActivityAt === incoming.lastActivityAt
+    && sameWorkspace(previous.workspace, incoming.workspace);
 }
 
 function sameNativeAgent(previous: NativeAgent, incoming: NativeAgent): boolean {
@@ -140,11 +149,24 @@ function sameReceipt(previous: ActionReceipt, incoming: ActionReceipt): boolean 
     && previous.fingerprint === incoming.fingerprint && previous.result === incoming.result;
 }
 
-function sameTeam(previous: CollaborationState["team"], incoming: CollaborationState["team"]): boolean {
+function sameSwarm(previous: CollaborationState["swarm"], incoming: CollaborationState["swarm"]): boolean {
   if (previous === incoming) return true;
   if (!previous || !incoming) return !previous && !incoming;
   return previous.id === incoming.id && previous.name === incoming.name
-    && previous.status === incoming.status && previous.minutes === incoming.minutes;
+    && previous.status === incoming.status && previous.minutes === incoming.minutes
+    && previous.coordinatorMode === incoming.coordinatorMode
+    && previous.coordinatorReadSeq === incoming.coordinatorReadSeq
+    && previous.coordinatorWokenSeq === incoming.coordinatorWokenSeq;
+}
+
+function samePost(previous: BoardPost, incoming: BoardPost): boolean {
+  return previous === incoming || previous.seq === incoming.seq && previous.id === incoming.id
+    && previous.author === incoming.author && previous.authorName === incoming.authorName
+    && previous.channel === incoming.channel && previous.kind === incoming.kind
+    && previous.text === incoming.text && previous.createdAt === incoming.createdAt
+    && sameStrings(previous.mentions, incoming.mentions)
+    && sameStrings(previous.mentionNames, incoming.mentionNames)
+    && sameStrings(previous.fyi, incoming.fyi);
 }
 
 function reuseStateRows<Row extends object>(
@@ -193,27 +215,31 @@ export function reconcileCollaborationState<State extends CollaborationStateLike
     sameNativeAgent,
   );
   const tasks = reuseStateRows(previous.tasks, incoming.tasks, (task) => task.taskId, sameTask);
+  const posts = reuseStateRows(previous.posts, incoming.posts, (post) => post.id, samePost);
   const mailbox = reuseStateRows(previous.mailbox, incoming.mailbox, (letter) => letter.id, sameLetter);
   const board = reuseStateRows(previous.board, incoming.board, (card) => card.id, sameCard);
   const receipts = reuseStateRows(previous.receipts, incoming.receipts, (receipt) => receipt.caller + "\u0000" + receipt.request, sameReceipt);
-  const team = sameTeam(previous.team, incoming.team) ? previous.team : incoming.team;
-  if (previous.root === incoming.root && agents === previous.agents && nativeAgents === previous.nativeAgents
-    && tasks === previous.tasks && mailbox === previous.mailbox && board === previous.board
-    && receipts === previous.receipts && team === previous.team) return previous;
+  const swarm = sameSwarm(previous.swarm, incoming.swarm) ? previous.swarm : incoming.swarm;
+  if (previous.root === incoming.root && previous.nextSeq === incoming.nextSeq
+    && agents === previous.agents && nativeAgents === previous.nativeAgents
+    && tasks === previous.tasks && posts === previous.posts && mailbox === previous.mailbox && board === previous.board
+    && receipts === previous.receipts && swarm === previous.swarm) return previous;
   const next = { ...incoming } as Record<string, unknown>;
   if (agents !== incoming.agents) next.agents = agents;
   if (nativeAgents !== incoming.nativeAgents) next.nativeAgents = nativeAgents;
   if (tasks !== incoming.tasks) next.tasks = tasks;
+  if (posts !== incoming.posts) next.posts = posts;
   if (mailbox !== incoming.mailbox) next.mailbox = mailbox;
   if (board !== incoming.board) next.board = board;
   if (receipts !== incoming.receipts) next.receipts = receipts;
-  if (team !== incoming.team) next.team = team;
+  if (swarm !== incoming.swarm) next.swarm = swarm;
   return next as State;
 }
 
 export function participantName(state: CollaborationState, id: string): string {
-  if (id === state.root || id === "lead") return "lead";
+  if (id === state.root || id === "coordinator" || id === "lead") return "coordinator";
   if (id === "user") return "user";
+  if (id === "system") return "system";
   return state.agents.find((agent) => agent.id === id)?.name ?? id;
 }
 

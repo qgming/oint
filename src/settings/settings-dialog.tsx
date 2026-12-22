@@ -323,16 +323,20 @@ export function SettingsDialog(props: SettingsDialogProps) {
         <Scroll ref={body} testID="settings-body" class="min-h-0 flex-1" contentClass="px-5 pb-6">
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.general")} testID="settings-page-general" style={{ display: page() === "general" ? "flex" : "none" }}>
             <Text testID="settings-general-appearance" class="mb-1 text-xs text-muted-foreground">{t("settings.general.appearance")}</Text>
-            <View testID="settings-appearance-card" class="rounded-xl bg-muted-surface px-4 py-1">
-              <SettingRow label={t("settings.general.theme")}>
-                <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted p-1">
-                  {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={t(item.label)} selected={appearance() === item.id} disabled={preferenceDisabled()}
-                    class={`group min-h-8 flex-row items-center gap-1.5 rounded-full px-3 text-muted-foreground selected:bg-background selected:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
-                    <Icon name={item.icon} size={13} /><Text class="text-xs">{t(item.label)}</Text>
-                  </Tab>)}
-                </Tabs>
-              </SettingRow>
-              <ThemePicker value={styles()} disabled={preferenceDisabled()} onChange={chooseStyle} />
+            <View class="gap-3">
+              <View testID="settings-appearance-card" class="rounded-xl bg-muted-surface px-4 py-1">
+                <SettingRow label={t("settings.general.theme")} description={t("settings.general.themeHint")}>
+                  <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted p-1">
+                    {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={t(item.label)} selected={appearance() === item.id} disabled={preferenceDisabled()}
+                      class={`group min-h-8 flex-row items-center gap-1.5 rounded-full px-3 text-muted-foreground selected:bg-background selected:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
+                      <Icon name={item.icon} size={13} /><Text class="text-xs">{t(item.label)}</Text>
+                    </Tab>)}
+                  </Tabs>
+                </SettingRow>
+              </View>
+              <View testID="settings-theme-style-card" class="rounded-xl bg-muted-surface px-4 py-3">
+                <ThemePicker value={styles()} disabled={preferenceDisabled()} onChange={chooseStyle} />
+              </View>
             </View>
             <Text testID="settings-general-language" class="mb-1 mt-5 text-xs text-muted-foreground">{t("settings.general.language")}</Text>
             <View testID="settings-language-card" class="rounded-xl bg-muted-surface px-4 py-1">
@@ -346,21 +350,25 @@ export function SettingsDialog(props: SettingsDialogProps) {
             <View class="mt-2"><PreferenceFeedback error={preferenceError()} onRetry={() => { void loadPreferences(); }} /></View>
           </View>
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.cli")} testID="settings-page-cli" style={{ display: page() === "cli" ? "flex" : "none" }}>
-            <View testID="settings-defaults-card" class="rounded-xl bg-muted-surface px-4 py-1">
-              <SettingRow label={t("settings.cli.defaultCli")}>
-                <Select testID="default-backend" accessibilityLabel={t("settings.cli.defaultCli")} class="w-[224px]" value={backendDraft()} items={backendChoices(catalog())} disabled={catalogBusy() || !catalogReady()}
-                  onChange={({ value }) => { if (value) { backendDraft.set(value); void saveDefaults(value, permissionDraft()); } }}
-                  trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><AgentIcon backend={backendDraft()} size={16} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{backendLabel(backendDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
-                  popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View testID={"default-backend-option-" + item.value} class="h-9 flex-row items-center gap-2"><AgentIcon backend={item.value} size={16} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
-              </SettingRow>
-              <SettingRow label={t("settings.cli.defaultPermission")}>
-                <Select testID="default-permission" accessibilityLabel={t("settings.cli.defaultPermissionLabel")} class="w-[224px]" value={permissionDraft()} items={PERMISSION_MODES.map((mode) => ({ value: mode.id, title: permissionLabel(mode.id) }))} disabled={catalogBusy() || !catalogReady()}
-                  onChange={({ value }) => { if (value) { permissionDraft.set(value); void saveDefaults(backendDraft(), value); } }}
-                  trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><Icon name={permissionIcon(permissionDraft())} size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{permissionLabel(permissionDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
-                  popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Icon name={permissionIcon(item.value)} size={15} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
-              </SettingRow>
-              {catalogReady() && !catalog().backends.some((backend) => backend.id === backendDraft() && backend.enabled && backend.available) && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{t("settings.cli.unavailable")}</Text>}
-              {!!defaultsError() && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{defaultsError()}</Text>}
+            <View class="gap-3">
+              <View testID="settings-defaults-card" class="rounded-xl bg-muted-surface px-4 py-1">
+                <SettingRow label={t("settings.cli.defaultCli")} description={t("settings.cli.defaultCliHint")}>
+                  <Select testID="default-backend" accessibilityLabel={t("settings.cli.defaultCli")} class="w-[224px]" value={backendDraft()} items={backendChoices(catalog())} disabled={catalogBusy() || !catalogReady()}
+                    onChange={({ value }) => { if (value) { backendDraft.set(value); void saveDefaults(value, permissionDraft()); } }}
+                    trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><AgentIcon backend={backendDraft()} size={16} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{backendLabel(backendDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
+                    popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View testID={"default-backend-option-" + item.value} class="h-9 flex-row items-center gap-2"><AgentIcon backend={item.value} size={16} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
+                </SettingRow>
+                {catalogReady() && !catalog().backends.some((backend) => backend.id === backendDraft() && backend.enabled && backend.available) && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{t("settings.cli.unavailable")}</Text>}
+              </View>
+              <View testID="settings-default-permission-card" class="rounded-xl bg-muted-surface px-4 py-1">
+                <SettingRow label={t("settings.cli.defaultPermission")} description={t("settings.cli.defaultPermissionHint")}>
+                  <Select testID="default-permission" accessibilityLabel={t("settings.cli.defaultPermissionLabel")} class="w-[224px]" value={permissionDraft()} items={PERMISSION_MODES.map((mode) => ({ value: mode.id, title: permissionLabel(mode.id) }))} disabled={catalogBusy() || !catalogReady()}
+                    onChange={({ value }) => { if (value) { permissionDraft.set(value); void saveDefaults(backendDraft(), value); } }}
+                    trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><Icon name={permissionIcon(permissionDraft())} size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{permissionLabel(permissionDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
+                    popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Icon name={permissionIcon(item.value)} size={15} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
+                </SettingRow>
+                {!!defaultsError() && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{defaultsError()}</Text>}
+              </View>
             </View>
             <View testID="cli-group-enabled" class="mb-1 mt-5 flex-row items-center gap-2">
               <Text testID="cli-group-enabled-title" class="flex-1 text-xs text-muted-foreground">{t("settings.cli.enabled")}</Text>

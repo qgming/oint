@@ -3,6 +3,25 @@ use oint_cli::NativeEvent;
 
 const MAX_ATTACHMENT_TEXT_BYTES: usize = oint_core::MAX_MESSAGE_ATTACHMENT_BYTES;
 
+fn parse_swarm_slash_command(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix("/swarm")
+        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    {
+        return Some(rest.trim());
+    }
+    None
+}
+
+fn swarm_title_from_task(task: &str) -> Option<String> {
+    let first_line = task.lines().next().map(str::trim).unwrap_or("");
+    if first_line.is_empty() {
+        None
+    } else {
+        Some(first_line.chars().take(48).collect())
+    }
+}
+
 pub(super) struct PendingAttachmentStart {
     command: String,
     text: String,
@@ -183,10 +202,27 @@ impl Actor {
         } else {
             None
         };
+        let prompt_text = if let Some(task) = parse_swarm_slash_command(text) {
+            let title = swarm_title_from_task(task);
+            let _ = self.activate_swarm_coordinator(session, title.as_deref());
+            if task.is_empty() {
+                "已通过 /swarm 进入蜂群协调者模式。请确认你已就绪，并准备拆分任务、拉起多 CLI 蜂群成员协作。".to_owned()
+            } else {
+                task.to_owned()
+            }
+        } else {
+            text.to_owned()
+        };
+        let swarm_prefix = self.swarm_prompt_prefix(session);
         self.connections
             .get(session)
             .ok_or("附件准备连接不存在")?
-            .validate_prompt(text, prompt_attachments, checkpoint.as_ref())?;
+            .validate_prompt(
+                &prompt_text,
+                prompt_attachments,
+                checkpoint.as_ref(),
+                swarm_prefix.as_deref(),
+            )?;
         let turn = self
             .store
             .start_turn_with_attachments(session, command, text, attachments)
@@ -209,9 +245,10 @@ impl Actor {
             .ok_or("附件准备连接不存在")?
             .begin(
                 &turn.id,
-                text,
+                &prompt_text,
                 prompt_attachments,
                 checkpoint.as_ref(),
+                swarm_prefix.as_deref(),
                 Default::default(),
             );
         if let Err(error) = sent {
@@ -265,9 +302,30 @@ impl Actor {
         } else {
             None
         };
+        let prompt_text = if let Some(task) = parse_swarm_slash_command(text) {
+            let title = swarm_title_from_task(task);
+            let _ = self.activate_swarm_coordinator(session, title.as_deref());
+            if task.is_empty() {
+                "已通过 /swarm 进入蜂群协调者模式。请确认你已就绪，并准备拆分任务、拉起多 CLI 蜂群成员协作。".to_owned()
+            } else {
+                task.to_owned()
+            }
+        } else {
+            text.to_owned()
+        };
+        let swarm_prefix = self.swarm_prompt_prefix(session);
         let sent = self
             .connection(session, &turn.configuration)
-            .and_then(|connection| connection.begin(&id, text, &[], checkpoint.as_ref(), options));
+            .and_then(|connection| {
+                connection.begin(
+                    &id,
+                    &prompt_text,
+                    &[],
+                    checkpoint.as_ref(),
+                    swarm_prefix.as_deref(),
+                    options,
+                )
+            });
         if let Err(error) = sent {
             if let Some(connection) = self.connections.get_mut(session) {
                 connection.broken = true;

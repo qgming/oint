@@ -1,11 +1,26 @@
 const { randomUUID } = require("node:crypto");
 const request = require("./bridge.cjs")(configuration);
-const exempt = new Set([
-  "AskUserQuestion", "request_user_input",
-  "oint_delegate", "oint_team", "oint_todo", "oint_clock", "oint_sleep", "oint_checkpoint",
-  "mcp__oint__oint_delegate", "mcp__oint__oint_team", "mcp__oint__oint_todo",
-  "mcp__oint__oint_clock", "mcp__oint__oint_sleep", "mcp__oint__oint_checkpoint",
+const questions = new Set(["AskUserQuestion", "request_user_input"]);
+const ointTools = new Set([
+  "oint_delegate", "oint_swarm", "oint_board_post", "oint_board_read",
+  "oint_todo", "oint_clock", "oint_sleep", "oint_checkpoint",
+  "mcp__oint__oint_delegate", "mcp__oint__oint_swarm", "mcp__oint__oint_board_post", "mcp__oint__oint_board_read",
+  "mcp__oint__oint_todo", "mcp__oint__oint_clock", "mcp__oint__oint_sleep", "mcp__oint__oint_checkpoint",
 ]);
+function decision(event, allow, reason) {
+  return event === "PermissionRequest" ? {
+    hookSpecificOutput: {
+      hookEventName: event,
+      decision: { behavior: allow ? "allow" : "deny" },
+    },
+  } : {
+    hookSpecificOutput: {
+      hookEventName: event,
+      permissionDecision: allow ? "allow" : "deny",
+      permissionDecisionReason: reason,
+    },
+  };
+}
 let body = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", chunk => {
@@ -24,8 +39,12 @@ process.stdin.on("end", async () => {
     if (!["PreToolUse", "PermissionRequest"].includes(event)) throw new Error("Unsupported permission hook event");
     if (typeof payload.tool_name !== "string" || !payload.tool_name) throw new Error("Permission tool name is missing");
     if (!payload.tool_input || typeof payload.tool_input !== "object") throw new Error("Permission tool input is missing");
-    if (exempt.has(payload.tool_name)) {
+    if (questions.has(payload.tool_name)) {
       process.stdout.write("{}");
+      return;
+    }
+    if (ointTools.has(payload.tool_name)) {
+      process.stdout.write(JSON.stringify(decision(event, true, "Oint 内置协作与状态工具已自动允许。")));
       return;
     }
     const result = await request("/permission", {
@@ -35,18 +54,11 @@ process.stdin.on("end", async () => {
       input: { ...payload, backend: configuration.backend },
     });
     if (typeof result.allow !== "boolean") throw new Error("Invalid permission decision");
-    process.stdout.write(JSON.stringify(event === "PermissionRequest" ? {
-      hookSpecificOutput: {
-        hookEventName: event,
-        decision: { behavior: result.allow ? "allow" : "deny" },
-      },
-    } : {
-      hookSpecificOutput: {
-        hookEventName: event,
-        permissionDecision: result.allow ? "allow" : "deny",
-        permissionDecisionReason: result.allow ? "Oint 已批准这次操作。" : "用户拒绝了此操作。",
-      },
-    }));
+    process.stdout.write(JSON.stringify(decision(
+      event,
+      result.allow,
+      result.allow ? "Oint 已批准这次操作。" : "用户拒绝了此操作。",
+    )));
   } catch {
     process.stderr.write("Oint permission policy is unavailable");
     process.exitCode = 2;

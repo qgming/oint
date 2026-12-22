@@ -26,7 +26,9 @@ export default function install(pi) {
   });
   const labels = {
     oint_delegate: "Delegate to a CLI",
-    oint_team: "Team collaboration",
+    oint_swarm: "Swarm orchestration",
+    oint_board_post: "Swarm board post",
+    oint_board_read: "Swarm board read",
     oint_search: "Web search",
     oint_fetch: "Web page reader",
     oint_todo: "Session todo list",

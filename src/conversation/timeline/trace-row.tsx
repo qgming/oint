@@ -5,7 +5,7 @@ import { AgentIcon, Icon, type IconName } from "../../design/icons";
 import type { CollaborationState } from "../../collaboration/types";
 import type { Message } from "../../workbench";
 import type { ConversationMessage, ConversationRow } from "../conversation-rows";
-import { useMessageBody } from "./message-body";
+import { FULL_BODY_AUTO_BYTES, useMessageBody } from "./message-body";
 import { CopyButton } from "./code-block";
 import { MarkdownView } from "./markdown-view";
 import { ToolDetails } from "./tool-details";
@@ -86,11 +86,11 @@ function statusBadgeIcon(status: TraceStatus): IconName | undefined {
 }
 
 function ReasoningBody(props: { message: Message; streaming: boolean }) {
-  const body = useMessageBody(() => props.message, false, () => props.streaming);
+  const body = useMessageBody(() => props.message, false, () => true, true, FULL_BODY_AUTO_BYTES);
   return (
     <View class="min-w-0 gap-2">
       <If when={!!body.text()}><MarkdownView markdown={body.text()} streaming={props.streaming || body.remaining()} muted /></If>
-      {body.remaining() && (!props.message.id.startsWith("nsh-native:") || !!body.error()) && (
+      {body.remaining() && (!!body.error() || body.exceedsAutoLimit()) && (
         <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
           {body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMore")}
         </Button>
@@ -482,12 +482,12 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
 }
 
 function OutputStep(props: { message: ConversationMessage; streaming: boolean }) {
-  const body = useMessageBody(() => props.message, false, () => props.streaming);
+  const body = useMessageBody(() => props.message, false, () => true, true, FULL_BODY_AUTO_BYTES);
   return (
     <View class="min-w-0 gap-2">
       {props.message.role === "error" && <View class="flex-row items-center gap-1.5 text-destructive"><Icon name="circleAlert" size={14} /><Text class="text-xs font-medium text-destructive">{t("timeline.status.failed")}</Text></View>}
       <If when={!!body.text()}><MarkdownView markdown={body.text()} streaming={props.streaming || body.remaining()} class={props.message.role === "error" ? "text-destructive" : undefined} /></If>
-      {body.remaining() && (!props.message.id.startsWith("nsh-native:") || !!body.error()) && <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>{body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMoreBody")}</Button>}
+      {body.remaining() && (!!body.error() || body.exceedsAutoLimit()) && <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>{body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMoreBody")}</Button>}
       {!!body.error() && <Text class="text-xs text-destructive">{body.error()}</Text>}
     </View>
   );
@@ -624,7 +624,7 @@ export function TraceRow(props: {
   const streaming = () => props.streaming ?? props.row.active;
   const user = () => message().role === "user";
   const error = () => message().role === "error";
-  const body = useMessageBody(message, false, () => streaming());
+  const body = useMessageBody(message, false, () => true, true, FULL_BODY_AUTO_BYTES);
 
   const userBubbleDocument = () => ({
     blocks: [{ type: "paragraph" as const, content: [{ type: "text" as const, text: body.text() }] }],
@@ -641,7 +641,7 @@ export function TraceRow(props: {
           />
         </If>
       </If>
-      {body.remaining() && (!message().id.startsWith("nsh-native:") || !!body.error()) && (
+      {body.remaining() && (!!body.error() || body.exceedsAutoLimit()) && (
         <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
           {body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMoreBody")}
         </Button>
@@ -683,7 +683,7 @@ export function TraceRow(props: {
               selectable
             />
           </If>
-          {body.remaining() && (!message().id.startsWith("nsh-native:") || !!body.error()) && (
+          {body.remaining() && (!!body.error() || body.exceedsAutoLimit()) && (
             <Button class={QUIET_BUTTON + " mt-1 self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>
               {body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMoreBody")}
             </Button>

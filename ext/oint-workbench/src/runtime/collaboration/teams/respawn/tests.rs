@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::collaboration::{
-    state::{Card, Team, uid},
+    state::{BoardPost, Card, Swarm, uid},
     tests::support::setup,
 };
 use oint_core::Participant;
@@ -14,26 +14,33 @@ fn member(group: &mut Group, actor: &Actor) -> Agent {
         parent: group.root.clone(),
         name: "engineer".into(),
         backend: "codex".into(),
-        model: "teammate-model".into(),
+        model: String::new(),
         member: true,
         stopped: true,
         cwd: actor.store.overview().unwrap().projects[0].path.clone(),
         workspace: None,
         status: "stopped".into(),
+        role: "worker".into(),
+        group: "fix".into(),
+        last_read_seq: 0,
+        last_woken_seq: 0,
+        last_activity_at: 0,
+        failed_notified: false,
+        stalled_notified: false,
     };
     let participant = Participant {
         id,
         title: agent.name.clone(),
         backend: oint_core::BackendId::Codex,
-        model: agent.model.clone(),
-        reasoning_effort: "xhigh".into(),
+        model: String::new(),
+        reasoning_effort: String::new(),
     };
     group.agents.push(agent.clone());
-    group.team = Some(Team {
+    group.swarm = Some(Swarm {
         id: uid(),
-        name: "team".into(),
+        name: "swarm".into(),
         status: "active".into(),
-        minutes: String::new(),
+        ..Swarm::default()
     });
     actor
         .store
@@ -47,14 +54,14 @@ fn member(group: &mut Group, actor: &Actor) -> Agent {
 }
 
 #[test]
-fn respawn_inherits_worktree_and_cli_defaults_and_creates_a_fresh_worktree() {
+fn respawn_inherits_worktree_role_group_and_cli_defaults_with_fresh_worktree() {
     let mut case = setup();
     let mut group = Group {
         root: case.root.clone(),
         ..Group::default()
     };
     let mut old = member(&mut group, &case.actor);
-    let workspace = json!({"workspace":"worktree","cli":"codex","model":"teammate-model","reasoningEffort":"xhigh"});
+    let workspace = json!({"workspace":"worktree","cli":"codex"});
     initialize_workspace(&case.actor, &workspace, &mut old).unwrap();
     group.agents[0] = old.clone();
     case.actor
@@ -63,7 +70,7 @@ fn respawn_inherits_worktree_and_cli_defaults_and_creates_a_fresh_worktree() {
         .unwrap();
     case.actor
         .store
-        .configure_session_with_effort(&old.id, "codex", "current-model", "ask-for-approval", "low")
+        .configure_session_with_effort(&old.id, "codex", "manual-model", "ask-for-approval", "low")
         .unwrap();
     let old_cwd = Path::new(&old.cwd).to_path_buf();
     assert!(old_cwd.join("README.md").is_file());
@@ -72,6 +79,8 @@ fn respawn_inherits_worktree_and_cli_defaults_and_creates_a_fresh_worktree() {
 
     assert_ne!(prepared.agent.id, old.id);
     assert_eq!(prepared.agent.workspace.as_ref().unwrap().mode, "worktree");
+    assert_eq!(prepared.agent.role, "worker");
+    assert_eq!(prepared.agent.group, "fix");
     assert_eq!(prepared.agent.model, "");
     assert!(Path::new(&prepared.agent.cwd).join("README.md").is_file());
     assert_ne!(prepared.agent.cwd, old.cwd);
@@ -86,25 +95,12 @@ fn respawn_inherits_worktree_and_cli_defaults_and_creates_a_fresh_worktree() {
             .iter()
             .any(|session| session.id == prepared.agent.id)
     );
-    let persisted = case
-        .actor
-        .store
-        .overview()
-        .unwrap()
-        .sessions
-        .into_iter()
-        .find(|session| session.id == old.id)
-        .unwrap();
-    assert_eq!(
-        persisted.permission_mode,
-        oint_core::PermissionMode::AskForApproval
-    );
     assert_eq!(prepared.participant.model, "");
     assert_eq!(prepared.participant.reasoning_effort, "");
 }
 
 #[test]
-fn respawn_explicit_model_or_cli_changes_keep_unspecified_effort_empty() {
+fn respawn_ignores_model_overrides_and_uses_cli_default_model() {
     let mut case = setup();
     let mut group = Group {
         root: case.root.clone(),
@@ -114,33 +110,26 @@ fn respawn_explicit_model_or_cli_changes_keep_unspecified_effort_empty() {
     let actual = prepare(
         &mut case.actor,
         &group,
-        &json!({"name":"engineer","model":"changed-model"}),
+        &json!({"name":"engineer","model":"changed-model","reasoningEffort":"high"}),
     )
     .unwrap();
-    assert_eq!(actual.participant.model, "changed-model");
+    assert_eq!(actual.participant.model, "");
     assert_eq!(actual.participant.reasoning_effort, "");
     assert!(actual.agent.workspace.is_none());
     let actual = prepare(
         &mut case.actor,
         &group,
-        &json!({"name":"engineer","reasoningEffort":""}),
-    )
-    .unwrap();
-    assert_eq!(actual.participant.model, "");
-    assert_eq!(actual.participant.reasoning_effort, "");
-    let actual = prepare(
-        &mut case.actor,
-        &group,
-        &json!({"name":"engineer","cli":"claude"}),
+        &json!({"name":"engineer","cli":"claude","role":"verifier"}),
     )
     .unwrap();
     assert_eq!(actual.participant.backend, oint_core::BackendId::Claude);
+    assert_eq!(actual.agent.role, "verifier");
     assert_eq!(actual.participant.model, "");
     assert_eq!(actual.participant.reasoning_effort, "");
 }
 
 #[test]
-fn respawn_keeps_the_members_cli_but_reads_its_defaults_instead_of_old_models() {
+fn respawn_keeps_the_members_cli_but_uses_its_defaults_instead_of_old_models() {
     let mut case = setup();
     let mut group = Group {
         root: case.root.clone(),
@@ -159,7 +148,7 @@ fn respawn_keeps_the_members_cli_but_reads_its_defaults_instead_of_old_models() 
         .unwrap();
     for input in [
         json!({"name":"engineer"}),
-        json!({"name":"engineer","cli":null,"model":null,"reasoningEffort":null}),
+        json!({"name":"engineer","cli":null}),
     ] {
         let actual = prepare(&mut case.actor, &group, &input).unwrap();
         assert_eq!(actual.agent.backend, "opencode");
@@ -171,7 +160,7 @@ fn respawn_keeps_the_members_cli_but_reads_its_defaults_instead_of_old_models() 
 }
 
 #[test]
-fn failed_prompt_or_configuration_validation_creates_no_replacement_worktree() {
+fn failed_brief_or_role_validation_creates_no_replacement_worktree() {
     let mut case = setup();
     let mut group = Group {
         root: case.root.clone(),
@@ -186,7 +175,7 @@ fn failed_prompt_or_configuration_validation_creates_no_replacement_worktree() {
         prepare(
             &mut case.actor,
             &group,
-            &json!({"name":"engineer","prompt":"p".repeat(48 * 1024 + 1)})
+            &json!({"name":"engineer","brief":"p".repeat(48 * 1024 + 1)})
         )
         .is_err()
     );
@@ -194,7 +183,7 @@ fn failed_prompt_or_configuration_validation_creates_no_replacement_worktree() {
         prepare(
             &mut case.actor,
             &group,
-            &json!({"name":"engineer","model":false})
+            &json!({"name":"engineer","role":"invalid"})
         )
         .is_err()
     );
@@ -219,23 +208,22 @@ fn capacity_is_validated_before_reserving_or_creating_any_workspace() {
     let mut case = setup();
     let mut group = Group {
         root: case.root.clone(),
-        mailbox: vec![],
         ..Group::default()
     };
-    let old = member(&mut group, &case.actor);
-    group
-        .mailbox
-        .resize_with(4_000, || crate::runtime::collaboration::state::Letter {
-            id: uid(),
-            from: group.root.clone(),
-            to: old.id.clone(),
-            text: String::new(),
-            kind: "text".into(),
-            created_at: 1,
-            delivered: false,
-            turn: String::new(),
-            error: String::new(),
-        });
+    let _old = member(&mut group, &case.actor);
+    group.posts.resize_with(4_000, || BoardPost {
+        seq: 1,
+        id: uid(),
+        author: group.root.clone(),
+        author_name: "coordinator".into(),
+        channel: "general".into(),
+        kind: "post".into(),
+        text: String::new(),
+        mentions: vec![],
+        mention_names: vec![],
+        fyi: vec![],
+        created_at: 1,
+    });
     assert!(
         prepare(&mut case.actor, &group, &json!({"name":"engineer"}))
             .err()

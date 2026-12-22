@@ -26,13 +26,14 @@ const EMPTY_MESSAGES: Message[] = [];
 
 function incomingBody(text: string, kind: string): string {
   const lines = text.split("\n");
-  const instructions = [
-    "，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子智能体；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。",
-    "，lead 的名称是 lead。你是独立 CLI 会话，可用 oint_delegate 派遣子智能体；用 oint_team 给成员发消息、创建/认领/更新任务。不能创建成员或关闭团队。先看 task_list，再认领未阻塞任务。",
-  ];
-  return kind === "task" && lines[0] === "[Oint 团队 / independent teammate]"
-    && lines[1]?.startsWith("你是团队成员 ") && instructions.some((instruction) => lines[1].endsWith(instruction)) && lines[2] === ""
-    ? lines.slice(3).join("\n") : text;
+  if (kind !== "task" || lines[2] !== "") return text;
+  if (lines[0] === "[Oint 团队 / independent teammate]" && lines[1]?.includes("独立 CLI 会话") && lines[1].includes("oint_team")) {
+    return lines.slice(3).join("\n");
+  }
+  if (lines[0] === "[Oint 蜂群 / Swarm]" && lines[1]?.includes("oint_board_post")) {
+    return lines.slice(3).join("\n");
+  }
+  return text;
 }
 
 export function agentDetailMessages(messages: Message[], agentId: string, state: CollaborationState | null | undefined, completeHistory: boolean): Message[] {
@@ -95,7 +96,7 @@ export interface AgentsSurfaceProps {
 
 function AgentRow(props: { agent: CollaborationAgent; task?: Delegation; parent: string; text: CollaborationCopy; onSelect(): void }) {
   const status = () => props.task?.status ?? props.agent.status;
-  const details = () => [agentDisplayName(props.agent.name), backendLabel(props.agent.backend), props.agent.model, collaborationStatus(status(), props.text), props.parent !== "lead" ? agentDisplayName(props.parent) : "", props.agent.cwd, props.agent.workspace?.mode === "worktree" ? props.agent.workspace.branch : "", props.task?.task].filter(Boolean).join(" · ");
+  const details = () => [agentDisplayName(props.agent.name), backendLabel(props.agent.backend), props.agent.model, collaborationStatus(status(), props.text), props.parent !== "lead" && props.parent !== "coordinator" ? agentDisplayName(props.parent) : "", props.agent.cwd, props.agent.workspace?.mode === "worktree" ? props.agent.workspace.branch : "", props.task?.task].filter(Boolean).join(" · ");
   return <Button testID={`agent-row-${props.agent.id}`} class={`${ROW} h-[38px] min-w-0 w-full gap-2.5`} tooltip={<Hint text={details()} />} accessibilityLabel={details()} onPress={props.onSelect}>
     <View class="relative shrink-0"><AgentIcon backend={props.agent.backend} size={18} /><View class="absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-background"><StatusDot testID={`agent-status-${props.agent.id}`} status={status()} size={7} /></View></View>
     <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{agentDisplayName(props.agent.name)}</Text>

@@ -48,7 +48,16 @@ impl Protocol {
             || self.options.bridge.is_none()
             || !matches!(
                 name,
-                "oint_delegate" | "oint_team" | "oint_search" | "oint_fetch"
+                "oint_delegate"
+                    | "oint_swarm"
+                    | "oint_board_post"
+                    | "oint_board_read"
+                    | "oint_search"
+                    | "oint_fetch"
+                    | "oint_todo"
+                    | "oint_clock"
+                    | "oint_sleep"
+                    | "oint_checkpoint"
             )
             || matches!((self.turn_id(), string(params, "turnId")), (Some(current), Some(incoming)) if current != incoming)
         {

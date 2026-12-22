@@ -1670,7 +1670,8 @@ fn cancelling_root_turn_does_not_stop_running_child_sessions() {
             "truncated": false
         }],
         "tasks": [],
-        "team": {"id": "team-1", "name": "fixture-team", "status": "active", "minutes": ""},
+        "swarm": {"id": "swarm-1", "name": "fixture-swarm", "status": "active", "minutes": ""},
+        "posts": [],
         "mailbox": [],
         "board": [],
         "receipts": []
@@ -1726,7 +1727,7 @@ fn cancelling_root_turn_does_not_stop_running_child_sessions() {
             .all(|session| !group.find(session).unwrap().stopped)
     );
     let group = serde_json::to_value(group).unwrap();
-    assert_eq!(group["team"]["status"], "active");
+    assert_eq!(group["swarm"]["status"], "active");
     assert_eq!(group["nativeAgents"][0]["status"], "running");
 
     pump_until(&mut case.actor, |actor| {

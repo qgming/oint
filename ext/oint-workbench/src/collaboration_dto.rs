@@ -10,8 +10,15 @@ pub struct CollaborationStateView {
     #[serde(default)]
     pub native_agents: Vec<NativeCollaborationAgentView>,
     pub tasks: Vec<CollaborationDelegationView>,
-    pub team: Option<CollaborationTeamView>,
+    #[serde(default)]
+    pub swarm: Option<CollaborationSwarmView>,
+    #[serde(default)]
+    pub posts: Vec<CollaborationBoardPostView>,
+    #[serde(default)]
+    pub next_seq: u64,
+    #[serde(default)]
     pub mailbox: Vec<CollaborationLetterView>,
+    #[serde(default)]
     pub board: Vec<CollaborationCardView>,
     #[serde(default)]
     pub receipts: Vec<CollaborationReceiptView>,
@@ -37,6 +44,16 @@ pub struct CollaborationAgentView {
     pub workspace: Option<CollaborationWorkspaceView>,
     #[serde(default)]
     pub status: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub last_read_seq: u64,
+    #[serde(default)]
+    pub last_woken_seq: u64,
+    #[serde(default)]
+    pub last_activity_at: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, JsObject)]
@@ -91,11 +108,36 @@ pub struct CollaborationDelegationView {
 
 #[derive(Clone, Debug, Deserialize, JsObject)]
 #[serde(rename_all = "camelCase")]
-pub struct CollaborationTeamView {
+pub struct CollaborationSwarmView {
     pub id: String,
     pub name: String,
     pub status: String,
     pub minutes: String,
+    #[serde(default)]
+    pub coordinator_mode: bool,
+    #[serde(default)]
+    pub coordinator_read_seq: u64,
+    #[serde(default)]
+    pub coordinator_woken_seq: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, JsObject)]
+#[serde(rename_all = "camelCase")]
+pub struct CollaborationBoardPostView {
+    pub seq: u64,
+    pub id: String,
+    pub author: String,
+    pub author_name: String,
+    pub channel: String,
+    pub kind: String,
+    pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<String>,
+    #[serde(default)]
+    pub mention_names: Vec<String>,
+    #[serde(default)]
+    pub fyi: Vec<String>,
+    pub created_at: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, JsObject)]
@@ -144,9 +186,10 @@ mod tests {
             "root": "lead",
             "agents": [{
                 "id": "child", "parent": "lead", "name": "reviewer", "backend": "codex",
-                "model": "model", "member": false, "stopped": false, "cwd": "D:/work",
+                "model": "", "member": true, "stopped": false, "cwd": "D:/work",
                 "workspace": {"mode": "worktree", "branch": "oint/child", "baseCommit": "base", "gitRoot": "D:/work"},
-                "status": "running"
+                "status": "waiting", "role": "verifier", "group": "qa",
+                "lastReadSeq": 2, "lastWokenSeq": 2, "lastActivityAt": 5
             }],
             "nativeAgents": [{
                 "id": "native", "owner": "child", "backend": "claude", "model": "model",
@@ -160,10 +203,19 @@ mod tests {
                 "createdAt": 1, "finishedAt": null, "notify": true, "prompt": "Inspect changes",
                 "fingerprint": "fingerprint", "freshContext": true, "restart": false
             }],
-            "team": {"id": "team", "name": "review", "status": "active", "minutes": ""},
+            "swarm": {
+                "id": "swarm-1", "name": "review", "status": "active", "minutes": "",
+                "coordinatorMode": true, "coordinatorReadSeq": 2, "coordinatorWokenSeq": 2
+            },
+            "posts": [{
+                "seq": 1, "id": "post-1", "author": "lead", "authorName": "coordinator",
+                "channel": "general", "kind": "brief", "text": "@reviewer please verify",
+                "mentions": ["child"], "mentionNames": ["reviewer"], "fyi": [], "createdAt": 3
+            }],
+            "nextSeq": 1,
             "mailbox": [{
-                "id": "letter", "from": "lead", "to": "child", "text": "Please inspect",
-                "kind": "text", "createdAt": 3, "delivered": true, "turn": "turn", "error": ""
+                "id": "letter", "from": "child", "to": "lead", "text": "Receipt",
+                "kind": "receipt", "createdAt": 3, "delivered": true, "turn": "turn", "error": ""
             }],
             "board": [{
                 "id": "card", "subject": "Review", "description": "Inspect changes", "owner": "child",
@@ -177,23 +229,29 @@ mod tests {
             state.agents[0].workspace.as_ref().unwrap().base_commit,
             "base"
         );
+        assert_eq!(state.agents[0].role, "verifier");
+        assert_eq!(state.agents[0].group, "qa");
         assert_eq!(state.native_agents[0].parent_tool_id, "tool");
         assert!(state.tasks[0].fresh_context);
         assert!(state.tasks[0].finished_at.is_none());
-        assert_eq!(state.team.unwrap().id, "team");
+        assert_eq!(state.swarm.as_ref().unwrap().id, "swarm-1");
+        assert!(state.swarm.unwrap().coordinator_mode);
+        assert_eq!(state.posts[0].seq, 1);
+        assert_eq!(state.posts[0].mention_names, ["reviewer"]);
         assert_eq!(state.mailbox[0].created_at, 3);
         assert_eq!(state.board[0].blocked_by, ["previous"]);
         assert_eq!(state.receipts[0].result, "{}");
     }
 
     #[test]
-    fn preserves_legacy_defaults_and_rejects_malformed_typed_values() {
+    fn preserves_defaults_and_rejects_malformed_typed_values() {
         let mut state = json!({
-            "root": "lead", "agents": [], "tasks": [], "team": null, "mailbox": [], "board": []
+            "root": "lead", "agents": [], "tasks": [], "swarm": null, "posts": [], "mailbox": [], "board": []
         });
         let mapped = CollaborationStateView::from_value(state.clone()).unwrap();
         assert!(mapped.native_agents.is_empty());
         assert!(mapped.receipts.is_empty());
+        assert!(mapped.posts.is_empty());
         state["agents"] = json!([{"id": 12}]);
         assert!(CollaborationStateView::from_value(state).is_err());
     }

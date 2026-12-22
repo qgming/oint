@@ -242,5 +242,39 @@ fn generated_plugins_keep_tool_requests_separate_from_questions() {
     let hook = include_str!("hook.cjs");
     assert!(hook.contains("AskUserQuestion"));
     assert!(hook.contains("request_user_input"));
+    assert!(hook.contains("const questions = new Set("));
+    assert!(hook.contains("const ointTools = new Set("));
+    assert!(hook.contains("\"mcp__oint__oint_swarm\""));
+    assert!(hook.contains("decision(event, true"));
     assert!(hook.contains("process.exitCode = 2"));
+}
+
+#[test]
+fn claude_settings_allows_builtin_oint_tools_and_wires_permission_request_hook() {
+    let dir = std::env::temp_dir().join(format!("oint-claude-perm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let prepared = prepare(Backend::Claude, &dir, &bridge(), true, false, &[]).unwrap();
+    let settings_index = prepared
+        .args
+        .iter()
+        .position(|arg| arg == "--settings")
+        .expect("Claude args should include --settings");
+    let settings_path = &prepared.args[settings_index + 1];
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(settings_path).unwrap()).unwrap();
+    let allow = settings["permissions"]["allow"]
+        .as_array()
+        .expect("Claude settings should allow built-in Oint MCP tools");
+    for tool in [
+        "mcp__oint__oint_delegate",
+        "mcp__oint__oint_swarm",
+        "mcp__oint__oint_board_post",
+        "mcp__oint__oint_board_read",
+        "mcp__oint__oint_todo",
+    ] {
+        assert!(allow.iter().any(|entry| entry.as_str() == Some(tool)));
+    }
+    assert!(settings["hooks"]["PreToolUse"].is_array());
+    assert!(settings["hooks"]["PermissionRequest"].is_array());
+    let _ = std::fs::remove_dir_all(&dir);
 }

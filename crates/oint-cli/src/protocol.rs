@@ -76,6 +76,8 @@ pub struct ProtocolOptions {
     pub native_persistent_effort: bool,
     /// Optional additional system prompt appended for CLIs that support `--append-system-prompt`.
     pub system_prompt: Option<String>,
+    /// Currently enabled & installed local CLIs exposed in collaboration tool schemas.
+    pub enabled_backends: Vec<String>,
 }
 impl Default for ProtocolOptions {
     fn default() -> Self {
@@ -95,6 +97,7 @@ impl Default for ProtocolOptions {
             persistent_mode: false,
             native_persistent_effort: false,
             system_prompt: None,
+            enabled_backends: Vec::new(),
         }
     }
 }
@@ -455,13 +458,16 @@ impl Protocol {
                 let mut params = json!({"cwd":cwd});
                 if self.options.bridge.is_some() {
                     params["dynamicTools"] = Value::Array(
-                        crate::bridge::tools::definitions_for(self.options.persistent_mode)
-                            .into_iter()
-                            .map(|mut tool| {
-                                tool["type"] = json!("function");
-                                tool
-                            })
-                            .collect(),
+                        crate::bridge::tools::definitions_for_backends(
+                            self.options.persistent_mode,
+                            &self.options.enabled_backends,
+                        )
+                        .into_iter()
+                        .map(|mut tool| {
+                            tool["type"] = json!("function");
+                            tool
+                        })
+                        .collect(),
                     );
                 }
                 let (approval_policy, sandbox) = codex_permission_policy(

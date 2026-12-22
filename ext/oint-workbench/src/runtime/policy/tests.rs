@@ -236,3 +236,31 @@ fn opaque_options_never_choose_reject_or_ambiguous_ids() {
         None
     );
 }
+
+#[test]
+fn builtin_swarm_and_delegate_tools_are_allowed_without_prompt() {
+    for name in [
+        "oint_delegate",
+        "oint_swarm",
+        "oint_board_post",
+        "oint_board_read",
+        "mcp__oint__oint_swarm",
+        "mcp__oint__oint_board_post",
+        "mcp__oint__oint_board_read",
+        "oint__oint_swarm",
+    ] {
+        let request = json!({"tool_name": name, "input": {"action": "status"}});
+        assert_eq!(
+            automatic(
+                PermissionMode::AskForApproval,
+                cwd(),
+                "permission",
+                name,
+                &request,
+                &[]
+            ),
+            Some(ApprovalDecision::Allow),
+            "expected {name} to be allowed automatically"
+        );
+    }
+}

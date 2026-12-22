@@ -278,7 +278,10 @@ impl Actor {
             });
             return;
         }
-        if !matches!(name.as_str(), "oint_delegate" | "oint_team") {
+        if !matches!(
+            name.as_str(),
+            "oint_delegate" | "oint_swarm" | "oint_board_post" | "oint_board_read"
+        ) {
             self.complete_native_tool(
                 session,
                 &request_id,
@@ -461,15 +464,20 @@ mod tests {
     #[test]
     fn builtin_tools_default_on_and_independently_respect_saved_preferences() {
         assert!(tool_enabled(&[], "oint_delegate"));
-        assert!(tool_enabled(&[], "oint_team"));
+        assert!(tool_enabled(&[], "oint_swarm"));
+        assert!(tool_enabled(&[], "oint_board_post"));
+        assert!(tool_enabled(&[], "oint_board_read"));
         let preferences = vec![("builtinTool.oint_delegate".into(), "false".into())];
         assert!(!tool_enabled(&preferences, "oint_delegate"));
-        assert!(tool_enabled(&preferences, "oint_team"));
+        assert!(tool_enabled(&preferences, "oint_swarm"));
         let preferences = vec![
             ("builtinTool.oint_delegate".into(), "true".into()),
-            ("builtinTool.oint_team".into(), "false".into()),
+            ("builtinTool.oint_swarm".into(), "false".into()),
+            ("builtinTool.oint_board_post".into(), "false".into()),
         ];
         assert!(tool_enabled(&preferences, "oint_delegate"));
-        assert!(!tool_enabled(&preferences, "oint_team"));
+        assert!(!tool_enabled(&preferences, "oint_swarm"));
+        assert!(!tool_enabled(&preferences, "oint_board_post"));
+        assert!(tool_enabled(&preferences, "oint_board_read"));
     }
 }

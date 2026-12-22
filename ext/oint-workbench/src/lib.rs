@@ -142,7 +142,9 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
             7
         }
         "builtinTool.oint_delegate"
-        | "builtinTool.oint_team"
+        | "builtinTool.oint_swarm"
+        | "builtinTool.oint_board_post"
+        | "builtinTool.oint_board_read"
         | "builtinTool.oint_search"
         | "builtinTool.oint_fetch"
         | "builtinTool.oint_clock"
@@ -671,14 +673,34 @@ impl Workbench {
                 reply,
             })
             .await?;
-        if !refresh && let Some(catalog) = context.live {
-            return Ok(catalog);
-        }
-        let cache = client.model_cache();
-        blocking(move || cache.load(&context.backend, &context.root, &context.model, refresh))
-            .await
-            .map_err(|_| "读取 CLI 指令失败，请重试。")??
+        let mut catalog = if !refresh && let Some(catalog) = context.live {
+            catalog
+        } else {
+            let cache = client.model_cache();
+            blocking(move || cache.load(&context.backend, &context.root, &context.model, refresh))
+                .await
+                .map_err(|_| "读取 CLI 指令失败，请重试。")??
+                .commands?
+        };
+        if !catalog
             .commands
+            .iter()
+            .any(|command| command.name.eq_ignore_ascii_case("swarm"))
+        {
+            catalog.commands.insert(
+                0,
+                CommandView {
+                    name: "swarm".into(),
+                    description: "将当前会话切换为蜂群协调者，拆解任务并调度多 CLI 成员并行协作"
+                        .into(),
+                    argument_hint: "<task>".into(),
+                    insert_text: "/swarm".into(),
+                    source: "oint".into(),
+                },
+            );
+            catalog.supported = true;
+        }
+        Ok(catalog)
     }
 
     /// Saves a backend's CLI configuration and prewarms its model catalog if needed.
@@ -1121,7 +1143,7 @@ impl Workbench {
             .await
     }
 
-    /// Executes a user-initiated collaboration action (`oint_delegate` or `oint_team`).
+    /// Executes a user-initiated collaboration action (`oint_delegate`, `oint_swarm`, `oint_board_post`, `oint_board_read`).
     pub async fn collaboration_action(
         sys: System,
         session_id: String,
@@ -1130,7 +1152,10 @@ impl Workbench {
     ) -> Result<String, String> {
         bounded(&session_id, 256, "会话 ID")?;
         bounded(&input, 256 * 1024, "协作请求")?;
-        if !matches!(tool.as_str(), "oint_delegate" | "oint_team") {
+        if !matches!(
+            tool.as_str(),
+            "oint_delegate" | "oint_swarm" | "oint_board_post" | "oint_board_read"
+        ) {
             return Err("未知协作工具".into());
         }
         let input =
@@ -1215,7 +1240,9 @@ mod preference_tests {
             ("darkStyle", "blue"),
             ("darkStyle", "green"),
             ("builtinTool.oint_delegate", "true"),
-            ("builtinTool.oint_team", "false"),
+            ("builtinTool.oint_swarm", "false"),
+            ("builtinTool.oint_board_post", "true"),
+            ("builtinTool.oint_board_read", "true"),
             ("builtinTool.oint_search", "true"),
             ("builtinTool.oint_search.sources", "bing,baidu,sogou,360"),
             ("builtinTool.oint_search.sources", "baidu"),

@@ -194,11 +194,15 @@ test("presents context compaction lifecycle and preserves its summary", () => {
   expect(presentTool(tool("context_compaction", {}, "", { toolStatus: "cancelled" })).title).toBe("上下文压缩已停止");
 });
 
-test("handles delegation, mailbox messages, and MCP using distinct labels", () => {
+test("handles delegation, swarm board posts, and MCP using distinct labels", () => {
   const child = presentTool(tool("spawn_agent", { task: "inspect diff" }, { childSessionId: "child-1", status: "running" }, { toolStatus: "running" }));
   expect(child).toMatchObject({ kind: "agent", label: "派遣子智能体", title: "inspect diff", agent: { childSessionId: "child-1", status: "running" } });
   const message = presentTool(tool("oint_team_send", { to: "reviewer", message: "check changes" }));
   expect(message).toMatchObject({ kind: "message", label: "协作消息", title: "reviewer" });
+  const swarmPost = presentTool(tool("oint_board_post", { channel: "general", text: "@reviewer check changes" }, { seq: 4, channel: "general" }));
+  expect(swarmPost).toMatchObject({ kind: "message", label: "协作消息", title: "#general · @reviewer check changes", outputText: "@reviewer check changes" });
+  const swarmRead = presentTool(tool("oint_board_read", { sinceSeq: 2, channel: "general" }, { posts: [{ seq: 3, authorName: "reviewer", text: "Looks good" }] }));
+  expect(swarmRead).toMatchObject({ kind: "message", label: "协作消息", title: "#general · since #2", outputText: "#3 [reviewer] Looks good" });
   expect(presentTool(tool("mcp__files__read", { path: "src/main.ts" })).kind).toBe("mcp");
 });
 

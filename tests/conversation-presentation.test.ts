@@ -772,3 +772,39 @@ test("persistent clock, sleep, and checkpoint tools expand into structured cards
   expect(app.texts()).toContain("保持与 Diff 卡片风格一致");
   expect(app.texts().some((text) => text.includes("\"sessionElapsedSeconds\""))).toBe(false);
 });
+
+test("long assistant output bodies above 256KiB automatically load and render completely without collapsing", async () => {
+  const marker = "LONG_ASSISTANT_BODY_END_MARKER";
+  const fullText = `${"这是一段用于验证完整正文展示的长文本内容。\n".repeat(5_200)}${marker}`;
+  const fullBytes = new TextEncoder().encode(fullText);
+  expect(fullBytes.length).toBeGreaterThan(256 * 1024);
+
+  const preview = new TextDecoder().decode(fullBytes.slice(0, 16 * 1024));
+  const workbench = fakeWorkbench();
+  const reads: number[] = [];
+  const app = await open("../App.tsx", {
+    width: 1180, height: 780, platform: "windows", localeSettings: { languages: ["zh-CN"] }, modules: {
+      ...workbench.modules,
+      "oint-workbench": {
+        ...workbench.modules["oint-workbench"],
+        "Workbench.messageText": (id: string, offset: number) => {
+          if (id !== "long-a1") return "";
+          reads.push(offset);
+          return new TextDecoder().decode(fullBytes.slice(offset, offset + 64 * 1024), { stream: true });
+        },
+      },
+    },
+  });
+  await app.waitFor("id:empty-state");
+  await createProjectAndSession(app);
+  workbench.model.messages.set("session-2", [
+    msg("long-u1", 1, "user", "请输出完整长正文"),
+    msg("long-a1", 2, "assistant", preview, { textBytes: fullBytes.length, textTruncated: true }),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitUntil(() => app.texts().some((text) => text.includes(marker)));
+  expect(app.shows("id:body-more-long-a1")).toBe(false);
+  expect(app.texts()).not.toContain("展开更多正文");
+  expect(reads.length).toBeGreaterThanOrEqual(4);
+});
+

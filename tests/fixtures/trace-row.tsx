@@ -22,8 +22,8 @@ function message(id: string, sequence: number, role: string, text: string, overr
 function collaboration(name = "pending reviewer", backend = "pi", status = "running"): CollaborationState {
   return {
     root: "trace-session",
-    agents: [{ id: "trace-worker", parent: "trace-session", name, backend, model: "", member: false, stopped: false, cwd: "", status }],
-    tasks: [], mailbox: [], board: [], receipts: [],
+    agents: [{ id: "trace-worker", parent: "trace-session", name, backend, model: "", member: false, stopped: false, cwd: "", status, role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
+    tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [],
   };
 }
 

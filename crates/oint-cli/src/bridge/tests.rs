@@ -12,18 +12,36 @@ fn tool_schemas_advertise_supported_collaboration_configuration() {
         delegate["inputSchema"]["properties"]["sendMode"]["enum"],
         json!(["auto", "queue", "restart"])
     );
-    let team = definitions
+    let swarm = definitions
         .iter()
-        .find(|tool| tool["name"] == "oint_team")
+        .find(|tool| tool["name"] == "oint_swarm")
         .unwrap();
-    let properties = &team["inputSchema"]["properties"];
+    let properties = &swarm["inputSchema"]["properties"];
     assert_eq!(
         properties["workspace"]["enum"],
         json!(["shared", "worktree"])
     );
-    for name in ["reasoningEffort", "result"] {
+    assert_eq!(
+        properties["role"]["enum"],
+        json!(["worker", "verifier", "reviewer"])
+    );
+    assert!(properties["model"].is_null());
+    for name in ["brief", "group", "result"] {
         assert_eq!(properties[name]["type"], "string");
     }
+    let board_post = definitions
+        .iter()
+        .find(|tool| tool["name"] == "oint_board_post")
+        .unwrap();
+    assert_eq!(board_post["inputSchema"]["required"], json!(["text"]));
+    let board_read = definitions
+        .iter()
+        .find(|tool| tool["name"] == "oint_board_read")
+        .unwrap();
+    assert_eq!(
+        board_read["inputSchema"]["properties"]["sinceSeq"]["type"],
+        "integer"
+    );
     for tool in &definitions {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert!(tool["inputSchema"]["properties"]["permissionMode"].is_null());
@@ -123,7 +141,7 @@ fn authorization_failure_does_not_reach_the_owner() {
         &bridge.config(),
         "/tool",
         "invalid",
-        json!({"requestId":"bad","name":"oint_team"}),
+        json!({"requestId":"bad","name":"oint_swarm"}),
     );
     assert!(result.contains("bridge authorization failed"));
     assert!(matches!(bridge.try_recv(), Err(TryRecvError::Empty)));

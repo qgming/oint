@@ -52,7 +52,7 @@ pub(super) fn action(
                 if !owned(&group, caller, &child) { return Err("目标不是当前会话所属的子智能体".into()); }
                 let child_session = session(actor, &child)?;
                 if child_session.archived { return Err("目标子智能体已归档".into()); }
-                if group.find(&child).is_some_and(|agent| agent.member) { return Err("请使用 oint_team 给团队成员发消息".into()); }
+                if group.find(&child).is_some_and(|agent| agent.member) { return Err("请使用 oint_board_post 在蜂群看板中 @该成员".into()); }
                 if !workspace_mode.is_empty() && let Some(agent) = group.find(&child) {
                     let current = agent.workspace.as_ref().map_or("shared", |workspace| workspace.mode.as_str());
                     if workspace_mode != current { return Err("不能在续接任务中改变子智能体工作区，请派遣新子智能体".into()); }
@@ -152,12 +152,33 @@ pub(super) fn prepare_agent(
         backend
     };
     let catalog = actor.agent_catalog()?;
-    catalog
+    if !catalog
         .backends
         .iter()
-        .find(|item| item.id == backend && item.enabled && item.available)
-        .ok_or("所选 CLI 当前不可用，请检查 Agent CLI 设置")?;
-    let (model, effort) = configuration::select(input)?;
+        .any(|item| item.id == backend && item.enabled && item.available)
+    {
+        let enabled: Vec<&str> = catalog
+            .backends
+            .iter()
+            .filter(|item| item.enabled && item.available)
+            .map(|item| item.id.as_str())
+            .collect();
+        return Err(if enabled.is_empty() {
+            "当前没有已启用的可用 CLI，请检查 Agent CLI 设置".into()
+        } else {
+            format!(
+                "所选 CLI（{backend}）未启用或未安装，仅可派遣已启用的 CLI：{}",
+                enabled.join(", ")
+            )
+        });
+    }
+    let (model, effort) = if member {
+        // Swarm members always use their CLI's default model; users may still
+        // switch a member session's model manually inside the session view.
+        (String::new(), String::new())
+    } else {
+        configuration::select(input)?
+    };
     if model.starts_with('-')
         || model.chars().any(char::is_control)
         || effort.starts_with('-')
@@ -200,7 +221,14 @@ pub(super) fn prepare_agent(
         stopped: false,
         cwd,
         workspace: None,
-        status: "queued".into(),
+        status: if member { "waiting" } else { "queued" }.into(),
+        role: String::new(),
+        group: String::new(),
+        last_read_seq: 0,
+        last_woken_seq: 0,
+        last_activity_at: now(),
+        failed_notified: false,
+        stalled_notified: false,
     };
     let participant = Participant {
         id,
