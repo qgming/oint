@@ -43,7 +43,15 @@
       "unsupportedForm": { "en": "This input form contains unsupported fields and cannot be submitted.", "zh-CN": "此输入表单包含不支持的字段，无法提交。" }
     },
     "permission": {
-      "label": { "en": "Permission mode", "zh-CN": "权限模式" }
+      "label": { "en": "Permission mode", "zh-CN": "权限模式" },
+      "askForApprovalDescription": { "en": "Ask before edits and commands", "zh-CN": "修改文件和执行命令前询问" },
+      "autoEditDescription": { "en": "Auto-apply edits, ask for commands", "zh-CN": "自动修改文件，执行命令前询问" },
+      "fullAccessDescription": { "en": "Run edits and commands without asking", "zh-CN": "自动执行所有文件修改与命令" }
+    },
+    "mode": {
+      "label": { "en": "Execution mode", "zh-CN": "执行模式" },
+      "defaultDescription": { "en": "Standard single-turn replies", "zh-CN": "常规对话，按轮次回复" },
+      "persistentDescription": { "en": "Autonomous long-running execution with continuity", "zh-CN": "长时自主推进，支持定时等待与断点续接" }
     },
     "model": {
       "select": { "en": "Select model", "zh-CN": "选择模型" },

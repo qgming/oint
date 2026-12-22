@@ -194,6 +194,7 @@ mod tests {
             reasoning_effort: "high".into(),
             permission_mode: PermissionMode::AskForApproval,
             execution_mode: oint_core::ExecutionMode::Native,
+            session_mode: oint_core::SessionMode::Default,
         };
         let values = Some((Some("provider/actual".into()), Some("high".into())));
         assert_eq!(

@@ -1,8 +1,10 @@
 const { randomUUID } = require("node:crypto");
 const request = require("./bridge.cjs")(configuration);
 const exempt = new Set([
-  "AskUserQuestion", "request_user_input", "oint_delegate", "oint_team",
-  "mcp__oint__oint_delegate", "mcp__oint__oint_team",
+  "AskUserQuestion", "request_user_input",
+  "oint_delegate", "oint_team", "oint_todo", "oint_clock", "oint_sleep", "oint_checkpoint",
+  "mcp__oint__oint_delegate", "mcp__oint__oint_team", "mcp__oint__oint_todo",
+  "mcp__oint__oint_clock", "mcp__oint__oint_sleep", "mcp__oint__oint_checkpoint",
 ]);
 let body = "";
 process.stdin.setEncoding("utf8");

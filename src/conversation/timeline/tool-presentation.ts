@@ -2,31 +2,77 @@ import type { IconName } from "../../design/icons";
 import { locale, t, type TranslationKey } from "../../i18n";
 import type { Message } from "../../workbench";
 
-export type ToolKind = "terminal" | "read" | "write" | "edit" | "delete" | "search" | "web" | "fetch" | "agent" | "image" | "plan" | "message" | "mcp" | "compaction" | "tool";
+export type ToolKind = "terminal" | "read" | "write" | "edit" | "delete" | "search" | "web" | "fetch" | "agent" | "image" | "plan" | "message" | "mcp" | "compaction" | "clock" | "sleep" | "checkpoint" | "tool";
 export type ToolDiff = { path: string; lines: { kind: "context" | "added" | "removed"; text: string }[]; additions: number; deletions: number };
 export type ToolPlan = { text: string; status: string }[];
 export type ToolSearchResult = { url: string; title: string; snippet: string; sources?: string[] };
 export type ToolImage = { source: string; name: string };
 export type ToolFetch = { url: string; title: string; content: string; characters: number; deferred?: boolean };
 export type ToolSearchFile = { path: string; snippet: string };
+export type ToolClock = {
+  currentTimeUtc: string;
+  sessionElapsedSeconds?: number;
+  turnElapsedSeconds?: number;
+  budgetSeconds?: number;
+  budgetRemainingSeconds?: number;
+  budgetDeadlineUtc: string;
+  compactionsObserved?: number;
+  checkpoint?: {
+    revision: number;
+    status: string;
+    goal: string;
+    completedCount: number;
+    nextStepsCount: number;
+    updatedAtUtc: string;
+  };
+};
+export type ToolSleep = {
+  requestedSeconds?: number;
+  elapsedSeconds?: number;
+  reason: string;
+  state: "running" | "completed" | "woken" | "error";
+  wokenBy: string;
+  currentTimeUtc: string;
+  budgetRemainingSeconds?: number;
+};
+export type ToolCheckpoint = {
+  action: "save" | "read" | "clear";
+  exists: boolean;
+  cleared?: boolean;
+  goal: string;
+  status: string;
+  completed: string[];
+  nextSteps: string[];
+  notes: string;
+  revision?: number;
+  updatedAtUtc: string;
+};
+export type ToolReadMeta = {
+  path: string;
+  offset?: number;
+  limit?: number;
+};
 export type ToolStatus = "running" | "pending" | "error" | "stopped" | "completed";
 export interface ToolPresentation {
   kind: ToolKind; icon: IconName; title: string; label: string; displayLabel: string; status: ToolStatus; statusLabel: string; subtitle?: string; additions?: number; deletions?: number; input: unknown; output: unknown;
   outputText: string; shell?: { command: string; cwd: string; output: string; exitCode?: number };
   diffs: ToolDiff[]; plan?: ToolPlan; planExplanation: string; queries: string[]; page?: string; results: ToolSearchResult[]; files: ToolSearchFile[];
   warnings: string[]; note: string; deferred?: boolean; fetch?: ToolFetch;
+  clock?: ToolClock; sleep?: ToolSleep; checkpoint?: ToolCheckpoint; readMeta?: ToolReadMeta;
   images: ToolImage[]; imagePath?: string; agent?: { action: "dispatch" | "received" | "sent" | "other"; name: string; content: string; task: string; taskId: string; requestId: string; childSessionId: string; status: string; result: string };
 }
 
 const icons: Record<ToolKind, IconName> = {
   terminal: "terminal", read: "fileText", write: "write", edit: "edit", delete: "trash",
   search: "search", web: "webSearch", fetch: "webFetch", agent: "inspectorAgents",
-  image: "images", plan: "plan", message: "messageSquare", mcp: "plug", compaction: "brain", tool: "wrench",
+  image: "images", plan: "plan", message: "messageSquare", mcp: "plug", compaction: "brain",
+  clock: "clock", sleep: "clock3", checkpoint: "notebook", tool: "wrench",
 };
 const labels: Record<ToolKind, TranslationKey> = {
   terminal: "timeline.tool.terminal", read: "timeline.tool.read", write: "timeline.tool.write", edit: "timeline.tool.edit", delete: "timeline.tool.delete",
   search: "timeline.tool.search", web: "timeline.tool.web", fetch: "timeline.tool.fetch", agent: "timeline.tool.agent", image: "timeline.tool.image",
-  plan: "timeline.tool.plan", message: "timeline.tool.message", mcp: "timeline.tool.mcp", compaction: "timeline.tool.compaction", tool: "timeline.tool.fallback",
+  plan: "timeline.tool.plan", message: "timeline.tool.message", mcp: "timeline.tool.mcp", compaction: "timeline.tool.compaction",
+  clock: "timeline.tool.clock", sleep: "timeline.tool.sleep", checkpoint: "timeline.tool.checkpoint", tool: "timeline.tool.fallback",
 };
 const rasterTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
 const imageExtensions = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i;
@@ -233,6 +279,22 @@ function matchesToolSuffix(name: string, tool: string): boolean {
 
 function isOintSearchName(name: string): boolean {
   return matchesToolSuffix(name, "oint_search");
+}
+
+function isOintClockName(name: string): boolean {
+  return matchesToolSuffix(name, "oint_clock");
+}
+
+function isOintSleepName(name: string): boolean {
+  return matchesToolSuffix(name, "oint_sleep");
+}
+
+function isOintCheckpointName(name: string): boolean {
+  return matchesToolSuffix(name, "oint_checkpoint");
+}
+
+function isOintTodoName(name: string): boolean {
+  return matchesToolSuffix(name, "oint_todo");
 }
 
 function isFetchToolName(name: string): boolean {
@@ -506,12 +568,12 @@ function imageResults(value: unknown): ToolImage[] {
 
 function planSteps(name: string, input: unknown, output: unknown): { steps: ToolPlan; explanation: string } | undefined {
   if (!/(?:plan|todo)/i.test(name)) return undefined;
-  const result = record(record(output)?.tool_use_result) ?? record(output);
+  const result = structuredOutput(output) ?? record(record(output)?.tool_use_result) ?? record(output);
   const args = record(input);
-  const claude = /todowrite/i.test(name);
-  const steps = result?.plan ?? result?.newTodos ?? args?.plan ?? args?.todos;
+  const claude = /todowrite|oint_todo/i.test(name);
+  const steps = result?.plan ?? result?.newTodos ?? result?.items ?? args?.plan ?? args?.todos ?? args?.items;
   if (!Array.isArray(steps) || steps.length > 128) return undefined;
-  const mapped = steps.map((item) => ({ text: field(item, claude ? "content" : "step", "text"), status: field(item, "status") || "pending" }));
+  const mapped = steps.map((item) => ({ text: field(item, claude ? "content" : "step", "content", "text"), status: field(item, "status") || "pending" }));
   if (!mapped.every((step) => step.text.trim() && ["pending", "in_progress", "inProgress", "completed"].includes(step.status))) return undefined;
   return { steps: mapped.map((step) => ({ ...step, status: step.status === "inProgress" ? "in_progress" : step.status })), explanation: field(result, "explanation") || field(args, "explanation") };
 }
@@ -596,16 +658,133 @@ function fetchDetails(name: string, input: unknown, output: unknown): ToolFetch 
   return { url: url || intent?.url || rawUrl, title, content, characters, ...(deferred ? { deferred: true } : {}) };
 }
 
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && !!item.trim()).slice(0, 64);
+}
+
+function clockDetails(output: unknown): ToolClock | undefined {
+  const result = structuredOutput(output);
+  if (!result) return undefined;
+  const currentTimeUtc = field(result, "currentTimeUtc", "current_time_utc", "now_utc");
+  const sessionElapsedSeconds = numberField(result, "sessionElapsedSeconds", "session_elapsed_seconds");
+  const turnElapsedSeconds = numberField(result, "turnElapsedSeconds", "turn_elapsed_seconds");
+  const budgetSeconds = numberField(result, "budgetSeconds", "budget_seconds");
+  const budgetRemainingSeconds = numberField(result, "budgetRemainingSeconds", "budget_remaining_seconds");
+  const budgetDeadlineUtc = field(result, "budgetDeadlineUtc", "budget_deadline_utc");
+  const compactionsObserved = numberField(result, "compactionsObserved", "compactions_observed", "compactionCount");
+  if (!currentTimeUtc && sessionElapsedSeconds === undefined && budgetRemainingSeconds === undefined) return undefined;
+  const cp = record(result.checkpoint);
+  const checkpoint = cp ? {
+    revision: numberField(cp, "revision") ?? 0,
+    status: field(cp, "status") || "in_progress",
+    goal: field(cp, "goal"),
+    completedCount: numberField(cp, "completedCount", "completed_count") ?? (Array.isArray(cp.completed) ? cp.completed.length : 0),
+    nextStepsCount: numberField(cp, "nextStepsCount", "next_steps_count") ?? (Array.isArray(cp.nextSteps) ? cp.nextSteps.length : 0),
+    updatedAtUtc: field(cp, "updatedAtUtc", "updated_at_utc"),
+  } : undefined;
+  return {
+    currentTimeUtc,
+    sessionElapsedSeconds,
+    turnElapsedSeconds,
+    budgetSeconds,
+    budgetRemainingSeconds,
+    budgetDeadlineUtc,
+    compactionsObserved,
+    ...(checkpoint ? { checkpoint } : {}),
+  };
+}
+
+function sleepDetails(input: unknown, output: unknown, status: ToolStatus): ToolSleep | undefined {
+  const args = record(input);
+  const result = structuredOutput(output);
+  const requestedSeconds = numberField(result, "requestedSeconds", "requested_seconds") ?? numberField(args, "seconds", "duration");
+  const elapsedSeconds = numberField(result, "elapsedSeconds", "elapsed_seconds");
+  const reason = field(result, "reason") || field(args, "reason");
+  const wokenBy = field(result, "wokenBy", "woken_by");
+  const currentTimeUtc = field(result, "currentTimeUtc", "current_time_utc");
+  const budgetRemainingSeconds = numberField(result, "budgetRemainingSeconds", "budget_remaining_seconds");
+  const resultStatus = field(result, "status").toLowerCase();
+  if (requestedSeconds === undefined && elapsedSeconds === undefined && !reason && !resultStatus) return undefined;
+  const state: ToolSleep["state"] = status === "error"
+    ? "error"
+    : resultStatus === "woken" || !!wokenBy
+      ? "woken"
+      : resultStatus === "completed" || status === "completed"
+        ? "completed"
+        : "running";
+  return {
+    requestedSeconds,
+    elapsedSeconds,
+    reason,
+    state,
+    wokenBy,
+    currentTimeUtc,
+    budgetRemainingSeconds,
+  };
+}
+
+function checkpointDetails(input: unknown, output: unknown): ToolCheckpoint | undefined {
+  const args = record(input);
+  const result = structuredOutput(output);
+  const cp = record(result?.checkpoint);
+  const rawAction = (field(result, "action") || field(args, "action")).toLowerCase();
+  const action: ToolCheckpoint["action"] = rawAction === "clear"
+    ? "clear"
+    : rawAction === "save"
+      ? "save"
+      : rawAction === "read"
+        ? "read"
+        : (args && ("goal" in args || "status" in args || "completed" in args || "nextSteps" in args || "notes" in args))
+          ? "save"
+          : "read";
+  const goal = field(cp, "goal") || field(args, "goal");
+  const status = field(cp, "status") || field(args, "status");
+  const completed = cp ? stringList(cp.completed) : stringList(args?.completed);
+  const nextSteps = cp ? stringList(cp.nextSteps ?? cp.next_steps) : stringList(args?.nextSteps ?? args?.next_steps);
+  const notes = field(cp, "notes") || field(args, "notes");
+  const revision = numberField(cp, "revision");
+  const updatedAtUtc = field(cp, "updatedAtUtc", "updated_at_utc");
+  const exists = typeof result?.exists === "boolean"
+    ? result.exists
+    : Boolean(cp || goal || completed.length || nextSteps.length || notes);
+  const cleared = typeof result?.cleared === "boolean" ? result.cleared : undefined;
+  return {
+    action,
+    exists,
+    ...(cleared !== undefined ? { cleared } : {}),
+    goal,
+    status,
+    completed,
+    nextSteps,
+    notes,
+    ...(revision !== undefined ? { revision } : {}),
+    updatedAtUtc,
+  };
+}
+
+function readMetaDetails(input: unknown): ToolReadMeta | undefined {
+  const args = record(input);
+  const path = field(args, "file_path", "filePath", "target_file", "path", "file");
+  if (!path) return undefined;
+  const offset = numberField(args, "offset", "start_line", "startLine", "line");
+  const limit = numberField(args, "limit", "lines", "max_lines", "maxLines");
+  return { path, ...(offset !== undefined ? { offset } : {}), ...(limit !== undefined ? { limit } : {}) };
+}
+
 function kindFor(name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], plan: ReturnType<typeof planSteps>, search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, images: ToolImage[], imagePath?: string): ToolKind {
   const lowered = name.toLowerCase().replace(/^functions\./, "");
   const action = field(input, "action").toLowerCase();
   if (lowered === "context_compaction" || lowered === "contextcompaction") return "compaction";
+  if (isOintClockName(name)) return "clock";
+  if (isOintSleepName(name)) return "sleep";
+  if (isOintCheckpointName(name)) return "checkpoint";
   if (images.length || imagePath || /^(?:image|imageview|imagegeneration|view_image|read_image)$/.test(lowered)) return "image";
   if (shell) return "terminal";
   if (/^(?:delete|delete_file|remove|remove_file|unlink|trash)$/.test(lowered)) return "delete";
   if (/^(?:write|write_file|writefile|create_file|createfile)$/.test(lowered)) return "write";
   if (diffs.length || /^(?:edit|edit_file|multiedit|multi_edit|apply_patch|patch|file_change|replace)$/.test(lowered)) return "edit";
-  if (plan || /^(?:todowrite|update_plan|updateplan|plan)$/i.test(lowered)) return "plan";
+  if (plan || isOintTodoName(name) || /^(?:todowrite|todoread|update_plan|updateplan|plan)$/i.test(lowered)) return "plan";
   if (search.files.length) return "search";
   if (search.web || search.results.length || search.page) return "web";
   if (fetch || isFetchToolName(name)) return "fetch";
@@ -619,11 +798,25 @@ function kindFor(name: string, input: unknown, output: unknown, shell: ToolPrese
   return "tool";
 }
 
-function titleFor(kind: ToolKind, name: string, input: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, agentTask: string, rawPath: string, status: ToolStatus): string {
+function titleFor(kind: ToolKind, name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, agentTask: string, rawPath: string, status: ToolStatus): string {
   const item = record(input);
   const file = field(item, "file_path", "filePath", "target_file", "notebook_path", "path", "file");
   const simple = (value: string) => (value.split(/\r?\n/, 1)[0] ?? "").trim().slice(0, 240);
   if (kind === "compaction") return status === "completed" ? t("timeline.compaction.completed") : status === "error" ? t("timeline.compaction.failed") : status === "stopped" ? t("timeline.compaction.stopped") : t("timeline.compaction.running");
+  if (kind === "clock") return field(structuredOutput(output), "currentTimeUtc", "now_utc") || "";
+  if (kind === "sleep") {
+    const seconds = numberField(item, "seconds");
+    const reason = simple(field(item, "reason"));
+    if (reason && seconds !== undefined) return `${reason} (${seconds}s)`;
+    if (reason) return reason;
+    return seconds !== undefined ? `${seconds}s` : "";
+  }
+  if (kind === "checkpoint") {
+    const out = structuredOutput(output);
+    const goal = simple(field(item, "goal") || field(record(out?.checkpoint), "goal"));
+    const action = field(item, "action") || field(out, "action");
+    return goal || action || "";
+  }
   if (kind === "terminal") return simple(displayShellCommand(shell?.command ?? ""));
   if (kind === "edit" || kind === "write" || kind === "delete" || kind === "read") return file || diffs[0]?.path || name;
   if (kind === "web" || kind === "search") return search.queries[0] || search.page || search.files[0]?.path || field(item, "pattern", "glob", "regex") || name;
@@ -711,13 +904,17 @@ function createToolPresentation(message: Message): ToolPresentation {
     || ["subAgentActivity", "collabAgentToolCall"].includes(field(item, "type")) && (typeof output !== "string" || /^\s*[\[{]/.test(output))
     || kind === "agent" && message.textTruncated && /^\s*[\[{]/.test(message.text);
   const outputText = nativeAgentOutput ? agent?.action === "dispatch" ? agent.task : agent?.action === "received" ? agent.result || agent.content : agent?.content || agent?.result || "" : outputBody(output);
-  const title = titleFor(kind, message.toolName, input, shell, diffs, search, fetch, agent?.task ?? "", rawPath, status.status);
+  const clock = kind === "clock" ? clockDetails(output) : undefined;
+  const sleep = kind === "sleep" ? sleepDetails(input, output, status.status) : undefined;
+  const checkpoint = kind === "checkpoint" ? checkpointDetails(input, output) : undefined;
+  const readMeta = kind === "read" ? readMetaDetails(input) : undefined;
+  const title = titleFor(kind, message.toolName, input, output, shell, diffs, search, fetch, agent?.task ?? "", rawPath, status.status);
   const additions = diffs.reduce((sum, value) => sum + value.additions, 0);
   const deletions = diffs.reduce((sum, value) => sum + value.deletions, 0);
   const planExplanation = planResult?.explanation ?? "";
   const completed = planResult?.steps.filter((step) => step.status === "completed").length ?? 0;
   const counts = additions + deletions ? "+" + additions + " / −" + deletions : planResult ? completed + "/" + planResult.steps.length : shell?.exitCode !== undefined ? t("timeline.exitCodeSubtitle", { code: shell.exitCode }) : "";
-  return { kind, icon: icons[kind], title, label: t(labels[kind]), displayLabel: t(labels[kind]), status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, warnings: search.warnings, note: search.note, ...(search.deferred || fetch?.deferred ? { deferred: true } : {}), ...(fetch ? { fetch } : {}), images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
+  return { kind, icon: icons[kind], title, label: t(labels[kind]), displayLabel: t(labels[kind]), status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, warnings: search.warnings, note: search.note, ...(search.deferred || fetch?.deferred ? { deferred: true } : {}), ...(fetch ? { fetch } : {}), ...(clock ? { clock } : {}), ...(sleep ? { sleep } : {}), ...(checkpoint ? { checkpoint } : {}), ...(readMeta ? { readMeta } : {}), images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
 }
 
 export function relativeProjectPath(projectRoot: string, target: string): string | null {

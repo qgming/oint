@@ -308,6 +308,7 @@ impl Launcher {
                     directory,
                     bridge,
                     options.restricted,
+                    options.persistent_mode,
                 )?;
                 args.extend(prepared.args.iter().cloned());
                 Some(prepared)
@@ -320,7 +321,11 @@ impl Launcher {
                 Backend::Claude | Backend::Antigravity | Backend::OpenCode
             )
         {
-            let server = crate::bridge::install_mcp(directory, bridge)?;
+            let server = crate::bridge::install_mcp_with_persistent(
+                directory,
+                bridge,
+                options.persistent_mode,
+            )?;
             if self.backend == Backend::Claude {
                 let mut environment = json!({});
                 for entry in server["env"].as_array().into_iter().flatten() {
@@ -412,6 +417,14 @@ impl Launcher {
                     "--session"
                 };
                 args.extend([flag.into(), context.clone()]);
+            }
+            if native_dir.is_some()
+                && let Some(system_prompt) = options
+                    .system_prompt
+                    .as_deref()
+                    .filter(|prompt| !prompt.trim().is_empty())
+            {
+                args.extend(["--append-system-prompt".into(), system_prompt.to_owned()]);
             }
         }
         let mut limits = ProcessOptions {

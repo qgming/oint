@@ -934,6 +934,7 @@ fn native_configuration_persists_and_invalid_launcher_does_not_dispatch() {
         model: "next-model".into(),
         reasoning_effort: "high".into(),
         permission_mode: "auto-edit".into(),
+        session_mode: None,
         reply,
     })
     .unwrap();
@@ -1847,4 +1848,104 @@ fn reopen_recovers_unfinished_turn_as_interrupted_without_fixture_resend() {
     );
     drop(actor);
     drop(temp);
+}
+
+#[test]
+fn persistent_status_reports_session_mode_and_saved_checkpoint() {
+    let mut case = setup();
+    let session = case.session_id.clone();
+
+    let default_status = handle(&mut case.actor, |reply| Command::PersistentStatus {
+        session: session.clone(),
+        reply,
+    })
+    .expect("read default persistent status");
+    assert_eq!(default_status.session_mode, "default");
+    assert!(!default_status.active);
+    assert!(!default_status.sleeping);
+    assert!(default_status.checkpoint.is_none());
+    assert!(default_status.todos.is_empty());
+
+    let todo_saved = super::persistent::handle_todo(
+        &case.actor.store,
+        &session,
+        &serde_json::json!({
+            "action": "write",
+            "items": [
+                { "content": "Inspect workspace", "status": "completed" },
+                { "content": "Implement oint_todo", "status": "in_progress" },
+                { "content": "Publish 1.2.3", "status": "pending" }
+            ]
+        }),
+    )
+    .expect("save session todos");
+    assert!(todo_saved.contains("\"revision\":1"));
+
+    let default_with_todos = handle(&mut case.actor, |reply| Command::PersistentStatus {
+        session: session.clone(),
+        reply,
+    })
+    .expect("read default status with todos");
+    assert_eq!(default_with_todos.todos.len(), 3);
+    assert_eq!(default_with_todos.todos[0].status, "completed");
+    assert_eq!(default_with_todos.todos[1].content, "Implement oint_todo");
+    assert_eq!(default_with_todos.todos[1].status, "in_progress");
+    assert_eq!(default_with_todos.todos[2].status, "pending");
+
+    super::persistent::handle_todo(
+        &case.actor.store,
+        &session,
+        &serde_json::json!({ "action": "clear" }),
+    )
+    .expect("clear session todos");
+    let cleared_status = handle(&mut case.actor, |reply| Command::PersistentStatus {
+        session: session.clone(),
+        reply,
+    })
+    .expect("read cleared todos status");
+    assert!(cleared_status.todos.is_empty());
+
+    handle(&mut case.actor, |reply| Command::ConfigureSession {
+        session: session.clone(),
+        backend: "pi".into(),
+        model: String::new(),
+        reasoning_effort: String::new(),
+        permission_mode: "auto-edit".into(),
+        session_mode: Some("persistent".into()),
+        reply,
+    })
+    .expect("switch session to persistent mode");
+
+    let completed = vec!["Add persistent status RPC".to_owned()];
+    let next_steps = vec!["Run full test suite".to_owned()];
+    case.actor
+        .store
+        .save_checkpoint(
+            &session,
+            "Complete integration tests",
+            "in_progress",
+            &completed,
+            &next_steps,
+            "All Rust checks green",
+        )
+        .expect("save checkpoint");
+
+    let status = handle(&mut case.actor, |reply| Command::PersistentStatus {
+        session: session.clone(),
+        reply,
+    })
+    .expect("read persistent status with checkpoint");
+    assert_eq!(status.session_mode, "persistent");
+    assert!(!status.active);
+    assert!(!status.sleeping);
+    let checkpoint = status.checkpoint.expect("checkpoint included in status");
+    assert_eq!(checkpoint.goal, "Complete integration tests");
+    assert_eq!(checkpoint.status, "in_progress");
+    assert_eq!(checkpoint.completed, vec!["Add persistent status RPC"]);
+    assert_eq!(checkpoint.next_steps, vec!["Run full test suite"]);
+    assert_eq!(checkpoint.notes, "All Rust checks green");
+    assert_eq!(checkpoint.revision, 1);
+    assert!(checkpoint.updated_at_utc.ends_with('Z'));
+
+    case.actor.shutdown().expect("shutdown actor");
 }

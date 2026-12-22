@@ -144,7 +144,11 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
         "builtinTool.oint_delegate"
         | "builtinTool.oint_team"
         | "builtinTool.oint_search"
-        | "builtinTool.oint_fetch" => {
+        | "builtinTool.oint_fetch"
+        | "builtinTool.oint_clock"
+        | "builtinTool.oint_sleep"
+        | "builtinTool.oint_checkpoint"
+        | "builtinTool.oint_todo" => {
             if !matches!(value, "true" | "false") {
                 return Err("内置工具状态无效".into());
             }
@@ -724,7 +728,7 @@ impl Workbench {
             .await
     }
 
-    /// Updates a session's backend, model, permission mode, and reasoning effort.
+    /// Updates a session's backend, model, permission mode, reasoning effort, and optional session mode.
     pub async fn configure_session(
         sys: System,
         session_id: String,
@@ -732,6 +736,7 @@ impl Workbench {
         model: String,
         permission_mode: String,
         reasoning_effort: String,
+        session_mode: Option<String>,
     ) -> Result<SessionView, String> {
         if reasoning_effort.len() > 128 {
             return Err("思考强度超出长度限制".into());
@@ -742,6 +747,9 @@ impl Workbench {
             return Err("model exceeds its length limit".into());
         }
         oint_core::PermissionMode::parse(&permission_mode).map_err(|error| error.to_string())?;
+        if let Some(ref mode) = session_mode {
+            oint_core::SessionMode::parse(mode).map_err(|error| error.to_string())?;
+        }
         current(&sys)?
             .call(false, |reply| Command::ConfigureSession {
                 session: session_id,
@@ -749,6 +757,7 @@ impl Workbench {
                 model,
                 reasoning_effort,
                 permission_mode,
+                session_mode,
                 reply,
             })
             .await
@@ -1092,6 +1101,20 @@ impl Workbench {
         bounded(&session_id, 256, "会话 ID")?;
         current(&sys)?
             .call(false, |reply| Command::CollaborationState {
+                session: session_id,
+                reply,
+            })
+            .await
+    }
+
+    /// Returns the persistent mode runtime status and saved checkpoint for a session.
+    pub async fn persistent_status(
+        sys: System,
+        session_id: String,
+    ) -> Result<PersistentStatusView, String> {
+        bounded(&session_id, 256, "会话 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::PersistentStatus {
                 session: session_id,
                 reply,
             })

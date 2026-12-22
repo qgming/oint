@@ -3,7 +3,9 @@ import { Button, Input, type CommandRef } from "nsh/base";
 import type { PasteEvent } from "nsh";
 import { CARD_ICON_BUTTON, FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
+import { ModePicker } from "./mode-picker";
 import { ModelPicker } from "./model-picker/model-picker";
+import { PermissionPicker } from "./permission-picker";
 import { SlashCommandMenu } from "./slash-commands/slash-command-menu";
 import { useSlashCommands } from "./slash-commands/use-slash-commands";
 import type { AgentCatalog, Attachment, Session } from "../workbench";
@@ -36,7 +38,7 @@ export interface ConversationComposerProps {
   onRetryQueued(id: string): void;
   onSendQueuedNow(id: string): void;
   onResumeQueued(): void;
-  onConfigure(backend: string, model: string, permission: string, reasoningEffort?: string): Promise<boolean>;
+  onConfigure(backend: string, model: string, permission: string, reasoningEffort?: string, sessionMode?: string): Promise<boolean>;
 }
 
 const QUEUE_ACTION = `h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS}`;
@@ -223,7 +225,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
             {props.error}
           </Text>
         )}
-        <View testID="composer-actions" class="flex-row items-center gap-2 px-2.5 pt-1 pb-2">
+        <View testID="composer-actions" class="flex-row items-center gap-1.5 px-2.5 pt-1 pb-2">
           <Button
             testID="composer-attach"
             class={CARD_ICON_BUTTON}
@@ -234,6 +236,33 @@ export function ConversationComposer(props: ConversationComposerProps) {
           >
             <Icon name={props.pickingAttachments ? "loader" : "plus"} size={16} class={props.pickingAttachments ? "animate-spin motion-reduce:animate-none" : ""} />
           </Button>
+          <ModePicker
+            value={props.session.sessionMode || "default"}
+            disabled={configDisabled()}
+            onChange={(sessionMode) => {
+              void props.onConfigure(
+                props.session.backend,
+                props.session.model,
+                props.session.permissionMode,
+                props.session.reasoningEffort,
+                sessionMode,
+              );
+            }}
+          />
+          <PermissionPicker
+            compact
+            value={props.session.permissionMode}
+            disabled={configDisabled()}
+            onChange={(permissionMode) => {
+              void props.onConfigure(
+                props.session.backend,
+                props.session.model,
+                permissionMode,
+                props.session.reasoningEffort,
+                props.session.sessionMode,
+              );
+            }}
+          />
           <View class="min-w-0 flex-1 flex-row justify-end">
             <ModelPicker
               session={props.session}

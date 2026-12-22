@@ -27,7 +27,24 @@
       "showAllAgents": { "en": "Show all subagents", "zh-CN": "查看所有子智能体" },
       "nativeAgent": { "en": "Native subagent", "zh-CN": "原生子智能体" },
       "diff": { "en": "Diff", "zh-CN": "差异" },
-      "diffValue": { "en": "Diff: +%{added} −%{removed}", "zh-CN": "差异: +%{added} −%{removed}" }
+      "diffValue": { "en": "Diff: +%{added} −%{removed}", "zh-CN": "差异: +%{added} −%{removed}" },
+      "persistentMode": { "en": "Persistent mode", "zh-CN": "持续模式" },
+      "todos": { "en": "To-do", "zh-CN": "待办" },
+      "persistentActive": { "en": "Active", "zh-CN": "运行中" },
+      "persistentStandby": { "en": "Standby", "zh-CN": "待启动" },
+      "persistentSleeping": { "en": "Waiting", "zh-CN": "定时等待" },
+      "persistentElapsed": { "en": "Elapsed %{duration}", "zh-CN": "已运行 %{duration}" },
+      "persistentRemaining": { "en": "Left %{duration}", "zh-CN": "剩余 %{duration}" },
+      "persistentCompactions": { "en": "Compactions %{count}", "zh-CN": "压缩 %{count} 次" },
+      "persistentSleepRemaining": { "en": "Wakes in %{duration}", "zh-CN": "约 %{duration} 后唤醒" },
+      "persistentCheckpoint": { "en": "Checkpoint #%{rev}", "zh-CN": "检查点 #%{rev}" },
+      "persistentNoCheckpoint": { "en": "No checkpoint saved yet", "zh-CN": "暂未保存检查点" },
+      "persistentCompletedCount": { "en": "%{count} done", "zh-CN": "已完成 %{count}" },
+      "persistentNextCount": { "en": "%{count} next", "zh-CN": "待办 %{count}" },
+      "checkpointStatusInProgress": { "en": "In progress", "zh-CN": "进行中" },
+      "checkpointStatusCompleted": { "en": "Done", "zh-CN": "已完成" },
+      "checkpointStatusBlocked": { "en": "Blocked", "zh-CN": "已阻塞" },
+      "checkpointStatusWaiting": { "en": "Waiting", "zh-CN": "等待中" }
     }
   }
 }

@@ -7,6 +7,12 @@ pub(super) enum ToolReply {
     Native,
 }
 
+pub(super) struct ActiveSleep {
+    started: Instant,
+    requested: Duration,
+    reason: String,
+}
+
 pub(super) struct PendingTool {
     session: String,
     turn: String,
@@ -14,6 +20,8 @@ pub(super) struct PendingTool {
     reply: ToolReply,
     result: oneshot::Receiver<Result<String, String>>,
     deadline: Instant,
+    waker: Option<mpsc::Sender<&'static str>>,
+    sleep: Option<ActiveSleep>,
 }
 
 impl Actor {
@@ -97,6 +105,97 @@ impl Actor {
             );
             return;
         }
+        if name == "oint_clock" {
+            let checkpoint = self.store.load_checkpoint(session).ok().flatten();
+            let state = self
+                .connections
+                .get(session)
+                .and_then(|connection| connection.persistent.as_ref());
+            let result = super::persistent::handle_clock(state, checkpoint.as_ref());
+            self.complete_native_tool(session, &request_id, reply, result);
+            return;
+        }
+        if name == "oint_checkpoint" {
+            let result = super::persistent::handle_checkpoint(&self.store, session, &input);
+            self.complete_native_tool(session, &request_id, reply, result);
+            return;
+        }
+        if name == "oint_todo" {
+            let persistent = self
+                .connections
+                .get(session)
+                .is_some_and(|connection| connection.persistent.is_some())
+                || self.store.overview().ok().is_some_and(|view| {
+                    view.sessions.iter().any(|record| {
+                        record.id == session
+                            && record.session_mode == oint_core::SessionMode::Persistent
+                    })
+                });
+            let result = if persistent {
+                Err("持续模式下请使用 oint_checkpoint 记录已完成项和后续步骤，不提供 oint_todo 工具。".into())
+            } else {
+                super::persistent::handle_todo(&self.store, session, &input)
+            };
+            self.complete_native_tool(session, &request_id, reply, result);
+            return;
+        }
+        if name == "oint_sleep" {
+            let (duration, reason) = match super::persistent::parse_sleep_request(&input) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    self.complete_native_tool(session, &request_id, reply, Err(error));
+                    return;
+                }
+            };
+            let budget_remaining = self
+                .connections
+                .get(session)
+                .and_then(|connection| connection.persistent.as_ref())
+                .map(|state| state.snapshot().budget_remaining_seconds)
+                .unwrap_or(super::persistent::DEFAULT_BUDGET_SECONDS);
+            let sleep_reason = reason.clone();
+            let (waker_tx, waker_rx) = mpsc::channel::<&'static str>();
+            let (sender, result) = oneshot::channel();
+            let started = Instant::now();
+            let spawned = std::thread::Builder::new()
+                .name("oint-sleep-worker".into())
+                .spawn(move || {
+                    let woken_by = match waker_rx.recv_timeout(duration) {
+                        Ok(source) => Some(source),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => Some("disconnected"),
+                    };
+                    let elapsed = started.elapsed();
+                    let remaining = budget_remaining.saturating_sub(elapsed.as_secs());
+                    let _ = sender.send(super::persistent::format_sleep_result(
+                        woken_by, duration, elapsed, &reason, remaining,
+                    ));
+                });
+            if let Err(error) = spawned {
+                self.complete_native_tool(
+                    session,
+                    &request_id,
+                    reply,
+                    Err(format!("无法启动定时等待任务：{error}")),
+                );
+                return;
+            }
+            self.native_tools.push(PendingTool {
+                session: session.into(),
+                turn,
+                request: request_id,
+                reply,
+                result,
+                deadline: Instant::now() + duration + Duration::from_secs(15),
+                waker: Some(waker_tx),
+                sleep: Some(ActiveSleep {
+                    started,
+                    requested: duration,
+                    reason: sleep_reason,
+                }),
+            });
+            return;
+        }
         if name == "oint_search" {
             let preferences = match self.store.get_preferences() {
                 Ok(preferences) => preferences,
@@ -133,6 +232,8 @@ impl Actor {
                 reply,
                 result,
                 deadline: Instant::now() + Duration::from_secs(24),
+                waker: None,
+                sleep: None,
             });
             return;
         }
@@ -172,6 +273,8 @@ impl Actor {
                 reply,
                 result,
                 deadline: Instant::now() + Duration::from_secs(24),
+                waker: None,
+                sleep: None,
             });
             return;
         }
@@ -199,7 +302,42 @@ impl Actor {
             reply,
             result,
             deadline: Instant::now() + Duration::from_secs(timeout),
+            waker: None,
+            sleep: None,
         });
+    }
+
+    pub(super) fn active_sleep(&self, session: &str) -> Option<(u64, u64, String)> {
+        self.native_tools.iter().find_map(|tool| {
+            if tool.session != session {
+                return None;
+            }
+            let sleep = tool.sleep.as_ref()?;
+            let requested = sleep.requested.as_secs().max(1);
+            let remaining = sleep
+                .requested
+                .saturating_sub(sleep.started.elapsed())
+                .as_secs();
+            Some((requested, remaining, sleep.reason.clone()))
+        })
+    }
+
+    pub(super) fn wake_session_tools(&mut self, session: &str, reason: &'static str) {
+        for tool in &mut self.native_tools {
+            if tool.session == session
+                && let Some(waker) = tool.waker.take()
+            {
+                let _ = waker.send(reason);
+            }
+        }
+    }
+
+    pub(super) fn wake_all_tools(&mut self, reason: &'static str) {
+        for tool in &mut self.native_tools {
+            if let Some(waker) = tool.waker.take() {
+                let _ = waker.send(reason);
+            }
+        }
     }
 
     pub(super) fn pump_native_tools(&mut self) {
@@ -213,8 +351,14 @@ impl Actor {
                         && connection.turn.as_deref() == Some(tool.turn.as_str())
                 });
             let outcome = if !active {
+                if let Some(waker) = tool.waker.take() {
+                    let _ = waker.send("stopped");
+                }
                 Some(Err("调用会话的轮次已结束；协作请求不会自动重放。".into()))
             } else if Instant::now() >= tool.deadline {
+                if let Some(waker) = tool.waker.take() {
+                    let _ = waker.send("timeout");
+                }
                 Some(Err(
                     "协作请求已超时；外部结果可能仍在执行，请使用原任务 ID 查询。".into(),
                 ))

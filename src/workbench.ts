@@ -15,6 +15,9 @@ import {
   type PreferenceView,
   type MessageView,
   type OverviewView,
+  type PersistentCheckpointView,
+  type PersistentStatusView,
+  type SessionTodoItemView,
   type ProjectView,
   type SessionPage as NativeSessionPage,
   type SessionView,
@@ -45,6 +48,9 @@ export type Overview = OverviewView;
 export type SessionPage = Omit<NativeSessionPage, "items"> & { items: Message[] };
 export type ChangeStamp = NativeChangeStamp;
 export type Preferences = PreferenceView[];
+export type PersistentCheckpoint = PersistentCheckpointView;
+export type PersistentStatus = PersistentStatusView;
+export type SessionTodoItem = SessionTodoItemView;
 let preferenceRequest: Promise<Preferences> | undefined;
 export type { ApprovalAnswer, CollaborationMembershipView, DirectoryPage, FileEntryView, FilePreview, GitBranchItem, GitBranchesView, TerminalChunk };
 export type Turn = TurnView;
@@ -94,8 +100,8 @@ export function configureBackend(backend: string, enabled: boolean, path: string
 export function setDefaults(backend: string, permissionMode: string): Promise<AgentCatalog> {
   return Workbench.setDefaults(backend, permissionMode);
 }
-export function configureSession(sessionId: string, backend: string, model: string, permissionMode: string, reasoningEffort = ""): Promise<Session> {
-  return Workbench.configureSession(sessionId, backend, model, permissionMode, reasoningEffort);
+export function configureSession(sessionId: string, backend: string, model: string, permissionMode: string, reasoningEffort = "", sessionMode?: string): Promise<Session> {
+  return Workbench.configureSession(sessionId, backend, model, permissionMode, reasoningEffort, sessionMode ?? null);
 }
 export function addProject(path: string): Promise<Project> {
   return Workbench.addProject(path);
@@ -222,6 +228,9 @@ export function toolInput(id: string, offset: number): Promise<string> {
 }
 export async function collaborationState(sessionId: string) {
   return Workbench.collaborationState(sessionId);
+}
+export function persistentStatus(sessionId: string): Promise<PersistentStatus> {
+  return Workbench.persistentStatus(sessionId);
 }
 export async function collaborationAction(sessionId: string, tool: CollaborationTool, input: CollaborationInput) {
   return parseCollaborationResult(await Workbench.collaborationAction(sessionId, tool, JSON.stringify(input)));

@@ -94,3 +94,110 @@ test("session status descendants sort active native agents and use only their re
   const row: StatusAgent = { ...entries[1], startedAt: 0, completedAt: 90_060_000 };
   expect(statusElapsed(row, 0)).toBe("1d 1h");
 });
+
+test("session status renders persistent mode card and unified full todo list only when persistent mode is enabled", async () => {
+  const { app, model, changed } = await openApp((m) => {
+    m.persistentStatuses.set("session-2", {
+      sessionMode: "persistent",
+      active: true,
+      sessionElapsedSeconds: 300,
+      turnElapsedSeconds: 45,
+      budgetSeconds: 1200,
+      budgetRemainingSeconds: 900,
+      budgetDeadlineUtc: "2026-12-22T10:30:00Z",
+      compactionCount: 2,
+      sleeping: true,
+      sleepRequestedSeconds: 60,
+      sleepRemainingSeconds: 25,
+      sleepReason: "等待构建队列完成",
+      checkpoint: {
+        goal: "完成端到端回归测试",
+        status: "in_progress",
+        completed: ["实现状态查询", "优化卡片布局"],
+        nextSteps: ["执行完整测试集并核对所有边界条件"],
+        notes: "已通过核心单元测试",
+        revision: 4,
+        updatedAt: 1700000000000,
+        updatedAtUtc: "2026-12-22T10:15:00Z",
+      },
+      todos: [],
+    });
+  });
+  await createProjectAndSession(app);
+
+  // In default mode, persistent section must NOT appear even if a stale checkpoint exists in storage.
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-panel");
+  expect(app.shows("id:session-status-persistent")).toBe(false);
+  expect(app.shows("id:session-status-todos")).toBe(false);
+
+  // Enable persistent mode on the session and refresh workspace state.
+  model.overview = {
+    ...model.overview,
+    sessions: model.overview.sessions.map((item) => item.id === "session-2" ? { ...item, sessionMode: "persistent" } : item),
+  };
+  changed("workspace", "session-2");
+
+  await app.waitFor("id:session-status-persistent");
+  expect(model.persistentReads).toContain("session-2");
+  expect(app.shows("id:session-status-persistent-badge")).toBe(true);
+  expect(app.shows("id:session-status-persistent-sleep")).toBe(true);
+  expect(app.shows("id:session-status-persistent-checkpoint")).toBe(true);
+  expect(app.shows("id:session-status-todos")).toBe(true);
+  expect(app.texts()).toContain("持续模式");
+  expect(app.texts()).toContain("待办");
+  expect(app.texts()).toContain("2/3");
+  expect(app.texts()).toContain("定时等待");
+  expect(app.texts()).toContain("等待构建队列完成");
+  expect(app.texts()).toContain("完成端到端回归测试");
+  expect(app.texts()).toContain("检查点 #4");
+  expect(app.texts()).toContain("实现状态查询");
+  expect(app.texts()).toContain("优化卡片布局");
+  expect(app.texts()).toContain("执行完整测试集并核对所有边界条件");
+});
+
+test("session status hides Git branch, diff, and missing-repo error when project has no Git info", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  model.gitError = "无法打开 Git 仓库，请检查项目目录和访问权限。";
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-panel");
+  await app.waitUntil(() => model.gitRequests > 0);
+  expect(app.shows("id:session-status-branch")).toBe(false);
+  expect(app.shows("id:session-status-diff")).toBe(false);
+  expect(app.shows("id:session-status-git-error")).toBe(false);
+});
+
+test("session status renders regular session todos from oint_todo in the shared todo section", async () => {
+  const { app } = await openApp((m) => {
+    m.persistentStatuses.set("session-2", {
+      sessionMode: "default",
+      active: false,
+      sessionElapsedSeconds: 0,
+      turnElapsedSeconds: 0,
+      budgetSeconds: 86400,
+      budgetRemainingSeconds: 86400,
+      budgetDeadlineUtc: "",
+      compactionCount: 0,
+      sleeping: false,
+      sleepRequestedSeconds: 0,
+      sleepRemainingSeconds: 0,
+      sleepReason: "",
+      checkpoint: null,
+      todos: [
+        { id: "t1", content: "梳理会话状态组件交互细节", status: "completed" },
+        { id: "t2", content: "实现内置 oint_todo 工具并在普通模式中提供", status: "in_progress" },
+        { id: "t3", content: "发布 1.2.3 版本与更新日志", status: "pending" },
+      ],
+    });
+  });
+  await createProjectAndSession(app);
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-todos");
+  expect(app.shows("id:session-status-persistent")).toBe(false);
+  expect(app.texts()).toContain("待办");
+  expect(app.texts()).toContain("1/3");
+  expect(app.texts()).toContain("梳理会话状态组件交互细节");
+  expect(app.texts()).toContain("实现内置 oint_todo 工具并在普通模式中提供");
+  expect(app.texts()).toContain("发布 1.2.3 版本与更新日志");
+});

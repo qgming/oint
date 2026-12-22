@@ -68,7 +68,7 @@ export function CodeBlockContent(props: {
     <Scroll
       testID={props.testID}
       class={props.maxHeightClass ?? "max-h-64"}
-      contentClass={props.contentClass ?? "px-2.5 pb-2.5"}
+      contentClass={props.contentClass ?? "px-2 py-1.5"}
     >
       <TextView
         document={document()}
@@ -76,7 +76,7 @@ export function CodeBlockContent(props: {
         classes={{
           root: "gap-0",
           codeBlock: "border-0 bg-transparent p-0",
-          codeBlockCode: "font-mono text-xs leading-5 text-foreground",
+          codeBlockCode: "font-mono text-xs leading-[18px] text-foreground",
         }}
         selectable
       />
@@ -98,7 +98,7 @@ export function CodeBlock(props: {
       class="group relative w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30"
     >
       {props.title ? (
-        <View class="flex-row items-center gap-2 px-2.5 pt-2 pb-1.5">
+        <View class="flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
           <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{props.title}</Text>
           <CopyButton value={props.code} class="-my-1 -mr-1" />
         </View>
@@ -111,7 +111,7 @@ export function CodeBlock(props: {
         code={props.code}
         language={props.language}
         maxHeightClass={props.maxHeightClass}
-        contentClass={props.title ? "px-2.5 pb-2.5" : "px-2.5 py-2.5"}
+        contentClass="px-2 py-1.5"
       />
     </View>
   );
@@ -129,21 +129,22 @@ export function DiffCodeBlock(props: { diff: ToolDiff; testID?: string }) {
       testID={props.testID}
       class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30"
     >
-      <View class="flex-row items-center gap-2 px-2.5 pt-2.5 pb-1.5">
-        <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+      <View class="flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
+        <Icon name="edit" size={13} class="text-muted-foreground" />
+        <Text class="min-w-0 flex-1 truncate font-mono text-xs font-medium text-foreground">
           {props.diff.path || t("timeline.detail.output")}
         </Text>
         <View class="shrink-0 flex-row items-center gap-1.5">
-          <Text class="text-[11px] font-medium text-[#157347] dark:text-[#3fb950]">+{props.diff.additions}</Text>
-          <Text class="text-[11px] font-medium text-[#cf222e] dark:text-[#f85149]">−{props.diff.deletions}</Text>
+          <Text class="text-[11px] font-medium tabular-nums text-[#157347] dark:text-[#3fb950]">+{props.diff.additions}</Text>
+          <Text class="text-[11px] font-medium tabular-nums text-[#cf222e] dark:text-[#f85149]">−{props.diff.deletions}</Text>
         </View>
         <CopyButton value={patch()} class="-my-1 -mr-1" />
       </View>
-      <Scroll class="max-h-96" contentClass="pb-2.5">
+      <Scroll class="max-h-96" contentClass="py-1">
         {props.diff.lines.map((line) => (
           <View
             class={
-              "min-w-0 flex-row px-2.5 " +
+              "min-w-0 flex-row px-2 " +
               (line.kind === "added"
                 ? "bg-[#157347]/12 dark:bg-[#3fb950]/16"
                 : line.kind === "removed"
@@ -153,7 +154,7 @@ export function DiffCodeBlock(props: { diff: ToolDiff; testID?: string }) {
           >
             <Text
               class={
-                "w-3.5 shrink-0 font-mono text-xs leading-5 " +
+                "w-3.5 shrink-0 font-mono text-xs leading-[18px] " +
                 (line.kind === "removed"
                   ? "text-[#cf222e] dark:text-[#f85149]"
                   : line.kind === "added"
@@ -163,7 +164,7 @@ export function DiffCodeBlock(props: { diff: ToolDiff; testID?: string }) {
             >
               {line.kind === "added" ? "+" : line.kind === "removed" ? "−" : " "}
             </Text>
-            <Text class="min-w-0 flex-1 font-mono text-xs leading-5 text-foreground">{line.text || " "}</Text>
+            <Text class="min-w-0 flex-1 font-mono text-xs leading-[18px] text-foreground">{line.text || " "}</Text>
           </View>
         ))}
       </Scroll>

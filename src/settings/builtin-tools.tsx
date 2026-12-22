@@ -29,7 +29,27 @@ const TOOLS = [
     summary: "settings.tools.fetch.summary",
     capabilities: ["settings.tools.fetch.capability1", "settings.tools.fetch.capability2", "settings.tools.fetch.capability3", "settings.tools.fetch.capability4"],
   },
-] as const satisfies readonly { id: string; label: TranslationKey; icon: "inspectorAgents" | "inspectorTeam" | "webSearch" | "webFetch"; summary: TranslationKey; capabilities: readonly TranslationKey[] }[];
+  {
+    id: "oint_clock", label: "settings.tools.clock.label", icon: "clock" as const,
+    summary: "settings.tools.clock.summary",
+    capabilities: ["settings.tools.clock.capability1", "settings.tools.clock.capability2", "settings.tools.clock.capability3"],
+  },
+  {
+    id: "oint_sleep", label: "settings.tools.sleep.label", icon: "clock3" as const,
+    summary: "settings.tools.sleep.summary",
+    capabilities: ["settings.tools.sleep.capability1", "settings.tools.sleep.capability2", "settings.tools.sleep.capability3"],
+  },
+  {
+    id: "oint_checkpoint", label: "settings.tools.checkpoint.label", icon: "notebook" as const,
+    summary: "settings.tools.checkpoint.summary",
+    capabilities: ["settings.tools.checkpoint.capability1", "settings.tools.checkpoint.capability2", "settings.tools.checkpoint.capability3"],
+  },
+  {
+    id: "oint_todo", label: "settings.tools.todo.label", icon: "plan" as const,
+    summary: "settings.tools.todo.summary",
+    capabilities: ["settings.tools.todo.capability1", "settings.tools.todo.capability2", "settings.tools.todo.capability3"],
+  },
+] as const satisfies readonly { id: string; label: TranslationKey; icon: "inspectorAgents" | "inspectorTeam" | "webSearch" | "webFetch" | "clock" | "clock3" | "notebook" | "plan"; summary: TranslationKey; capabilities: readonly TranslationKey[] }[];
 
 type ToolId = typeof TOOLS[number]["id"];
 type States = Record<ToolId, boolean>;
@@ -52,7 +72,16 @@ type CredentialState = Record<PaidSourceId, boolean>;
 const DEFAULT_SEARCH_SETTINGS: SearchSettings = { sources: ["bing", "baidu", "sogou", "360"], timeoutSeconds: "10", language: "en" };
 const DEFAULT_CREDENTIALS: CredentialState = { anysearch: false, tavily: false };
 const DEFAULT_FETCH_SETTINGS: FetchSettings = { timeoutSeconds: "10", maxChars: "8000" };
-const defaults: States = { oint_delegate: true, oint_team: true, oint_search: true, oint_fetch: true };
+const defaults: States = {
+  oint_delegate: true,
+  oint_team: true,
+  oint_search: true,
+  oint_fetch: true,
+  oint_clock: true,
+  oint_sleep: true,
+  oint_checkpoint: true,
+  oint_todo: true,
+};
 const preferenceKey = (tool: ToolId) => `builtinTool.${tool}`;
 const searchPreferenceKey = (setting: keyof SearchSettings) => `builtinTool.oint_search.${setting === "timeoutSeconds" ? "timeoutSeconds" : setting}`;
 const fetchPreferenceKey = (setting: keyof FetchSettings) => `builtinTool.oint_fetch.${setting}`;
@@ -99,7 +128,16 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
       ready.set(true);
     } catch (reason) {
       if (!disposed && current === request) {
-        states.set({ oint_delegate: false, oint_team: false, oint_search: false, oint_fetch: false });
+        states.set({
+          oint_delegate: false,
+          oint_team: false,
+          oint_search: false,
+          oint_fetch: false,
+          oint_clock: false,
+          oint_sleep: false,
+          oint_checkpoint: false,
+          oint_todo: false,
+        });
         ready.set(false);
         error.set(message(reason));
       }
@@ -300,6 +338,10 @@ function readStates(preferences: Preferences): States {
     oint_team: values.get(preferenceKey("oint_team")) !== "false",
     oint_search: values.get(preferenceKey("oint_search")) !== "false",
     oint_fetch: values.get(preferenceKey("oint_fetch")) !== "false",
+    oint_clock: values.get(preferenceKey("oint_clock")) !== "false",
+    oint_sleep: values.get(preferenceKey("oint_sleep")) !== "false",
+    oint_checkpoint: values.get(preferenceKey("oint_checkpoint")) !== "false",
+    oint_todo: values.get(preferenceKey("oint_todo")) !== "false",
   };
 }
 

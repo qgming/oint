@@ -695,15 +695,22 @@ test("CLI settings save default selections and new sessions inherit backend with
   await app.waitUntil(() => model.defaultChanges.length === 1);
   await app.press("id:settings-close");
   await createProjectAndSession(app);
-  expect(model.overview.sessions[0]).toMatchObject({ backend: "codex", model: "", permissionMode: "ask-for-approval", executionMode: "native" });
+  expect(model.overview.sessions[0]).toMatchObject({ backend: "codex", model: "", permissionMode: "ask-for-approval", sessionMode: "default", executionMode: "native" });
   expect(app.texts()).toContain("fixture-model");
-  await app.press("id:session-model");
+  expect(app.shows("id:session-mode")).toBe(true);
   expect(app.shows("id:session-permission")).toBe(true);
+  await app.press("id:session-mode");
+  expect(app.texts()).toContain("默认");
+  expect(app.texts()).toContain("持续");
+  await app.press("text:持续");
+  await app.waitUntil(() => model.overview.sessions[0].sessionMode === "persistent" && app.texts().includes("持续"));
+  await app.press("id:session-mode");
+  await app.press("text:默认");
+  await app.waitUntil(() => model.overview.sessions[0].sessionMode === "default" && app.texts().includes("默认"));
   await app.press("id:session-permission");
   expect(app.texts()).toContain("请求批准");
   await app.press("text:自动编辑");
   await app.waitUntil(() => model.overview.sessions[0].permissionMode === "auto-edit");
-  await app.press("id:session-model");
   await app.press("id:session-permission");
   await app.press("text:请求批准");
   await app.waitUntil(() => model.overview.sessions[0].permissionMode === "ask-for-approval");
@@ -803,11 +810,10 @@ test("session composer configures backend model and permissions without running 
   await app.waitUntil(() => app.enabled("id:reasoning-choice-high"));
   await app.press("id:reasoning-choice-high");
   await app.waitUntil(() => model.overview.sessions[0].reasoningEffort === "high");
-  await app.press("id:session-model");
   await app.press("id:session-permission");
   await app.press("text:完全访问");
   await app.waitUntil(() => model.overview.sessions[0].permissionMode === "full-access");
-  expect(model.sessionChanges.at(-1)).toMatchObject({ backend: "codex", model: "test-model-next", reasoningEffort: "high", permissionMode: "full-access" });
+  expect(model.sessionChanges.at(-1)).toMatchObject({ backend: "codex", model: "test-model-next", reasoningEffort: "high", permissionMode: "full-access", sessionMode: "default" });
 });
 
 test("model picker serves persisted catalogs while quietly refreshing", async () => {
@@ -860,11 +866,12 @@ test("session permissions remain configurable when the real CLI model catalog fa
   await app.press("id:model-refresh");
   await app.waitUntil(() => app.texts().includes("无法读取 CLI 模型目录"));
   expect(app.texts()).not.toContain("默认（跟随 CLI）");
+  await app.press("id:model-dismiss");
   expect(app.enabled("id:session-permission")).toBe(true);
   await app.press("id:session-permission");
   await app.press("text:完全访问");
   await app.waitUntil(() => model.overview.sessions[0].permissionMode === "full-access");
-  expect(model.sessionChanges.at(-1)).toMatchObject({ backend: "pi", model: "", reasoningEffort: "", permissionMode: "full-access" });
+  expect(model.sessionChanges.at(-1)).toMatchObject({ backend: "pi", model: "", reasoningEffort: "", permissionMode: "full-access", sessionMode: "default" });
 });
 
 test("project emoji edits persist and reopen with the saved choice checked", async () => {
@@ -1006,7 +1013,7 @@ test("backend choices exclude fixture and reject missing or disabled native back
   Object.assign(codex, { available: true, defaultModel: "fallback-model" });
   expect(backendChoices(model.catalog).filter((item) => item.value === "fixture")).toHaveLength(0);
   expect(backendChoices(model.catalog).find((item) => item.value === "claude")!.disabled).toBe(true);
-  expect(sessionDefaults(model.catalog)).toEqual({ backend: "codex", model: "", permissionMode: "ask-for-approval" });
+  expect(sessionDefaults(model.catalog)).toEqual({ backend: "codex", model: "", permissionMode: "ask-for-approval", sessionMode: "default" });
   model.catalog.defaultBackend = "pi";
   expect(sessionDefaults(model.catalog).backend).toBe("pi");
 });
@@ -1021,6 +1028,7 @@ test("navigation filters by project and archive state and groups local calendar 
     model: "",
     reasoningEffort: "",
     permissionMode: "ask-for-approval",
+    sessionMode: "default",
     executionMode: "native",
     status: "idle",
     createdAt: updatedAt,

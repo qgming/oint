@@ -150,7 +150,7 @@ test("collaboration UI: isolated session status exposes errors without fabricati
   expect(app.texts().some((content) => content.includes("隔离测试：无法读取协作状态"))).toBe(true);
   expect(app.shows("id:session-status-all-agents")).toBe(false);
   expect(app.shows("id:session-status-branch")).toBe(false);
-  expect(app.enabled("id:session-status-diff")).toBe(true);
+  expect(app.shows("id:session-status-diff")).toBe(false);
 });
 
 test("collaboration UI: isolated completed timeline collapses reasoning and expands completed tool input output", async () => {

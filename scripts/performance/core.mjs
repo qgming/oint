@@ -147,7 +147,7 @@ async function loadFunctions(variant, instrumented) {
 }
 
 function session(position) {
-  return { id: `session-${position}`, projectId: `project-${position % 16}`, title: `Session ${position}`, backend: "codex", model: "gpt-5", reasoningEffort: "medium", permissionMode: "default", executionMode: "native", status: "completed", createdAt: position, updatedAt: position + 1, archived: false, collaborationRootId: null };
+  return { id: `session-${position}`, projectId: `project-${position % 16}`, title: `Session ${position}`, backend: "codex", model: "gpt-5", reasoningEffort: "medium", permissionMode: "default", sessionMode: "default", executionMode: "native", status: "completed", createdAt: position, updatedAt: position + 1, archived: false, collaborationRootId: null };
 }
 
 function overviewFixture() {

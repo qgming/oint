@@ -19,6 +19,9 @@ function toolActivity(tool: ToolPresentation, name: string): RunStatus {
     search: t("timeline.activity.searching"), web: t("timeline.activity.searching"), fetch: t("timeline.activity.fetching"), terminal: t("timeline.activity.terminal"),
     agent: t("timeline.activity.agent"), plan: t("timeline.activity.plan"), message: t("timeline.activity.message"),
     compaction: t("timeline.activity.compaction"),
+    clock: t("timeline.activity.clock"),
+    sleep: t("timeline.activity.sleep"),
+    checkpoint: t("timeline.activity.checkpoint"),
     image: /generat/i.test(name) ? t("timeline.activity.generatingImage") : t("timeline.activity.viewingImage"),
   };
   return { label: labels[tool.kind] ?? t("timeline.activity.executing", { name: Array.from(name || t("timeline.activity.toolFallback")).slice(0, 80).join("") }), icon: tool.icon, status: tool.status === "pending" ? "pending" : "running" };

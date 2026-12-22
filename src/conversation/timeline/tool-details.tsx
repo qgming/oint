@@ -8,7 +8,8 @@ import { openLocalImage, readLocalImage, type Message } from "../../workbench";
 import { useMessageBody } from "./message-body";
 import { CodeBlockContent, CopyButton, DiffCodeBlock } from "./code-block";
 import { MarkdownView } from "./markdown-view";
-import { presentTool, safeUrl, type ToolDiff, type ToolFetch, type ToolPlan, type ToolSearchFile, type ToolSearchResult } from "./tool-presentation";
+import { CheckpointCard, ClockCard, CompactionCard, SleepCard } from "./persistent-cards";
+import { presentTool, safeUrl, type ToolDiff, type ToolFetch, type ToolPlan, type ToolReadMeta, type ToolSearchFile, type ToolSearchResult } from "./tool-presentation";
 import { Trace, TraceCollapsible, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "./trace";
 import { Hint } from "../../design/hint";
 import { locale, t } from "../../i18n";
@@ -22,6 +23,30 @@ function detailOpen(id: string) {
     detailExpansion.set(id, state);
   }
   return state;
+}
+
+function lineCount(value: string): number {
+  if (!value) return 0;
+  return value.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").length;
+}
+
+function flatParams(input: unknown): { key: string; value: string }[] | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
+  const entries = Object.entries(input as Record<string, unknown>);
+  if (!entries.length || entries.length > 8) return null;
+  const rows: { key: string; value: string }[] = [];
+  for (const [key, value] of entries) {
+    if (value === undefined || value === null) continue;
+    if (typeof value === "string") {
+      if (value.includes("\n") || value.length > 180) return null;
+      rows.push({ key, value });
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      rows.push({ key, value: String(value) });
+    } else {
+      return null;
+    }
+  }
+  return rows.length ? rows : null;
 }
 
 function outputLanguage(input: unknown): string {
@@ -161,6 +186,7 @@ function PlanDetails(props: { id: string; steps: ToolPlan; explanation: string; 
   const open = detailOpen(`plan-${props.id}`);
   const completed = () => props.steps.filter((step) => step.status === "completed").length;
   const active = () => props.steps.some((step) => step.status === "in_progress");
+  const percent = () => props.steps.length ? Math.round((completed() / props.steps.length) * 100) : 0;
 
   return (
     <Trace testID={`tool-plan-${props.id}`}>
@@ -177,24 +203,34 @@ function PlanDetails(props: { id: string; steps: ToolPlan; explanation: string; 
             <TraceDescription>{`${completed()}/${props.steps.length}`}</TraceDescription>
           </>
         }
-        contentClass="gap-2.5"
+        contentClass="gap-2"
       >
-        {!!props.explanation && <Text class="text-sm leading-6 text-muted-foreground">{props.explanation}</Text>}
-        <View class="gap-2">
-          {props.steps.map((step) => {
-            const stepStatus = step.status === "in_progress"
-              ? (props.streaming ? "running" : "pending")
-              : step.status === "pending"
-                ? "pending"
-                : undefined;
-            const icon = step.status === "completed" ? "completed" : step.status === "in_progress" ? "circleDot" : "circle";
-            return (
-              <TraceLine status={stepStatus}>
-                <TraceIcon><Icon name={icon} size={15} /></TraceIcon>
-                <TraceTitle wrap running={stepStatus === "running"}>{step.text}</TraceTitle>
-              </TraceLine>
-            );
-          })}
+        <View class="min-w-0 gap-2 rounded-lg border border-input bg-card/60 px-2.5 py-2 dark:bg-input/30">
+          <View class="h-1 w-full overflow-hidden rounded-full bg-muted/80">
+            <View class="h-full rounded-full bg-[#157347] dark:bg-[#3fb950]" style={{ width: `${percent()}%` }} />
+          </View>
+          {!!props.explanation && <Text class="text-xs leading-5 text-muted-foreground">{props.explanation}</Text>}
+          <View class="gap-1.5">
+            {props.steps.map((step) => {
+              const stepStatus = step.status === "in_progress"
+                ? (props.streaming ? "running" : "pending")
+                : step.status === "pending"
+                  ? "pending"
+                  : undefined;
+              const icon = step.status === "completed" ? "completed" : step.status === "in_progress" ? "circleDot" : "circle";
+              const iconTone = step.status === "completed"
+                ? "text-[#157347] dark:text-[#3fb950]"
+                : step.status === "in_progress"
+                  ? "text-primary"
+                  : "text-muted-foreground/70";
+              return (
+                <TraceLine status={stepStatus}>
+                  <TraceIcon><Icon name={icon} size={14} class={iconTone} /></TraceIcon>
+                  <TraceTitle wrap running={stepStatus === "running"}>{step.text}</TraceTitle>
+                </TraceLine>
+              );
+            })}
+          </View>
         </View>
       </TraceCollapsible>
     </Trace>
@@ -230,38 +266,70 @@ function SearchCard(props: {
     try { return new URL(url).hostname; } catch { return ""; }
   };
   return (
-    <View testID={`tool-search-${props.id}`} class="min-w-0 overflow-hidden rounded-xl border border-border bg-card/70 dark:bg-input/20">
-      <View class="min-w-0 flex-row items-center gap-2 px-3 pt-2.5 pb-2">
-        <Icon name="webSearch" size={16} class="text-muted-foreground" />
-        <Text class="min-w-0 flex-1 truncate text-[13px] leading-5 font-medium text-foreground">{props.queries.join(" · ") || t("timeline.detail.search")}</Text>
-        {props.results.length > 0 && <Text class="min-w-5 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-center text-[11px] leading-5 font-medium text-muted-foreground">{props.results.length}</Text>}
+    <View testID={`tool-search-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+      <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
+        <Icon name="webSearch" size={14} class="text-primary" />
+        <Text class="min-w-0 flex-1 truncate text-xs leading-5 font-medium text-foreground">
+          {props.queries.join(" · ") || t("timeline.detail.search")}
+        </Text>
+        {props.results.length > 0 && (
+          <Text class="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-3.5 font-medium tabular-nums text-muted-foreground">
+            {t("timeline.detail.resultsCount", { count: props.results.length })}
+          </Text>
+        )}
       </View>
-      {props.warnings.length > 0 && <Text class="min-w-0 px-3 pb-2 -mt-1 text-[11px] leading-4 text-[#b2802d] dark:text-[#d4ad67]">{t("timeline.detail.warnings", { warnings: props.warnings.join(t("timeline.detail.warningSeparator")) })}</Text>}
+      {props.warnings.length > 0 && (
+        <View class="min-w-0 flex-row items-start gap-1.5 border-b border-border/40 bg-[#b2802d]/10 px-2.5 py-1.5">
+          <Icon name="warning" size={12} class="mt-0.5 text-[#b2802d] dark:text-[#d4ad67]" />
+          <Text class="min-w-0 flex-1 text-[11px] leading-4 text-[#b2802d] dark:text-[#d4ad67]">
+            {t("timeline.detail.warnings", { warnings: props.warnings.join(t("timeline.detail.warningSeparator")) })}
+          </Text>
+        </View>
+      )}
       {props.results.length > 0 ? (
-        <View class="min-w-0 gap-1 px-1.5 pb-1.5">
+        <Scroll class="max-h-80" contentClass="gap-1 p-1.5">
           {props.results.map((result, position) => (
-            <View class="min-w-0 gap-0.5 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-accent/60">
+            <View class="min-w-0 gap-1 rounded-md border border-transparent px-2 py-1.5 transition-colors hover:border-border/50 hover:bg-accent/50">
               <View class="min-w-0 flex-row items-center gap-1.5">
-                <Text class="w-4 shrink-0 text-right text-[11px] leading-5 text-muted-foreground/70">{position + 1}</Text>
+                <Text class="h-4 min-w-4 shrink-0 rounded bg-muted px-1 text-center text-[10px] leading-4 font-medium tabular-nums text-muted-foreground">
+                  {position + 1}
+                </Text>
                 <Button
-                  class={`group min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md text-left ${FOCUS}`}
+                  class={`group min-w-0 flex-1 flex-row items-center gap-1.5 rounded text-left ${FOCUS}`}
                   accessibilityLabel={t("timeline.detail.open", { title: result.title || domainOf(result.url) })}
                   tooltip={<Hint text={result.url} />}
                   onPress={() => props.onOpenUrl(result.url)}
                 >
-                  <Text class="min-w-0 flex-1 truncate text-[13px] leading-5 font-medium text-foreground group-hover:text-primary">{result.title || domainOf(result.url)}</Text>
-                  {!!result.sources?.length && <Text class="shrink-0 text-[10px] leading-4 text-muted-foreground/75">{result.sources.map(sourceLabel).join(" · ")}</Text>}
-                  <Text class="min-w-0 max-w-[35%] shrink-0 truncate text-[11px] leading-4 text-muted-foreground">{displayUrl(result.url)}</Text>
+                  <Text class="min-w-0 flex-1 truncate text-xs leading-5 font-medium text-foreground group-hover:text-primary">
+                    {result.title || domainOf(result.url)}
+                  </Text>
+                  <Icon name="arrowUpRight" size={12} class="text-muted-foreground/70 group-hover:text-primary" />
                 </Button>
               </View>
-              {!!result.snippet && <View class="min-w-0 pl-[22px]"><Text class="line-clamp-3 text-xs leading-5 text-muted-foreground">{result.snippet}</Text></View>}
+              <View class="min-w-0 flex-row flex-wrap items-center gap-1.5 pl-[22px]">
+                <Text class="min-w-0 max-w-full truncate rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] leading-3.5 text-muted-foreground">
+                  {displayUrl(result.url)}
+                </Text>
+                {!!result.sources?.length && (
+                  <Text class="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] leading-3.5 font-medium text-primary/90">
+                    {result.sources.map(sourceLabel).join(" · ")}
+                  </Text>
+                )}
+              </View>
+              {!!result.snippet && (
+                <View class="min-w-0 pl-[22px]">
+                  <Text class="line-clamp-3 text-xs leading-[18px] text-muted-foreground">{result.snippet}</Text>
+                </View>
+              )}
             </View>
           ))}
-        </View>
+        </Scroll>
       ) : (
-        <View class="min-w-0 flex-row items-center gap-2 px-3 py-3">
-          {props.loading && <Icon name="loader" size={14} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
-          <Text class={`min-w-0 flex-1 text-xs leading-5 ${props.errorText ? "text-destructive" : "text-muted-foreground"}`}>{props.errorText || (props.loading ? t("timeline.detail.searching") : props.deferred ? t("timeline.detail.resultsDeferred") : t("timeline.detail.noResults"))}</Text>
+        <View class="min-w-0 flex-row items-center gap-2 px-2.5 py-2.5">
+          {props.loading && <Icon name="loader" size={13} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
+          <Text class={`min-w-0 flex-1 text-xs leading-5 ${props.errorText ? "text-destructive" : "text-muted-foreground"}`}>
+            {props.errorText || (props.loading ? t("timeline.detail.searching") : props.deferred ? t("timeline.detail.resultsDeferred") : t("timeline.detail.noResults"))}
+          </Text>
         </View>
       )}
     </View>
@@ -278,42 +346,61 @@ function FetchCard(props: {
   const target = () => safeUrl(props.fetch.url);
   const content = () => props.fetch.content.trim();
   return (
-    <View testID={`tool-fetch-${props.id}`} class="min-w-0 overflow-hidden rounded-xl border border-border bg-card/70 dark:bg-input/20">
-      <View class="min-w-0 flex-row items-start gap-2 px-3 py-2.5">
-        <Icon name="webFetch" size={16} class="mt-0.5 text-muted-foreground" />
+    <View testID={`tool-fetch-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+      <View class="min-w-0 flex-row items-start gap-2 border-b border-border/50 px-2.5 py-1.5">
+        <Icon name="webFetch" size={14} class="mt-0.5 text-primary" />
         <View class="min-w-0 flex-1 gap-0.5">
           <View class="min-w-0 flex-row items-center gap-1.5">
-            {props.fetch.url ? (
+            {props.fetch.title ? (
+              <Text class="min-w-0 flex-1 truncate text-xs leading-5 font-medium text-foreground">{props.fetch.title}</Text>
+            ) : props.fetch.url ? (
               <Button
-                class={`group min-w-0 flex-1 flex-row items-center gap-1 rounded-md text-left ${FOCUS}`}
+                class={`group min-w-0 flex-1 flex-row items-center gap-1 rounded text-left ${FOCUS}`}
                 accessibilityLabel={t("timeline.detail.openPage", { url: props.fetch.url })}
                 tooltip={<Hint text={props.fetch.url} />}
                 onPress={() => { if (target()) props.onOpenUrl(props.fetch.url); }}
               >
                 <Text class="min-w-0 flex-1 truncate font-mono text-xs leading-5 text-foreground group-hover:text-primary">{props.fetch.url}</Text>
+                <Icon name="arrowUpRight" size={12} class="text-muted-foreground/70 group-hover:text-primary" />
               </Button>
-            ) : <Text class="min-w-0 flex-1 text-xs text-muted-foreground">{t("timeline.detail.noUrl")}</Text>}
-            {props.fetch.characters > 0 && <Text class="shrink-0 text-[10px] leading-4 text-muted-foreground/75">{t("timeline.detail.characters", { count: props.fetch.characters.toLocaleString(locale()) })}</Text>}
-            {!!content() && <CopyButton value={props.fetch.content} size="sm" class="-my-1 -mr-1" />}
+            ) : (
+              <Text class="min-w-0 flex-1 text-xs text-muted-foreground">{t("timeline.detail.noUrl")}</Text>
+            )}
+            {props.fetch.characters > 0 && (
+              <Text class="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
+                {t("timeline.detail.characters", { count: props.fetch.characters.toLocaleString(locale()) })}
+              </Text>
+            )}
+            {!!content() && <CopyButton value={props.fetch.content} class="-my-1 -mr-1" />}
           </View>
-          {!!props.fetch.title && <Text class="min-w-0 truncate text-[11px] leading-4 text-muted-foreground">{props.fetch.title}</Text>}
+          {!!props.fetch.title && !!props.fetch.url && (
+            <Button
+              class={`group max-w-full min-w-0 self-start flex-row items-center gap-1 rounded text-left ${FOCUS}`}
+              accessibilityLabel={t("timeline.detail.openPage", { url: props.fetch.url })}
+              tooltip={<Hint text={props.fetch.url} />}
+              onPress={() => { if (target()) props.onOpenUrl(props.fetch.url); }}
+            >
+              <Text class="min-w-0 truncate font-mono text-[11px] leading-4 text-muted-foreground group-hover:text-primary">{props.fetch.url}</Text>
+              <Icon name="arrowUpRight" size={11} class="text-muted-foreground/70 group-hover:text-primary" />
+            </Button>
+          )}
         </View>
       </View>
       {props.errorText ? (
-        <View class="min-w-0 flex-row items-start gap-2 border-t border-border/60 px-3 py-2.5">
+        <View class="min-w-0 flex-row items-start gap-2 px-2.5 py-2">
           <Icon name="circleAlert" size={14} class="mt-0.5 text-destructive" />
           <Text role="alert" class="min-w-0 flex-1 text-xs leading-5 text-destructive">{props.errorText}</Text>
         </View>
       ) : content() ? (
-        <View class="border-t border-border/60">
-          <Scroll class="max-h-80" contentClass="px-3 py-2.5">
-            <TextView markdown={props.fetch.content} links="open" selectable class="text-[13px] leading-6 text-foreground" />
-          </Scroll>
-        </View>
+        <Scroll class="max-h-80" contentClass="px-2.5 py-2">
+          <TextView markdown={props.fetch.content} links="open" selectable class="text-xs leading-[19px] text-foreground" />
+        </Scroll>
       ) : (
-        <View class="min-w-0 flex-row items-center gap-2 border-t border-border/60 px-3 py-2.5">
-          {props.loading && <Icon name="loader" size={14} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
-          <Text class="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">{props.loading ? t("timeline.detail.readingPage") : props.fetch.deferred ? t("timeline.detail.pageDeferred") : t("timeline.detail.noContent")}</Text>
+        <View class="min-w-0 flex-row items-center gap-2 px-2.5 py-2">
+          {props.loading && <Icon name="loader" size={13} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
+          <Text class="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">
+            {props.loading ? t("timeline.detail.readingPage") : props.fetch.deferred ? t("timeline.detail.pageDeferred") : t("timeline.detail.noContent")}
+          </Text>
         </View>
       )}
     </View>
@@ -343,66 +430,119 @@ function SearchDetails(props: {
   }
 
   return (
-    <View testID={`tool-search-${props.id}`} class="min-w-0 gap-2.5">
-      {props.queries.length > 0 && (
-        <Text class="text-sm leading-6 text-foreground">{props.queries.join("\n")}</Text>
-      )}
-      {!!props.page && (
-        <Button
-          class={`self-start rounded-md text-left text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground ${FOCUS}`}
-          onPress={() => props.onOpenUrl(props.page!)}
-        >
-          <Text class="max-w-full truncate">{props.page}</Text>
-        </Button>
-      )}
-      {props.results.length > 0 && (
-        <Trace>
-          <TraceCollapsible
-            open={sourcesOpen() ?? false}
-            onToggle={() => sourcesOpen.set(!sourcesOpen())}
-            accessibilityLabel={t("timeline.detail.sourcesCount", { count: props.results.length })}
-            trigger={
-              <>
-                <TraceIcon><Icon name="globe" size={16} /></TraceIcon>
-                <TraceTitle>{t("timeline.detail.sources")}</TraceTitle>
-                <TraceDescription>{String(props.results.length)}</TraceDescription>
-              </>
-            }
+    <View testID={`tool-search-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+      <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
+        <Icon name="search" size={14} class="text-muted-foreground" />
+        <Text class="min-w-0 flex-1 truncate font-mono text-xs font-medium text-foreground">
+          {props.queries.join(" · ") || props.page || t("timeline.tool.search")}
+        </Text>
+        {props.files.length > 0 && (
+          <Text class="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
+            {t("timeline.detail.fileMatchesCount", { count: props.files.length })}
+          </Text>
+        )}
+      </View>
+
+      <View class="min-w-0 gap-2 p-2">
+        {!!props.page && (
+          <Button
+            class={`self-start rounded text-left font-mono text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground ${FOCUS}`}
+            onPress={() => props.onOpenUrl(props.page!)}
           >
-            <Trace class="gap-2.5">
-              {props.results.map((result) => {
-                const domain = domainOf(result.url);
-                return (
-                  <View class="min-w-0 gap-0.5">
-                    <Button
-                      class={`max-w-full min-w-0 self-start flex-row items-center gap-2 rounded-md text-left text-muted-foreground transition-colors hover:text-foreground ${FOCUS}`}
-                      onPress={() => props.onOpenUrl(result.url)}
-                    >
-                      <TraceIcon><Icon name="globe" size={15} /></TraceIcon>
-                      <TraceTitle>{result.title || domain || result.url}</TraceTitle>
-                      <TraceIcon class="-ml-1"><Icon name="arrowUpRight" size={14} /></TraceIcon>
-                    </Button>
-                    {!!domain && <Text class="text-xs text-muted-foreground">{domain}</Text>}
-                    {!!result.snippet && <Text class="text-sm leading-6 text-muted-foreground">{result.snippet}</Text>}
-                  </View>
-                );
-              })}
-            </Trace>
-          </TraceCollapsible>
-        </Trace>
-      )}
-      {props.files.length > 0 && (
-        <View class="gap-2">
-          {props.files.map((file) => (
-            <View class="min-w-0 gap-0.5">
-              <View class="flex-row items-center gap-2 text-muted-foreground">
-                <TraceIcon><Icon name="fileText" size={15} /></TraceIcon>
-                <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{file.path}</Text>
+            <Text class="max-w-full truncate">{props.page}</Text>
+          </Button>
+        )}
+
+        {props.results.length > 0 && (
+          <Trace>
+            <TraceCollapsible
+              open={sourcesOpen() ?? false}
+              onToggle={() => sourcesOpen.set(!sourcesOpen())}
+              accessibilityLabel={t("timeline.detail.sourcesCount", { count: props.results.length })}
+              trigger={
+                <>
+                  <TraceIcon><Icon name="globe" size={15} /></TraceIcon>
+                  <TraceTitle>{t("timeline.detail.sources")}</TraceTitle>
+                  <TraceDescription>{String(props.results.length)}</TraceDescription>
+                </>
+              }
+            >
+              <Trace class="gap-2">
+                {props.results.map((result) => {
+                  const domain = domainOf(result.url);
+                  return (
+                    <View class="min-w-0 gap-0.5">
+                      <Button
+                        class={`max-w-full min-w-0 self-start flex-row items-center gap-1.5 rounded text-left text-muted-foreground transition-colors hover:text-foreground ${FOCUS}`}
+                        onPress={() => props.onOpenUrl(result.url)}
+                      >
+                        <TraceIcon><Icon name="globe" size={14} /></TraceIcon>
+                        <TraceTitle>{result.title || domain || result.url}</TraceTitle>
+                        <TraceIcon class="-ml-0.5"><Icon name="arrowUpRight" size={13} /></TraceIcon>
+                      </Button>
+                      {!!domain && <Text class="text-[11px] text-muted-foreground">{domain}</Text>}
+                      {!!result.snippet && <Text class="text-xs leading-5 text-muted-foreground">{result.snippet}</Text>}
+                    </View>
+                  );
+                })}
+              </Trace>
+            </TraceCollapsible>
+          </Trace>
+        )}
+
+        {props.files.length > 0 ? (
+          <Scroll class="max-h-72" contentClass="gap-1">
+            {props.files.map((file) => (
+              <View class="min-w-0 gap-0.5 rounded-md bg-muted/30 px-2 py-1">
+                <View class="flex-row items-center gap-1.5">
+                  <Icon name="fileText" size={13} class="text-muted-foreground" />
+                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{file.path}</Text>
+                </View>
+                {!!file.snippet && (
+                  <Text class="pl-[18px] font-mono text-[11px] leading-[17px] text-muted-foreground">{file.snippet}</Text>
+                )}
               </View>
-              {!!file.snippet && <Text class="pl-6 font-mono text-xs leading-5 text-muted-foreground">{file.snippet}</Text>}
-            </View>
-          ))}
-        </View>
+            ))}
+          </Scroll>
+        ) : !props.results.length && !props.page ? (
+          <Text class={`text-xs leading-5 ${props.errorText ? "text-destructive" : "text-muted-foreground"}`}>
+            {props.errorText || (props.loading ? t("timeline.detail.searching") : t("timeline.detail.noResults"))}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function ReadFileCard(props: { id: string; meta?: ToolReadMeta; title: string; outputText: string; language: string }) {
+  const path = () => props.meta?.path || props.title || t("timeline.tool.read");
+  const rangeLabel = () => {
+    const offset = props.meta?.offset;
+    const limit = props.meta?.limit;
+    if (offset !== undefined && limit !== undefined) return `L${offset}–${offset + Math.max(0, limit - 1)}`;
+    if (offset !== undefined) return `L${offset}+`;
+    if (limit !== undefined) return `1–${limit}`;
+    return "";
+  };
+  const lines = () => lineCount(props.outputText);
+
+  return (
+    <View testID={`tool-read-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+      <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
+        <Icon name="fileText" size={13} class="text-muted-foreground" />
+        <Text class="min-w-0 flex-1 truncate font-mono text-xs font-medium text-foreground">{path()}</Text>
+        {!!rangeLabel() && (
+          <Text class="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-3.5 text-muted-foreground">{rangeLabel()}</Text>
+        )}
+        {lines() > 0 && (
+          <Text class="shrink-0 rounded-full bg-muted/70 px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
+            {t("timeline.detail.linesCount", { count: lines() })}
+          </Text>
+        )}
+        {!!props.outputText && <CopyButton value={props.outputText} class="-my-1 -mr-1" />}
+      </View>
+      {!!props.outputText && (
+        <CodeBlockContent code={props.outputText} language={props.language} contentClass="px-2 py-1.5" maxHeightClass="max-h-72" />
       )}
     </View>
   );
@@ -428,8 +568,13 @@ export function ToolDetails(props: {
     if (typeof detail().input === "string") return raw;
     try { return JSON.stringify(detail().input, null, 2) ?? raw; } catch { return raw; }
   });
+  const paramRows = computed(() => flatParams(detail().input));
   const special = () => Boolean(
     detail().kind === "compaction" ||
+    detail().clock ||
+    detail().sleep ||
+    detail().checkpoint ||
+    (detail().kind === "read" && (!!detail().readMeta || !!detail().outputText)) ||
     detail().shell ||
     detail().diffs.length ||
     detail().plan?.length ||
@@ -445,34 +590,75 @@ export function ToolDetails(props: {
   const showOutputHeader = () => detail().kind === "tool" || detail().kind === "mcp";
   const showRawOutput = () => !special() && !!detail().outputText;
   const outputHeaderLabel = () => showOutputHeader() ? t("timeline.detail.output") : (detail().title || t("timeline.detail.output"));
+  const shellOutputLines = () => detail().shell?.output ? lineCount(detail().shell!.output) : 0;
+  const rawOutputLines = () => detail().outputText ? lineCount(detail().outputText) : 0;
 
   return (
     <View class="min-w-0 gap-2">
       {detail().shell && (
         <View testID={`tool-command-${props.message.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
-          <View class="flex-row items-center gap-2 px-2.5 pt-2 pb-1.5">
+          <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
+            <Icon name="terminal" size={13} class="text-muted-foreground" />
             <Text class="shrink-0 text-xs font-medium text-foreground">{t("timeline.detail.fullCommand")}</Text>
             {!!detail().shell!.cwd && (
               <View class="min-w-0 flex-1 flex-row items-center gap-1">
-                <Icon name="folderOpen" size={12} class="shrink-0 text-muted-foreground" />
+                <Icon name="folderOpen" size={12} class="shrink-0 text-muted-foreground/80" />
                 <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{detail().shell!.cwd}</Text>
               </View>
             )}
             {!detail().shell!.cwd && <View class="min-w-0 flex-1" />}
+            {detail().shell!.exitCode !== undefined && (
+              <Text
+                class={
+                  "shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-3.5 font-medium " +
+                  (detail().shell!.exitCode === 0
+                    ? "bg-[#157347]/12 text-[#157347] dark:bg-[#3fb950]/16 dark:text-[#3fb950]"
+                    : "bg-destructive/12 text-destructive")
+                }
+              >
+                {t("timeline.detail.exitCodePill", { code: detail().shell!.exitCode! })}
+              </Text>
+            )}
             <CopyButton value={detail().shell!.command} class="-my-1 -mr-1" />
           </View>
-          <CodeBlockContent code={detail().shell!.command} language="bash" contentClass="px-2.5 pb-2.5" maxHeightClass="max-h-48" />
+          <CodeBlockContent code={detail().shell!.command} language="bash" contentClass="px-2 py-1.5" maxHeightClass="max-h-40" />
           {!!detail().shell!.output && (
             <>
-              <View class="h-px bg-border/70" />
-              <View class="flex-row items-center gap-2 px-2.5 pt-2 pb-1.5">
-                <Text class="min-w-0 flex-1 text-xs font-medium text-foreground">{t("timeline.detail.output")}</Text>
+              <View class="flex-row items-center gap-2 border-t border-border/60 bg-muted/20 px-2.5 py-1">
+                <Text class="min-w-0 flex-1 text-[11px] font-medium text-muted-foreground">{t("timeline.detail.output")}</Text>
+                {shellOutputLines() > 1 && (
+                  <Text class="shrink-0 rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
+                    {t("timeline.detail.linesCount", { count: shellOutputLines() })}
+                  </Text>
+                )}
                 <CopyButton value={detail().shell!.output} class="-my-1 -mr-1" />
               </View>
-              <CodeBlockContent code={detail().shell!.output} language="text" contentClass="px-2.5 pb-2.5" maxHeightClass="max-h-72" />
+              <CodeBlockContent code={detail().shell!.output} language="text" contentClass="px-2 py-1.5" maxHeightClass="max-h-72" />
             </>
           )}
         </View>
+      )}
+
+      {detail().clock && (
+        <ClockCard id={props.message.id} clock={detail().clock!} />
+      )}
+
+      {detail().sleep && (
+        <SleepCard id={props.message.id} sleep={detail().sleep!} errorText={detail().status === "error" ? detail().outputText : ""} />
+      )}
+
+      {detail().checkpoint && (
+        <CheckpointCard id={props.message.id} checkpoint={detail().checkpoint!} errorText={detail().status === "error" ? detail().outputText : ""} />
+      )}
+
+      {detail().kind === "read" && (!!detail().readMeta || !!detail().outputText) && (
+        <ReadFileCard
+          id={props.message.id}
+          meta={detail().readMeta}
+          title={detail().title}
+          outputText={detail().outputText}
+          language={outputLanguage(input.text())}
+        />
       )}
 
       {!!detail().plan?.length && (
@@ -480,7 +666,7 @@ export function ToolDetails(props: {
       )}
 
       {detail().kind === "compaction" && !!detail().outputText && (
-        <MarkdownView markdown={detail().outputText} muted />
+        <CompactionCard id={props.message.id} text={detail().outputText} />
       )}
 
       {(detail().queries.length > 0 || detail().results.length > 0 || detail().files.length > 0 || !!detail().page) && (
@@ -523,10 +709,33 @@ export function ToolDetails(props: {
         </View>
       )}
 
-      {!!detail().agent && (
-        <View class="min-w-0 gap-2">
-          {!!detail().agent!.task && <MarkdownView markdown={detail().agent!.task} muted />}
-          {!!detail().agent!.result && <MarkdownView markdown={detail().agent!.result} muted />}
+      {!!detail().agent && (!!detail().agent!.task || !!detail().agent!.result) && (
+        <View testID={`tool-agent-${props.message.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+          <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
+            <Icon name="inspectorAgents" size={14} class="text-primary" />
+            <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+              {detail().agent!.name ? `@${detail().agent!.name}` : t("timeline.agent.fallback")}
+            </Text>
+            {!!detail().agent!.status && (
+              <Text class="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-3.5 text-muted-foreground">
+                {detail().agent!.status}
+              </Text>
+            )}
+          </View>
+          <View class="min-w-0 gap-2 px-2.5 py-2">
+            {!!detail().agent!.task && (
+              <View class="min-w-0 gap-1">
+                <Text class="text-[10px] font-medium text-muted-foreground">{t("timeline.detail.agentTask")}</Text>
+                <MarkdownView markdown={detail().agent!.task} muted />
+              </View>
+            )}
+            {!!detail().agent!.result && (
+              <View class={`min-w-0 gap-1 ${detail().agent!.task ? "border-t border-border/50 pt-2" : ""}`}>
+                <Text class="text-[10px] font-medium text-muted-foreground">{t("timeline.detail.agentReply")}</Text>
+                <MarkdownView markdown={detail().agent!.result} muted />
+              </View>
+            )}
+          </View>
         </View>
       )}
 
@@ -534,21 +743,41 @@ export function ToolDetails(props: {
         <View class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
           {showRawInput() && (
             <>
-              <View class="flex-row items-center gap-2 px-2.5 pt-2 pb-1.5">
-                <Text class="min-w-0 flex-1 text-xs font-medium text-foreground">{t("timeline.detail.input")}</Text>
+              <View class="flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
+                <Icon name={detail().kind === "mcp" ? "plug" : "wrench"} size={13} class="text-muted-foreground" />
+                <Text class="min-w-0 flex-1 text-xs font-medium text-foreground">
+                  {paramRows() ? t("timeline.detail.parameters") : t("timeline.detail.input")}
+                </Text>
                 <CopyButton value={formattedInput()} class="-my-1 -mr-1" />
               </View>
-              <CodeBlockContent code={formattedInput()} language="json" contentClass="px-2.5 pb-2.5" maxHeightClass="max-h-64" />
+              {paramRows() ? (
+                <View class="min-w-0 gap-1 px-2.5 py-2">
+                  {paramRows()!.map((row) => (
+                    <View class="min-w-0 flex-row items-baseline gap-2">
+                      <Text class="shrink-0 rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{row.key}</Text>
+                      <Text class="min-w-0 flex-1 font-mono text-xs leading-[18px] text-foreground">{row.value}</Text>
+                    </View>
+                  ))}
+                </View>
+              ) : (
+                <CodeBlockContent code={formattedInput()} language="json" contentClass="px-2 py-1.5" maxHeightClass="max-h-64" />
+              )}
             </>
           )}
-          {showRawInput() && showRawOutput() && <View class="h-px bg-border/70" />}
           {showRawOutput() && (
             <>
-              <View class="flex-row items-center gap-2 px-2.5 pt-2 pb-1.5">
-                <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{outputHeaderLabel()}</Text>
+              <View class={`flex-row items-center gap-2 px-2.5 ${showRawInput() ? "border-t border-border/60 bg-muted/20 py-1" : "border-b border-border/50 py-1.5"}`}>
+                <Text class={`min-w-0 flex-1 truncate font-medium ${showRawInput() ? "text-[11px] text-muted-foreground" : "text-xs text-foreground"}`}>
+                  {outputHeaderLabel()}
+                </Text>
+                {rawOutputLines() > 1 && (
+                  <Text class="shrink-0 rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
+                    {t("timeline.detail.linesCount", { count: rawOutputLines() })}
+                  </Text>
+                )}
                 <CopyButton value={detail().outputText} class="-my-1 -mr-1" />
               </View>
-              <CodeBlockContent code={detail().outputText} language={outputLanguage(input.text())} contentClass="px-2.5 pb-2.5" maxHeightClass="max-h-72" />
+              <CodeBlockContent code={detail().outputText} language={outputLanguage(input.text())} contentClass="px-2 py-1.5" maxHeightClass="max-h-72" />
             </>
           )}
         </View>

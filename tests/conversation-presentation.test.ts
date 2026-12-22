@@ -673,15 +673,102 @@ test("model picker immediately renders prewarmed CLI models, truncates long name
   // Prewarmed label is truncated to 20 characters + ellipsis, with reasoning effort right beside it.
   expect(app.texts()).toContain("Claude Opus 4.6 Thin…");
   expect(app.texts()).toContain("High");
-  // Permission picker is NOT on the main composer bar; it lives inside the model picker popup.
-  expect(app.shows("id:session-permission")).toBe(false);
+  // Mode picker and permission picker live directly on the composer bar, to the right of composer-attach.
+  expect(app.shows("id:session-mode")).toBe(true);
+  expect(app.shows("id:session-permission")).toBe(true);
+  const attachLayout = app.layout("id:composer-attach")!;
+  const modeLayout = app.layout("id:session-mode")!;
+  const permissionLayout = app.layout("id:session-permission")!;
+  const modelLayout = app.layout("id:session-model")!;
+  expect(attachLayout.x).toBeLessThan(modeLayout.x);
+  expect(modeLayout.x).toBeLessThan(permissionLayout.x);
+  expect(permissionLayout.x).toBeLessThan(modelLayout.x);
   await app.press("id:session-model");
   await app.waitFor("id:model-picker-footer");
-  expect(app.shows("id:session-permission")).toBe(true);
   expect(app.enabled("id:model-choice-claude-opus-4-6-thinking-preview")).toBe(true);
   changed();
   await app.waitFor("id:model-picker-footer");
   expect(app.shows("id:session-model")).toBe(true);
   expect(app.shows("id:session-permission")).toBe(true);
   await app.press("id:model-dismiss");
+});
+
+test("persistent clock, sleep, and checkpoint tools expand into structured cards instead of raw JSON", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+
+  const clockOutput = JSON.stringify({
+    status: "ok",
+    currentTimeUtc: "2026-12-22T10:00:00Z",
+    sessionElapsedSeconds: 120,
+    turnElapsedSeconds: 30,
+    budgetSeconds: 600,
+    budgetRemainingSeconds: 480,
+    budgetDeadlineUtc: "2026-12-22T10:08:00Z",
+    compactionsObserved: 1,
+  });
+  const sleepInput = JSON.stringify({ seconds: 45, reason: "等待后台任务就绪" });
+  const sleepOutput = JSON.stringify({
+    status: "completed",
+    wokenBy: null,
+    requestedSeconds: 45,
+    elapsedSeconds: 45,
+    reason: "等待后台任务就绪",
+    currentTimeUtc: "2026-12-22T10:00:45Z",
+    budgetRemainingSeconds: 435,
+  });
+  const checkpointInput = JSON.stringify({
+    action: "save",
+    goal: "重构工具卡片展示",
+    status: "in_progress",
+    completed: ["实现时钟卡片", "实现休眠卡片"],
+    nextSteps: ["补齐单元测试"],
+    notes: "保持与 Diff 卡片风格一致",
+  });
+  const checkpointOutput = JSON.stringify({
+    status: "ok",
+    action: "save",
+    checkpoint: {
+      goal: "重构工具卡片展示",
+      status: "in_progress",
+      completed: ["实现时钟卡片", "实现休眠卡片"],
+      nextSteps: ["补齐单元测试"],
+      notes: "保持与 Diff 卡片风格一致",
+      revision: 2,
+      updatedAtUtc: "2026-12-22T10:01:00Z",
+    },
+  });
+
+  model.messages.set("session-2", [
+    msg("u1", 1, "user", "持续推进并记录进度"),
+    msg("c1", 2, "tool", clockOutput, { toolName: "oint_clock", toolStatus: "completed", toolInput: "{}", toolInputBytes: 2 }),
+    msg("s1", 3, "tool", sleepOutput, { toolName: "oint_sleep", toolStatus: "completed", toolInput: sleepInput, toolInputBytes: sleepInput.length }),
+    msg("k1", 4, "tool", checkpointOutput, { toolName: "oint_checkpoint", toolStatus: "completed", toolInput: checkpointInput, toolInputBytes: checkpointInput.length }),
+    msg("a1", 5, "assistant", "阶段工作已更新。"),
+  ]);
+
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:process-turn-1");
+  await app.press("id:process-turn-1");
+  await app.waitFor("id:tool-group-c1");
+  await app.press("id:tool-group-c1");
+
+  await app.waitFor("id:trace-step-c1");
+  await app.press("id:trace-step-c1");
+  await app.waitFor("id:tool-clock-c1");
+  expect(app.texts()).toContain("2026-12-22 10:00:00 UTC");
+  expect(app.texts()).toContain("会话时长");
+
+  await app.press("id:trace-step-s1");
+  await app.waitFor("id:tool-sleep-s1");
+  expect(app.texts()).toContain("等待后台任务就绪");
+  expect(app.texts()).toContain("计划时长");
+
+  await app.press("id:trace-step-k1");
+  await app.waitFor("id:tool-checkpoint-k1");
+  expect(app.texts()).toContain("重构工具卡片展示");
+  expect(app.texts()).toContain("实现时钟卡片");
+  expect(app.texts()).toContain("补齐单元测试");
+  expect(app.texts()).toContain("保持与 Diff 卡片风格一致");
+  expect(app.texts().some((text) => text.includes("\"sessionElapsedSeconds\""))).toBe(false);
 });

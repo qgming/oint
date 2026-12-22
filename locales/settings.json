@@ -105,6 +105,34 @@
         "capability3": { "en": "Limits request time and returned text length", "zh-CN": "限制请求时间和返回文本长度" },
         "capability4": { "en": "Does not run page scripts or follow redirects", "zh-CN": "不执行页面脚本或跟随重定向" }
       },
+      "clock": {
+        "label": { "en": "Persistent clock", "zh-CN": "持续时钟" },
+        "summary": { "en": "Gives the Agent accurate wall-clock UTC time, elapsed duration, and remaining 24-hour budget in Persistent Mode.", "zh-CN": "在持续模式下为 Agent 提供准确的 UTC 时间、已运行耗时以及 24 小时剩余预算。" },
+        "capability1": { "en": "Available automatically when Persistent Mode is enabled", "zh-CN": "开启持续模式后自动提供给所有 CLI" },
+        "capability2": { "en": "Reports current UTC timestamp and elapsed session/turn time", "zh-CN": "返回当前 UTC 时间与会话/当前轮已运行耗时" },
+        "capability3": { "en": "Tracks remaining 24-hour budget and compaction count", "zh-CN": "追踪 24 小时剩余运行预算与上下文压缩次数" }
+      },
+      "sleep": {
+        "label": { "en": "Preemptible sleep", "zh-CN": "可中断等待" },
+        "summary": { "en": "Lets the Agent pause between long-running polling intervals (up to 1 hour per call) without blocking cancellation.", "zh-CN": "让 Agent 在长时轮询间隔之间安全等待（单次最长 1 小时），且随时可被停止或取消中断。" },
+        "capability1": { "en": "Available automatically when Persistent Mode is enabled", "zh-CN": "开启持续模式后自动提供给所有 CLI" },
+        "capability2": { "en": "Supports 1 to 3600 seconds per wait with an optional reason", "zh-CN": "单次支持 1 至 3600 秒定时等待并可记录等待原因" },
+        "capability3": { "en": "Wakes immediately when the user stops or cancels the turn", "zh-CN": "用户停止或取消任务时立即唤醒中断" }
+      },
+      "checkpoint": {
+        "label": { "en": "Progress checkpoint", "zh-CN": "进度检查点" },
+        "summary": { "en": "Persists structured goal, done/remaining steps, blockers, and verification notes in SQLite so progress survives context compaction and restarts.", "zh-CN": "将目标、已完成/待办步骤、阻塞项与验证记录持久化到 SQLite，使进度在上下文压缩或重启后可无缝恢复。" },
+        "capability1": { "en": "Available automatically when Persistent Mode is enabled", "zh-CN": "开启持续模式后自动提供给所有 CLI" },
+        "capability2": { "en": "Supports read, save, and clear actions per session", "zh-CN": "按会话支持读取、保存与清除结构化检查点" },
+        "capability3": { "en": "Automatically re-injected after context compaction", "zh-CN": "上下文压缩完成后自动重新注入恢复状态" }
+      },
+      "todo": {
+        "label": { "en": "Session to-do list", "zh-CN": "会话待办清单" },
+        "summary": { "en": "Lets the Agent maintain a persistent per-session to-do list in regular modes and syncs progress to the Conversation Status panel.", "zh-CN": "在普通模式下为 Agent 提供按会话持久化的待办清单，并同步展示在会话状态面板中。" },
+        "capability1": { "en": "Available to all CLIs in regular (non-persistent) modes", "zh-CN": "在普通模式下自动提供给所有 CLI（持续模式改用进度检查点）" },
+        "capability2": { "en": "Tracks pending, in-progress, and completed task items", "zh-CN": "支持待处理、进行中、已完成三种待办状态" },
+        "capability3": { "en": "Persists to SQLite and displays in the Conversation Status popover", "zh-CN": "持久化存储在本地数据库，并实时显示在会话状态面板中" }
+      },
       "source": {
         "bing": { "en": "Bing", "zh-CN": "Bing" },
         "bingDescription": { "en": "Bing web search", "zh-CN": "Bing 网页搜索" },

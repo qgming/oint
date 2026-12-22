@@ -9,6 +9,10 @@
       "askForApproval": { "en": "Ask for approval", "zh-CN": "请求批准" },
       "autoEdit": { "en": "Auto edit", "zh-CN": "自动编辑" },
       "fullAccess": { "en": "Full access", "zh-CN": "完全访问" }
+    },
+    "mode": {
+      "default": { "en": "Default", "zh-CN": "默认" },
+      "persistent": { "en": "Persistent", "zh-CN": "持续" }
     }
   },
   "conversation": {

@@ -14,7 +14,8 @@ pub use model::{
     MAX_MESSAGE_ATTACHMENT_BYTES, MAX_MESSAGE_ATTACHMENTS, MAX_PAGE_ITEMS, MAX_PENDING_APPROVALS,
     MAX_PREVIEW_BYTES, MAX_READ_BYTES, Message, MessageAttachment, MessagePage,
     NativeTranscriptImportMessage, NativeTranscriptMessage, NativeTranscriptPage, Overview,
-    PermissionMode, Project, Session, SessionStatus, Turn, TurnConfiguration, TurnStatus,
+    PermissionMode, PersistentCheckpoint, Project, Session, SessionMode, SessionStatus,
+    SessionTodoItem, SessionTodoList, Turn, TurnConfiguration, TurnStatus,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -34,12 +35,13 @@ pub use collaboration::Participant;
 mod native_context;
 pub use native_context::{NativeContextHistory, NativeContextMessage};
 mod native_transcript;
+mod persistent;
 mod project_icons;
 mod timeline;
 
 pub use timeline::ToolUpdate;
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const DEFAULT_MODEL: &str = "";
 const DEFAULT_PERMISSION_MODE: PermissionMode = PermissionMode::AskForApproval;
 pub const DEFAULT_SESSION_TITLE: &str = "新会话";
@@ -222,7 +224,7 @@ impl Workbench {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut sessions_stmt = connection.prepare(
-            "SELECT id, project_id, title, backend, model, permission_mode, execution_mode, status, created_at, updated_at, archived, reasoning_effort
+            "SELECT id, project_id, title, backend, model, permission_mode, execution_mode, status, created_at, updated_at, archived, reasoning_effort, session_mode
              FROM sessions ORDER BY created_at ASC, id ASC",
         )?;
         let sessions = sessions_stmt
@@ -412,6 +414,7 @@ impl Workbench {
             reasoning_effort: String::new(),
             permission_mode,
             execution_mode: backend.execution_mode(),
+            session_mode: SessionMode::Default,
             status: SessionStatus::Idle,
             created_at: timestamp,
             updated_at: timestamp,
@@ -419,8 +422,8 @@ impl Workbench {
         };
         transaction.execute(
             "INSERT INTO sessions(id, project_id, title, backend, model, permission_mode,
-                                  execution_mode, status, created_at, updated_at, archived)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                  execution_mode, session_mode, status, created_at, updated_at, archived)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 session.id,
                 stored_project_id,
@@ -429,6 +432,7 @@ impl Workbench {
                 session.model,
                 session.permission_mode.as_str(),
                 session.execution_mode.as_str(),
+                session.session_mode.as_str(),
                 session.status.as_str(),
                 session.created_at,
                 session.updated_at,
@@ -470,6 +474,39 @@ impl Workbench {
         permission_mode: &str,
         reasoning_effort: &str,
     ) -> Result<Session> {
+        self.configure_session_full(id, backend, model, permission_mode, reasoning_effort, None)
+    }
+
+    pub fn configure_session_with_mode(
+        &self,
+        id: &str,
+        backend: &str,
+        model: &str,
+        permission_mode: &str,
+        reasoning_effort: &str,
+        session_mode: &str,
+    ) -> Result<Session> {
+        validate_text(session_mode, "session mode", 64)?;
+        let session_mode = SessionMode::parse(session_mode)?;
+        self.configure_session_full(
+            id,
+            backend,
+            model,
+            permission_mode,
+            reasoning_effort,
+            Some(session_mode),
+        )
+    }
+
+    fn configure_session_full(
+        &self,
+        id: &str,
+        backend: &str,
+        model: &str,
+        permission_mode: &str,
+        reasoning_effort: &str,
+        requested_session_mode: Option<SessionMode>,
+    ) -> Result<Session> {
         validate_configuration_text(reasoning_effort, "reasoning effort", 128)?;
         validate_id(id, "session id")?;
         validate_text(backend, "backend", 64)?;
@@ -481,6 +518,7 @@ impl Workbench {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut session = load_session(&transaction, id)?
             .ok_or_else(|| Error::NotFound(format!("session {id}")))?;
+        let session_mode = requested_session_mode.unwrap_or(session.session_mode);
         if session.permission_mode != permission_mode
             && exists(
                 &transaction,
@@ -501,6 +539,7 @@ impl Workbench {
             && session.model == model
             && session.reasoning_effort == reasoning_effort
             && session.permission_mode == permission_mode
+            && session.session_mode == session_mode
         {
             transaction.commit()?;
             return Ok(session);
@@ -519,6 +558,7 @@ impl Workbench {
         transaction.execute(
             "UPDATE sessions SET backend = ?2, model = ?3, permission_mode = ?4,
                                  execution_mode = ?6, updated_at = ?5, reasoning_effort = ?7,
+                                 session_mode = ?8,
                                  native_context = CASE WHEN backend = ?2 AND model = ?3 THEN native_context END
              WHERE id = ?1",
             params![
@@ -528,7 +568,8 @@ impl Workbench {
                 permission_mode.as_str(),
                 timestamp,
                 backend.execution_mode().as_str(),
-                reasoning_effort
+                reasoning_effort,
+                session_mode.as_str()
             ],
         )?;
         transaction.execute(
@@ -541,6 +582,7 @@ impl Workbench {
         session.reasoning_effort = reasoning_effort.to_owned();
         session.permission_mode = permission_mode;
         session.execution_mode = backend.execution_mode();
+        session.session_mode = session_mode;
         session.updated_at = timestamp;
         bump_revision(&transaction)?;
         transaction.commit()?;
@@ -868,7 +910,7 @@ impl Workbench {
         let (session_status, archived, configuration): (String, bool, TurnConfiguration) =
             transaction
                 .query_row(
-                    "SELECT status, archived, backend, model, permission_mode, execution_mode, reasoning_effort
+                    "SELECT status, archived, backend, model, permission_mode, execution_mode, reasoning_effort, session_mode
                  FROM sessions WHERE id = ?1",
                     [session_id],
                     |row| {
@@ -883,6 +925,7 @@ impl Workbench {
                                 )?,
                                 execution_mode: ExecutionMode::from_db(&row.get::<_, String>(5)?)?,
                                 reasoning_effort: row.get(6)?,
+                                session_mode: SessionMode::from_db(&row.get::<_, String>(7)?)?,
                             },
                         ))
                     },
@@ -928,9 +971,9 @@ impl Workbench {
         let timestamp = now_millis();
         transaction.execute(
             "INSERT INTO turns(id, session_id, command_id, input, input_hash, backend, model,
-                               permission_mode, execution_mode, status, assistant_message_id,
+                               permission_mode, execution_mode, session_mode, status, assistant_message_id,
                                started_at, finished_at, reasoning_effort)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'running', NULL, ?10, NULL, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'running', NULL, ?11, NULL, ?12)",
             params![
                 turn_id,
                 session_id,
@@ -941,6 +984,7 @@ impl Workbench {
                 configuration.model,
                 configuration.permission_mode.as_str(),
                 configuration.execution_mode.as_str(),
+                configuration.session_mode.as_str(),
                 timestamp,
                 configuration.reasoning_effort
             ],
@@ -1341,7 +1385,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
                  key TEXT PRIMARY KEY NOT NULL,
                  value TEXT NOT NULL
              );
-             INSERT INTO meta(key, value) VALUES ('schema_version', '2');
+             INSERT INTO meta(key, value) VALUES ('schema_version', '3');
              INSERT INTO meta(key, value) VALUES ('revision', '0');
              CREATE TABLE projects (
                  id TEXT PRIMARY KEY NOT NULL,
@@ -1359,6 +1403,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
                  reasoning_effort TEXT NOT NULL DEFAULT '',
                  permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
                  execution_mode TEXT NOT NULL CHECK(execution_mode = CASE WHEN backend = 'fixture' THEN 'fixture' ELSE 'native' END),
+                 session_mode TEXT NOT NULL DEFAULT 'default' CHECK(session_mode IN ('default', 'persistent')),
                  native_context TEXT,
                  status TEXT NOT NULL CHECK(status IN ('idle', 'running', 'awaitingApproval', 'interrupted')),
                  created_at INTEGER NOT NULL,
@@ -1377,6 +1422,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
                  reasoning_effort TEXT NOT NULL DEFAULT '',
                  permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
                  execution_mode TEXT NOT NULL CHECK(execution_mode = CASE WHEN backend = 'fixture' THEN 'fixture' ELSE 'native' END),
+                 session_mode TEXT NOT NULL DEFAULT 'default' CHECK(session_mode IN ('default', 'persistent')),
                  status TEXT NOT NULL CHECK(status IN ('running', 'awaitingApproval', 'completed', 'failed', 'cancelled', 'interrupted')),
                  assistant_message_id TEXT,
                  started_at INTEGER NOT NULL,
@@ -1455,6 +1501,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
         collaboration::create_schema(&transaction)?;
         native_transcript::create_schema(&transaction)?;
         native_context::create_schema(&transaction)?;
+        persistent::create_schema(&transaction)?;
         transaction.commit()?;
         return Ok(());
     }
@@ -1473,8 +1520,11 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
         expected: SCHEMA_VERSION,
         found: version.clone(),
     })?;
-    if parsed == 1 && SCHEMA_VERSION == 2 {
+    if parsed == 1 {
         migrate_schema_v1_to_v2(connection)?;
+        migrate_schema_v2_to_v3(connection)?;
+    } else if parsed == 2 {
+        migrate_schema_v2_to_v3(connection)?;
     } else if parsed != SCHEMA_VERSION {
         return Err(Error::SchemaMismatch {
             expected: SCHEMA_VERSION,
@@ -1486,6 +1536,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
     timeline::create_schema(connection)?;
     native_transcript::create_schema(connection)?;
     native_context::create_schema(connection)?;
+    persistent::create_schema(connection)?;
     Ok(())
 }
 
@@ -1525,6 +1576,35 @@ fn migrate_schema_v1_to_v2(connection: &Connection) -> Result<()> {
             "schema migration found a foreign key violation in {table} row {rowid:?} referencing {parent} constraint {foreign_key}"
         )));
     }
+    transaction.commit()?;
+    Ok(())
+}
+
+fn table_has_column(connection: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(names.iter().any(|name| name == column))
+}
+
+fn migrate_schema_v2_to_v3(connection: &Connection) -> Result<()> {
+    let has_session_mode = table_has_column(connection, "sessions", "session_mode")?;
+    let has_turn_mode = table_has_column(connection, "turns", "session_mode")?;
+    let transaction = connection.unchecked_transaction()?;
+    if !has_session_mode {
+        transaction.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN session_mode TEXT NOT NULL DEFAULT 'default'
+                 CHECK(session_mode IN ('default', 'persistent'));",
+        )?;
+    }
+    if !has_turn_mode {
+        transaction.execute_batch(
+            "ALTER TABLE turns ADD COLUMN session_mode TEXT NOT NULL DEFAULT 'default'
+                 CHECK(session_mode IN ('default', 'persistent'));",
+        )?;
+    }
+    transaction.execute_batch("UPDATE meta SET value = '3' WHERE key = 'schema_version';")?;
     transaction.commit()?;
     Ok(())
 }
@@ -1650,13 +1730,14 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         updated_at: row.get(9)?,
         archived: row.get(10)?,
         reasoning_effort: row.get(11)?,
+        session_mode: SessionMode::from_db(&row.get::<_, String>(12)?)?,
     })
 }
 
 fn load_session(connection: &impl Deref<Target = Connection>, id: &str) -> Result<Option<Session>> {
     Ok(connection
         .query_row(
-            "SELECT id, project_id, title, backend, model, permission_mode, execution_mode, status, created_at, updated_at, archived, reasoning_effort
+            "SELECT id, project_id, title, backend, model, permission_mode, execution_mode, status, created_at, updated_at, archived, reasoning_effort, session_mode
              FROM sessions WHERE id = ?1",
             [id],
             session_from_row,
@@ -1704,6 +1785,11 @@ fn delete_session_records(transaction: &Transaction<'_>, id: &str) -> Result<()>
         "DELETE FROM messages WHERE session_id = ?1 OR turn_id IN (SELECT id FROM turns WHERE session_id = ?1)",
         [id],
     )?;
+    transaction.execute(
+        "DELETE FROM session_checkpoints WHERE session_id = ?1",
+        [id],
+    )?;
+    transaction.execute("DELETE FROM session_todos WHERE session_id = ?1", [id])?;
     transaction.execute("DELETE FROM turns WHERE session_id = ?1", [id])?;
     transaction.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
     Ok(())
@@ -1841,7 +1927,7 @@ fn turn_from_row(connection: &Connection, turn_id: String) -> Result<Turn> {
     connection
         .query_row(
             "SELECT t.id, t.session_id, t.command_id, t.status,
-                    t.backend, t.model, t.permission_mode, t.execution_mode, t.reasoning_effort
+                    t.backend, t.model, t.permission_mode, t.execution_mode, t.reasoning_effort, t.session_mode
              FROM turns t WHERE t.id = ?1",
             [turn_id],
             |row| {
@@ -1856,6 +1942,7 @@ fn turn_from_row(connection: &Connection, turn_id: String) -> Result<Turn> {
                         permission_mode: PermissionMode::from_db(&row.get::<_, String>(6)?)?,
                         execution_mode: ExecutionMode::from_db(&row.get::<_, String>(7)?)?,
                         reasoning_effort: row.get(8)?,
+                        session_mode: SessionMode::from_db(&row.get::<_, String>(9)?)?,
                     },
                     replayed: false,
                 })

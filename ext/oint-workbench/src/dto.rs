@@ -130,6 +130,7 @@ pub struct SessionView {
     pub reasoning_effort: String,
     pub permission_mode: String,
     pub execution_mode: String,
+    pub session_mode: String,
     pub status: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -147,6 +148,7 @@ impl From<oint_core::Session> for SessionView {
             reasoning_effort: value.reasoning_effort,
             permission_mode: value.permission_mode.as_str().into(),
             execution_mode: value.execution_mode.as_str().into(),
+            session_mode: value.session_mode.as_str().into(),
             status: value.status.as_str().into(),
             created_at: value.created_at,
             updated_at: value.updated_at,
@@ -441,4 +443,41 @@ impl From<oint_core::Turn> for TurnView {
             status: value.status.as_str().into(),
         }
     }
+}
+
+#[derive(Clone, Debug, JsObject)]
+pub struct SessionTodoItemView {
+    pub id: String,
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, JsObject)]
+pub struct PersistentCheckpointView {
+    pub goal: String,
+    pub status: String,
+    pub completed: Vec<String>,
+    pub next_steps: Vec<String>,
+    pub notes: String,
+    pub revision: i64,
+    pub updated_at: i64,
+    pub updated_at_utc: String,
+}
+
+#[derive(Clone, Debug, JsObject)]
+pub struct PersistentStatusView {
+    pub session_mode: String,
+    pub active: bool,
+    pub session_elapsed_seconds: u64,
+    pub turn_elapsed_seconds: u64,
+    pub budget_seconds: u64,
+    pub budget_remaining_seconds: u64,
+    pub budget_deadline_utc: String,
+    pub compaction_count: u32,
+    pub sleeping: bool,
+    pub sleep_requested_seconds: u64,
+    pub sleep_remaining_seconds: u64,
+    pub sleep_reason: String,
+    pub checkpoint: Option<PersistentCheckpointView>,
+    pub todos: Vec<SessionTodoItemView>,
 }

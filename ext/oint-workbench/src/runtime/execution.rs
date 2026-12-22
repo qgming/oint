@@ -178,10 +178,15 @@ impl Actor {
         prompt_attachments: &[oint_cli::PromptAttachment],
         configuration: &oint_core::TurnConfiguration,
     ) -> Result<TurnView, String> {
+        let checkpoint = if configuration.session_mode == oint_core::SessionMode::Persistent {
+            self.store.load_checkpoint(session).ok().flatten()
+        } else {
+            None
+        };
         self.connections
             .get(session)
             .ok_or("附件准备连接不存在")?
-            .validate_prompt(text, prompt_attachments)?;
+            .validate_prompt(text, prompt_attachments, checkpoint.as_ref())?;
         let turn = self
             .store
             .start_turn_with_attachments(session, command, text, attachments)
@@ -202,7 +207,13 @@ impl Actor {
             .connections
             .get_mut(session)
             .ok_or("附件准备连接不存在")?
-            .begin(&turn.id, text, prompt_attachments, Default::default());
+            .begin(
+                &turn.id,
+                text,
+                prompt_attachments,
+                checkpoint.as_ref(),
+                Default::default(),
+            );
         if let Err(error) = sent {
             if let Some(connection) = self.connections.get_mut(session) {
                 connection.broken = true;
@@ -249,9 +260,14 @@ impl Actor {
         self.last.remove(session);
         let id = turn.id.clone();
         self.failures.remove(session);
+        let checkpoint = if turn.configuration.session_mode == oint_core::SessionMode::Persistent {
+            self.store.load_checkpoint(session).ok().flatten()
+        } else {
+            None
+        };
         let sent = self
             .connection(session, &turn.configuration)
-            .and_then(|connection| connection.begin(&id, text, &[], options));
+            .and_then(|connection| connection.begin(&id, text, &[], checkpoint.as_ref(), options));
         if let Err(error) = sent {
             if let Some(connection) = self.connections.get_mut(session) {
                 connection.broken = true;
@@ -285,6 +301,7 @@ impl Actor {
         if connection.turn.as_deref() != Some(turn) {
             return Err("取消请求已过期，不属于当前轮次".into());
         }
+        self.wake_session_tools(session, "cancelled");
         if self.groups.root_of(session) != session {
             self.cancel_collaboration(session)?;
         }
@@ -522,6 +539,12 @@ impl Actor {
                     status,
                     append_output,
                 } => {
+                    if name.as_deref() == Some("context_compaction")
+                        && status == "completed"
+                        && let Some(state) = &mut connection.persistent
+                    {
+                        state.mark_compacted();
+                    }
                     self.store
                         .update_tool(
                             turn?,
@@ -624,6 +647,7 @@ impl Actor {
         Ok(())
     }
     pub(super) fn fail(&mut self, session: &str, mut error: String) {
+        self.wake_session_tools(session, "interrupted");
         self.fail_attachment_start(session, "CLI 连接失败，附件尚未发送");
         if let Err(reason) = self.groups.interrupt_native(&self.store, session) {
             error.push_str(&format!("；保存原生子智能体状态失败: {reason}"));
@@ -662,6 +686,7 @@ impl Actor {
         self.session_changed(session);
     }
     pub(super) fn shutdown(&mut self) -> Result<(), String> {
+        self.wake_all_tools("shutdown");
         for (_, pending) in self.attachment_starts.drain() {
             settle_attachment_start(pending, "工作台已关闭，附件尚未发送");
         }
@@ -750,6 +775,7 @@ fn session_configuration(
         permission_mode: session.permission_mode,
         execution_mode: session.execution_mode,
         reasoning_effort: session.reasoning_effort,
+        session_mode: session.session_mode,
     })
 }
 

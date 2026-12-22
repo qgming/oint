@@ -76,6 +76,7 @@ pub(super) struct Connection {
     pub startup_notice: Option<String>,
     pub native_defaults: Option<(Option<String>, Option<String>)>,
     pub native_defaults_identity: Option<String>,
+    pub persistent: Option<super::persistent::PersistentState>,
 }
 
 impl Connection {
@@ -134,12 +135,23 @@ impl Connection {
         } else {
             None
         };
+        let is_persistent = configuration.session_mode == oint_core::SessionMode::Persistent;
         let (process, driver, permission_gate) = match entry {
             Some(launcher) => {
                 let context = actor
                     .store
                     .native_context(session, configuration.backend)
                     .map_err(|error| error.to_string())?;
+                let native_persistent_effort = is_persistent
+                    && configuration.backend == BackendId::Codex
+                    && configuration.reasoning_effort.is_empty()
+                    && super::persistent::codex_supports_persistent_effort(
+                        actor.catalog.as_ref(),
+                        &configuration.model,
+                    );
+                let system_prompt = (is_persistent
+                    && super::persistent::uses_system_prompt_flag(configuration.backend))
+                .then(|| super::persistent::system_instructions(configuration.backend));
                 let options = ProtocolOptions {
                     session_id: context,
                     model: configuration.model.clone(),
@@ -151,6 +163,9 @@ impl Connection {
                     full_access: configuration.permission_mode == PermissionMode::FullAccess,
                     permission_mode: Some(configuration.permission_mode.as_str().into()),
                     bridge: bridge.as_ref().map(Bridge::config),
+                    persistent_mode: is_persistent,
+                    native_persistent_effort,
+                    system_prompt,
                     ..ProtocolOptions::default()
                 };
                 if !session
@@ -213,6 +228,7 @@ impl Connection {
             startup_notice: None,
             native_defaults: None,
             native_defaults_identity,
+            persistent: is_persistent.then(super::persistent::PersistentState::new),
         })
     }
 
@@ -263,8 +279,18 @@ impl Connection {
         &self,
         text: &str,
         attachments: &[PromptAttachment],
+        checkpoint: Option<&oint_core::PersistentCheckpoint>,
     ) -> Result<(), String> {
         let text = context::prompt(self.context_history.as_ref(), text);
+        let text = match &self.persistent {
+            Some(state) => std::borrow::Cow::Owned(super::persistent::decorate_prompt(
+                self.configuration.backend,
+                state,
+                checkpoint,
+                &text,
+            )),
+            None => text,
+        };
         match &self.driver {
             Driver::Native { protocol, .. } => protocol
                 .validate_prompt(&text, attachments)
@@ -279,14 +305,27 @@ impl Connection {
         turn: &str,
         text: &str,
         attachments: &[PromptAttachment],
+        checkpoint: Option<&oint_core::PersistentCheckpoint>,
         _options: Dispatch,
     ) -> Result<(), String> {
         self.cancelling = false;
         self.turn = Some(turn.to_owned());
         self.last_used = Instant::now();
+        if let Some(state) = &mut self.persistent {
+            state.begin_turn();
+        }
         match &self.driver {
             Driver::Native { .. } => {
                 let text = context::prompt(self.context_history.as_ref(), text);
+                let text = match &self.persistent {
+                    Some(state) => std::borrow::Cow::Owned(super::persistent::decorate_prompt(
+                        self.configuration.backend,
+                        state,
+                        checkpoint,
+                        &text,
+                    )),
+                    None => text,
+                };
                 self.pending = Some(serde_json::to_string(&serde_json::json!({"text":text,"attachments":attachments})).map_err(|error| error.to_string())?);
                 self.deadline = Some(Instant::now() + Duration::from_secs(45));
                 self.dispatch_pending()
@@ -316,6 +355,9 @@ impl Connection {
                     Self::send(&self.process, output, false)?;
                     self.context_dispatched = self.context_history.is_some();
                     self.context_history = None;
+                    if let Some(state) = &mut self.persistent {
+                        state.mark_dispatched();
+                    }
                     self.deadline = None;
                 }
             }

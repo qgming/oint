@@ -1,5 +1,5 @@
 import { open } from "nsh/test";
-import type { Attachment, GitOverview, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, Project, Session, SessionPage } from "../src/workbench";
+import type { Attachment, GitOverview, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, PersistentStatus, Project, Session, SessionPage } from "../src/workbench";
 import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
 
@@ -47,6 +47,8 @@ export function fakeWorkbench() {
     collaborationRequests: [] as { sessionId: string; tool: string; input: Record<string, unknown> }[],
     collaborationReads: [] as string[],
     collaborationError: "",
+    persistentStatuses: new Map<string, PersistentStatus>(),
+    persistentReads: [] as string[],
     approvals: new Map<string, SessionPage["approvals"]>(),
     turns: new Map<string, { activeTurnId: string | null; lastStatus: string | null }>(),
     fileReads: 0,
@@ -77,7 +79,7 @@ export function fakeWorkbench() {
     catalogRefreshes: 0,
     backendChanges: [] as { backend: string; enabled: boolean; path: string; model: string }[],
     defaultChanges: [] as { backend: string; permissionMode: string }[],
-    sessionChanges: [] as { sessionId: string; backend: string; model: string; permissionMode: string; reasoningEffort: string }[],
+    sessionChanges: [] as { sessionId: string; backend: string; model: string; permissionMode: string; reasoningEffort: string; sessionMode: string }[],
   };
   const stamp = (): ChangeStamp => ({ runtimeId: model.overview.runtimeId, sequence, workspaceSequence, catalogSequence, globalSequence, sessionSequences: [...sessionSequences].map(([sessionId, sequence]) => ({ sessionId, sequence })) });
   const changed = (scope: "workspace" | "catalog" | "preferences" = "workspace", sessionId?: string) => {
@@ -238,11 +240,12 @@ export function fakeWorkbench() {
         changed("catalog");
         return model.catalog;
       },
-      "Workbench.configureSession": async (sessionId: string, backend: string, modelName: string, permissionMode: string, reasoningEffort: string) => {
+      "Workbench.configureSession": async (sessionId: string, backend: string, modelName: string, permissionMode: string, reasoningEffort: string, sessionMode?: string | null) => {
         const session = model.overview.sessions.find((item) => item.id === sessionId)!;
         if (session.archived) throw new Error("archived sessions are read-only");
-        model.sessionChanges.push({ sessionId, backend, model: modelName, permissionMode, reasoningEffort });
-        Object.assign(session, { backend, model: modelName, permissionMode, reasoningEffort });
+        const nextMode = sessionMode ?? session.sessionMode ?? "default";
+        model.sessionChanges.push({ sessionId, backend, model: modelName, permissionMode, reasoningEffort, sessionMode: nextMode });
+        Object.assign(session, { backend, model: modelName, permissionMode, reasoningEffort, sessionMode: nextMode });
         changed();
         return session;
       },
@@ -421,6 +424,28 @@ export function fakeWorkbench() {
         if (model.collaborationError) throw new Error(model.collaborationError);
         const state = model.collaborations.get(sessionId) ?? { root: sessionId, agents: [], tasks: [], team: null, mailbox: [], board: [], receipts: [] };
         return { ...state, nativeAgents: state.nativeAgents ?? [] };
+      },
+      "Workbench.persistentStatus": async (sessionId: string): Promise<PersistentStatus> => {
+        model.persistentReads.push(sessionId);
+        const existing = model.persistentStatuses.get(sessionId);
+        if (existing) return existing;
+        const session = model.overview.sessions.find((item) => item.id === sessionId);
+        return {
+          sessionMode: session?.sessionMode ?? "default",
+          active: false,
+          sessionElapsedSeconds: 0,
+          turnElapsedSeconds: 0,
+          budgetSeconds: 24 * 60 * 60,
+          budgetRemainingSeconds: 24 * 60 * 60,
+          budgetDeadlineUtc: "",
+          compactionCount: 0,
+          sleeping: false,
+          sleepRequestedSeconds: 0,
+          sleepRemainingSeconds: 0,
+          sleepReason: "",
+          checkpoint: null,
+          todos: [],
+        };
       },
       "Workbench.collaborationAction": async (sessionId: string, tool: string, raw: string) => {
         model.collaborationRequests.push({ sessionId, tool, input: JSON.parse(raw) });

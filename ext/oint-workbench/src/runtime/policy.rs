@@ -178,8 +178,31 @@ fn ordinary(mode: PermissionMode, root: &Path, title: &str, request: &Value) -> 
         return false;
     }
     match name.as_str() {
-        "read" | "read_file" | "readfile" | "glob" | "grep" | "find" | "ls" | "list"
-        | "list_directory" | "todowrite" | "todoread" | "update_plan" | "tool_search" => true,
+        "read"
+        | "read_file"
+        | "readfile"
+        | "glob"
+        | "grep"
+        | "find"
+        | "ls"
+        | "list"
+        | "list_directory"
+        | "todowrite"
+        | "todoread"
+        | "update_plan"
+        | "tool_search"
+        | "oint_clock"
+        | "oint_sleep"
+        | "oint_checkpoint"
+        | "oint_todo"
+        | "mcp__oint__oint_clock"
+        | "mcp__oint__oint_sleep"
+        | "mcp__oint__oint_checkpoint"
+        | "mcp__oint__oint_todo"
+        | "oint__oint_clock"
+        | "oint__oint_sleep"
+        | "oint__oint_checkpoint"
+        | "oint__oint_todo" => true,
         _ if matches!(kind, "read" | "search") => true,
         _ if auto && !paths.is_empty() => {
             kind == "edit"

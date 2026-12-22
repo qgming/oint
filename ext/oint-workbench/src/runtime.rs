@@ -33,6 +33,8 @@ mod execution;
 mod fixture;
 #[path = "runtime/native_tools.rs"]
 mod native_tools;
+#[path = "runtime/persistent.rs"]
+mod persistent;
 #[path = "runtime/policy.rs"]
 mod policy;
 #[path = "runtime/stream.rs"]
@@ -129,6 +131,7 @@ pub(crate) enum Command {
         model: String,
         reasoning_effort: String,
         permission_mode: String,
+        session_mode: Option<String>,
         reply: Reply<SessionView>,
     },
     UpdateProject {
@@ -222,6 +225,10 @@ pub(crate) enum Command {
         tool: String,
         input: Value,
         reply: Reply<String>,
+    },
+    PersistentStatus {
+        session: String,
+        reply: Reply<PersistentStatusView>,
     },
     ApplyModelCatalog {
         backend: String,
@@ -823,6 +830,7 @@ impl Actor {
                 model,
                 reasoning_effort,
                 permission_mode,
+                session_mode,
                 reply,
             } => {
                 let result = if self.connections.iter().any(|(id, connection)| {
@@ -835,16 +843,25 @@ impl Actor {
                 }) {
                     Err("请先停止当前会话和子智能体的轮次再切换配置".into())
                 } else {
-                    self.store
-                        .configure_session_with_effort(
+                    match session_mode.as_deref() {
+                        Some(mode) => self.store.configure_session_with_mode(
                             &session,
                             &backend,
                             &model,
                             &permission_mode,
                             &reasoning_effort,
-                        )
-                        .map(Into::into)
-                        .map_err(|error| error.to_string())
+                            mode,
+                        ),
+                        None => self.store.configure_session_with_effort(
+                            &session,
+                            &backend,
+                            &model,
+                            &permission_mode,
+                            &reasoning_effort,
+                        ),
+                    }
+                    .map(Into::into)
+                    .map_err(|error| error.to_string())
                 };
                 if result.is_ok() {
                     self.fail_attachment_start(&session, "会话配置已变化，附件尚未发送");
@@ -1002,6 +1019,9 @@ impl Actor {
                 reply,
             } => {
                 self.handle_collaboration(session, tool, input, reply);
+            }
+            Command::PersistentStatus { session, reply } => {
+                let _ = reply.send(self.persistent_status(&session));
             }
             Command::ApplyModelCatalog {
                 backend,
@@ -1350,6 +1370,100 @@ impl Actor {
             session,
         );
         CollaborationStateView::from_value(value).map(Some)
+    }
+
+    fn persistent_status(&self, session: &str) -> Result<PersistentStatusView, String> {
+        let view = self.store.overview().map_err(|error| error.to_string())?;
+        let target = view
+            .sessions
+            .into_iter()
+            .find(|item| item.id == session)
+            .ok_or_else(|| "会话不存在".to_owned())?;
+        let state = self
+            .connections
+            .get(session)
+            .and_then(|connection| connection.persistent.as_ref());
+        let (
+            active,
+            session_elapsed_seconds,
+            turn_elapsed_seconds,
+            budget_seconds,
+            budget_remaining_seconds,
+            budget_deadline_utc,
+            compaction_count,
+        ) = match state {
+            Some(state) => {
+                let snapshot = state.snapshot();
+                (
+                    true,
+                    snapshot.session_elapsed_seconds,
+                    snapshot.turn_elapsed_seconds,
+                    snapshot.budget_seconds,
+                    snapshot.budget_remaining_seconds,
+                    snapshot.budget_deadline_utc,
+                    snapshot.compaction_count,
+                )
+            }
+            None => (
+                false,
+                0,
+                0,
+                persistent::DEFAULT_BUDGET_SECONDS,
+                persistent::DEFAULT_BUDGET_SECONDS,
+                String::new(),
+                0,
+            ),
+        };
+        let (sleeping, sleep_requested_seconds, sleep_remaining_seconds, sleep_reason) =
+            match self.active_sleep(session) {
+                Some((requested, remaining, reason)) => (true, requested, remaining, reason),
+                None => (false, 0, 0, String::new()),
+            };
+        let checkpoint = self
+            .store
+            .load_checkpoint(session)
+            .map_err(|error| error.to_string())?
+            .map(|cp| PersistentCheckpointView {
+                updated_at_utc: persistent::format_utc_iso(cp.updated_at / 1000),
+                goal: cp.goal,
+                status: cp.status,
+                completed: cp.completed,
+                next_steps: cp.next_steps,
+                notes: cp.notes,
+                revision: cp.revision,
+                updated_at: cp.updated_at,
+            });
+        let todos = self
+            .store
+            .load_todos(session)
+            .map_err(|error| error.to_string())?
+            .map(|list| {
+                list.items
+                    .into_iter()
+                    .map(|item| SessionTodoItemView {
+                        id: item.id,
+                        content: item.content,
+                        status: item.status,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(PersistentStatusView {
+            session_mode: target.session_mode.as_str().to_owned(),
+            active,
+            session_elapsed_seconds,
+            turn_elapsed_seconds,
+            budget_seconds,
+            budget_remaining_seconds,
+            budget_deadline_utc,
+            compaction_count,
+            sleeping,
+            sleep_requested_seconds,
+            sleep_remaining_seconds,
+            sleep_reason,
+            checkpoint,
+            todos,
+        })
     }
 }
 

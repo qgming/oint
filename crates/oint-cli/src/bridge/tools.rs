@@ -87,3 +87,126 @@ pub fn definitions() -> Vec<Value> {
         }),
     ]
 }
+
+pub fn persistent_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name":"oint_clock",
+            "description":"Read the current wall-clock time (UTC and local), elapsed session and turn durations, persistent mode time budget remaining, and the current checkpoint revision. Use this whenever making time-sensitive decisions, scheduling waits, or checking progress against a time window.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{},
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"oint_sleep",
+            "description":"Pause low-overhead execution for a bounded interval (1 to 3600 seconds) while waiting for external work (CI runs, deployments, timers, builds, or background processes) instead of busy-looping in a shell. Immediately wakes up if the user sends a new message or cancels the turn, returning the wake reason and current time.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "seconds":{"type":"number","minimum":1,"maximum":3600},
+                    "reason":{"type":"string","maxLength":512}
+                },
+                "required":["seconds"],
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"oint_checkpoint",
+            "description":"Persist or inspect a structured progress checkpoint for this persistent session. Saved checkpoints survive context compaction, CLI restarts, and model handoffs, and are automatically re-injected after context compaction. Save checkpoints at major milestones, before long waits, or before risky steps.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "action":{"type":"string","enum":["save","read","clear"]},
+                    "goal":{"type":"string","maxLength":8192},
+                    "status":{"type":"string","enum":["in_progress","waiting","blocked","completed"]},
+                    "completed":{"type":"array","items":{"type":"string","maxLength":2048},"maxItems":64},
+                    "nextSteps":{"type":"array","items":{"type":"string","maxLength":2048},"maxItems":64},
+                    "notes":{"type":"string","maxLength":32768}
+                },
+                "additionalProperties":false
+            }
+        }),
+    ]
+}
+
+pub fn todo_definition() -> Value {
+    json!({
+        "name":"oint_todo",
+        "description":"Manage a per-session todo list displayed in the Oint conversation status panel. Use action=write (or pass items directly) to update the todo list with pending, in_progress, and completed items; action=read to inspect the saved list; action=clear to remove all items. Keep the list concise and mark items completed as soon as finished.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "action":{"type":"string","enum":["write","read","clear"]},
+                "items":{
+                    "type":"array",
+                    "maxItems":64,
+                    "items":{
+                        "type":"object",
+                        "properties":{
+                            "id":{"type":"string","maxLength":64},
+                            "content":{"type":"string","minLength":1,"maxLength":2048},
+                            "status":{"type":"string","enum":["pending","in_progress","completed"]}
+                        },
+                        "required":["content"],
+                        "additionalProperties":false
+                    }
+                }
+            },
+            "additionalProperties":false
+        }
+    })
+}
+
+pub fn definitions_for(persistent: bool) -> Vec<Value> {
+    let mut items = definitions();
+    if persistent {
+        items.extend(persistent_definitions());
+    } else {
+        items.push(todo_definition());
+    }
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn definitions_for_appends_persistent_tools_only_when_enabled() {
+        let base_defs = definitions_for(false);
+        let base_names: Vec<&str> = base_defs
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .collect();
+        assert_eq!(
+            base_names,
+            vec![
+                "oint_fetch",
+                "oint_search",
+                "oint_delegate",
+                "oint_team",
+                "oint_todo",
+            ]
+        );
+
+        let persistent_defs = definitions_for(true);
+        let persistent_names: Vec<&str> = persistent_defs
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .collect();
+        assert_eq!(
+            persistent_names,
+            vec![
+                "oint_fetch",
+                "oint_search",
+                "oint_delegate",
+                "oint_team",
+                "oint_clock",
+                "oint_sleep",
+                "oint_checkpoint",
+            ]
+        );
+    }
+}

@@ -1,8 +1,7 @@
 import { Scroll, Text, View, windowSize } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
-import { backendLabel, permissionLabel } from "../../configuration";
+import { backendLabel } from "../../configuration";
 import { AgentIcon, Icon } from "../../design/icons";
-import { PermissionPicker } from "../permission-picker";
 import { ReasoningOptions } from "./reasoning-options";
 import { reasoningEffortLabel, useModelPicker, type ModelPickerProps } from "./use-model-picker";
 import { Hint } from "../../design/hint";
@@ -16,7 +15,6 @@ export function ModelPicker(props: ModelPickerProps) {
       backendLabel(props.session.backend),
       picker.triggerFullLabel(),
       picker.triggerEffort() ? reasoningEffortLabel(picker.triggerEffort()) : "",
-      permissionLabel(props.session.permissionMode),
     ].filter(Boolean);
     return parts.join(" · ");
   };
@@ -149,12 +147,6 @@ export function ModelPicker(props: ModelPickerProps) {
           <Icon name="refresh" size={13} class={picker.native.pending() ? "animate-spin" : ""} />
         </Button>
         <View class="min-w-0 flex-1" />
-        <PermissionPicker
-          compact
-          value={props.session.permissionMode}
-          disabled={props.disabled || props.saving}
-          onChange={(permission) => { void picker.choose({ permission }); }}
-        />
         <Button
           testID="model-dismiss"
           class="h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent"

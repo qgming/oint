@@ -24,17 +24,27 @@ export default function install(pi) {
   pi.on("session_start", async () => {
     await request("/ready", { backend: "pi", token: configuration.token });
   });
+  const labels = {
+    oint_delegate: "Delegate to a CLI",
+    oint_team: "Team collaboration",
+    oint_search: "Web search",
+    oint_fetch: "Web page reader",
+    oint_todo: "Session todo list",
+    oint_clock: "Persistent clock",
+    oint_sleep: "Preemptible sleep",
+    oint_checkpoint: "Persistent checkpoint",
+  };
   for (const tool of tools) {
     pi.registerTool({
       name: tool.name,
-      label: tool.name === "oint_delegate" ? "Delegate to a CLI" : "Team collaboration",
+      label: labels[tool.name] ?? tool.name,
       description: tool.description,
       parameters: tool.inputSchema,
       executionMode: "parallel",
       async execute(toolCallId, parameters, signal) {
         const result = await request("/tool", { requestId: toolCallId, name: tool.name, arguments: parameters }, signal);
         const value = typeof result === "string" ? result : JSON.stringify(result);
-        return { content: [{ type: "text", text: value }], details: result, isError: result?.status === "failed" };
+        return { content: [{ type: "text", text: value }], details: result, isError: result?.status === "failed" || result?.isError === true };
       },
     });
   }

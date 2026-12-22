@@ -2,7 +2,6 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct ReasoningState {
-    pub(super) streamed_blocks: HashSet<String>,
     parts: HashMap<String, String>,
     channels: HashMap<String, &'static str>,
     finished: HashSet<String>,

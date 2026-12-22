@@ -1,4 +1,138 @@
+use std::collections::VecDeque;
+
 use super::*;
+
+const MAX_CLAUDE_TRACKED_MESSAGES: usize = 8;
+
+#[derive(Default)]
+pub(super) struct ClaudeBlocks {
+    text_order: VecDeque<String>,
+    text: HashMap<String, Vec<(Option<u64>, String, bool)>>,
+    thinking_order: VecDeque<String>,
+    thinking: HashMap<String, Vec<(Option<u64>, String, bool)>>,
+}
+
+impl ClaudeBlocks {
+    pub(super) fn record_stream_text(&mut self, message_id: &str, block_index: u64, delta: &str) {
+        Self::record_stream(
+            &mut self.text_order,
+            &mut self.text,
+            message_id,
+            block_index,
+            delta,
+        );
+    }
+
+    pub(super) fn reconcile_assistant_text<'a>(
+        &mut self,
+        message_id: &str,
+        text: &'a str,
+    ) -> Option<&'a str> {
+        Self::reconcile_assistant(&mut self.text_order, &mut self.text, message_id, text)
+    }
+
+    pub(super) fn record_stream_thinking(
+        &mut self,
+        message_id: &str,
+        block_index: u64,
+        delta: &str,
+    ) {
+        Self::record_stream(
+            &mut self.thinking_order,
+            &mut self.thinking,
+            message_id,
+            block_index,
+            delta,
+        );
+    }
+
+    pub(super) fn reconcile_assistant_thinking<'a>(
+        &mut self,
+        message_id: &str,
+        text: &'a str,
+    ) -> Option<&'a str> {
+        Self::reconcile_assistant(
+            &mut self.thinking_order,
+            &mut self.thinking,
+            message_id,
+            text,
+        )
+    }
+
+    fn tracked_entries<'a>(
+        order: &mut VecDeque<String>,
+        map: &'a mut HashMap<String, Vec<(Option<u64>, String, bool)>>,
+        message_id: &str,
+    ) -> &'a mut Vec<(Option<u64>, String, bool)> {
+        if !map.contains_key(message_id) {
+            while order.len() >= MAX_CLAUDE_TRACKED_MESSAGES {
+                if let Some(evicted) = order.pop_front() {
+                    map.remove(&evicted);
+                }
+            }
+            order.push_back(message_id.to_owned());
+            map.insert(message_id.to_owned(), Vec::new());
+        }
+        map.get_mut(message_id).expect("inserted message entry")
+    }
+
+    fn record_stream(
+        order: &mut VecDeque<String>,
+        map: &mut HashMap<String, Vec<(Option<u64>, String, bool)>>,
+        message_id: &str,
+        block_index: u64,
+        delta: &str,
+    ) {
+        if delta.is_empty() {
+            return;
+        }
+        let entries = Self::tracked_entries(order, map, message_id);
+        if let Some((_, existing, finalized)) = entries
+            .iter_mut()
+            .find(|(idx, _, _)| *idx == Some(block_index))
+        {
+            existing.push_str(delta);
+            *finalized = false;
+        } else {
+            entries.push((Some(block_index), delta.to_owned(), false));
+        }
+    }
+
+    fn reconcile_assistant<'a>(
+        order: &mut VecDeque<String>,
+        map: &mut HashMap<String, Vec<(Option<u64>, String, bool)>>,
+        message_id: &str,
+        text: &'a str,
+    ) -> Option<&'a str> {
+        if text.is_empty() {
+            return None;
+        }
+        let entries = Self::tracked_entries(order, map, message_id);
+        if let Some((_, _, finalized)) =
+            entries.iter_mut().find(|(_, existing, _)| existing == text)
+        {
+            *finalized = true;
+            return None;
+        }
+        if let Some((_, existing, finalized)) = entries.iter_mut().find(|(idx, existing, done)| {
+            idx.is_some() && !*done && !existing.is_empty() && text.starts_with(existing.as_str())
+        }) {
+            let suffix = &text[existing.len()..];
+            *existing = text.to_owned();
+            *finalized = true;
+            return (!suffix.is_empty()).then_some(suffix);
+        }
+        if let Some((_, _, finalized)) = entries
+            .iter_mut()
+            .find(|(idx, existing, done)| idx.is_some() && !*done && existing.starts_with(text))
+        {
+            *finalized = true;
+            return None;
+        }
+        entries.push((None, text.to_owned(), true));
+        Some(text)
+    }
+}
 
 impl Protocol {
     pub(super) fn claude_approval(
@@ -162,29 +296,30 @@ impl Protocol {
                         let delta_kind =
                             string(event.pointer("/delta").unwrap_or(&Value::Null), "type");
                         let delta = event.pointer("/delta/text").and_then(Value::as_str);
-                        let source = self.active.as_ref().map(|active| {
-                            claude_block_id(
-                                active.native_id.as_deref().unwrap_or_default(),
-                                event
-                                    .get("index")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or_default(),
-                            )
-                        });
+                        let block_index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                        let message_id = self
+                            .active
+                            .as_ref()
+                            .and_then(|active| active.native_id.clone())
+                            .or_else(|| self.turn_id().map(str::to_owned))
+                            .unwrap_or_default();
+                        let source = self
+                            .active
+                            .as_ref()
+                            .map(|_| claude_block_id(&message_id, block_index));
                         if delta_kind == Some("thinking_delta") {
-                            if let Some(active) = self.active.as_mut()
-                                && let Some(source) = &source
-                            {
-                                active.reasoning.streamed_blocks.insert(source.clone());
+                            let thinking = event
+                                .pointer("/delta/thinking")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            if let Some(active) = self.active.as_mut() {
+                                active.claude_blocks.record_stream_thinking(
+                                    &message_id,
+                                    block_index,
+                                    thinking,
+                                );
                             }
-                            self.reasoning(
-                                event
-                                    .pointer("/delta/thinking")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default(),
-                                source,
-                                &mut out,
-                            );
+                            self.reasoning(thinking, source, &mut out);
                         } else if delta_kind == Some("input_json_delta") {
                             let index = event
                                 .get("index")
@@ -220,16 +355,19 @@ impl Protocol {
                                 &mut out,
                             );
                         } else if delta_kind == Some("text_delta") {
-                            if let Some(active) = self.active.as_mut()
-                                && let Some(source) = &source
-                            {
-                                active.streamed_blocks.insert(source.clone());
+                            let text = delta.unwrap_or_default();
+                            if let Some(active) = self.active.as_mut() {
+                                active.claude_blocks.record_stream_text(
+                                    &message_id,
+                                    block_index,
+                                    text,
+                                );
                             }
                             let message_source = self
                                 .active
                                 .as_ref()
                                 .and_then(|active| active.native_id.clone());
-                            self.text(delta.unwrap_or_default(), message_source, &mut out);
+                            self.text(text, message_source, &mut out);
                         }
                     }
                     "content_block_start" => {
@@ -274,28 +412,29 @@ impl Protocol {
                 if let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) {
                     for (index, block) in blocks.iter().enumerate() {
                         let source = claude_block_id(&id, index as u64);
-                        if string(block, "type") == Some("text")
-                            && self
-                                .active
-                                .as_mut()
-                                .is_some_and(|active| active.streamed_blocks.insert(source.clone()))
-                        {
-                            self.text(
-                                string(block, "text").unwrap_or_default(),
-                                Some(id.clone()),
-                                &mut out,
-                            );
+                        if string(block, "type") == Some("text") {
+                            let text = string(block, "text").unwrap_or_default();
+                            let pending = self.active.as_mut().and_then(|active| {
+                                active
+                                    .claude_blocks
+                                    .reconcile_assistant_text(&id, text)
+                                    .map(str::to_owned)
+                            });
+                            if let Some(pending) = pending {
+                                self.text(&pending, Some(id.clone()), &mut out);
+                            }
                         }
-                        if string(block, "type") == Some("thinking")
-                            && self.active.as_mut().is_some_and(|active| {
-                                active.reasoning.streamed_blocks.insert(source.clone())
-                            })
-                        {
-                            self.reasoning(
-                                string(block, "thinking").unwrap_or_default(),
-                                Some(source),
-                                &mut out,
-                            );
+                        if string(block, "type") == Some("thinking") {
+                            let thinking = string(block, "thinking").unwrap_or_default();
+                            let pending = self.active.as_mut().and_then(|active| {
+                                active
+                                    .claude_blocks
+                                    .reconcile_assistant_thinking(&id, thinking)
+                                    .map(str::to_owned)
+                            });
+                            if let Some(pending) = pending {
+                                self.reasoning(&pending, Some(source), &mut out);
+                            }
                         }
                         if string(block, "type") == Some("tool_use") {
                             self.tool(
@@ -419,4 +558,188 @@ impl Protocol {
 
 fn claude_block_id(message_id: &str, index: u64) -> String {
     format!("{message_id}:{index}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready_claude() -> Protocol {
+        let mut protocol = Protocol::new(
+            Backend::Claude,
+            ProtocolOptions {
+                restricted: false,
+                ..ProtocolOptions::default()
+            },
+        );
+        let init = protocol.initialize().unwrap();
+        let request_id = init.outbound[0]["request_id"].clone();
+        protocol
+            .ingest(json!({
+                "type": "control_response",
+                "response": { "subtype": "success", "request_id": request_id, "response": {} }
+            }))
+            .unwrap();
+        let cwd = std::env::temp_dir();
+        protocol.start(cwd.to_str().unwrap()).unwrap();
+        protocol.prompt("hello").unwrap();
+        protocol
+    }
+
+    fn collect_text(outputs: &[ProtocolOutput]) -> String {
+        outputs
+            .iter()
+            .flat_map(|out| out.events.iter())
+            .filter_map(|event| match event {
+                NativeEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn collect_reasoning(outputs: &[ProtocolOutput]) -> String {
+        outputs
+            .iter()
+            .flat_map(|out| out.events.iter())
+            .filter_map(|event| match event {
+                NativeEvent::ReasoningDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn per_block_assistant_after_thinking_and_text_streams_does_not_duplicate() {
+        let mut protocol = ready_claude();
+        let outputs = vec![
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": { "type": "message_start", "message": { "id": "msg_1" } }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "Step 1" } }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": { "id": "msg_1", "content": [{ "type": "thinking", "thinking": "Step 1" }] }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": { "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "Final " } }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": { "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "answer" } }
+                }))
+                .unwrap(),
+            // Live Claude Code emits each content block in a 1-element assistant frame (enumerate index 0 != stream index 1)
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": { "id": "msg_1", "content": [{ "type": "text", "text": "Final answer" }] }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "result",
+                    "subtype": "success",
+                    "result": "Final answer"
+                }))
+                .unwrap(),
+        ];
+
+        assert_eq!(collect_reasoning(&outputs), "Step 1");
+        assert_eq!(collect_text(&outputs), "Final answer");
+    }
+
+    #[test]
+    fn interleaved_thinking_and_partial_stream_suffix_reconcile_without_duplication() {
+        let mut protocol = ready_claude();
+        let outputs = vec![
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": { "type": "message_start", "message": { "id": "msg_2" } }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Hello " } }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": { "type": "content_block_delta", "index": 1, "delta": { "type": "thinking_delta", "thinking": "Verify" } }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": { "id": "msg_2", "content": [{ "type": "thinking", "thinking": "Verify" }] }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": { "id": "msg_2", "content": [{ "type": "text", "text": "Hello world" }] }
+                }))
+                .unwrap(),
+            // Duplicate replay should emit nothing
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": { "id": "msg_2", "content": [{ "type": "text", "text": "Hello world" }] }
+                }))
+                .unwrap(),
+        ];
+
+        assert_eq!(collect_reasoning(&outputs), "Verify");
+        assert_eq!(collect_text(&outputs), "Hello world");
+    }
+
+    #[test]
+    fn unstreamed_assistant_frames_emit_distinct_blocks_and_dedupe_replays() {
+        let mut protocol = ready_claude();
+        let outputs = vec![
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": { "id": "msg_3", "content": [{ "type": "thinking", "thinking": "Plan" }] }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": { "id": "msg_3", "content": [{ "type": "text", "text": "Part A" }] }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": { "id": "msg_3", "content": [{ "type": "text", "text": "Part B" }] }
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": { "id": "msg_3", "content": [{ "type": "text", "text": "Part A" }] }
+                }))
+                .unwrap(),
+        ];
+
+        assert_eq!(collect_reasoning(&outputs), "Plan");
+        assert_eq!(collect_text(&outputs), "Part APart B");
+    }
 }

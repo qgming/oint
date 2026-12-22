@@ -237,6 +237,85 @@ test("native agent metadata never becomes dispatch, sent, or received body text"
   }
 });
 
+test("parses persistent clock, sleep, checkpoint, and read metadata into structured views", () => {
+  const clock = presentTool(tool("mcp__oint__oint_clock", {}, {
+    status: "ok",
+    currentTimeUtc: "2026-12-22T10:00:00Z",
+    sessionElapsedSeconds: 125,
+    turnElapsedSeconds: 42,
+    budgetSeconds: 600,
+    budgetRemainingSeconds: 475,
+    budgetDeadlineUtc: "2026-12-22T10:07:55Z",
+    compactionsObserved: 2,
+  }));
+  expect(clock).toMatchObject({
+    kind: "clock",
+    clock: {
+      currentTimeUtc: "2026-12-22T10:00:00Z",
+      sessionElapsedSeconds: 125,
+      turnElapsedSeconds: 42,
+      budgetSeconds: 600,
+      budgetRemainingSeconds: 475,
+      compactionsObserved: 2,
+    },
+  });
+
+  const sleep = presentTool(tool("oint_sleep", { seconds: 30, reason: "等待 CI 完成" }, {
+    status: "completed",
+    requestedSeconds: 30,
+    elapsedSeconds: 30,
+    wokenBy: null,
+    reason: "等待 CI 完成",
+    currentTimeUtc: "2026-12-22T10:00:30Z",
+    budgetRemainingSeconds: 445,
+  }));
+  expect(sleep).toMatchObject({
+    kind: "sleep",
+    sleep: {
+      requestedSeconds: 30,
+      elapsedSeconds: 30,
+      state: "completed",
+      reason: "等待 CI 完成",
+      budgetRemainingSeconds: 445,
+    },
+  });
+
+  const checkpoint = presentTool(tool("oint_checkpoint", { action: "read" }, {
+    status: "ok",
+    action: "read",
+    exists: true,
+    checkpoint: {
+      goal: "验证持续模式 UI",
+      status: "in_progress",
+      completed: ["后端接口", "状态面板"],
+      nextSteps: ["运行全量测试"],
+      notes: "重点检查展开样式",
+      revision: 3,
+      updatedAtUtc: "2026-12-22T10:01:00Z",
+    },
+  }));
+  expect(checkpoint).toMatchObject({
+    kind: "checkpoint",
+    title: "验证持续模式 UI",
+    checkpoint: {
+      action: "read",
+      exists: true,
+      goal: "验证持续模式 UI",
+      status: "in_progress",
+      completed: ["后端接口", "状态面板"],
+      nextSteps: ["运行全量测试"],
+      notes: "重点检查展开样式",
+      revision: 3,
+    },
+  });
+
+  const read = presentTool(tool("read_file", { path: "src/app.ts", offset: 10, limit: 25 }, "line1\nline2\nline3"));
+  expect(read).toMatchObject({
+    kind: "read",
+    readMeta: { path: "src/app.ts", offset: 10, limit: 25 },
+  });
+});
+
 test("native activities skip empty task aliases and prefer the explicit final result", () => {
   const dispatched = presentTool(tool("spawn_agent", {
     type: "subAgentActivity", kind: "started", agentThreadId: "child", agentName: "", agentPath: "/root/reviewer",
@@ -372,4 +451,39 @@ test("keeps project image paths confined for Windows and POSIX roots", () => {
   expect(relativeProjectPath("C:/repo", "../secret.png")).toBeNull();
   expect(relativeProjectPath("/home/me/repo", "/home/me/repo/assets/a.png")).toBe("assets/a.png");
   expect(relativeProjectPath("/home/me/repo", "/etc/passwd")).toBeNull();
+});
+
+test("presents persistent-mode built-in tools across bare and MCP names", () => {
+  const clock = presentTool(tool("mcp__oint__oint_clock", {}, { currentTimeUtc: "2026-12-22T09:15:30Z", sessionElapsedSeconds: 120 }));
+  expect(clock).toMatchObject({ kind: "clock", icon: "clock", title: "2026-12-22T09:15:30Z" });
+
+  const sleep = presentTool(tool("oint_sleep", { seconds: 45, reason: "等待 CI 构建" }, "", { toolStatus: "running" }));
+  expect(sleep).toMatchObject({ kind: "sleep", icon: "clock3", title: "等待 CI 构建 (45s)", status: "running" });
+
+  const checkpoint = presentTool(tool("oint__oint_checkpoint", { action: "save", goal: "完成持续模式联调" }, { saved: true }));
+  expect(checkpoint).toMatchObject({ kind: "checkpoint", icon: "notebook", title: "完成持续模式联调" });
+
+  const todo = presentTool(
+    tool(
+      "mcp__oint__oint_todo",
+      { action: "write", items: [{ content: "检查配置", status: "completed" }, { content: "运行测试", status: "in_progress" }] },
+      JSON.stringify({
+        status: "ok",
+        action: "write",
+        items: [
+          { id: "todo-1", content: "检查配置", status: "completed" },
+          { id: "todo-2", content: "运行测试", status: "in_progress" },
+        ],
+        revision: 1,
+      }),
+    ),
+  );
+  expect(todo).toMatchObject({
+    kind: "plan",
+    icon: "plan",
+    plan: [
+      { text: "检查配置", status: "completed" },
+      { text: "运行测试", status: "in_progress" },
+    ],
+  });
 });

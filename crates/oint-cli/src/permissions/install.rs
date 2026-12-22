@@ -17,6 +17,7 @@ pub(crate) fn prepare(
     directory: &Path,
     bridge: &BridgeConfig,
     restricted: bool,
+    persistent: bool,
 ) -> Result<PreparedPermission, String> {
     if !directory.is_absolute()
         || bridge.token.is_empty()
@@ -85,7 +86,7 @@ pub(crate) fn prepare(
             write(
                 &directory,
                 "tools.json",
-                serde_json::to_vec(&crate::bridge::tools::definitions())
+                serde_json::to_vec(&crate::bridge::tools::definitions_for(persistent))
                     .map_err(|error| error.to_string())?,
             )?;
             let entry = write(

@@ -68,6 +68,14 @@ pub struct ProtocolOptions {
     pub full_access: bool,
     /// The app-server sandbox for Codex. `None` follows the CLI's own config.
     pub permission_mode: Option<String>,
+    /// Enables Persistent Mode built-in tools (`oint_clock`, `oint_sleep`, `oint_checkpoint`)
+    /// and CLI-specific persistent optimizations.
+    pub persistent_mode: bool,
+    /// Enables Codex native `effort: "persistent"` when no explicit reasoning effort is chosen
+    /// and the active model advertises persistent effort support.
+    pub native_persistent_effort: bool,
+    /// Optional additional system prompt appended for CLIs that support `--append-system-prompt`.
+    pub system_prompt: Option<String>,
 }
 impl Default for ProtocolOptions {
     fn default() -> Self {
@@ -84,6 +92,9 @@ impl Default for ProtocolOptions {
             mcp_servers: Vec::new(),
             full_access: false,
             permission_mode: None,
+            persistent_mode: false,
+            native_persistent_effort: false,
+            system_prompt: None,
         }
     }
 }
@@ -261,6 +272,7 @@ struct Active {
     compaction_statuses: HashMap<String, String>,
     compaction_outputs: HashSet<String>,
     reasoning: reasoning::ReasoningState,
+    claude_blocks: claude::ClaudeBlocks,
 }
 #[derive(Clone)]
 struct Approval {
@@ -443,7 +455,7 @@ impl Protocol {
                 let mut params = json!({"cwd":cwd});
                 if self.options.bridge.is_some() {
                     params["dynamicTools"] = Value::Array(
-                        crate::bridge::tools::definitions()
+                        crate::bridge::tools::definitions_for(self.options.persistent_mode)
                             .into_iter()
                             .map(|mut tool| {
                                 tool["type"] = json!("function");
@@ -550,6 +562,8 @@ impl Protocol {
                 let mut params = json!({"threadId":self.session_id,"input":blocks});
                 if !self.options.reasoning_effort.is_empty() {
                     params["effort"] = json!(self.options.reasoning_effort);
+                } else if self.options.native_persistent_effort {
+                    params["effort"] = json!("persistent");
                 }
                 json!({"id":id,"method":"turn/start","params":params})
             }

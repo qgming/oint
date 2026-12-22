@@ -1,10 +1,11 @@
 import { cleanup, computed, effect, signal, untracked } from "nsh";
-import { collaborationState, gitOverview, type GitOverview, type Session } from "../../workbench";
+import { collaborationState, gitOverview, persistentStatus, type GitOverview, type PersistentStatus, type Session } from "../../workbench";
 import { reconcileCollaborationState, type CollaborationState } from "../../collaboration/types";
 
 export function createStatusView(open: () => boolean, session: () => Session) {
   const git = signal<GitOverview | null>(null);
   const group = signal<CollaborationState | null>(null);
+  const persistent = signal<PersistentStatus | null>(null);
   const gitError = signal("");
   const groupError = signal("");
   const sessionId = computed(() => open() ? session().id : "");
@@ -34,11 +35,15 @@ export function createStatusView(open: () => boolean, session: () => Session) {
           },
           (error) => { if (active && token === generation) groupError.set(String(error)); },
         ),
+        persistentStatus(currentSessionId).then(
+          (value) => { if (active && token === generation) persistent.set(value); },
+          () => {},
+        ),
       ]);
       if (!active || token !== generation) return;
       timer = setTimeout(() => { void refresh(); }, 2_000);
     }
-    untracked(() => { git.set(null); group.set(null); gitError.set(""); groupError.set(""); });
+    untracked(() => { git.set(null); group.set(null); persistent.set(null); gitError.set(""); groupError.set(""); });
     void refresh();
     return () => { active = false; generation++; if (timer) clearTimeout(timer); timer = undefined; };
   });
@@ -46,5 +51,5 @@ export function createStatusView(open: () => boolean, session: () => Session) {
     const stats = (git()?.files ?? []).map((file) => file.combined ?? file.staged ?? file.changes).filter((item) => item != null);
     return { added: stats.reduce((sum, item) => sum + item.added, 0), removed: stats.reduce((sum, item) => sum + item.removed, 0) };
   };
-  return { git, group, gitError, groupError, changes };
+  return { git, group, persistent, gitError, groupError, changes };
 }

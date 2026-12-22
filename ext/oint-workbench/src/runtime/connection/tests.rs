@@ -81,6 +81,7 @@ impl Case {
                 reasoning_effort: effort.into(),
                 permission_mode: permission,
                 execution_mode: oint_core::ExecutionMode::Native,
+                session_mode: oint_core::SessionMode::Default,
             },
             commands: None,
             cwd: root.to_string_lossy().into_owned(),
@@ -100,9 +101,10 @@ impl Case {
             startup_notice: None,
             native_defaults: None,
             native_defaults_identity: None,
+            persistent: None,
         };
         connection
-            .begin("turn", "original task", &[], Dispatch::default())
+            .begin("turn", "original task", &[], None, Dispatch::default())
             .unwrap();
         Self { root, connection }
     }
@@ -193,6 +195,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             "turn",
             "original task",
             std::slice::from_ref(&attachment),
+            None,
             Dispatch::default(),
         )
         .unwrap();
@@ -210,7 +213,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case.connection.context_dispatched = false;
     // An already initialized connection dispatches synchronously in begin.
     case.connection
-        .begin("next-turn", "second task", &[], Dispatch::default())
+        .begin("next-turn", "second task", &[], None, Dispatch::default())
         .unwrap();
     while !case
         .receive()

@@ -130,6 +130,44 @@ impl PermissionMode {
 
 configuration_enum!(ExecutionMode { Native => "native", Fixture => "fixture" });
 configuration_enum!(LaunchMode { Direct => "direct", Magpie => "magpie" });
+configuration_enum!(SessionMode { Default => "default", Persistent => "persistent" });
+
+#[allow(clippy::derivable_impls)]
+impl Default for SessionMode {
+    fn default() -> Self {
+        Self::Default
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentCheckpoint {
+    pub session_id: String,
+    pub goal: String,
+    pub status: String,
+    pub completed: Vec<String>,
+    pub next_steps: Vec<String>,
+    pub notes: String,
+    pub revision: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTodoItem {
+    pub id: String,
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTodoList {
+    pub session_id: String,
+    pub items: Vec<SessionTodoItem>,
+    pub revision: i64,
+    pub updated_at: i64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,6 +197,7 @@ pub struct TurnConfiguration {
     pub reasoning_effort: String,
     pub permission_mode: PermissionMode,
     pub execution_mode: ExecutionMode,
+    pub session_mode: SessionMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +212,7 @@ pub struct Session {
     pub reasoning_effort: String,
     pub permission_mode: PermissionMode,
     pub execution_mode: ExecutionMode,
+    pub session_mode: SessionMode,
     pub status: SessionStatus,
     pub created_at: i64,
     pub updated_at: i64,

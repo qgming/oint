@@ -540,13 +540,13 @@ export function createWorkspace() {
   const openProjectFolderInShell = (projectId: string) => act(async () => { await openProjectFolder(projectId); });
   const openProjectEdit = (project: Project) => editTarget.set({ kind: "project", item: project });
   const openSessionRename = (session: Session) => editTarget.set({ kind: "session", item: session });
-  const configureSelectedSession = async (backend: string, model: string, permissionMode: string, reasoningEffort = ""): Promise<boolean> => {
+  const configureSelectedSession = async (backend: string, model: string, permissionMode: string, reasoningEffort = "", sessionMode?: string): Promise<boolean> => {
     let session = selected();
     if (!ready() || busy() || configurationBusy() || !session || session.archived) return false;
     configurationBusy.set(true);
     try {
       if (session.id === DRAFT_HOME_SESSION_ID) session = await materializeHomeSession();
-      await configureSession(session.id, backend, model, permissionMode, reasoningEffort);
+      await configureSession(session.id, backend, model, permissionMode, reasoningEffort, sessionMode);
       await refresh();
       return true;
     } catch (reason) {

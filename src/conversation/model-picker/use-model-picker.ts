@@ -11,11 +11,11 @@ export interface ModelPickerProps {
   disabled: boolean;
   saving: boolean;
   error: string;
-  onConfigure(backend: string, model: string, permission: string, reasoningEffort?: string): Promise<boolean>;
+  onConfigure(backend: string, model: string, permission: string, reasoningEffort?: string, sessionMode?: string): Promise<boolean>;
 }
 
 export function reasoningEffortLabel(value: string) {
-  const labels: Record<string, string> = { off: "Off", none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max", ultra: "Ultra" };
+  const labels: Record<string, string> = { off: "Off", none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max", ultra: "Ultra", persistent: "Persistent" };
   return labels[value] ?? value;
 }
 
@@ -106,18 +106,13 @@ export function useModelPicker(props: ModelPickerProps) {
     open.set(value);
   };
   const browse = (backend: string) => { browsing.set(backend); query.set(""); };
-  const choose = async (patch: { model?: string; effort?: string; permission?: string }) => {
-    if (props.disabled || props.saving) return;
-    if (patch.permission !== undefined) {
-      if (await props.onConfigure(props.session.backend, props.session.model, patch.permission, props.session.reasoningEffort)) setOpen(false);
-      return;
-    }
-    if (blocked()) return;
+  const choose = async (patch: { model?: string; effort?: string }) => {
+    if (props.disabled || props.saving || blocked()) return;
     const targetModel = patch.model !== undefined
       ? (patch.model === options().defaultModel ? "" : patch.model)
       : selection();
     const effort = patch.model !== undefined ? "" : patch.effort ?? currentEffort();
-    if (await props.onConfigure(browsing(), targetModel, props.session.permissionMode, effort)) setOpen(false);
+    if (await props.onConfigure(browsing(), targetModel, props.session.permissionMode, effort, props.session.sessionMode)) setOpen(false);
   };
   return {
     open, setOpen, browsing, browse, query, agent, available, magpie, native, ready, options, selection,

@@ -13,7 +13,8 @@ function sameSession(previous: Session, incoming: Session): boolean {
   return previous === incoming || previous.id === incoming.id && previous.projectId === incoming.projectId
     && previous.title === incoming.title && previous.backend === incoming.backend
     && previous.model === incoming.model && previous.reasoningEffort === incoming.reasoningEffort
-    && previous.permissionMode === incoming.permissionMode && previous.executionMode === incoming.executionMode
+    && previous.permissionMode === incoming.permissionMode && previous.sessionMode === incoming.sessionMode
+    && previous.executionMode === incoming.executionMode
     && previous.status === incoming.status && previous.createdAt === incoming.createdAt
     && previous.updatedAt === incoming.updatedAt && previous.archived === incoming.archived
     && (previous.collaborationRootId ?? null) === (incoming.collaborationRootId ?? null);

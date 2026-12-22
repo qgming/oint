@@ -5,7 +5,7 @@ import { NavigationSidebar } from "../../src/navigation/navigation-sidebar";
 import { StatusDot } from "../../src/design/status-dot";
 
 const project: Project = { id: "fixture-project", name: "Fixture project", path: "C:/fixture/project", icon: "folder" };
-const originalSession: Session = { id: "fixture-session", projectId: project.id, title: "Fixture session", backend: "fixture", model: "", reasoningEffort: "", permissionMode: "ask-for-approval", executionMode: "native", status: "running", createdAt: Date.now(), updatedAt: Date.now(), archived: false };
+const originalSession: Session = { id: "fixture-session", projectId: project.id, title: "Fixture session", backend: "fixture", model: "", reasoningEffort: "", permissionMode: "ask-for-approval", sessionMode: "default", executionMode: "native", status: "running", createdAt: Date.now(), updatedAt: Date.now(), archived: false };
 
 function NavigationFixture() {
   const status = signal("running");
