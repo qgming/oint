@@ -53,9 +53,23 @@ test("saved English preference renders the workbench and settings in English", a
   await app.press("id:settings-tab-general");
   await app.waitFor("id:settings-language");
   expect(app.texts()).toContain("General");
+  expect(app.texts()).toContain("Appearance");
   expect(app.texts()).toContain("Language");
   expect(app.texts()).toContain("Theme");
   applyLanguage("zh-CN");
+});
+
+test("general settings group language below appearance", async () => {
+  const { app } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.waitFor("id:settings-language");
+  expect(app.texts()).toContain("外观");
+  expect(app.texts()).toContain("语言");
+  const appearance = app.layout("id:settings-appearance-card");
+  const language = app.layout("id:settings-language-card");
+  expect(appearance).not.toBeNull();
+  expect(language).not.toBeNull();
+  expect(language!.y).toBeGreaterThan(appearance!.y);
 });
 
 test("settings language switches the app to English and persists", async () => {

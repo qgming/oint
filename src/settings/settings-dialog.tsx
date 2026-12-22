@@ -322,22 +322,28 @@ export function SettingsDialog(props: SettingsDialogProps) {
         </View>
         <Scroll ref={body} testID="settings-body" class="min-h-0 flex-1" contentClass="px-5 pb-6">
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.general")} testID="settings-page-general" style={{ display: page() === "general" ? "flex" : "none" }}>
-            <SettingRow label={t("settings.general.language")}>
-              <Select testID="settings-language" accessibilityLabel={t("settings.general.language")} class="w-[180px]" value={language()} items={(["system", "zh-CN", "en"] as const).map((value) => ({ value, title: languageLabel(value) }))} disabled={preferenceDisabled()}
-                onChange={({ value }) => { if (value === "system" || value === "zh-CN" || value === "en") chooseLanguage(value); }}
-                trigger={<View class={FIELD + " h-9 w-[180px] flex-row items-center gap-2"}><Icon name="globe" size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{languageLabel(language())}</Text><Icon name="chevronDown" size={13} /></View>}
-                popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
-            </SettingRow>
-            <SettingRow label={t("settings.general.theme")}>
-              <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted p-1">
-                {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={t(item.label)} selected={appearance() === item.id} disabled={preferenceDisabled()}
-                  class={`group min-h-8 flex-row items-center gap-1.5 rounded-full px-3 text-muted-foreground selected:bg-background selected:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
-                  <Icon name={item.icon} size={13} /><Text class="text-xs">{t(item.label)}</Text>
-                </Tab>)}
-              </Tabs>
-            </SettingRow>
-            <PreferenceFeedback error={preferenceError()} onRetry={() => { void loadPreferences(); }} />
-            <ThemePicker value={styles()} disabled={preferenceDisabled()} onChange={chooseStyle} />
+            <Text testID="settings-general-appearance" class="mb-1 text-xs text-muted-foreground">{t("settings.general.appearance")}</Text>
+            <View testID="settings-appearance-card" class="rounded-xl bg-muted-surface px-4 py-1">
+              <SettingRow label={t("settings.general.theme")}>
+                <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted p-1">
+                  {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={t(item.label)} selected={appearance() === item.id} disabled={preferenceDisabled()}
+                    class={`group min-h-8 flex-row items-center gap-1.5 rounded-full px-3 text-muted-foreground selected:bg-background selected:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
+                    <Icon name={item.icon} size={13} /><Text class="text-xs">{t(item.label)}</Text>
+                  </Tab>)}
+                </Tabs>
+              </SettingRow>
+              <ThemePicker value={styles()} disabled={preferenceDisabled()} onChange={chooseStyle} />
+            </View>
+            <Text testID="settings-general-language" class="mb-1 mt-5 text-xs text-muted-foreground">{t("settings.general.language")}</Text>
+            <View testID="settings-language-card" class="rounded-xl bg-muted-surface px-4 py-1">
+              <SettingRow label={t("settings.general.languageDisplay")} description={t("settings.general.languageHint")}>
+                <Select testID="settings-language" accessibilityLabel={t("settings.general.language")} class="w-[180px]" value={language()} items={(["system", "zh-CN", "en"] as const).map((value) => ({ value, title: languageLabel(value) }))} disabled={preferenceDisabled()}
+                  onChange={({ value }) => { if (value === "system" || value === "zh-CN" || value === "en") chooseLanguage(value); }}
+                  trigger={<View class={FIELD + " h-9 w-[180px] flex-row items-center gap-2"}><Icon name="globe" size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{languageLabel(language())}</Text><Icon name="chevronDown" size={13} /></View>}
+                  popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
+              </SettingRow>
+            </View>
+            <View class="mt-2"><PreferenceFeedback error={preferenceError()} onRetry={() => { void loadPreferences(); }} /></View>
           </View>
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.cli")} testID="settings-page-cli" style={{ display: page() === "cli" ? "flex" : "none" }}>
             <View testID="settings-defaults-card" class="rounded-xl bg-muted-surface px-4 py-1">

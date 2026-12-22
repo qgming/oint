@@ -36,7 +36,7 @@ export function ThemePicker(props: {
   onChange(mode: ThemeMode, style: ThemeStyle): void;
 }) {
   const current = () => props.value[colorScheme()];
-  return <View class="mt-4 gap-3">
+  return <View class="mt-1 gap-3 pb-3">
     <Text class="text-[13px] font-medium">{t("settings.theme.title")}</Text>
     <View class="flex-row gap-2.5">
       {STYLES.map((style) => <Button testID={"theme-" + style} accessibilityLabel={t(LABELS[style])}

@@ -27,7 +27,10 @@
       "system": { "en": "Follow system", "zh-CN": "跟随系统" }
     },
     "general": {
+      "appearance": { "en": "Appearance", "zh-CN": "外观" },
       "language": { "en": "Language", "zh-CN": "语言" },
+      "languageDisplay": { "en": "Display language", "zh-CN": "显示语言" },
+      "languageHint": { "en": "Changes take effect immediately; Follow system uses your system language.", "zh-CN": "更改后立即生效；跟随系统时使用系统语言。" },
       "theme": { "en": "Theme", "zh-CN": "主题" }
     },
     "language": {
