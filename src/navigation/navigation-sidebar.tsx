@@ -52,6 +52,8 @@ export interface NavigationSidebarProps extends SessionActions {
   /** Open the project in the system file manager, using its workbench ID. */
   onOpenProjectFolder(projectId: string): void;
   onOpenSettings(): void;
+  /** Worker sessions (e.g., Kanban module sessions) hidden from top-level session lists. */
+  hiddenSessionIds?: ReadonlySet<string>;
 }
 
 export function NavigationSidebar(props: NavigationSidebarProps) {
@@ -66,7 +68,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
   const effectiveQuery = () => searchOpen() ? query() : "";
   const normalizedQuery = computed(() => effectiveQuery().trim().toLocaleLowerCase());
   const expandedIds = () => props.expandedProjectIds ?? localExpanded();
-  const sessions = computed(() => visibleSessions(props.sessions, effectiveQuery(), props.archivedView ?? false, props.projects));
+  const sessions = computed(() => visibleSessions(props.sessions, effectiveQuery(), props.archivedView ?? false, props.projects, props.hiddenSessionIds));
   const byProject = computed(() => {
     const index = new Map<string, Session[]>();
     for (const session of sessions()) {

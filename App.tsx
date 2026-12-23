@@ -16,7 +16,11 @@ import { Icon } from "./src/design/icons";
 import { SIDEBAR, INSPECTOR, TITLE_HEIGHT } from "./src/design/layout";
 import { scrollerButtonStyle } from "./src/design/motion";
 import { imageLightboxOpen } from "./src/design/image-lightbox-state";
-import { EmptySessionPrompt, WorkbenchHeader } from "./src/workspace/header";
+import { EmptySessionPrompt, WorkbenchHeader, type ResolvedWorkspaceTab } from "./src/workspace/header";
+import { EmptyWorkspaceScreen } from "./src/workspace/empty-workspace";
+import { ManagedAgentDetailTab, NativeAgentDetailTab } from "./src/workspace/agent-detail-tab";
+import { descendantNativeAgents } from "./src/collaboration/types";
+import { KanbanBoardView } from "./src/kanban/kanban-board-view";
 import { createWorkspace } from "./src/workspace/controller";
 import { createKeyedListSource } from "./src/list-source";
 import {
@@ -37,11 +41,14 @@ function App() {
   let messageScrollIntentUntil = 0;
   const {
     state, projects, sessions, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
+    kanbanBoards, boardIndex, upsertKanbanBoard, loadKanbanBoards,
+    tabs, activeTabId, activeTab, selectTab, closeTab,
+    openKanbanBoardTab, openAgentDetailTab, openNativeAgentTab,
     inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
     sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, search, searchOpen, archivedView,
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
-    confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
+    confirmDelete, confirmRemove, confirmDeleteBoard, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
     attachments, pickingAttachments, addAttachments, pasteAttachmentFiles, removeAttachment,
     queued, queueMessage, editQueued, removeQueued, queuePaused, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
@@ -52,6 +59,7 @@ function App() {
     hasActiveWork: () => busy() || sessions().some((session) => ["running", "awaitingApproval"].includes(session.status)),
   });
   const sessionNoticeRegistry = createNavNoticeRegistry();
+  const expandedAgentTasks = new Map<string, Set<string>>();
   const noticeRevision = signal(0);
   const sessionStatusOpen = signal(false);
   const sessionNotices = computed(() => {
@@ -82,15 +90,168 @@ function App() {
   };
   effect(() => { selectedSession(); resetMessageScroll(); });
 
+  const modalOpen = () => settingsOpen() || confirmation() || editTarget();
   // Ctrl+B / Cmd+B toggles the left navigation sidebar; Ctrl+Shift+B / Cmd+Shift+B toggles the right inspector.
   keymap.bind("mod+b", () => {
-    if (settingsOpen() || confirmation() || editTarget()) return;
+    if (modalOpen()) return;
     setSidebarOpen(!sidebarOpen());
   }, { when: "notEditing" });
   keymap.bind("mod+shift+b", () => {
-    if (settingsOpen() || confirmation() || editTarget()) return;
+    if (modalOpen()) return;
     setInspectorOpen(!inspectorOpen());
   }, { when: "notEditing" });
+  keymap.bind("mod+n", () => {
+    if (modalOpen()) return;
+    void newSession(currentProjectId());
+  }, { when: "notEditing" });
+  keymap.bind("mod+shift+k", () => {
+    if (modalOpen()) return;
+    showSurface("kanban");
+  }, { when: "notEditing" });
+  keymap.bind("mod+o", () => {
+    if (modalOpen()) return;
+    void addProjectFromPicker();
+  }, { when: "notEditing" });
+  keymap.bind("mod+shift+f", () => {
+    if (modalOpen()) return;
+    setSidebarOpen(true);
+    searchOpen.set(true);
+  }, { when: "notEditing" });
+  keymap.bind("mod+,", () => {
+    if (confirmation() || editTarget()) return;
+    settingsOpen.set(true);
+  }, { when: "notEditing" });
+
+  const resolvedTabs = computed<ResolvedWorkspaceTab[]>(() => {
+    const active = activeTabId();
+    const sessionMap = new Map(sessions().map((item) => [item.id, item]));
+    const projectMap = new Map(projects().map((item) => [item.id, item]));
+    const boards = boardIndex();
+    const collab = page()?.collaborationState ?? null;
+    return tabs().map((tab): ResolvedWorkspaceTab => {
+      if (tab.kind === "session") {
+        const s = sessionMap.get(tab.sessionId) ?? (selected()?.id === tab.sessionId ? selected() : undefined);
+        const p = s?.projectId ? projectMap.get(s.projectId) : undefined;
+        const title = s?.title || t("workspace.newSession");
+        return {
+          id: tab.id,
+          title,
+          tooltip: p ? `${p.name} · ${title}` : title,
+          backend: s?.backend || catalog().defaultBackend || "claude",
+          status: s?.status,
+          active: tab.id === active,
+        };
+      }
+      if (tab.kind === "pending-session") {
+        const p = tab.projectId ? projectMap.get(tab.projectId) : undefined;
+        const title = t("workspace.newSession");
+        return {
+          id: tab.id,
+          title,
+          tooltip: p ? `${p.name} · ${title}` : title,
+          backend: selected()?.backend || catalog().defaultBackend || "claude",
+          active: tab.id === active,
+        };
+      }
+      if (tab.kind === "kanban-board") {
+        const board = boards.get(tab.boardId);
+        const title = board?.title || t("navigation.kanban");
+        return {
+          id: tab.id,
+          title,
+          tooltip: board?.projectName ? `${board.projectName} · ${title}` : title,
+          icon: "columns3",
+          status: board?.status === "running" ? "running" : undefined,
+          active: tab.id === active,
+        };
+      }
+      if (tab.kind === "agent-detail") {
+        const liveAgent = collab?.agents.find((item) => item.id === tab.agentId);
+        let liveTaskStatus: string | undefined;
+        if (collab?.tasks.length) {
+          for (let i = collab.tasks.length - 1; i >= 0; i -= 1) {
+            if (collab.tasks[i]!.childSessionId === tab.agentId) {
+              liveTaskStatus = collab.tasks[i]!.status;
+              break;
+            }
+          }
+        }
+        return {
+          id: tab.id,
+          title: tab.name,
+          backend: tab.backend,
+          status: liveTaskStatus ?? liveAgent?.status ?? sessionMap.get(tab.agentId)?.status ?? tab.status ?? "idle",
+          showStatusDot: true,
+          active: tab.id === active,
+        };
+      }
+      const liveNative = descendantNativeAgents(collab, tab.ownerSessionId)
+        .find((item) => item.id === tab.agentId && item.backend === tab.backend);
+      return {
+        id: tab.id,
+        title: tab.name,
+        backend: tab.backend,
+        status: liveNative?.status ?? tab.status ?? "idle",
+        showStatusDot: true,
+        active: tab.id === active,
+      };
+    });
+  });
+
+  const moduleSessionIds = computed(() => {
+    const ids = new Set<string>();
+    for (const board of kanbanBoards()) {
+      for (const stage of board.stages) {
+        for (const mod of stage.modules) {
+          if (mod.sessionId) ids.add(mod.sessionId);
+        }
+      }
+    }
+    return ids;
+  });
+  const activeBoard = computed(() => {
+    const tab = activeTab();
+    return tab?.kind === "kanban-board" ? boardIndex().get(tab.boardId) : undefined;
+  });
+  const sessionKanbanBoard = computed(() => {
+    const sid = selectedSession();
+    if (!sid) return undefined;
+    return kanbanBoards().find(
+      (board) =>
+        board.orchestratorSessionId === sid
+        || board.stages.some((stage) => stage.modules.some((mod) => mod.sessionId === sid)),
+    );
+  });
+  const activeSessionTab = computed(() => {
+    const tab = activeTab();
+    return (tab?.kind === "session" || tab?.kind === "pending-session") ? selected() : undefined;
+  });
+  const activeAgentDetailTab = computed(() => {
+    const tab = activeTab();
+    return tab?.kind === "agent-detail" ? tab : undefined;
+  });
+  const activeNativeAgentTab = computed(() => {
+    const tab = activeTab();
+    return tab?.kind === "native-agent" ? tab : undefined;
+  });
+  const headerSession = computed(() => {
+    const tab = activeTab();
+    if (!tab) return undefined;
+    if (tab.kind === "session" || tab.kind === "pending-session" || tab.kind === "agent-detail" || tab.kind === "native-agent") {
+      return selected();
+    }
+    return undefined;
+  });
+  const inspectAgent = (agentId?: string) => {
+    if (agentId) {
+      const matched = collaboration()?.agents.find((item) => item.id === agentId);
+      if (matched) {
+        openAgentDetailTab(matched);
+        return;
+      }
+    }
+    inspector.inspectAgent(agentId);
+  };
 
   const collaborationState = computed(() => page()?.collaborationState);
   const collaboration = computed(() => collaborationState() ?? null);
@@ -148,6 +309,7 @@ function App() {
             onDeleteSession={confirmDelete}
             onRemoveProject={confirmRemove}
             onBrowseProject={openProjectFiles}
+            hiddenSessionIds={moduleSessionIds()}
           />
         }
         inspectorOpen={inspectorOpen()}
@@ -185,20 +347,87 @@ function App() {
             onOpenDirectory={openFiles}
             onOpenFile={selectFile}
             onClearPreview={() => preview.set(null)}
+            onOpenAgentTab={openAgentDetailTab}
+            onOpenNativeAgentTab={openNativeAgentTab}
+            kanbanBoards={() => kanbanBoards()}
+            onKanbanBoardUpdated={(board) => {
+              upsertKanbanBoard(board);
+              void refresh(true, false);
+            }}
+            onRefreshKanban={() => { void loadKanbanBoards(); void refresh(true, false); }}
+            onExpandKanbanBoard={openKanbanBoardTab}
+            onDeleteKanbanBoard={confirmDeleteBoard}
           />
         }
       >
         <View class="relative min-h-0 min-w-0 flex-1">
-          <WorkbenchHeader projectName={currentProject()?.name} session={selected()}
+          <WorkbenchHeader
+            tabs={resolvedTabs()}
+            onSelectTab={selectTab}
+            onCloseTab={closeTab}
+            session={headerSession()}
             statusOpen={sessionStatusOpen}
-            sidebarOpen={sidebarOpen()} inspectorOpen={inspectorOpen()}
+            sidebarOpen={sidebarOpen()}
+            inspectorOpen={inspectorOpen()}
             showSidebar={() => setSidebarOpen(true)}
             showInspector={() => setInspectorOpen(true)}
-            statusActions={{ project: currentProject(), onOpenWorkspace: () => { if (currentProject()) void openProjectFolderInShell(currentProject()!.id); },
+            statusActions={{ project: currentProject(), kanbanBoard: sessionKanbanBoard(),
+              onOpenWorkspace: () => { if (currentProject()) void openProjectFolderInShell(currentProject()!.id); },
               onOpenDiff: () => { if (currentProject()) selectFileProject(currentProject()!.id); showSurface("diff"); },
               onOpenGit: () => { if (currentProject()) selectFileProject(currentProject()!.id); showSurface("git"); },
-              onOpenAgents: inspector.inspectAgent, onOpenTeam: () => showSurface("team") }} />
-          <If when={!!selected()} else={<View testID="empty-state" class="min-h-0 flex-1" />}>
+              onOpenKanban: () => showSurface("kanban"),
+              onOpenAgents: inspectAgent, onOpenTeam: () => showSurface("team") }} />
+
+          <If when={!activeTab()}>
+            <EmptyWorkspaceScreen
+              onNewSession={() => { void newSession(currentProjectId()); }}
+              onAddProject={() => { void addProjectFromPicker(); }}
+              onSearchSessions={() => { setSidebarOpen(true); searchOpen.set(true); }}
+              onToggleSidebar={() => setSidebarOpen(!sidebarOpen())}
+              onToggleInspector={() => setInspectorOpen(!inspectorOpen())}
+              onOpenSettings={() => settingsOpen.set(true)}
+            />
+          </If>
+
+          <If when={activeTab()?.kind === "kanban-board" && !!activeBoard()}>
+            <KanbanBoardView
+              board={activeBoard()!}
+              project={projects().find((p) => p.id === activeBoard()!.projectId)}
+              catalog={catalog()}
+              onBoardUpdated={upsertKanbanBoard}
+              onOpenModuleSession={chooseSession}
+              onDeleteBoard={confirmDeleteBoard}
+            />
+          </If>
+
+          <If when={!!activeAgentDetailTab()}>
+            <ManagedAgentDetailTab
+              parentSession={sessions().find((s) => s.id === activeAgentDetailTab()!.parentSessionId) ?? selected()}
+              agentId={activeAgentDetailTab()!.agentId}
+              agentName={activeAgentDetailTab()!.name}
+              backend={activeAgentDetailTab()!.backend}
+              sessions={sessions()}
+              catalog={catalog()}
+              projects={projects()}
+              language={currentLanguage()}
+              expandedTasksByAgent={expandedAgentTasks}
+              onInspectAgent={inspectAgent}
+              onRefresh={() => { void refresh(true, false); }}
+            />
+          </If>
+
+          <If when={!!activeNativeAgentTab()}>
+            <NativeAgentDetailTab
+              ownerSession={sessions().find((s) => s.id === activeNativeAgentTab()!.ownerSessionId) ?? selected()}
+              backend={activeNativeAgentTab()!.backend}
+              agentId={activeNativeAgentTab()!.agentId}
+              agentName={activeNativeAgentTab()!.name}
+              language={currentLanguage()}
+              onInspectAgent={inspectAgent}
+            />
+          </If>
+
+          <If when={!!activeSessionTab()}>
             <View class="relative min-h-0 min-w-0 flex-1">
               <List each={list()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} testID="message-list" class="min-h-0 min-w-0 flex-1" contentClass="gap-6 pt-6 pb-8" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }} loadMoreAtStartThreshold={0.25}
                 onLoadMoreAtStart={() => { if (page()?.nextBefore != null && !olderLoading()) void loadOlderMessages(); }}
@@ -225,7 +454,7 @@ function App() {
                 }}
                 header={() => <View class="items-center">{page()?.nextBefore != null && <Button testID="older-messages" class={`${QUIET_BUTTON} my-2 text-muted-foreground`} disabled={olderLoading()} onPress={() => { setFollowingLatest(false); void loadOlderMessages(); }}>{olderLoading() ? t("conversation.olderLoading") : t("conversation.loadOlder")}</Button>}</View>}
                 empty={() => <EmptySessionPrompt catalog={catalog()} projectName={currentProject()?.name} />} >
-                {(row) => <ConversationMessageRow row={row().value()} sessionId={selectedSession()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspector.inspectAgent} />}
+                {(row) => <ConversationMessageRow row={row().value()} sessionId={selectedSession()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspectAgent} />}
               </List>
               <View
                 class="absolute bottom-4 left-1/2 z-10 -translate-x-1/2"
@@ -244,7 +473,7 @@ function App() {
                 </Button>
               </View>
             </View>
-            {!!page()?.approvals.length && <ApprovalPanel backend={selected()!.backend} approvals={page()!.approvals} disabled={busy()}
+            {!!page()?.approvals.length && <ApprovalPanel backend={activeSessionTab()!.backend} approvals={page()!.approvals} disabled={busy()}
               onAnswer={(request, answer) => {
                 const current = page();
                 if (!current || current.sessionId !== selectedSession()) return;
@@ -253,7 +482,7 @@ function App() {
                 if (pending) void act(() => answerApproval(request.sessionId, request.id, request.turnId, answer));
               }} />}
             <ConversationComposer
-              session={selected()!}
+              session={activeSessionTab()!}
               catalog={catalog()}
               value={draft()}
               attachments={attachments()}

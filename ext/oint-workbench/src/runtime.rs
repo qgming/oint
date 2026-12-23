@@ -31,6 +31,8 @@ mod execution;
 #[cfg(test)]
 #[path = "runtime/fixture.rs"]
 mod fixture;
+#[path = "runtime/kanban/mod.rs"]
+mod kanban;
 #[path = "runtime/native_tools.rs"]
 mod native_tools;
 #[path = "runtime/persistent.rs"]
@@ -48,6 +50,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::collaboration_dto::CollaborationStateView;
 use crate::dto::*;
+use crate::kanban_dto::KanbanBoardView;
 
 type Reply<T> = oneshot::Sender<Result<T, String>>;
 const MAX_CONNECTIONS: usize = 8;
@@ -235,6 +238,110 @@ pub(crate) enum Command {
         identity: String,
         catalog: ModelCatalogView,
     },
+    KanbanList {
+        project_id: Option<String>,
+        reply: Reply<Vec<KanbanBoardView>>,
+    },
+    KanbanGet {
+        board_id: String,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanCreate {
+        session_id: String,
+        title: String,
+        description: String,
+        auto_flow: bool,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanUpdate {
+        board_id: String,
+        title: Option<String>,
+        description: Option<String>,
+        auto_flow: Option<bool>,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanDelete {
+        board_id: String,
+        reply: Reply<bool>,
+    },
+    KanbanAddStage {
+        board_id: String,
+        title: String,
+        summary: String,
+        check_command: String,
+        pause_gate: bool,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanUpdateStage {
+        board_id: String,
+        stage_id: String,
+        title: Option<String>,
+        summary: Option<String>,
+        check_command: Option<String>,
+        pause_gate: Option<bool>,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanDeleteStage {
+        board_id: String,
+        stage_id: String,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanAddModule {
+        board_id: String,
+        stage_id: String,
+        title: String,
+        prompt: String,
+        cli: Option<String>,
+        model: Option<String>,
+        workspace: Option<String>,
+        readonly: bool,
+        blocked_by: Vec<String>,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanUpdateModule {
+        board_id: String,
+        module_id: String,
+        title: Option<String>,
+        prompt: Option<String>,
+        cli: Option<String>,
+        model: Option<String>,
+        workspace: Option<String>,
+        readonly: Option<bool>,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanDeleteModule {
+        board_id: String,
+        module_id: String,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanStart {
+        board_id: String,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanPause {
+        board_id: String,
+        reason: String,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanResume {
+        board_id: String,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanRetryModule {
+        board_id: String,
+        module_id: String,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanApproveStageGate {
+        board_id: String,
+        stage_id: String,
+        reply: Reply<KanbanBoardView>,
+    },
+    KanbanMergeToBaseline {
+        board_id: String,
+        squash: bool,
+        reply: Reply<KanbanBoardView>,
+    },
 }
 
 /// The handle owns a single actor, bounded queues and coalesced change notifications.
@@ -282,6 +389,7 @@ impl Client {
             session_sequences: vec![],
         });
         let groups = collaboration::GroupStore::load(&store)?;
+        let kanban = kanban::KanbanStore::load(&store)?;
         let process_stops = Arc::new(Mutex::new(Vec::new()));
         let mut actor = Actor {
             store,
@@ -299,6 +407,7 @@ impl Client {
             changes,
             runtime_id: runtime_id.clone(),
             groups,
+            kanban,
             native_tools: Vec::new(),
             process_stops: process_stops.clone(),
         };
@@ -526,6 +635,7 @@ struct Actor {
     changes: watch::Sender<ChangeStamp>,
     runtime_id: String,
     groups: collaboration::GroupStore,
+    kanban: kanban::KanbanStore,
     native_tools: Vec<native_tools::PendingTool>,
     process_stops: Arc<Mutex<Vec<ProcessStop>>>,
 }
@@ -596,7 +706,9 @@ impl Actor {
     }
 
     fn session_changed(&self, session: &str) {
-        if self.groups.get(&self.groups.root_of(session)).is_some() {
+        if self.groups.get(&self.groups.root_of(session)).is_some()
+            || self.kanban.owns_session(session)
+        {
             self.changed();
         } else {
             self.publish_scoped_change(true, false, Some(session));
@@ -669,6 +781,7 @@ impl Actor {
             self.pump();
             self.pump_attachment_starts();
             self.pump_collaboration();
+            self.pump_kanban();
             self.pump_native_tools();
             let active = self.connections.values().any(|connection| {
                 connection.turn.is_some()
@@ -1064,6 +1177,171 @@ impl Actor {
                     self.catalog_changed();
                 }
             }
+            Command::KanbanList { project_id, reply } => {
+                let _ = reply.send(self.list_kanban_boards(project_id.as_deref()));
+            }
+            Command::KanbanGet { board_id, reply } => {
+                let _ = reply.send(self.get_kanban_board(&board_id));
+            }
+            Command::KanbanCreate {
+                session_id,
+                title,
+                description,
+                auto_flow,
+                reply,
+            } => {
+                let _ = reply.send(self.create_kanban_board(
+                    &session_id,
+                    &title,
+                    &description,
+                    auto_flow,
+                ));
+            }
+            Command::KanbanUpdate {
+                board_id,
+                title,
+                description,
+                auto_flow,
+                reply,
+            } => {
+                let _ = reply.send(self.update_kanban_board(
+                    &board_id,
+                    title.as_deref(),
+                    description.as_deref(),
+                    auto_flow,
+                ));
+            }
+            Command::KanbanDelete { board_id, reply } => {
+                let _ = reply.send(self.delete_kanban_board(&board_id));
+            }
+            Command::KanbanAddStage {
+                board_id,
+                title,
+                summary,
+                check_command,
+                pause_gate,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_add_stage(
+                    &board_id,
+                    &title,
+                    &summary,
+                    &check_command,
+                    pause_gate,
+                ));
+            }
+            Command::KanbanUpdateStage {
+                board_id,
+                stage_id,
+                title,
+                summary,
+                check_command,
+                pause_gate,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_update_stage(
+                    &board_id,
+                    &stage_id,
+                    title.as_deref(),
+                    summary.as_deref(),
+                    check_command.as_deref(),
+                    pause_gate,
+                ));
+            }
+            Command::KanbanDeleteStage {
+                board_id,
+                stage_id,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_delete_stage(&board_id, &stage_id));
+            }
+            Command::KanbanAddModule {
+                board_id,
+                stage_id,
+                title,
+                prompt,
+                cli,
+                model,
+                workspace,
+                readonly,
+                blocked_by,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_add_module(
+                    &board_id,
+                    &stage_id,
+                    &title,
+                    &prompt,
+                    cli.as_deref(),
+                    model.as_deref(),
+                    workspace.as_deref(),
+                    readonly,
+                    blocked_by,
+                ));
+            }
+            Command::KanbanUpdateModule {
+                board_id,
+                module_id,
+                title,
+                prompt,
+                cli,
+                model,
+                workspace,
+                readonly,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_update_module(
+                    &board_id,
+                    &module_id,
+                    title.as_deref(),
+                    prompt.as_deref(),
+                    cli.as_deref(),
+                    model.as_deref(),
+                    workspace.as_deref(),
+                    readonly,
+                ));
+            }
+            Command::KanbanDeleteModule {
+                board_id,
+                module_id,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_delete_module(&board_id, &module_id));
+            }
+            Command::KanbanStart { board_id, reply } => {
+                let _ = reply.send(self.kanban_start_board(&board_id));
+            }
+            Command::KanbanPause {
+                board_id,
+                reason,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_pause_board(&board_id, &reason));
+            }
+            Command::KanbanResume { board_id, reply } => {
+                let _ = reply.send(self.kanban_resume_board(&board_id));
+            }
+            Command::KanbanRetryModule {
+                board_id,
+                module_id,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_retry_module(&board_id, &module_id));
+            }
+            Command::KanbanApproveStageGate {
+                board_id,
+                stage_id,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_approve_stage_gate(&board_id, &stage_id));
+            }
+            Command::KanbanMergeToBaseline {
+                board_id,
+                squash,
+                reply,
+            } => {
+                let _ = reply.send(self.kanban_merge_to_baseline(&board_id, squash));
+            }
         }
     }
 
@@ -1098,6 +1376,7 @@ impl Actor {
         let root = connection
             .map(|connection| PathBuf::from(&connection.cwd))
             .or_else(|| self.groups.session_cwd(session).map(PathBuf::from))
+            .or_else(|| self.kanban.session_cwd(session).map(PathBuf::from))
             .map(Ok)
             .unwrap_or_else(|| {
                 if target.project_id.is_empty() {
@@ -1276,9 +1555,20 @@ impl Actor {
             .filter(|root| sessions.contains(root))
             .collect::<Vec<_>>();
         self.cleanup_collaboration_workspaces(&roots)?;
+        let project_boards: Vec<_> = self
+            .kanban
+            .board_ids()
+            .into_iter()
+            .filter_map(|id| self.kanban.snapshot(&id))
+            .filter(|b| b.project_id == project)
+            .collect();
+        for board in &project_boards {
+            let _ = self.cleanup_board_worktrees(board, true);
+        }
         self.store
             .remove_project(project)
             .map_err(|error| error.to_string())?;
+        self.kanban.prune_for_project(project);
         for session in sessions {
             self.connections.remove(&session);
             self.last.remove(&session);
@@ -1293,6 +1583,18 @@ impl Actor {
         if let Some(group) = self.groups.get(session) {
             sessions.extend(group.agents.iter().map(|agent| agent.id.clone()));
         }
+        let owned_board = self
+            .kanban
+            .board_for_session(session)
+            .filter(|board| board.orchestrator_session_id == session)
+            .cloned();
+        if let Some(board) = &owned_board {
+            for stage in &board.stages {
+                for module in &stage.modules {
+                    sessions.push(module.session_id.clone());
+                }
+            }
+        }
         if sessions.iter().any(|id| {
             self.attachment_starts.contains_key(id)
                 || self
@@ -1303,6 +1605,9 @@ impl Actor {
             return Err(format!(
                 "cannot delete active session {session}; stop it first"
             ));
+        }
+        if let Some(board) = owned_board {
+            self.delete_kanban_board(&board.id)?;
         }
         self.cleanup_collaboration_workspaces(&[session.to_owned()])?;
         self.store

@@ -18,6 +18,19 @@
       "stillProcessing": { "en": "The conversation is still processing. The message remains in the queue.", "zh-CN": "会话仍在处理中，消息已保留在队列中。" }
     },
     "newSession": { "en": "New conversation", "zh-CN": "新会话" },
+    "tabs": {
+      "label": { "en": "Workspace tabs", "zh-CN": "工作区标签页" },
+      "close": { "en": "Close tab: %{title}", "zh-CN": "关闭标签页：%{title}" },
+      "agentDetail": { "en": "Subagent", "zh-CN": "子智能体" }
+    },
+    "empty": {
+      "newSession": { "en": "New Conversation", "zh-CN": "新建会话" },
+      "addProject": { "en": "Add Project", "zh-CN": "添加项目" },
+      "searchSessions": { "en": "Search Conversations", "zh-CN": "搜索会话" },
+      "toggleSidebar": { "en": "Toggle Left Sidebar", "zh-CN": "显示/隐藏左侧栏" },
+      "toggleInspector": { "en": "Toggle Right Sidebar", "zh-CN": "显示/隐藏右侧栏" },
+      "openSettings": { "en": "Settings", "zh-CN": "设置" }
+    },
     "status": {
       "title": { "en": "Conversation status", "zh-CN": "会话状态" },
       "explorer": { "en": "File explorer", "zh-CN": "文件资源管理器" },

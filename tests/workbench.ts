@@ -1,5 +1,5 @@
 import { open } from "nsh/test";
-import type { Attachment, GitOverview, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, PersistentStatus, Project, Session, SessionPage } from "../src/workbench";
+import type { Attachment, GitOverview, GitRepoProbe, KanbanBoard, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, PersistentStatus, Project, Session, SessionPage } from "../src/workbench";
 import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
 
@@ -57,6 +57,8 @@ export function fakeWorkbench() {
     gitGate: undefined as Promise<void> | undefined,
     gitError: "",
     git: { files: [], branch: "main", upstream: "", ahead: 0, behind: 0, detached: false, unborn: false, truncated: false } as GitOverview,
+    gitProbes: new Map<string, GitRepoProbe>(),
+    kanbanBoards: [] as KanbanBoard[],
     patches: [] as string[],
     stages: [] as [string, string, boolean][],
     files: new Map<string, string>(),
@@ -291,11 +293,20 @@ export function fakeWorkbench() {
       "Workbench.removeProject": async (projectId: string) => {
         model.overview.projects = model.overview.projects.filter((item) => item.id !== projectId);
         model.overview.sessions = model.overview.sessions.filter((item) => item.projectId !== projectId);
+        model.kanbanBoards = model.kanbanBoards.filter((b) => b.projectId !== projectId);
         changed();
         return true;
       },
       "Workbench.deleteSession": async (sessionId: string) => {
-        model.overview.sessions = model.overview.sessions.filter((item) => item.id !== sessionId);
+        const ownedBoard = model.kanbanBoards.find((b) => b.orchestratorSessionId === sessionId);
+        const removed = new Set([sessionId]);
+        if (ownedBoard) {
+          for (const stage of ownedBoard.stages) {
+            for (const mod of stage.modules) removed.add(mod.sessionId);
+          }
+          model.kanbanBoards = model.kanbanBoards.filter((b) => b.id !== ownedBoard.id);
+        }
+        model.overview.sessions = model.overview.sessions.filter((item) => !removed.has(item.id));
         changed();
         return true;
       },
@@ -469,6 +480,196 @@ export function fakeWorkbench() {
         changed();
         return true;
       },
+      "Workbench.gitProbe": async (projectId: string): Promise<GitRepoProbe> => {
+        const existing = model.gitProbes.get(projectId);
+        if (existing) return existing;
+        const project = model.overview.projects.find((item) => item.id === projectId);
+        return { isGitRepo: true, unborn: false, gitRoot: project?.path ?? "", branch: model.git.branch || "main", headCommit: "abc1234", subprojectPrefix: "" };
+      },
+      "Workbench.gitInitRepository": async (projectId: string, _createInitialCommit: boolean): Promise<GitRepoProbe> => {
+        const project = model.overview.projects.find((item) => item.id === projectId);
+        const probe: GitRepoProbe = { isGitRepo: true, unborn: false, gitRoot: project?.path ?? "", branch: "main", headCommit: "init0001", subprojectPrefix: "" };
+        model.gitProbes.set(projectId, probe);
+        changed();
+        return probe;
+      },
+      "Workbench.listKanbanBoards": async (projectId?: string | null): Promise<KanbanBoard[]> => {
+        return projectId ? model.kanbanBoards.filter((b) => b.projectId === projectId) : [...model.kanbanBoards];
+      },
+      "Workbench.getKanbanBoard": async (boardId: string): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId);
+        if (!board) throw new Error(`kanban board not found: ${boardId}`);
+        return board;
+      },
+      "Workbench.createKanbanBoard": async (sessionId: string, title: string, description: string, autoFlow: boolean): Promise<KanbanBoard> => {
+        const session = model.overview.sessions.find((item) => item.id === sessionId);
+        if (!session || !session.projectId) throw new Error("当前会话未关联项目目录");
+        const project = model.overview.projects.find((item) => item.id === session.projectId);
+        const resolvedTitle = title.trim() || session.title || "项目看板";
+        const probe = model.gitProbes.get(session.projectId);
+        const hasGit = probe ? (probe.isGitRepo && !probe.unborn) : true;
+        const now = Date.now();
+        const board: KanbanBoard = {
+          id: `board-${nextId++}`,
+          projectId: session.projectId,
+          projectName: project?.name ?? "",
+          projectPath: project?.path ?? "",
+          orchestratorSessionId: session.id,
+          title: resolvedTitle,
+          description,
+          status: "planning",
+          autoFlow,
+          pauseReason: "",
+          gitEnabled: false,
+          baselineBranch: hasGit ? (probe?.branch || "main") : "",
+          baselineCommit: hasGit ? (probe?.headCommit || "abc1234") : "",
+          integrationBranch: "",
+          integrationCwd: "",
+          stages: [],
+          events: [{ id: `ev-${nextId++}`, kind: "board_created", message: `已创建看板「${resolvedTitle}」`, stageId: "", moduleId: "", createdAt: now }],
+          createdAt: now,
+          updatedAt: now,
+        };
+        model.kanbanBoards.push(board);
+        changed();
+        return board;
+      },
+      "Workbench.updateKanbanBoard": async (boardId: string, title?: string | null, description?: string | null, autoFlow?: boolean | null): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        if (title != null) board.title = title;
+        if (description != null) board.description = description;
+        if (autoFlow != null) board.autoFlow = autoFlow;
+        board.updatedAt = Date.now();
+        changed();
+        return board;
+      },
+      "Workbench.deleteKanbanBoard": async (boardId: string): Promise<boolean> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId);
+        if (board) {
+          const moduleSessions = new Set(board.stages.flatMap((s) => s.modules.map((m) => m.sessionId)));
+          model.overview.sessions = model.overview.sessions.filter((s) => !moduleSessions.has(s.id));
+          model.kanbanBoards = model.kanbanBoards.filter((b) => b.id !== boardId);
+        }
+        changed();
+        return true;
+      },
+      "Workbench.addKanbanStage": async (boardId: string, title: string, summary: string, checkCommand: string, pauseGate: boolean): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        board.stages.push({ id: `stage-${nextId++}`, index: board.stages.length + 1, title, summary, status: "pending", checkCommand, pauseGate, handoffBrief: "", snapshotRef: "", modules: [] });
+        board.updatedAt = Date.now();
+        changed();
+        return JSON.parse(JSON.stringify(board)) as KanbanBoard;
+      },
+      "Workbench.updateKanbanStage": async (boardId: string, stageId: string, title?: string | null, summary?: string | null, checkCommand?: string | null, pauseGate?: boolean | null): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        const stage = board.stages.find((s) => s.id === stageId)!;
+        if (title != null) stage.title = title;
+        if (summary != null) stage.summary = summary;
+        if (checkCommand != null) stage.checkCommand = checkCommand;
+        if (pauseGate != null) stage.pauseGate = pauseGate;
+        board.updatedAt = Date.now();
+        changed();
+        return JSON.parse(JSON.stringify(board)) as KanbanBoard;
+      },
+      "Workbench.deleteKanbanStage": async (boardId: string, stageId: string): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        board.stages = board.stages.filter((s) => s.id !== stageId);
+        board.updatedAt = Date.now();
+        changed();
+        return JSON.parse(JSON.stringify(board)) as KanbanBoard;
+      },
+      "Workbench.addKanbanModule": async (boardId: string, stageId: string, title: string, prompt: string, cli?: string | null, modelName?: string | null, workspace?: string | null, readonly = false, blockedBy: string[] = []): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        const stage = board.stages.find((s) => s.id === stageId)!;
+        const sess = createFixtureSession(board.projectId, title);
+        if (cli) sess.backend = cli;
+        stage.modules.push({
+          id: `mod-${nextId++}`, key: `m-${nextId}`, stageId, sessionId: sess.id, title, prompt,
+          cli: cli || sess.backend, model: modelName || "", workspace: workspace || "worktree",
+          readonly, status: "pending", blockedBy, worktreeBranch: "", worktreeCwd: "",
+          summary: "", error: "", conflictFiles: [], swarmActive: false, swarmMemberCount: 0, diff: null, updatedAt: Date.now(),
+        });
+        board.updatedAt = Date.now();
+        changed();
+        return JSON.parse(JSON.stringify(board)) as KanbanBoard;
+      },
+      "Workbench.updateKanbanModule": async (boardId: string, moduleId: string, title?: string | null, prompt?: string | null, cli?: string | null, modelName?: string | null, workspace?: string | null, readonly?: boolean | null): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        const mod = board.stages.flatMap((s) => s.modules).find((m) => m.id === moduleId)!;
+        if (title != null) mod.title = title;
+        if (prompt != null) mod.prompt = prompt;
+        if (cli != null) mod.cli = cli;
+        if (modelName != null) mod.model = modelName;
+        if (workspace != null) mod.workspace = workspace;
+        if (readonly != null) mod.readonly = readonly;
+        board.updatedAt = Date.now();
+        changed();
+        return board;
+      },
+      "Workbench.deleteKanbanModule": async (boardId: string, moduleId: string): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        for (const stage of board.stages) {
+          const target = stage.modules.find((m) => m.id === moduleId);
+          if (target) {
+            model.overview.sessions = model.overview.sessions.filter((s) => s.id !== target.sessionId);
+            stage.modules = stage.modules.filter((m) => m.id !== moduleId);
+          }
+        }
+        board.updatedAt = Date.now();
+        changed();
+        return board;
+      },
+      "Workbench.startKanbanBoard": async (boardId: string): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        board.status = "running";
+        board.integrationBranch = `oint/board-${board.id}`;
+        if (board.stages[0]) board.stages[0].status = "running";
+        board.updatedAt = Date.now();
+        changed();
+        return board;
+      },
+      "Workbench.pauseKanbanBoard": async (boardId: string, reason: string): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        board.status = "paused";
+        board.pauseReason = reason;
+        board.updatedAt = Date.now();
+        changed();
+        return board;
+      },
+      "Workbench.resumeKanbanBoard": async (boardId: string): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        board.status = "running";
+        board.pauseReason = "";
+        board.updatedAt = Date.now();
+        changed();
+        return board;
+      },
+      "Workbench.retryKanbanModule": async (boardId: string, moduleId: string): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        const mod = board.stages.flatMap((s) => s.modules).find((m) => m.id === moduleId);
+        if (mod) { mod.status = "queued"; mod.error = ""; mod.conflictFiles = []; }
+        board.status = "running";
+        board.updatedAt = Date.now();
+        changed();
+        return board;
+      },
+      "Workbench.approveKanbanStageGate": async (boardId: string, stageId: string): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        const stage = board.stages.find((s) => s.id === stageId);
+        if (stage) stage.status = "completed";
+        board.status = "running";
+        board.updatedAt = Date.now();
+        changed();
+        return board;
+      },
+      "Workbench.mergeKanbanBoardToBaseline": async (boardId: string, _squash: boolean): Promise<KanbanBoard> => {
+        const board = model.kanbanBoards.find((b) => b.id === boardId)!;
+        board.status = "merged";
+        board.updatedAt = Date.now();
+        changed();
+        return board;
+      },
+      "Workbench.kanbanGitOverview": async (_boardId: string): Promise<GitOverview> => model.git,
     },
   };
   return { model, modules, changed };

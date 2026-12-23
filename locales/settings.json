@@ -156,6 +156,13 @@
         "capability2": { "en": "Tracks pending, in-progress, and completed task items", "zh-CN": "支持待处理、进行中、已完成三种待办状态" },
         "capability3": { "en": "Persists to SQLite and displays in the Conversation Status popover", "zh-CN": "持久化存储在本地数据库，并实时显示在会话状态面板中" }
       },
+      "kanban": {
+        "label": { "en": "Kanban pipeline orchestration", "zh-CN": "看板流水线编排" },
+        "summary": { "en": "Available in any project session alongside Swarm: lets the Agent decompose multi-stage work into sequential stages and parallel independent-CLI modules with isolated Git worktrees.", "zh-CN": "与蜂群并列的会话级多阶段编排能力：任意项目会话中的 Agent 都可按阶段拆解复杂任务、调度独立 CLI 模块并行开发并自动合并。" },
+        "capability1": { "en": "Auto-attaches a Kanban pipeline to the current session, viewable in the right sidebar or expanded as a tab", "zh-CN": "可直接在当前会话挂载看板，在右侧栏实时查看与确认计划，也可一键展开为宽屏标签页" },
+        "capability2": { "en": "Each module runs an independent CLI session & Git worktree and can natively launch its own Swarm or subagents", "zh-CN": "每个模块拥有独立 CLI 上下文与 Git Worktree，并可按需在内部启用蜂群或子智能体" },
+        "capability3": { "en": "Stage-level auto-merge and handoff briefs advance the pipeline with Plan Gate & red-light pauses", "zh-CN": "支持启动前计划确认门禁、按阶段自动 squash 合并与交接简报，遇冲突或失败自动红灯暂停" }
+      },
       "source": {
         "bing": { "en": "Bing", "zh-CN": "Bing" },
         "bingDescription": { "en": "Bing web search", "zh-CN": "Bing 网页搜索" },

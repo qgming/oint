@@ -32,6 +32,8 @@ mod agent_settings;
 mod attachments;
 mod collaboration;
 pub use collaboration::Participant;
+mod kanban;
+pub use kanban::KanbanSessionSpec;
 mod native_context;
 pub use native_context::{NativeContextHistory, NativeContextMessage};
 mod native_transcript;
@@ -655,6 +657,7 @@ impl Workbench {
         let mut connection = self.lock_connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_session_inactive_for_delete(&transaction, id)?;
+        kanban::guard_session_delete(&transaction, id)?;
         collaboration::delete_participants(&transaction, id)?;
         delete_session_records(&transaction, id)?;
         bump_revision(&transaction)?;
@@ -1502,6 +1505,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
         native_transcript::create_schema(&transaction)?;
         native_context::create_schema(&transaction)?;
         persistent::create_schema(&transaction)?;
+        kanban::create_schema(&transaction)?;
         transaction.commit()?;
         return Ok(());
     }
@@ -1537,6 +1541,7 @@ fn initialize_or_check_schema(connection: &Connection) -> Result<()> {
     native_transcript::create_schema(connection)?;
     native_context::create_schema(connection)?;
     persistent::create_schema(connection)?;
+    kanban::create_schema(connection)?;
     Ok(())
 }
 

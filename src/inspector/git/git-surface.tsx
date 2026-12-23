@@ -9,6 +9,7 @@ import type { ChangeRow } from "./changes";
 import { listSnapshot, type ListSnapshot } from "../../list-source";
 import { Hint } from "../../design/hint";
 import { t } from "../../i18n";
+import { InspectorEmptyState } from "../empty-state";
 
 function Counts(props: { value?: ChangeStats | null }) {
   return <View class="shrink-0 flex-row gap-1.5 text-[11px]">
@@ -65,6 +66,8 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
     return "";
   };
 
+  const emptyCentered = () => !selected() && !error() && !busy() && (!props.project || !summary()?.files.length);
+
   return <View testID="git-surface" class="min-h-0 min-w-0 flex-1">
     <View class="min-h-10 min-w-0 flex-row items-center gap-1.5 border-b border-border px-2">
       {selected() ? (
@@ -103,8 +106,16 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
       <IconButton testID="git-refresh" label={t("inspector.git.refresh")} icon="refresh" disabled={!props.project || busy()} onPress={view.refresh} />
     </View>
 
-    {!!notice() && <Text testID="git-notice" accessibilityLiveRegion="polite" class={"px-3 py-3 text-xs " + (error() ? "text-destructive" : "text-muted-foreground")}>{notice()}</Text>}
+    {!!notice() && !emptyCentered() && <Text testID="git-notice" accessibilityLiveRegion="polite" class={"px-3 py-3 text-xs " + (error() ? "text-destructive" : "text-muted-foreground")}>{notice()}</Text>}
     {selected() ? !notice() && <DiffView testID="git-patch" class="min-h-0 flex-1" patch={patch()} language={selected()!.file.path} layout={split() ? "split" : "unified"} fontSize={12} lineHeight={19} softWrap />
+      : emptyCentered() ? (
+        <InspectorEmptyState
+          icon={props.grouped ? "git" : "inspectorDiff"}
+          message={notice()}
+          messageTestID="git-notice"
+          liveRegion="polite"
+        />
+      )
       : <List testID="git-files" class="min-h-0 flex-1" contentClass="px-2 pb-4" each={list()} keyExtractor={(item) => item.mode + ":" + item.file.path}>
         {(item) => {
           const parts = splitPath(item().file.path);

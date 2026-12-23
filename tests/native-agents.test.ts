@@ -56,7 +56,9 @@ test("native agent UI: isolated persisted transcript exposes reasoning tool fail
   expect(app.texts()).toContain("missing.rs");
   expect(model.messageRequests.some((request) => request.sessionId === "native-worker")).toBe(false);
   expect(model.collaborationRequests).toHaveLength(0);
-  await app.press("id:agents-back");
+  expect(app.shows("id:agents-back")).toBe(false);
+  expect(app.shows("id:workspace-tab-status-native-agent:session-2:claude:native-worker")).toBe(true);
+  await app.press("id:workspace-tab-close-native-agent:session-2:claude:native-worker");
   await app.waitFor("id:native-agent-row-native-worker");
 });
 
@@ -101,7 +103,7 @@ test("native dispatch inspect arrow opens the matching native agent transcript d
   await app.waitFor("label:查看执行: native reviewer");
   await app.press("label:查看执行: native reviewer");
   await app.waitFor("id:native-agent-transcript");
-  expect(app.shows("id:agent-list")).toBe(false);
+  expect(app.shows("id:native-agent-detail-tab")).toBe(true);
   expect(app.texts()).toContain("检查协议实现。");
 });
 
@@ -117,8 +119,10 @@ test("native agent UI: isolated status selection reopens the original native tra
   await app.waitFor("id:native-agent-transcript");
   expect(app.shows("id:session-status-panel")).toBe(false);
   expect(app.shows("id:agent-followup")).toBe(false);
-  await app.press("id:agents-back");
-  await app.waitFor("id:native-agent-row-native-worker");
+  expect(app.shows("id:agents-back")).toBe(false);
+  await app.press("id:workspace-tab-close-native-agent:session-2:claude:native-worker");
+  await app.waitFor("id:message-input");
+  expect(app.shows("id:native-agent-transcript")).toBe(false);
   await app.press("id:session-status");
   await app.waitFor("id:session-status-native-agent-native-worker");
   await app.press("id:session-status-native-agent-native-worker");
@@ -418,7 +422,9 @@ test("native agent UI: a failed automatic body read remains retryable", async ()
   await app.waitFor("id:native-agent-row-native-worker");
   await app.press("id:native-agent-row-native-worker");
   await app.waitUntil(() => attempts > 0);
-  await app.scroll("id:native-agent-messages", 50000);
+  if (!app.shows("text:重试读取正文")) {
+    await app.scroll("id:native-agent-messages", 50000);
+  }
   await app.waitFor("text:重试读取正文");
   expect(app.texts()).toContain("临时读取失败");
   await app.press("text:重试读取正文");

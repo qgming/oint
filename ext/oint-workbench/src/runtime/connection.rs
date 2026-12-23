@@ -128,6 +128,7 @@ impl Connection {
         let project_path = actor
             .groups
             .session_cwd(session)
+            .or_else(|| actor.kanban.session_cwd(session))
             .map(PathBuf::from)
             .or_else(|| project.map(|project| PathBuf::from(&project.path)))
             .or(home)

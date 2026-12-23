@@ -52,6 +52,7 @@ impl Protocol {
                     | "oint_swarm"
                     | "oint_board_post"
                     | "oint_board_read"
+                    | "oint_kanban"
                     | "oint_search"
                     | "oint_fetch"
                     | "oint_todo"

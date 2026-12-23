@@ -13,6 +13,7 @@ import { TeamGraphView } from "./team-graph";
 import { TeamMembers } from "./team-members";
 import { BoardPostCard } from "./team-messages";
 import type { TeamSurfaceProps } from "./team-types";
+import { InspectorEmptyState } from "../empty-state";
 
 type SwarmTab = "board" | "members" | "graph";
 
@@ -207,17 +208,12 @@ export function TeamSurface(props: TeamSurfaceProps) {
   };
 
   return <View testID="team-surface" class="min-h-0 min-w-0 flex-1 flex-col">
-    <If when={!!props.session} else={<Scroll testID="team-content" class="min-h-0 flex-1" contentClass="grow"><CollaborationNotice view={view} text={text()} /><Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text></Scroll>}>
+    <If when={!!props.session} else={<View testID="team-content" class="min-h-0 flex-1 flex-col"><CollaborationNotice view={view} text={text()} /><InspectorEmptyState icon="inspectorTeam" message={text().noSession} /></View>}>
       {headerBar()}
       <CollaborationNotice view={view} text={text()} />
-      <If when={!!swarm()} else={<Scroll testID="team-content" class="min-h-0 flex-1" contentClass="grow">
-        <View class="min-h-full items-center justify-center p-5">
-          <View class="max-w-[300px] items-center gap-3">
-            <Icon name="inspectorTeam" size={24} class="text-muted-foreground" />
-            <Text class="text-center text-xs leading-5 text-muted-foreground">{view.loading() ? text().loading : text().noTeam}</Text>
-          </View>
-        </View>
-      </Scroll>}>
+      <If when={!!swarm()} else={<View testID="team-content" class="min-h-0 flex-1 flex-col">
+        <InspectorEmptyState icon="inspectorTeam" message={view.loading() ? text().loading : text().noTeam} />
+      </View>}>
         <Tabs testID="swarm-tabs" orientation="horizontal" accessibilityLabel={text().swarm} class="shrink-0 flex-row items-center gap-1 border-b border-border px-2 py-1.5">
           <Tab testID="swarm-tab-board" selected={activeTab() === "board"} class={`h-7 flex-1 flex-row items-center justify-center gap-1 rounded-md px-2 text-xs ${activeTab() === "board" ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`} onPress={() => activeTab.set("board")}>
             <Text class="text-xs">{text().boardTab}</Text>

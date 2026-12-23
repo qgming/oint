@@ -5,7 +5,8 @@ import { currentLanguage, t } from "../../i18n";
 import { backendLabel } from "../../configuration";
 import { AgentIcon, Icon } from "../../design/icons";
 import { ICON_BUTTON } from "../../design/controls";
-import type { PersistentStatus, Project, Session, SessionTodoItem } from "../../workbench";
+import type { KanbanBoard, PersistentStatus, Project, Session, SessionTodoItem } from "../../workbench";
+import { kanbanStatusMeta } from "../../kanban/kanban-status";
 import { createStatusView } from "./controller";
 import { statusActive, statusAgents } from "./agents";
 import { StatusAgentRow, StatusDiffRow, StatusDot, StatusRow } from "./rows";
@@ -144,9 +145,11 @@ export interface SessionStatusProps {
   session: Session;
   open: Signal<boolean>;
   project?: Project;
+  kanbanBoard?: KanbanBoard;
   onOpenWorkspace(): void;
   onOpenDiff(): void;
   onOpenGit(): void;
+  onOpenKanban?(): void;
   onOpenAgents(agentId?: string): void;
   onOpenTeam(): void;
 }
@@ -219,6 +222,7 @@ export function SessionStatus(props: SessionStatusProps) {
     trigger={<Button testID="session-status" class={ICON_BUTTON} accessibilityLabel={t("workspace.status.title")} tooltip={<Hint text={t("workspace.status.title")} />}><Icon name="squareMenu" size={16} /></Button>}>
     <Scroll testID="session-status-panel" accessibilityLabel={t("workspace.status.title")} class="max-h-[520px] min-w-0" contentClass="gap-0.5">
       <View class="min-h-[30px] min-w-0 flex-row items-center gap-2 px-1.5 py-1"><AgentIcon backend={props.session.backend} size={16} /><Text class="min-w-0 flex-1 text-xs">{backendLabel(props.session.backend)}</Text><StatusDot status={status()} /><Text testID="session-status-label" class="text-[11px] text-muted-foreground">{collaborationStatus(status(), text)}</Text></View>
+      <If when={!!props.kanbanBoard && !!props.onOpenKanban}><StatusRow testID="session-status-kanban" icon="kanban" label={props.kanbanBoard!.title || t("navigation.kanban")} value={kanbanStatusMeta(props.kanbanBoard!.status).label} onPress={() => click(props.onOpenKanban!)} /></If>
       <If when={!!group()?.swarm}><StatusRow testID="session-status-team" icon="usersRound" label={text.team} status={group()!.swarm!.status} value={collaborationStatus(group()!.swarm!.status, text)} onPress={() => click(props.onOpenTeam)} /></If>
       <StatusRow testID="session-status-workspace" icon="folderOpen" label={t("workspace.status.explorer")} onPress={() => click(props.onOpenWorkspace)} />
       <If when={hasGit() && !!branch()}><StatusRow testID="session-status-branch" icon="gitBranch" label={branch()} value={gitDetail()} tooltip={[view.git()?.detached ? t("workspace.status.detachedHead") : "", branch(), gitDetail()].filter(Boolean).join(" · ")} onPress={() => click(props.onOpenGit)} /></If>

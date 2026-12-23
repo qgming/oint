@@ -2,9 +2,9 @@ const { randomUUID } = require("node:crypto");
 const request = require("./bridge.cjs")(configuration);
 const questions = new Set(["AskUserQuestion", "request_user_input"]);
 const ointTools = new Set([
-  "oint_delegate", "oint_swarm", "oint_board_post", "oint_board_read",
+  "oint_delegate", "oint_swarm", "oint_board_post", "oint_board_read", "oint_kanban",
   "oint_todo", "oint_clock", "oint_sleep", "oint_checkpoint",
-  "mcp__oint__oint_delegate", "mcp__oint__oint_swarm", "mcp__oint__oint_board_post", "mcp__oint__oint_board_read",
+  "mcp__oint__oint_delegate", "mcp__oint__oint_swarm", "mcp__oint__oint_board_post", "mcp__oint__oint_board_read", "mcp__oint__oint_kanban",
   "mcp__oint__oint_todo", "mcp__oint__oint_clock", "mcp__oint__oint_sleep", "mcp__oint__oint_checkpoint",
 ]);
 function decision(event, allow, reason) {

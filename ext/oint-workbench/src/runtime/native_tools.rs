@@ -120,6 +120,11 @@ impl Actor {
             self.complete_native_tool(session, &request_id, reply, result);
             return;
         }
+        if name == "oint_kanban" {
+            let result = self.handle_kanban_tool(session, input);
+            self.complete_native_tool(session, &request_id, reply, result);
+            return;
+        }
         if name == "oint_todo" {
             let persistent = self
                 .connections

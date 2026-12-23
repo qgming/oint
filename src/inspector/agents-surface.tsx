@@ -6,7 +6,7 @@ import { createCollaborationView } from "../collaboration/controller";
 import { NativeAgentRow } from "../collaboration/native/agent-row";
 import { NativeTranscript } from "../collaboration/native/transcript";
 import { agentDisplayName } from "../collaboration/agent-name";
-import { nativeSelection } from "../collaboration/native/types";
+import { nativeSelection, type NativeAgent } from "../collaboration/native/types";
 import { collaborationCopy, collaborationStatus, type CollaborationCopy } from "../collaboration/copy";
 import { StatusDot } from "../collaboration/controls";
 import { activeDelegation, descendantAgents, descendantNativeAgents, participantName, type CollaborationAgent, type CollaborationLanguage, type CollaborationState, type Delegation } from "../collaboration/types";
@@ -21,6 +21,7 @@ import { reconcileCollaborationState } from "../collaboration/types";
 import { reuseRows } from "../records";
 import { utf8Bytes } from "../utf8";
 import { Hint } from "../design/hint";
+import { InspectorEmptyState } from "./empty-state";
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -92,6 +93,8 @@ export interface AgentsSurfaceProps {
   language?: CollaborationLanguage;
   selectedAgentId?: string | null;
   selectionVersion?: number;
+  onOpenAgentTab?: (agent: CollaborationAgent) => void;
+  onOpenNativeAgentTab?: (agent: NativeAgent) => void;
 }
 
 function AgentRow(props: { agent: CollaborationAgent; task?: Delegation; parent: string; text: CollaborationCopy; onSelect(): void }) {
@@ -149,6 +152,32 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
     const id = props.selectedAgentId ?? "";
     const version = props.selectionVersion ?? 0;
     if (id === followedAgent && version === followedVersion) return;
+    if (props.onOpenAgentTab || props.onOpenNativeAgentTab) {
+      if (!id) {
+        followedAgent = id;
+        followedVersion = version;
+        return;
+      }
+      const matchedAgent = descendants().find((item) => item.id === id);
+      const matchedNative = nativeAgents().find((item) => nativeSelection(item) === id || item.id === id);
+      if (matchedAgent && props.onOpenAgentTab) {
+        followedAgent = id;
+        followedVersion = version;
+        untracked(() => props.onOpenAgentTab!(matchedAgent));
+        return;
+      }
+      if (matchedNative && props.onOpenNativeAgentTab) {
+        followedAgent = id;
+        followedVersion = version;
+        untracked(() => props.onOpenNativeAgentTab!(matchedNative));
+        return;
+      }
+      if (view.state()) {
+        followedAgent = id;
+        followedVersion = version;
+      }
+      return;
+    }
     followedAgent = id;
     followedVersion = version;
     untracked(() => { selected.set(id); });
@@ -173,22 +202,26 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   return <View testID="agents-surface" class="min-h-0 min-w-0 flex-1">
     {!!view.error() && <Text role="alert" accessibilityLiveRegion="polite" class="shrink-0 border-b border-border px-3 py-2 text-xs leading-5 text-destructive">{view.error()}</Text>}
     {view.loading() && !view.state() && <Text class="shrink-0 px-3 py-2 text-xs text-muted-foreground" accessibilityLiveRegion="polite">{text().loading}</Text>}
-    <If when={!!props.session} else={<Text class="p-4 text-xs leading-5 text-muted-foreground">{text().noSession}</Text>}>
+    <If when={!!props.session} else={<InspectorEmptyState icon="inspectorAgents" message={text().noSession} />}>
       <If when={!!nativeAgent()}>
         <Each of={nativeAgent() ? [nativeAgent()!] : []} key={(item) => nativeSelection(item)}>{(item) => <View class="min-h-0 min-w-0 flex-1">
           <View class="min-h-10 shrink-0 flex-row items-center border-t border-border px-2">
             <IconButton testID="agents-back" icon="arrowLeft" label={text().back} onPress={() => selected.set("")} />
           </View>
-          <NativeTranscript agent={item()} text={text()} english={props.language === "en"} collaboration={view.state()} onInspectAgent={(id) => selected.set(id)} />
+          <NativeTranscript agent={item()} text={text()} english={props.language === "en"} collaboration={view.state()} embedded onInspectAgent={(id) => selected.set(id)} />
         </View>}</Each>
       </If>
       <If when={!nativeAgent() && !agent()}>
         <View testID="agent-list" class="min-h-0 flex-1">
-          <Scroll class="min-h-0 flex-1" contentClass="p-2">
-            <Each of={agents()} key={(item) => item.id}>{(item) => <AgentRow agent={item()} task={latestTasks().get(item().id)} parent={view.state() ? participantName(view.state()!, item().parent) : item().parent} text={text()} onSelect={() => selected.set(item().id)} />}</Each>
-            <If when={nativeAgents().length > 0}><View><Each of={nativeAgents()} key={(item) => nativeSelection(item)}>{(item) => <NativeAgentRow agent={item()} onSelect={() => selected.set(nativeSelection(item()))} />}</Each></View></If>
-            {!agents().length && !nativeAgents().length && !view.loading() && <Text class="px-2 py-3 text-xs leading-5 text-muted-foreground">{text().noAgents}</Text>}
-          </Scroll>
+          <If
+            when={agents().length > 0 || nativeAgents().length > 0 || view.loading()}
+            else={<InspectorEmptyState icon="inspectorAgents" message={text().noAgents} />}
+          >
+            <Scroll class="min-h-0 flex-1" contentClass="p-2">
+              <Each of={agents()} key={(item) => item.id}>{(item) => <AgentRow agent={item()} task={latestTasks().get(item().id)} parent={view.state() ? participantName(view.state()!, item().parent) : item().parent} text={text()} onSelect={() => { if (props.onOpenAgentTab) props.onOpenAgentTab(item()); else selected.set(item().id); }} />}</Each>
+              <If when={nativeAgents().length > 0}><View><Each of={nativeAgents()} key={(item) => nativeSelection(item)}>{(item) => <NativeAgentRow agent={item()} onSelect={() => { if (props.onOpenNativeAgentTab) props.onOpenNativeAgentTab(item()); else selected.set(nativeSelection(item())); }} />}</Each></View></If>
+            </Scroll>
+          </If>
         </View>
       </If>
       <If when={!nativeAgent() && !!agent()}>

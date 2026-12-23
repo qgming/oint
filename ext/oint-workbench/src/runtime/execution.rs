@@ -3,6 +3,15 @@ use oint_cli::NativeEvent;
 
 const MAX_ATTACHMENT_TEXT_BYTES: usize = oint_core::MAX_MESSAGE_ATTACHMENT_BYTES;
 
+fn combine_prefixes(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(first), Some(second)) => Some(format!("{first}\n\n{second}")),
+        (Some(first), None) => Some(first),
+        (None, Some(second)) => Some(second),
+        (None, None) => None,
+    }
+}
+
 fn parse_swarm_slash_command(text: &str) -> Option<&str> {
     let trimmed = text.trim();
     if let Some(rest) = trimmed.strip_prefix("/swarm")
@@ -213,7 +222,10 @@ impl Actor {
         } else {
             text.to_owned()
         };
-        let swarm_prefix = self.swarm_prompt_prefix(session);
+        let swarm_prefix = combine_prefixes(
+            self.kanban_prompt_prefix(session),
+            self.swarm_prompt_prefix(session),
+        );
         self.connections
             .get(session)
             .ok_or("附件准备连接不存在")?
@@ -313,7 +325,10 @@ impl Actor {
         } else {
             text.to_owned()
         };
-        let swarm_prefix = self.swarm_prompt_prefix(session);
+        let swarm_prefix = combine_prefixes(
+            self.kanban_prompt_prefix(session),
+            self.swarm_prompt_prefix(session),
+        );
         let sent = self
             .connection(session, &turn.configuration)
             .and_then(|connection| {

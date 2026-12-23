@@ -84,6 +84,7 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         global_sequence: 1,
         session_sequences: vec![],
     });
+    let kanban = crate::runtime::kanban::KanbanStore::load(&store).unwrap();
     let actor = Actor {
         store,
         fixture: None,
@@ -98,6 +99,7 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         changes,
         runtime_id,
         groups,
+        kanban,
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: vec![],
         process_stops: Default::default(),

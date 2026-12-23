@@ -74,6 +74,7 @@ pub(crate) fn prepare(
                         "mcp__oint__oint_swarm",
                         "mcp__oint__oint_board_post",
                         "mcp__oint__oint_board_read",
+                        "mcp__oint__oint_kanban",
                         "mcp__oint__oint_todo",
                         "mcp__oint__oint_clock",
                         "mcp__oint__oint_sleep",

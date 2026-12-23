@@ -12,6 +12,12 @@ import {
   type FilePreview,
   type GitBranchItem,
   type GitBranchesView,
+  type GitRepoProbe,
+  type KanbanBoardView,
+  type KanbanDiffSummaryView,
+  type KanbanEventView,
+  type KanbanModuleView,
+  type KanbanStageView,
   type PreferenceView,
   type MessageView,
   type OverviewView,
@@ -51,8 +57,13 @@ export type Preferences = PreferenceView[];
 export type PersistentCheckpoint = PersistentCheckpointView;
 export type PersistentStatus = PersistentStatusView;
 export type SessionTodoItem = SessionTodoItemView;
+export type KanbanBoard = KanbanBoardView;
+export type KanbanStage = KanbanStageView;
+export type KanbanModule = KanbanModuleView;
+export type KanbanEvent = KanbanEventView;
+export type KanbanDiffSummary = KanbanDiffSummaryView;
 let preferenceRequest: Promise<Preferences> | undefined;
-export type { ApprovalAnswer, CollaborationMembershipView, DirectoryPage, FileEntryView, FilePreview, GitBranchItem, GitBranchesView, TerminalChunk };
+export type { ApprovalAnswer, CollaborationMembershipView, DirectoryPage, FileEntryView, FilePreview, GitBranchItem, GitBranchesView, GitRepoProbe, TerminalChunk };
 export type Turn = TurnView;
 export const NATIVE_TRANSCRIPT_MESSAGE_PREFIX = "nsh-native:";
 
@@ -173,6 +184,66 @@ export function gitCreateBranch(project: string, name: string) {
 }
 export function gitSync(project: string, action: GitSyncAction) {
   return Workbench.gitSync(project, action);
+}
+export function gitProbe(projectId: string): Promise<GitRepoProbe> {
+  return Workbench.gitProbe(projectId);
+}
+export function gitInitRepository(projectId: string, createInitialCommit = true): Promise<GitRepoProbe> {
+  return Workbench.gitInitRepository(projectId, createInitialCommit);
+}
+export function listKanbanBoards(projectId?: string | null): Promise<KanbanBoard[]> {
+  return Workbench.listKanbanBoards(projectId ?? null);
+}
+export function getKanbanBoard(boardId: string): Promise<KanbanBoard> {
+  return Workbench.getKanbanBoard(boardId);
+}
+export function createKanbanBoard(sessionId: string, title = "", description = "", autoFlow = true): Promise<KanbanBoard> {
+  return Workbench.createKanbanBoard(sessionId, title, description, autoFlow);
+}
+export function updateKanbanBoard(boardId: string, title?: string | null, description?: string | null, autoFlow?: boolean | null): Promise<KanbanBoard> {
+  return Workbench.updateKanbanBoard(boardId, title ?? null, description ?? null, autoFlow ?? null);
+}
+export function deleteKanbanBoard(boardId: string): Promise<boolean> {
+  return Workbench.deleteKanbanBoard(boardId);
+}
+export function addKanbanStage(boardId: string, title: string, summary = "", checkCommand = "", pauseGate = false): Promise<KanbanBoard> {
+  return Workbench.addKanbanStage(boardId, title, summary, checkCommand, pauseGate);
+}
+export function updateKanbanStage(boardId: string, stageId: string, title?: string | null, summary?: string | null, checkCommand?: string | null, pauseGate?: boolean | null): Promise<KanbanBoard> {
+  return Workbench.updateKanbanStage(boardId, stageId, title ?? null, summary ?? null, checkCommand ?? null, pauseGate ?? null);
+}
+export function deleteKanbanStage(boardId: string, stageId: string): Promise<KanbanBoard> {
+  return Workbench.deleteKanbanStage(boardId, stageId);
+}
+export function addKanbanModule(boardId: string, stageId: string, title: string, prompt: string, cli?: string | null, model?: string | null, workspace?: string | null, readonly = false, blockedBy: string[] = []): Promise<KanbanBoard> {
+  return Workbench.addKanbanModule(boardId, stageId, title, prompt, cli ?? null, model ?? null, workspace ?? null, readonly, blockedBy);
+}
+export function updateKanbanModule(boardId: string, moduleId: string, title?: string | null, prompt?: string | null, cli?: string | null, model?: string | null, workspace?: string | null, readonly?: boolean | null): Promise<KanbanBoard> {
+  return Workbench.updateKanbanModule(boardId, moduleId, title ?? null, prompt ?? null, cli ?? null, model ?? null, workspace ?? null, readonly ?? null);
+}
+export function deleteKanbanModule(boardId: string, moduleId: string): Promise<KanbanBoard> {
+  return Workbench.deleteKanbanModule(boardId, moduleId);
+}
+export function startKanbanBoard(boardId: string): Promise<KanbanBoard> {
+  return Workbench.startKanbanBoard(boardId);
+}
+export function pauseKanbanBoard(boardId: string, reason = ""): Promise<KanbanBoard> {
+  return Workbench.pauseKanbanBoard(boardId, reason);
+}
+export function resumeKanbanBoard(boardId: string): Promise<KanbanBoard> {
+  return Workbench.resumeKanbanBoard(boardId);
+}
+export function retryKanbanModule(boardId: string, moduleId: string): Promise<KanbanBoard> {
+  return Workbench.retryKanbanModule(boardId, moduleId);
+}
+export function approveKanbanStageGate(boardId: string, stageId: string): Promise<KanbanBoard> {
+  return Workbench.approveKanbanStageGate(boardId, stageId);
+}
+export function mergeKanbanBoardToBaseline(boardId: string, squash = true): Promise<KanbanBoard> {
+  return Workbench.mergeKanbanBoardToBaseline(boardId, squash);
+}
+export function kanbanGitOverview(boardId: string) {
+  return Workbench.kanbanGitOverview(boardId);
 }
 export function terminalOpen(cwd: string, cols: number, rows: number, listener: (chunk: TerminalChunk) => void): string {
   return Workbench.terminalOpen(cwd, cols, rows, listener);

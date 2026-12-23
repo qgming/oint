@@ -13,13 +13,16 @@ export function visibleSessions(
   query = "",
   archived = false,
   projects: readonly Project[] = [],
+  hiddenSessionIds?: ReadonlySet<string>,
 ): Session[] {
   const normalized = query.trim().toLocaleLowerCase();
   const matchedProjects = new Set(normalized ? projects
     .filter((project) => project.name.toLocaleLowerCase().includes(normalized))
     .map((project) => project.id) : []);
   return sessions
-    .filter((session) => !session.collaborationRootId && session.archived === archived && (!normalized
+    .filter((session) => !session.collaborationRootId
+      && !hiddenSessionIds?.has(session.id)
+      && session.archived === archived && (!normalized
       || session.title.toLocaleLowerCase().includes(normalized)
       || matchedProjects.has(session.projectId)))
     .sort(compareSessions);

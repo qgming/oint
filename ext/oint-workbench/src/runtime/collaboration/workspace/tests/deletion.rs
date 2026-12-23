@@ -16,6 +16,7 @@ fn make_actor(data: &Path) -> Actor {
         global_sequence: 1,
         session_sequences: vec![],
     });
+    let kanban = crate::runtime::kanban::KanbanStore::load(&store).unwrap();
     Actor {
         store,
         fixture: None,
@@ -30,6 +31,7 @@ fn make_actor(data: &Path) -> Actor {
         changes,
         runtime_id,
         groups,
+        kanban,
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: Vec::new(),
         process_stops: Default::default(),

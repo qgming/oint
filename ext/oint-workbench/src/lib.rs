@@ -7,6 +7,7 @@ mod dto;
 mod files;
 #[path = "git/mod.rs"]
 mod git;
+mod kanban_dto;
 mod model_catalog;
 mod project_images;
 #[path = "runtime.rs"]
@@ -25,7 +26,8 @@ use nsh_core::{element::Local, prelude::*};
 use collaboration_dto::CollaborationStateView;
 use dto::*;
 use files::{DirectoryPage, FilePreview};
-use git::{GitBranchesView, GitOverview};
+use git::{GitBranchesView, GitOverview, GitRepoProbe};
+use kanban_dto::KanbanBoardView;
 use runtime::{Client, Command, user_home_directory};
 use terminal::{TerminalChunk, TerminalManager};
 
@@ -115,7 +117,7 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
         return Err("界面偏好设置超出长度限制".into());
     }
     let max = match key {
-        "selectedSession" | "selectedProject" => 256,
+        "selectedSession" | "selectedProject" | "activeTabId" => 256,
         "sidebarWidth" | "inspectorWidth" => {
             let width = value.parse::<u32>().map_err(|_| "面板宽度无效")?;
             if !(160..=1200).contains(&width) {
@@ -145,6 +147,7 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
         | "builtinTool.oint_swarm"
         | "builtinTool.oint_board_post"
         | "builtinTool.oint_board_read"
+        | "builtinTool.oint_kanban"
         | "builtinTool.oint_search"
         | "builtinTool.oint_fetch"
         | "builtinTool.oint_clock"
@@ -210,6 +213,15 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
                     .any(|project| project.is_empty() || project.len() > 256)
             {
                 return Err("展开项目列表超出范围".into());
+            }
+            16 * 1024
+        }
+        "workspaceTabs" => {
+            let parsed: serde_json::Value =
+                serde_json::from_str(value).map_err(|_| "工作区标签列表无效")?;
+            let items = parsed.as_array().ok_or("工作区标签列表必须是数组")?;
+            if items.len() > 64 {
+                return Err("工作区标签数量超出上限".into());
             }
             16 * 1024
         }
@@ -1168,6 +1180,354 @@ impl Workbench {
                 reply,
             })
             .await
+    }
+
+    /// Probes whether a project directory is a Git repository and whether it has an initial commit.
+    pub async fn git_probe(sys: System, project_id: String) -> Result<GitRepoProbe, String> {
+        let root = project_root(&sys, &project_id).await?;
+        blocking(move || git::probe(root))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Initializes a Git repository in the project directory (optionally creating an initial commit).
+    pub async fn git_init_repository(
+        sys: System,
+        project_id: String,
+        create_initial_commit: bool,
+    ) -> Result<GitRepoProbe, String> {
+        let root = project_root(&sys, &project_id).await?;
+        blocking(move || git::init_repository(root, create_initial_commit))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Lists Kanban boards across all projects (or filtered by `project_id`).
+    pub async fn list_kanban_boards(
+        sys: System,
+        project_id: Option<String>,
+    ) -> Result<Vec<KanbanBoardView>, String> {
+        if let Some(pid) = &project_id
+            && !pid.is_empty()
+        {
+            bounded(pid, 256, "项目 ID")?;
+        }
+        current(&sys)?
+            .call(false, |reply| Command::KanbanList { project_id, reply })
+            .await
+    }
+
+    /// Gets the current state of one Kanban board.
+    pub async fn get_kanban_board(
+        sys: System,
+        board_id: String,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanGet { board_id, reply })
+            .await
+    }
+
+    /// Creates and attaches a Kanban board to an existing project session.
+    pub async fn create_kanban_board(
+        sys: System,
+        session_id: String,
+        title: String,
+        description: String,
+        auto_flow: bool,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&session_id, 256, "会话 ID")?;
+        bounded(&title, 240, "看板标题")?;
+        if description.len() > 16384 {
+            return Err("看板描述超出长度限制".into());
+        }
+        current(&sys)?
+            .call(false, |reply| Command::KanbanCreate {
+                session_id,
+                title,
+                description,
+                auto_flow,
+                reply,
+            })
+            .await
+    }
+
+    /// Updates a Kanban board's title, description, or auto-flow toggle.
+    pub async fn update_kanban_board(
+        sys: System,
+        board_id: String,
+        title: Option<String>,
+        description: Option<String>,
+        auto_flow: Option<bool>,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanUpdate {
+                board_id,
+                title,
+                description,
+                auto_flow,
+                reply,
+            })
+            .await
+    }
+
+    /// Deletes a Kanban board, cleans up its Git worktrees, and removes its owned sessions.
+    pub async fn delete_kanban_board(sys: System, board_id: String) -> Result<bool, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanDelete { board_id, reply })
+            .await
+    }
+
+    /// Adds a stage to a Kanban board.
+    pub async fn add_kanban_stage(
+        sys: System,
+        board_id: String,
+        title: String,
+        summary: String,
+        check_command: String,
+        pause_gate: bool,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        bounded(&title, 240, "阶段名称")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanAddStage {
+                board_id,
+                title,
+                summary,
+                check_command,
+                pause_gate,
+                reply,
+            })
+            .await
+    }
+
+    /// Updates a stage's metadata or pause gate.
+    pub async fn update_kanban_stage(
+        sys: System,
+        board_id: String,
+        stage_id: String,
+        title: Option<String>,
+        summary: Option<String>,
+        check_command: Option<String>,
+        pause_gate: Option<bool>,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        bounded(&stage_id, 256, "阶段 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanUpdateStage {
+                board_id,
+                stage_id,
+                title,
+                summary,
+                check_command,
+                pause_gate,
+                reply,
+            })
+            .await
+    }
+
+    /// Deletes an empty stage from a Kanban board.
+    pub async fn delete_kanban_stage(
+        sys: System,
+        board_id: String,
+        stage_id: String,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        bounded(&stage_id, 256, "阶段 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanDeleteStage {
+                board_id,
+                stage_id,
+                reply,
+            })
+            .await
+    }
+
+    /// Adds a new independent-CLI module card to a Kanban stage.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_kanban_module(
+        sys: System,
+        board_id: String,
+        stage_id: String,
+        title: String,
+        prompt: String,
+        cli: Option<String>,
+        model: Option<String>,
+        workspace: Option<String>,
+        readonly: bool,
+        blocked_by: Vec<String>,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        bounded(&stage_id, 256, "阶段 ID")?;
+        bounded(&title, 240, "板块名称")?;
+        bounded(&prompt, 65536, "板块任务说明")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanAddModule {
+                board_id,
+                stage_id,
+                title,
+                prompt,
+                cli,
+                model,
+                workspace,
+                readonly,
+                blocked_by,
+                reply,
+            })
+            .await
+    }
+
+    /// Updates a Kanban module card's title, prompt, CLI, model, or workspace mode.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_kanban_module(
+        sys: System,
+        board_id: String,
+        module_id: String,
+        title: Option<String>,
+        prompt: Option<String>,
+        cli: Option<String>,
+        model: Option<String>,
+        workspace: Option<String>,
+        readonly: Option<bool>,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        bounded(&module_id, 256, "板块 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanUpdateModule {
+                board_id,
+                module_id,
+                title,
+                prompt,
+                cli,
+                model,
+                workspace,
+                readonly,
+                reply,
+            })
+            .await
+    }
+
+    /// Deletes a module card and its owned session from a Kanban board.
+    pub async fn delete_kanban_module(
+        sys: System,
+        board_id: String,
+        module_id: String,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        bounded(&module_id, 256, "板块 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanDeleteModule {
+                board_id,
+                module_id,
+                reply,
+            })
+            .await
+    }
+
+    /// Confirms the Kanban plan and starts automatic pipeline execution.
+    pub async fn start_kanban_board(
+        sys: System,
+        board_id: String,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanStart { board_id, reply })
+            .await
+    }
+
+    /// Pauses automatic progression of a Kanban board.
+    pub async fn pause_kanban_board(
+        sys: System,
+        board_id: String,
+        reason: String,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        current(&sys)?
+            .call(true, |reply| Command::KanbanPause {
+                board_id,
+                reason,
+                reply,
+            })
+            .await
+    }
+
+    /// Resumes automatic progression of a paused Kanban board.
+    pub async fn resume_kanban_board(
+        sys: System,
+        board_id: String,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanResume { board_id, reply })
+            .await
+    }
+
+    /// Retries a failed or merge-conflicted module and resumes board execution.
+    pub async fn retry_kanban_module(
+        sys: System,
+        board_id: String,
+        module_id: String,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        bounded(&module_id, 256, "板块 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanRetryModule {
+                board_id,
+                module_id,
+                reply,
+            })
+            .await
+    }
+
+    /// Approves a stage pause gate and advances to the next stage.
+    pub async fn approve_kanban_stage_gate(
+        sys: System,
+        board_id: String,
+        stage_id: String,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        bounded(&stage_id, 256, "阶段 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanApproveStageGate {
+                board_id,
+                stage_id,
+                reply,
+            })
+            .await
+    }
+
+    /// Merges the completed Kanban board integration branch back into the baseline branch.
+    pub async fn merge_kanban_board_to_baseline(
+        sys: System,
+        board_id: String,
+        squash: bool,
+    ) -> Result<KanbanBoardView, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::KanbanMergeToBaseline {
+                board_id,
+                squash,
+                reply,
+            })
+            .await
+    }
+
+    /// Inspects Git status & diff stats of a Kanban board's integration worktree (or project root fallback).
+    pub async fn kanban_git_overview(sys: System, board_id: String) -> Result<GitOverview, String> {
+        bounded(&board_id, 256, "看板 ID")?;
+        let board = current(&sys)?
+            .call(false, |reply| Command::KanbanGet { board_id, reply })
+            .await?;
+        let root = if !board.integration_cwd.is_empty() {
+            PathBuf::from(board.integration_cwd)
+        } else {
+            PathBuf::from(board.project_path)
+        };
+        blocking(move || git::overview(root))
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     /// Explicit shutdown waits off the engine thread. VM teardown has an

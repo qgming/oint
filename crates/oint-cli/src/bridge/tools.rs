@@ -48,6 +48,36 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
             "Orchestrate a native cross-CLI Swarm of independent agent sessions ({backend_list}). Only use CLIs that are installed and enabled in Agent CLI settings. One conversation owns one persistent Swarm and shared Board across multiple waves. The calling root conversation is the coordinator. action=spawn creates one or a batch of named members (up to 10 active workers; supports title to name the swarm, names[] or name+count for numbered worker pools with auto @group, group for @group wakeups, role=worker|verifier|reviewer, workspace=shared|worktree). Spawned members always use their CLI's default model and inherit the coordinator's permission policy; never specify or switch models. The brief is posted publicly to the shared board and wakes the new members. Waiting members park at zero token cost and stay ready for follow-up waves via @mentions — you do not need to close the swarm between waves. action=shutdown permanently retires a worker (freeing its slot from the 10-worker cap). Even after close, calling spawn/resume/set_coordinator reactivates the swarm on the same board. Only the coordinator can spawn, set_coordinator, pause, resume, respawn, shutdown, or close. All members can inspect status and manage shared tasks (task_create/task_update/task_list/task_get)."
         )
     };
+    let kanban_module_schema = json!({
+        "type":"object",
+        "properties":{
+            "key":{"type":"string","maxLength":64},
+            "title":{"type":"string","minLength":1,"maxLength":240},
+            "prompt":{"type":"string","minLength":1,"maxLength":65536},
+            "cli":{"type":"string","enum":backends},
+            "model":{"type":"string","maxLength":256},
+            "workspace":{"type":"string","enum":["worktree","shared"]},
+            "readonly":{"type":"boolean"},
+            "blockedBy":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":16}
+        },
+        "required":["title","prompt"],
+        "additionalProperties":false
+    });
+    let kanban_stage_schema = json!({
+        "type":"object",
+        "properties":{
+            "title":{"type":"string","minLength":1,"maxLength":240},
+            "summary":{"type":"string","maxLength":8192},
+            "checkCommand":{"type":"string","maxLength":1024},
+            "pauseGate":{"type":"boolean"},
+            "modules":{"type":"array","maxItems":24,"items":kanban_module_schema}
+        },
+        "required":["title","modules"],
+        "additionalProperties":false
+    });
+    let kanban_desc = format!(
+        "Project-level staged orchestration mode for any project session (complementing oint_swarm). Organizes complex work into ordered Stages -> parallel Modules, where each Module runs as an independent root session with its own CLI [{backend_list}], isolated Git worktree, automatic stage squash-merge, and full ability to spawn its own Swarm or subagents. Any project session can start Kanban directly by calling action=create_board or action=set_plan (which auto-attaches a board to the current session and enters Plan Gate so the user can review/adjust in the right-sidebar Kanban panel before starting). Orchestrator actions: create_board, get_board, set_plan, add_stage, add_module, update_module, remove_module, send_module (talk directly to a module session), read_module (inspect module output & diff), set_handoff (record stage handoff brief for the next stage and optionally resume auto-flow), pause_board, resume_board. Module actions: get_board, report_progress (send summary or escalate a blocking question to the Orchestrator)."
+    );
     vec![
         json!({
             "name":"oint_fetch",
@@ -159,6 +189,37 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
                     "channel":{"type":"string","maxLength":64},
                     "limit":{"type":"integer","minimum":1,"maximum":200}
                 },
+                "additionalProperties":false
+            }
+        }),
+        json!({
+            "name":"oint_kanban",
+            "description":kanban_desc,
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "action":{"type":"string","enum":["create_board","get_board","set_plan","add_stage","add_module","update_module","remove_module","send_module","read_module","set_handoff","pause_board","resume_board","report_progress"]},
+                    "boardId":{"type":"string","maxLength":128},
+                    "title":{"type":"string","maxLength":240},
+                    "description":{"type":"string","maxLength":16384},
+                    "stageId":{"type":"string","maxLength":128},
+                    "moduleId":{"type":"string","maxLength":128},
+                    "cli":{"type":"string","enum":backends},
+                    "model":{"type":"string","maxLength":256},
+                    "prompt":{"type":"string","maxLength":65536},
+                    "message":{"type":"string","maxLength":65536},
+                    "summary":{"type":"string","maxLength":16384},
+                    "handoffBrief":{"type":"string","maxLength":32768},
+                    "checkCommand":{"type":"string","maxLength":1024},
+                    "workspace":{"type":"string","enum":["worktree","shared"]},
+                    "readonly":{"type":"boolean"},
+                    "pauseGate":{"type":"boolean"},
+                    "escalate":{"type":"boolean"},
+                    "resume":{"type":"boolean"},
+                    "blockedBy":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":32},
+                    "stages":{"type":"array","maxItems":20,"items":kanban_stage_schema}
+                },
+                "required":["action"],
                 "additionalProperties":false
             }
         }),
@@ -298,6 +359,7 @@ mod tests {
                 "oint_swarm",
                 "oint_board_post",
                 "oint_board_read",
+                "oint_kanban",
                 "oint_todo",
             ]
         );
@@ -316,6 +378,7 @@ mod tests {
                 "oint_swarm",
                 "oint_board_post",
                 "oint_board_read",
+                "oint_kanban",
                 "oint_clock",
                 "oint_sleep",
                 "oint_checkpoint",

@@ -3,15 +3,18 @@ import { Button, Menu, Tab, Tabs, TitleBar } from "nsh/base";
 import { Icon, type IconName } from "../design/icons";
 import { IconButton, ICON_BUTTON, MENU as MENU_POPUP } from "../design/controls";
 import { ActionMenuItem } from "../design/action-menu";
-import type { DirectoryPage, FilePreview, Project, Session } from "../workbench";
+import type { CollaborationAgent } from "../collaboration/types";
+import type { NativeAgent } from "../collaboration/native/types";
+import type { DirectoryPage, FilePreview, KanbanBoard, Project, Session } from "../workbench";
 import { GitSurface } from "./git/git-surface";
 import { FilesSurface } from "./files-surface";
+import { KanbanSurface } from "./kanban-surface";
 import { AgentsSurface } from "./agents-surface";
 import { TeamSurface } from "./team/team-surface";
 import { TerminalSurface } from "./terminal-surface";
 import { Hint } from "../design/hint";
 
-export const INSPECTOR_SURFACES = ["files", "diff", "git", "agents", "team"] as const;
+export const INSPECTOR_SURFACES = ["files", "diff", "git", "kanban", "agents", "team"] as const;
 export type InspectorSurface = typeof INSPECTOR_SURFACES[number];
 export type InspectorPanelSurface = InspectorSurface;
 export type InspectorView = InspectorSurface;
@@ -42,6 +45,13 @@ export interface InspectorPanelProps {
   selectedAgentId?: () => string;
   agentSelectionVersion?: () => number;
   onSelectSession?: (id: string) => void;
+  onOpenAgentTab?: (agent: CollaborationAgent) => void;
+  onOpenNativeAgentTab?: (agent: NativeAgent) => void;
+  kanbanBoards?: () => readonly KanbanBoard[];
+  onKanbanBoardUpdated?: (board: KanbanBoard) => void;
+  onRefreshKanban?: () => void;
+  onExpandKanbanBoard?: (boardId: string) => void;
+  onDeleteKanbanBoard?: (board: KanbanBoard) => void;
 
   directory: () => DirectoryPage | null;
   preview: () => FilePreview | null;
@@ -58,7 +68,7 @@ export default InspectorPanel;
 const COPY = {
   zh: {
     openSurface: "打开侧栏内容", addSurface: "选择侧栏内容", openSurfaces: "已打开的内容",
-    files: "文件", diff: "差异", git: "Git", agents: "子智能体", team: "蜂群", terminal: "终端",
+    files: "文件", diff: "差异", git: "Git", kanban: "看板", agents: "子智能体", team: "蜂群", terminal: "终端",
     close: "关闭", inspector: "右侧栏", collapse: "收起右侧栏", unavailable: "当前版本尚未接入此功能",
     selectProject: "选择文件项目", noProject: "添加项目后可浏览文件。", openFiles: "打开项目文件",
     parent: "返回上一级", refresh: "刷新文件", reading: "读取中…", retry: "重试",
@@ -68,7 +78,7 @@ const COPY = {
   },
   en: {
     openSurface: "Open a surface", addSurface: "Choose sidebar content", openSurfaces: "Open surfaces",
-    files: "Files", diff: "Changes", git: "Git", agents: "Subagents", team: "Swarm", terminal: "Terminal",
+    files: "Files", diff: "Changes", git: "Git", kanban: "Kanban", agents: "Subagents", team: "Swarm", terminal: "Terminal",
     close: "Close", inspector: "Right sidebar", collapse: "Collapse right sidebar", unavailable: "This feature is not connected in the current version.",
     selectProject: "Choose file project", noProject: "Add a project to browse its files.", openFiles: "Open project files",
     parent: "Go to parent directory", refresh: "Refresh files", reading: "Loading…", retry: "Retry",
@@ -80,7 +90,7 @@ const COPY = {
 type InspectorText = typeof COPY.zh;
 
 const SURFACE_ICON_NAMES: Record<InspectorView, IconName> = {
-  files: "inspectorFiles", diff: "inspectorDiff", git: "git", agents: "inspectorAgents",
+  files: "inspectorFiles", diff: "inspectorDiff", git: "git", kanban: "kanban", agents: "inspectorAgents",
   team: "inspectorTeam",
 };
 
@@ -335,7 +345,8 @@ export function InspectorPanel(props: InspectorPanelProps) {
           {props.panel() === "files" ? <FilesSurface inspector={props} text={text} />
             : props.panel() === "git" ? <GitSurface project={props.project()} grouped />
             : props.panel() === "diff" ? <GitSurface project={props.project()} grouped={false} />
-            : props.panel() === "agents" ? <AgentsSurface session={props.session()} projects={props.projects?.()} language={props.language?.()} selectedAgentId={props.selectedAgentId?.()} selectionVersion={props.agentSelectionVersion?.()} />
+            : props.panel() === "kanban" ? <KanbanSurface session={props.session()} project={props.projects?.().find((p) => p.id === props.session()?.projectId) ?? props.project()} boards={props.kanbanBoards?.() ?? []} catalog={props.catalog?.()} onBoardUpdated={(board) => props.onKanbanBoardUpdated?.(board)} onRefreshBoard={() => props.onRefreshKanban?.()} onExpandBoard={(boardId) => props.onExpandKanbanBoard?.(boardId)} onOpenModuleSession={(sessionId) => props.onSelectSession?.(sessionId)} onDeleteBoard={(board) => props.onDeleteKanbanBoard?.(board)} />
+            : props.panel() === "agents" ? <AgentsSurface session={props.session()} projects={props.projects?.()} language={props.language?.()} selectedAgentId={props.selectedAgentId?.()} selectionVersion={props.agentSelectionVersion?.()} onOpenAgentTab={props.onOpenAgentTab} onOpenNativeAgentTab={props.onOpenNativeAgentTab} />
             : props.panel() === "team" ? <TeamSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} projects={props.projects?.()} language={props.language?.()} onSelectSession={props.onSelectSession} />
             : <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center p-6"><Text class="text-xs text-muted-foreground">{text().unavailable}</Text></Scroll>}
         </View>

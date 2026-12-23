@@ -119,6 +119,7 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         global_sequence: 1,
         session_sequences: vec![],
     });
+    let kanban = crate::runtime::kanban::KanbanStore::load(&store).unwrap();
     Actor {
         store,
         fixture: Some(fixture),
@@ -135,6 +136,7 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         changes,
         runtime_id,
         groups,
+        kanban,
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: Vec::new(),
         process_stops: Arc::new(Mutex::new(Vec::new())),

@@ -9,6 +9,7 @@ import type { SurfaceProps } from "./inspector-panel";
 import { listDirectory, openLocalImage, readImage, type FileEntryView } from "../workbench";
 import { Hint } from "../design/hint";
 import { t as translate } from "../i18n";
+import { InspectorEmptyState } from "./empty-state";
 
 function isImageFile(path: string) {
   return /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i.test(path);
@@ -259,9 +260,7 @@ export function FilesSurface(props: SurfaceProps) {
       <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">{directoryPath()}</Text>
     </View>}
     {!p.project() ? (
-      <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center p-4">
-        <Text class="text-xs leading-5 text-muted-foreground">{t().noProject}</Text>
-      </Scroll>
+      <InspectorEmptyState icon="inspectorFiles" message={t().noProject} />
     ) : <>
       {!!p.fileError?.() && <View role="alert" accessibilityLiveRegion="polite" class="gap-2 px-3 py-2">
         <Text testID="inspector-file-error" class="text-xs text-destructive">{p.fileError?.()}</Text>
@@ -336,7 +335,7 @@ export function FilesSurface(props: SurfaceProps) {
           )}
         </View>
       ) : (
-        <Scroll testID="inspector-file-list" class="min-h-0 min-w-0 flex-1" contentClass="gap-0.5 p-2">
+        <Scroll testID="inspector-file-list" class="min-h-0 min-w-0 flex-1" contentClass="grow gap-0.5 p-2">
           <Each of={p.directory()?.entries ?? []} key={(entry) => entry.path}>
             {(entry) => (
               <FileTreeNode
@@ -348,7 +347,14 @@ export function FilesSurface(props: SurfaceProps) {
               />
             )}
           </Each>
-          {p.directory() && p.directory()!.entries.length === 0 && <Text class="px-2 py-3 text-xs text-muted-foreground">{t().emptyDirectory}</Text>}
+          {p.directory() && p.directory()!.entries.length === 0 && (
+            <View class="min-h-full items-center justify-center p-5">
+              <View class="max-w-[260px] items-center gap-3">
+                <Icon name="folderOpen" size={24} class="text-muted-foreground" />
+                <Text class="text-center text-xs leading-5 text-muted-foreground">{t().emptyDirectory}</Text>
+              </View>
+            </View>
+          )}
           {p.directory()?.truncated && <Text class="px-2 py-2 text-xs text-muted-foreground">{t().directoryTruncated}</Text>}
         </Scroll>
       )}

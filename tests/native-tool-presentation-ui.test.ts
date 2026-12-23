@@ -98,7 +98,7 @@ test("native dispatch scans older pages and inspects the correct owner and backe
   await app.waitFor("id:native-agent-older-messages");
   await app.press("id:native-agent-older-messages");
   await app.waitFor("text:正确代理的最新正文");
-  expect(app.shows("id:agent-list")).toBe(false);
+  expect(app.shows("id:native-agent-detail-tab")).toBe(true);
 });
 
 test("native received rows prefer an explicit final result over a persisted notification", async () => {

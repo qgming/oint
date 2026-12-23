@@ -1219,6 +1219,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oint-git"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "oint-search"
 version = "0.1.0"
 dependencies = [
@@ -1242,6 +1249,7 @@ dependencies = [
  "nsh-core",
  "oint-cli",
  "oint-core",
+ "oint-git",
  "oint-search",
  "reqwest",
  "serde",

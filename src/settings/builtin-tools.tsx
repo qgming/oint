@@ -61,6 +61,11 @@ const TOOLS = [
     summary: "settings.tools.todo.summary",
     capabilities: ["settings.tools.todo.capability1", "settings.tools.todo.capability2", "settings.tools.todo.capability3"],
   },
+  {
+    id: "oint_kanban", group: "other" as const, label: "settings.tools.kanban.label", icon: "kanban" as const,
+    summary: "settings.tools.kanban.summary",
+    capabilities: ["settings.tools.kanban.capability1", "settings.tools.kanban.capability2", "settings.tools.kanban.capability3"],
+  },
 ] as const satisfies readonly { id: string; group: ToolGroupId; label: TranslationKey; icon: IconName; summary: TranslationKey; capabilities: readonly TranslationKey[] }[];
 
 const TOOL_GROUPS: readonly { id: ToolGroupId; label: TranslationKey }[] = [
@@ -102,6 +107,7 @@ const defaults: States = {
   oint_checkpoint: true,
   oint_delegate: true,
   oint_todo: true,
+  oint_kanban: true,
 };
 const preferenceKey = (tool: ToolId) => `builtinTool.${tool}`;
 const searchPreferenceKey = (setting: keyof SearchSettings) => `builtinTool.oint_search.${setting === "timeoutSeconds" ? "timeoutSeconds" : setting}`;
@@ -160,6 +166,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
           oint_checkpoint: false,
           oint_delegate: false,
           oint_todo: false,
+          oint_kanban: false,
         });
         ready.set(false);
         error.set(message(reason));
@@ -375,6 +382,7 @@ function readStates(preferences: Preferences): States {
     oint_checkpoint: values.get(preferenceKey("oint_checkpoint")) !== "false",
     oint_delegate: values.get(preferenceKey("oint_delegate")) !== "false",
     oint_todo: values.get(preferenceKey("oint_todo")) !== "false",
+    oint_kanban: values.get(preferenceKey("oint_kanban")) !== "false",
   };
 }
 

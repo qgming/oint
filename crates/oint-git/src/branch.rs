@@ -1,6 +1,6 @@
-use super::GitOverview;
+use crate::GitOverview;
 
-pub(super) fn parse(header: &str) -> Result<GitOverview, String> {
+pub(crate) fn parse(header: &str) -> Result<GitOverview, String> {
     let initial = header
         .strip_prefix("No commits yet on ")
         .or_else(|| header.strip_prefix("Initial commit on "));

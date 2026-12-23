@@ -1,9 +1,9 @@
-use super::{ChangeFile, ChangeStats, GitOverview, branch};
+use crate::{ChangeFile, ChangeStats, GitOverview, branch};
 use std::collections::HashMap;
 
 const MAX_FILES: usize = 500;
 
-pub(super) fn status(raw: &str, prefix: &str) -> Result<GitOverview, String> {
+pub(crate) fn status(raw: &str, prefix: &str) -> Result<GitOverview, String> {
     let mut records = raw.split_terminator('\0');
     let header = records
         .next()
@@ -47,7 +47,7 @@ pub(super) fn status(raw: &str, prefix: &str) -> Result<GitOverview, String> {
     Ok(overview)
 }
 
-pub(super) fn stats(raw: &str) -> Result<HashMap<String, ChangeStats>, String> {
+pub(crate) fn stats(raw: &str) -> Result<HashMap<String, ChangeStats>, String> {
     let mut result = HashMap::new();
     let mut records = raw.split_terminator('\0');
     while let Some(record) = records.next() {
