@@ -17,8 +17,8 @@ export interface ImageLightboxProps {
 }
 
 export function ImageLightbox(props: ImageLightboxProps) {
-  const lightboxId = signal(Symbol("image-lightbox"));
-  cleanup(() => setImageLightboxOpen(lightboxId(), false));
+  const lightboxId = Symbol("image-lightbox");
+  let lastOpen = false;
   const scale = signal(1);
   const natural = signal<{ width: number; height: number } | null>(null);
   const zoomIn = () => scale.set(Math.min(8, Number((scale() * 1.25).toFixed(3))));
@@ -53,10 +53,18 @@ export function ImageLightbox(props: ImageLightboxProps) {
     return `${Math.round(size.width)} × ${Math.round(size.height)}`;
   };
 
-  cleanup(() => { scale.set(1); });
+  cleanup(() => {
+    scale.set(1);
+    if (lastOpen) {
+      lastOpen = false;
+      queueMicrotask(() => setImageLightboxOpen(lightboxId, false));
+    }
+  });
   effect(() => {
-    setImageLightboxOpen(lightboxId(), props.open);
-    return () => setImageLightboxOpen(lightboxId(), false);
+    const open = props.open;
+    if (open === lastOpen) return;
+    lastOpen = open;
+    queueMicrotask(() => setImageLightboxOpen(lightboxId, open));
   });
 
   return (

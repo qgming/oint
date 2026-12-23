@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, signal, untracked } from "nsh";
+import { batch, cleanup, effect, signal } from "nsh";
 import { collaborationAction, collaborationState, watch, type Session } from "../workbench";
 import { reconcileCollaborationState, type CollaborationInput, type CollaborationResult, type CollaborationState, type CollaborationTool } from "./types";
 
@@ -43,14 +43,17 @@ export function createCollaborationView(session: () => Session | null | undefine
   cleanup(() => { disposed = true; generation++; unsubscribe(); if (timer) clearTimeout(timer); });
   effect(() => {
     const id = session()?.id ?? "";
-    untracked(() => {
-      if (selected === id) return;
-      selected = id;
-      generation++;
-      state.set(null);
-      error.set("");
-      notice.set("");
-      loading.set(false);
+    if (selected === id) return;
+    selected = id;
+    const token = ++generation;
+    queueMicrotask(() => {
+      if (disposed || token !== generation) return;
+      batch(() => {
+        state.set(null);
+        error.set("");
+        notice.set("");
+        loading.set(false);
+      });
       if (pending) dirty = true;
       else void refresh();
     });

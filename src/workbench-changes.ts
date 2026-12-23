@@ -27,10 +27,13 @@ export function createWorkbenchWatcher(bridge: WorkbenchChangeBridge) {
   const listeners = new Map<(stamp: ChangeStamp) => void, ChangeListener>();
   let lastStamp: ChangeStamp | undefined;
   let unsubscribe: (() => void) | undefined;
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let generation = 0;
 
   const stopPolling = () => {
+    if (fallbackTimer) clearTimeout(fallbackTimer);
+    fallbackTimer = undefined;
     if (timer) clearInterval(timer);
     timer = undefined;
   };
@@ -62,8 +65,14 @@ export function createWorkbenchWatcher(bridge: WorkbenchChangeBridge) {
         }).catch(() => {});
       } catch {}
       if (!nativeWorked) {
-        timer = setInterval(() => { void poll(); }, 60);
-        void poll();
+        // Give native watch a brief window to deliver its async initial stamp
+        // before spawning a fallback polling timer.
+        fallbackTimer = setTimeout(() => {
+          fallbackTimer = undefined;
+          if (nativeWorked || token !== generation || listeners.size === 0) return;
+          timer = setInterval(() => { void poll(); }, 60);
+          void poll();
+        }, 35);
       }
     };
     const poll = async () => {

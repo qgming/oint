@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, untracked, View, type Signal } from "nsh";
+import { computed, effect, linkedSignal, Scroll, Text, View, type Signal } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { collaborationCopy, collaborationStatus } from "../../collaboration/copy";
 import { currentLanguage, t } from "../../i18n";
@@ -161,10 +161,9 @@ export function SessionStatus(props: SessionStatusProps) {
   const group = view.group;
   const agents = computed(() => statusAgents(group(), props.session.id));
   const running = computed(() => agents().filter((agent) => statusActive(agent.status)).length);
-  const now = signal(Date.now());
+  const now = linkedSignal(() => { open(); return Date.now(); });
   effect(() => {
     if (!open() || !agents().some((agent) => statusActive(agent.status) && agent.startedAt !== undefined)) return;
-    untracked(() => now.set(Date.now()));
     const timer = setInterval(() => now.set(Date.now()), 1_000);
     return () => clearInterval(timer);
   });

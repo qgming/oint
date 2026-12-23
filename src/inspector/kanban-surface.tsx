@@ -5,7 +5,16 @@ import { FOCUS, ICON_BUTTON, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../design/co
 import { Hint } from "../design/hint";
 import { AgentIcon, Icon } from "../design/icons";
 import { t } from "../i18n";
-import { AddStageDialog, CreateSessionKanbanDialog, ModuleEditorDialog } from "../kanban/kanban-dialogs";
+import { CreateSessionKanbanDialog } from "../kanban/kanban-dialogs";
+import {
+  boardProgress,
+  canRetryModule,
+  createKanbanActions,
+  KanbanConflictBanner,
+  KanbanErrorBanner,
+  KanbanStageDialogs,
+  KanbanStatusPill,
+} from "../kanban/kanban-shared";
 import { kanbanStatusMeta } from "../kanban/kanban-status";
 import {
   approveKanbanStageGate,
@@ -21,25 +30,12 @@ import {
   type AgentCatalog,
   type GitOverview,
   type KanbanBoard,
-  type KanbanModule,
   type Project,
   type Session,
 } from "../workbench";
 import { InspectorEmptyState } from "./empty-state";
 
 type SurfaceTab = "stages" | "diff" | "events";
-
-function boardProgress(board: KanbanBoard): { done: number; total: number } {
-  let done = 0;
-  let total = 0;
-  for (const stage of board.stages) {
-    for (const mod of stage.modules) {
-      total += 1;
-      if (mod.status === "completed") done += 1;
-    }
-  }
-  return { done, total };
-}
 
 export function KanbanSurface(props: {
   session?: Session | null;
@@ -53,12 +49,9 @@ export function KanbanSurface(props: {
   onDeleteBoard(board: KanbanBoard): void;
 }) {
   const activeTab = signal<SurfaceTab>("stages");
-  const busy = signal(false);
-  const actionError = signal("");
+  const actions = createKanbanActions(props.onBoardUpdated);
+  const { busy, actionError, addStageOpen, runAction } = actions;
   const createOpen = signal(false);
-  const addStageOpen = signal(false);
-  const moduleDialogStageId = signal("");
-  const editingModule = signal<KanbanModule | null>(null);
   const collapsedStages = signal<Set<string>>(new Set());
   const gitOverview = signal<GitOverview | null>(null);
   const gitLoading = signal(false);
@@ -74,8 +67,6 @@ export function KanbanSurface(props: {
     );
   });
 
-  const moduleDialogOpen = () => !!moduleDialogStageId();
-
   const toggleStage = (stageId: string) => {
     collapsedStages.update((prev) => {
       const next = new Set(prev);
@@ -83,20 +74,6 @@ export function KanbanSurface(props: {
       else next.add(stageId);
       return next;
     });
-  };
-
-  const runAction = async (fn: () => Promise<KanbanBoard>) => {
-    if (busy()) return;
-    busy.set(true);
-    actionError.set("");
-    try {
-      const updated = await fn();
-      props.onBoardUpdated(updated);
-    } catch (reason) {
-      actionError.set(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      busy.set(false);
-    }
   };
 
   const handleInitGit = async () => {
@@ -132,7 +109,7 @@ export function KanbanSurface(props: {
   effect(() => {
     const current = board();
     const tab = activeTab();
-    if (current && tab === "diff") void refreshDiff();
+    if (current && tab === "diff") queueMicrotask(() => { void refreshDiff(); });
   });
 
   const hasModules = () => !!board()?.stages.some((s) => s.modules.length > 0);
@@ -180,12 +157,11 @@ export function KanbanSurface(props: {
               <View class="flex-row items-center gap-1.5">
                 <Icon name="kanban" size={15} class="shrink-0 text-muted-foreground" />
                 <Text class="min-w-0 flex-1 truncate text-xs font-medium">{board()!.title}</Text>
-                <View class={`shrink-0 flex-row items-center gap-1 rounded px-1.5 py-0.5 ${statusMeta()!.pillClass}`}>
-                  <View class={`h-1.5 w-1.5 rounded-full ${statusMeta()!.dotClass}`} />
-                  <Text class="text-[10px] font-medium">
-                    {statusMeta()!.label}{progress().total > 0 ? ` · ${progress().done}/${progress().total}` : ""}
-                  </Text>
-                </View>
+                <KanbanStatusPill
+                  status={board()!.status}
+                  rounded="rounded"
+                  suffix={progress().total > 0 ? ` · ${progress().done}/${progress().total}` : ""}
+                />
                 {canStart() && (
                   <Button
                     testID="kanban-surface-start"
@@ -332,15 +308,7 @@ export function KanbanSurface(props: {
             )}
 
             {/* Action Error */}
-            {!!actionError() && (
-              <View class="shrink-0 flex-row items-center gap-1.5 border-b border-destructive/30 bg-destructive/10 px-3 py-1.5">
-                <Icon name="circleAlert" size={12} class="shrink-0 text-destructive" />
-                <Text class="min-w-0 flex-1 text-[11px] leading-4 text-destructive">{actionError()}</Text>
-                <Button class={`${ICON_BUTTON} h-5 w-5`} onPress={() => actionError.set("")}>
-                  <Icon name="close" size={11} />
-                </Button>
-              </View>
-            )}
+            {!!actionError() && <KanbanErrorBanner error={actionError()} compact onDismiss={() => actionError.set("")} />}
 
             {/* Tab 1: Rounded Stage Cards (matching expanded KanbanBoardView) */}
             <If when={activeTab() === "stages"}>
@@ -357,7 +325,6 @@ export function KanbanSurface(props: {
                 >
                   <Each of={board()!.stages} key={(stage) => stage.id}>
                     {(stage, idx) => {
-                      const sMeta = () => kanbanStatusMeta(stage().status);
                       const isCollapsed = () => collapsedStages().has(stage().id);
                       return (
                         <View
@@ -382,17 +349,14 @@ export function KanbanSurface(props: {
                                 {stage().title}
                               </Text>
                             </Button>
-                            <View class={`shrink-0 flex-row items-center gap-1 rounded-full px-1.5 py-0.5 ${sMeta().pillClass}`}>
-                              <View class={`h-1.5 w-1.5 rounded-full ${sMeta().dotClass}`} />
-                              <Text class="text-[10px] font-medium">{sMeta().label}</Text>
-                            </View>
+                            <KanbanStatusPill status={stage().status} />
                             <Button
                               testID={`kanban-surface-add-module-${stage().id}`}
                               disabled={busy()}
                               class={`${ICON_BUTTON} h-6 w-6`}
                               accessibilityLabel={t("kanban.board.addModule")}
                               tooltip={<Hint text={t("kanban.board.addModule")} />}
-                              onPress={() => { editingModule.set(null); moduleDialogStageId.set(stage().id); }}
+                              onPress={() => actions.openAddModule(stage().id)}
                             >
                               <Icon name="plus" size={12} />
                             </Button>
@@ -434,9 +398,7 @@ export function KanbanSurface(props: {
                               >
                                 <Each of={stage().modules} key={(mod) => mod.id}>
                                   {(mod) => {
-                                    const mMeta = () => kanbanStatusMeta(mod().status);
                                     const isActiveSession = () => props.session?.id === mod().sessionId;
-                                    const canRetry = () => mod().status === "failed" || mod().status === "merge_conflict";
                                     return (
                                       <View
                                         class={`rounded-lg border p-2.5 shadow-2xs transition-colors ${isActiveSession() ? "border-primary/50 bg-primary/5" : "border-border bg-background hover:border-foreground/25"}`}
@@ -451,10 +413,7 @@ export function KanbanSurface(props: {
                                             <Text class="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
                                               {mod().title}
                                             </Text>
-                                            <View class={`shrink-0 flex-row items-center gap-1 rounded-full px-1.5 py-0.5 ${mMeta().pillClass}`}>
-                                              <View class={`h-1.5 w-1.5 rounded-full ${mMeta().dotClass}`} />
-                                              <Text class="text-[10px] font-medium">{mMeta().label}</Text>
-                                            </View>
+                                            <KanbanStatusPill status={mod().status} />
                                           </View>
                                           {!!(mod().summary || mod().prompt) && (
                                             <Text class="line-clamp-2 text-[11px] leading-4 text-muted-foreground">
@@ -466,16 +425,7 @@ export function KanbanSurface(props: {
                                               {mod().error}
                                             </Text>
                                           )}
-                                          {mod().conflictFiles.length > 0 && (
-                                            <View class="rounded bg-destructive/10 px-2 py-1">
-                                              <Text class="text-[10px] font-medium text-destructive">
-                                                {t("kanban.board.conflictBanner", { count: mod().conflictFiles.length })}
-                                              </Text>
-                                              <Text class="truncate font-mono text-[10px] text-destructive/80">
-                                                {mod().conflictFiles.join(", ")}
-                                              </Text>
-                                            </View>
-                                          )}
+                                          {mod().conflictFiles.length > 0 && <KanbanConflictBanner files={mod().conflictFiles} />}
                                         </Button>
 
                                         <View class="mt-2 flex-row items-center justify-between gap-1 border-t border-border/50 pt-1.5">
@@ -490,7 +440,7 @@ export function KanbanSurface(props: {
                                             )}
                                           </View>
                                           <View class="shrink-0 flex-row items-center gap-0.5">
-                                            {canRetry() && (
+                                            {canRetryModule(mod()) && (
                                               <Button
                                                 testID={`kanban-surface-retry-${mod().id}`}
                                                 disabled={busy()}
@@ -505,7 +455,7 @@ export function KanbanSurface(props: {
                                             <Button
                                               class={`${ICON_BUTTON} h-6 w-6`}
                                               accessibilityLabel={t("kanban.dialog.editModuleTitle")}
-                                              onPress={() => { editingModule.set(mod()); moduleDialogStageId.set(stage().id); }}
+                                              onPress={() => actions.openEditModule(stage().id, mod())}
                                             >
                                               <Icon name="pencil" size={11} />
                                             </Button>
@@ -612,23 +562,12 @@ export function KanbanSurface(props: {
               </Scroll>
             </If>
 
-            <AddStageDialog
-              open={addStageOpen}
+            <KanbanStageDialogs
               boardId={board()!.id}
-              onClose={() => addStageOpen.set(false)}
+              catalog={props.catalog}
+              actions={actions}
               onUpdated={props.onBoardUpdated}
             />
-            {props.catalog && (
-              <ModuleEditorDialog
-                open={moduleDialogOpen}
-                boardId={board()!.id}
-                stageId={moduleDialogStageId}
-                editing={editingModule}
-                catalog={props.catalog}
-                onClose={() => { moduleDialogStageId.set(""); editingModule.set(null); }}
-                onUpdated={props.onBoardUpdated}
-              />
-            )}
           </View>
         </If>
       </If>

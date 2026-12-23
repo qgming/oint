@@ -139,12 +139,16 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
       if (agent()?.id === id && resetScrollFor === id) messageList()?.scrollToEnd({ animated: false });
     }, 0);
   });
-  let current = "";
+  let current = props.session?.id ?? "";
   effect(() => {
     const id = props.session?.id ?? "";
     if (id === current) return;
     current = id;
-    untracked(() => { selected.set(""); expanded.set(new Set()); });
+    queueMicrotask(() => {
+      if ((props.session?.id ?? "") !== id) return;
+      selected.set("");
+      expanded.set(new Set());
+    });
   });
   let followedAgent = "";
   let followedVersion = -1;
@@ -163,13 +167,13 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
       if (matchedAgent && props.onOpenAgentTab) {
         followedAgent = id;
         followedVersion = version;
-        untracked(() => props.onOpenAgentTab!(matchedAgent));
+        queueMicrotask(() => props.onOpenAgentTab?.(matchedAgent));
         return;
       }
       if (matchedNative && props.onOpenNativeAgentTab) {
         followedAgent = id;
         followedVersion = version;
-        untracked(() => props.onOpenNativeAgentTab!(matchedNative));
+        queueMicrotask(() => props.onOpenNativeAgentTab?.(matchedNative));
         return;
       }
       if (view.state()) {
@@ -180,7 +184,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
     }
     followedAgent = id;
     followedVersion = version;
-    untracked(() => { selected.set(id); });
+    queueMicrotask(() => { selected.set(id); });
   });
   const toggleTask = (id: string) => expanded.update((previous) => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const collaborationState = computed(() => timeline.page()?.collaborationState);

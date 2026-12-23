@@ -209,8 +209,13 @@ function ToolStep(props: {
   const parentError = () => props.message.collaborationKind ? "" : [input.error(), output.error()].filter(Boolean).join("\n");
   effect(() => {
     if (props.message.collaborationKind || !isCollaboration() || !collaborationOpen()) return;
-    if (input.remaining() && !input.reading() && !input.error()) void input.loadMore();
-    if (output.remaining() && !output.reading() && !output.error()) void output.loadMore();
+    const needInput = input.remaining() && !input.reading() && !input.error();
+    const needOutput = output.remaining() && !output.reading() && !output.error();
+    if (!needInput && !needOutput) return;
+    queueMicrotask(() => {
+      if (needInput) void input.loadMore();
+      if (needOutput) void output.loadMore();
+    });
   });
   const nativeContent = signal("");
   const nativeLoading = signal(false);
@@ -249,30 +254,53 @@ function ToolStep(props: {
     ]);
     if (key === nativeReadKey) return;
     const contentKey = JSON.stringify([native?.owner, native?.backend, native?.id, message.id, action]);
-    if (key !== nativeObservedKey) {
+    const shouldClearContent = key !== nativeObservedKey && contentKey !== nativeContentKey;
+    const keyChanged = key !== nativeObservedKey;
+    if (keyChanged) {
       nativeRequest += 1;
-      untracked(() => {
-        if (contentKey !== nativeContentKey) nativeContent.set("");
-        nativeError.set("");
-        nativeLoading.set(false);
-      });
       nativeObservedKey = key;
       nativeContentKey = contentKey;
     }
-    if (props.message.collaborationKind || !native || !open || !action || action === "other" || inline) {
+    const skipLoad = props.message.collaborationKind || !native || !open || !action || action === "other" || inline;
+    if (skipLoad) {
       nativeReadKey = key;
+      if (keyChanged) {
+        const req = nativeRequest;
+        queueMicrotask(() => {
+          if (req !== nativeRequest) return;
+          if (shouldClearContent) nativeContent.set("");
+          nativeError.set("");
+          nativeLoading.set(false);
+        });
+      }
       return;
     }
-    if (pending) return;
+    if (pending) {
+      if (keyChanged) {
+        const req = nativeRequest;
+        queueMicrotask(() => {
+          if (req !== nativeRequest) return;
+          if (shouldClearContent) nativeContent.set("");
+          nativeError.set("");
+          nativeLoading.set(false);
+        });
+      }
+      return;
+    }
     nativeReadKey = key;
     const request = ++nativeRequest;
-    untracked(() => nativeLoading.set(true));
-    void readNativeToolContent(native, action, message).then((text) => {
-      if (request === nativeRequest && text) nativeContent.set(text);
-    }).catch((reason) => {
-      if (request === nativeRequest) nativeError.set(reason instanceof Error ? reason.message : String(reason));
-    }).finally(() => {
-      if (request === nativeRequest) nativeLoading.set(false);
+    queueMicrotask(() => {
+      if (request !== nativeRequest) return;
+      if (shouldClearContent) nativeContent.set("");
+      nativeError.set("");
+      nativeLoading.set(true);
+      void readNativeToolContent(native, action, message).then((text) => {
+        if (request === nativeRequest && text) nativeContent.set(text);
+      }).catch((reason) => {
+        if (request === nativeRequest) nativeError.set(reason instanceof Error ? reason.message : String(reason));
+      }).finally(() => {
+        if (request === nativeRequest) nativeLoading.set(false);
+      });
     });
   });
   const bodyText = () => {

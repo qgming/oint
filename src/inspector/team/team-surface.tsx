@@ -1,4 +1,4 @@
-import { computed, effect, List, Scroll, signal, Text, untracked, View, type ListRef } from "nsh";
+import { computed, effect, linkedSignal, List, Scroll, signal, Text, View, type ListRef } from "nsh";
 import { Button, Input, Tab, Tabs } from "nsh/base";
 import { createCollaborationView } from "../../collaboration/controller";
 import { collaborationCopy, collaborationStatus } from "../../collaboration/copy";
@@ -44,11 +44,12 @@ export function TeamSurface(props: TeamSurfaceProps) {
   const text = () => collaborationCopy(props.language);
   const view = createCollaborationView(() => props.session);
   const snapshot = view.state;
+  const sessionId = () => props.session?.id ?? "";
   const activeTab = signal<SwarmTab>("board");
-  const activeChannel = signal<string>("__all__");
-  const boardQuery = signal<string>("");
-  const follow = signal<boolean>(true);
-  const selectedSeq = signal(0);
+  const activeChannel = linkedSignal<string>(() => { sessionId(); return "__all__"; });
+  const boardQuery = linkedSignal<string>(() => { sessionId(); return ""; });
+  const follow = linkedSignal<boolean>(() => { sessionId(); return true; });
+  const selectedSeq = linkedSignal(() => { sessionId(); return 0; });
   const boardList = signal<ListRef | undefined>(undefined);
 
   const swarm = () => snapshot()?.swarm;
@@ -111,19 +112,6 @@ export function TeamSurface(props: TeamSurfaceProps) {
   });
 
   const postsList = computed((previous: ListSnapshot<BoardPost> | undefined) => listSnapshot(posts(), previous));
-
-  let previousSession = "";
-  effect(() => {
-    const id = props.session?.id ?? "";
-    if (id === previousSession) return;
-    previousSession = id;
-    untracked(() => {
-      selectedSeq.set(0);
-      activeChannel.set("__all__");
-      boardQuery.set("");
-      follow.set(true);
-    });
-  });
 
   let lastFollowedSeq = 0;
   effect(() => {

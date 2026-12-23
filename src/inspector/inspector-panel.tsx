@@ -120,7 +120,7 @@ function InspectorTabItem(props: {
         testID={`inspector-tab-${props.id}`}
         selected={props.active}
         accessibilityLabel={props.label}
-        tooltip={props.label}
+        tooltip={<Hint text={props.label} />}
         class="h-7 min-w-0 flex-row items-center gap-1.5 rounded-[7px] px-2 text-xs focus-visible:bg-accent"
         onPress={props.onSelect}
       >

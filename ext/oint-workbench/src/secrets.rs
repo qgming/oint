@@ -47,7 +47,7 @@ pub fn save(provider: &str, value: &str) -> Result<bool, String> {
         return Err("API Key 为空、过长或包含控制字符".into());
     }
     let mut blob = value.as_bytes().to_vec();
-    let mut credential = CREDENTIALW {
+    let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: target.as_mut_ptr(),
         CredentialBlobSize: blob.len() as u32,
@@ -55,7 +55,7 @@ pub fn save(provider: &str, value: &str) -> Result<bool, String> {
         Persist: CRED_PERSIST_LOCAL_MACHINE,
         ..Default::default()
     };
-    let succeeded = unsafe { CredWriteW(&mut credential, 0) } != 0;
+    let succeeded = unsafe { CredWriteW(&credential, 0) } != 0;
     blob.fill(0);
     if succeeded {
         Ok(true)

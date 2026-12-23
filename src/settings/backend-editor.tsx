@@ -35,25 +35,40 @@ export function BackendEditor(props: {
     const next = props.backend();
     const resetKey = props.resetKey;
     const snapshot = { path: next.configuredPath, enabled: next.enabled, launchMode: next.launchMode, magpieExecutable: next.magpieExecutable, resetKey };
-    untracked(() => {
-      const reset = resetKey !== baseline.resetKey;
-      if (reset || path() === baseline.path) path.set(snapshot.path);
-      if (reset || enabled() === baseline.enabled) enabled.set(snapshot.enabled);
-      if (reset || launchMode() === baseline.launchMode) launchMode.set(snapshot.launchMode);
-      if (reset || magpieExecutable() === baseline.magpieExecutable) magpieExecutable.set(snapshot.magpieExecutable);
+    if (
+      snapshot.resetKey === baseline.resetKey
+      && snapshot.path === baseline.path
+      && snapshot.enabled === baseline.enabled
+      && snapshot.launchMode === baseline.launchMode
+      && snapshot.magpieExecutable === baseline.magpieExecutable
+    ) return;
+    const prev = baseline;
+    baseline = snapshot;
+    queueMicrotask(() => {
+      if (disposed) return;
+      const reset = snapshot.resetKey !== prev.resetKey;
+      if (reset || path() === prev.path) path.set(snapshot.path);
+      if (reset || enabled() === prev.enabled) enabled.set(snapshot.enabled);
+      if (reset || launchMode() === prev.launchMode) launchMode.set(snapshot.launchMode);
+      if (reset || magpieExecutable() === prev.magpieExecutable) magpieExecutable.set(snapshot.magpieExecutable);
       if (reset) error.set("");
-      baseline = snapshot;
     });
   });
-  effect(() => { const value = dirty(); untracked(() => props.onDirtyChanged(value)); });
+  effect(() => {
+    const value = dirty();
+    queueMicrotask(() => { if (!disposed) props.onDirtyChanged(value); });
+  });
   effect(() => {
     const backend = props.backend();
     const request = ++versionRequest;
-    version.set("");
-    if (!backend.enabled || !backend.available) return;
-    void props.getVersion(backend.id).then((value) => {
-      if (!disposed && request === versionRequest) version.set(pureVersion(value));
-    }).catch(() => {});
+    queueMicrotask(() => {
+      if (disposed || request !== versionRequest) return;
+      version.set("");
+      if (!backend.enabled || !backend.available) return;
+      void props.getVersion(backend.id).then((value) => {
+        if (!disposed && request === versionRequest) version.set(pureVersion(value));
+      }).catch(() => {});
+    });
   });
   const edited = () => { error.set(""); };
   const save = async () => {

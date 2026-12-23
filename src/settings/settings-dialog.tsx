@@ -1,4 +1,4 @@
-import { cleanup, effect, Scroll, setColorScheme, signal, Text, untracked, View, type ScrollRef } from "nsh";
+import { batch, cleanup, effect, Scroll, setColorScheme, signal, Text, untracked, View, type ScrollRef } from "nsh";
 import { Button, Dialog, Input, Select, Tab, Tabs } from "nsh/base";
 import { backendChoices, backendLabel, permissionIcon, permissionLabel, PERMISSION_MODES } from "../configuration";
 import { AgentIcon, Icon, type IconName } from "../design/icons";
@@ -115,9 +115,14 @@ export function SettingsDialog(props: SettingsDialogProps) {
     if (!keepBackend) backendDraft.set(next.defaultBackend);
     if (!keepPermission) permissionDraft.set(next.defaultPermissionMode);
   };
+  let syncedCatalog: AgentCatalog | undefined = props.catalog;
   effect(() => {
     const next = props.catalog;
-    if (next) untracked(() => acceptCatalog(next));
+    if (!next || next === syncedCatalog) return;
+    syncedCatalog = next;
+    queueMicrotask(() => {
+      if (!disposed) batch(() => acceptCatalog(next));
+    });
   });
 
   const loadCatalog = async (refresh = false) => {
@@ -162,29 +167,41 @@ export function SettingsDialog(props: SettingsDialogProps) {
     }
   };
 
+  let wasOpen = false;
   effect(() => {
     const open = props.open;
-    untracked(() => {
-      if (!open) {
-        catalogRequest += 1;
-        preferenceRequest += 1;
-        catalogLoading.set(false);
-        preferencesLoading.set(false);
-        return;
-      }
-      page.set(props.initialPage ?? "general");
-      backendDraft.set(catalog().defaultBackend);
-      permissionDraft.set(catalog().defaultPermissionMode);
-      backendDirty.set([]);
-      resetKey.update((value) => value + 1);
-      visitedCli.set(page() === "cli");
-      defaultsError.set("");
-      discardPrompt.set(false);
-      preferencesReady.set(false);
-      archiveSearch.set("");
-      archiveLimit.set(40);
-      archiveError.set("");
-      archiveSaved.set("");
+    if (open === wasOpen) return;
+    wasOpen = open;
+    if (!open) {
+      catalogRequest += 1;
+      preferenceRequest += 1;
+      queueMicrotask(() => {
+        if (disposed || props.open) return;
+        batch(() => {
+          catalogLoading.set(false);
+          preferencesLoading.set(false);
+        });
+      });
+      return;
+    }
+    const initialPage = props.initialPage ?? "general";
+    queueMicrotask(() => {
+      if (disposed || !props.open) return;
+      batch(() => {
+        page.set(initialPage);
+        backendDraft.set(catalog().defaultBackend);
+        permissionDraft.set(catalog().defaultPermissionMode);
+        backendDirty.set([]);
+        resetKey.update((value) => value + 1);
+        visitedCli.set(initialPage === "cli");
+        defaultsError.set("");
+        discardPrompt.set(false);
+        preferencesReady.set(false);
+        archiveSearch.set("");
+        archiveLimit.set(40);
+        archiveError.set("");
+        archiveSaved.set("");
+      });
       body?.scrollTo({ y: 0, animated: false });
       void loadCatalog();
       void loadPreferences();

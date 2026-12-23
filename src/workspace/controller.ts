@@ -73,7 +73,9 @@ export function createWorkspace() {
   let refreshQueued = false;
   let overviewQueued = false;
   let messagesQueued = false;
+  let kanbanQueued = false;
   let workbenchMessagesPending = false;
+  let workbenchKanbanPending = false;
   let refreshTask: Promise<void> | undefined;
   let refreshVersion = 0;
   const messageList = signal<ListRef | undefined>(undefined);
@@ -406,31 +408,42 @@ export function createWorkspace() {
   };
 
   // Coalesce watcher notifications into one reader and discard stale message pages.
-  const refresh = (readOverview = true, readMessages = true): Promise<void> => {
+  const refresh = (readOverview = true, readMessages = true, readKanban = readOverview): Promise<void> => {
     if (workbenchRefreshTimer) {
       clearTimeout(workbenchRefreshTimer);
       workbenchRefreshTimer = undefined;
       readOverview = true;
       readMessages ||= workbenchMessagesPending;
+      readKanban ||= workbenchKanbanPending;
       workbenchMessagesPending = false;
+      workbenchKanbanPending = false;
     }
     refreshQueued = true;
     overviewQueued ||= readOverview;
     messagesQueued ||= readMessages;
+    kanbanQueued ||= readKanban;
     if (refreshTask) return refreshTask;
     refreshTask = (async () => {
       while (refreshQueued && !disposed) {
         refreshQueued = false;
         const needsOverview = overviewQueued;
         const needsMessages = messagesQueued;
+        const needsKanban = kanbanQueued;
         overviewQueued = false;
         messagesQueued = false;
+        kanbanQueued = false;
         try {
           const requestedVersion = refreshVersion;
           const next = needsOverview ? await overview() : state();
-          if (needsOverview) void loadKanbanBoards();
+          if (needsKanban) void loadKanbanBoards();
           if (disposed) return;
-          if (refreshVersion !== requestedVersion) { refreshQueued = true; overviewQueued ||= needsOverview; messagesQueued ||= needsMessages; continue; }
+          if (refreshVersion !== requestedVersion) {
+            refreshQueued = true;
+            overviewQueued ||= needsOverview;
+            messagesQueued ||= needsMessages;
+            kanbanQueued ||= needsKanban;
+            continue;
+          }
           batch(() => {
             if (needsOverview) state.set(reconcileOverview(state(), next));
             if (pendingSession() && next.sessions.some((item) => item.id === pendingSession()!.id)) pendingSession.set(null);
@@ -513,14 +526,17 @@ export function createWorkspace() {
     });
     return refreshTask;
   };
-  const scheduleWorkbenchRefresh = (readMessages: boolean) => {
+  const scheduleWorkbenchRefresh = (readMessages: boolean, readKanban: boolean) => {
     workbenchMessagesPending ||= readMessages;
+    workbenchKanbanPending ||= readKanban;
     if (disposed || workbenchRefreshTimer) return;
     workbenchRefreshTimer = setTimeout(() => {
       workbenchRefreshTimer = undefined;
       const needsMessages = workbenchMessagesPending;
+      const needsKanban = workbenchKanbanPending;
       workbenchMessagesPending = false;
-      if (!disposed) void refresh(true, needsMessages);
+      workbenchKanbanPending = false;
+      if (!disposed) void refresh(true, needsMessages, needsKanban);
     }, 16);
   };
 
@@ -537,8 +553,11 @@ export function createWorkspace() {
         const workspaceChanged = hasWorkbenchChange(stamp, lastStamp);
         const catalogChanged = hasWorkbenchChange(stamp, lastStamp, "catalog");
         const sessionChanged = hasWorkbenchChange(stamp, lastStamp, { sessionId: selectedSession() });
+        const globalChanged = stamp.runtimeId !== lastStamp.runtimeId
+          || stamp.globalSequence == null || lastStamp.globalSequence == null
+          || stamp.globalSequence !== lastStamp.globalSequence;
         lastStamp = stamp;
-        if (workspaceChanged) scheduleWorkbenchRefresh(sessionChanged);
+        if (workspaceChanged) scheduleWorkbenchRefresh(sessionChanged, globalChanged);
         if (catalogChanged) void loadCatalog();
       }, "all");
       void loadCatalog();
@@ -1009,7 +1028,7 @@ export function createWorkspace() {
   });
 
   return {
-    state, projects, sessions, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
+    state, projects, sessions, projectIndex, sessionIndex, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
     kanbanBoards, boardIndex, upsertKanbanBoard, loadKanbanBoards,
     tabs, activeTabId, activeTab, selectTab, closeTab,
     openPendingSessionTab, openKanbanBoardTab, openAgentDetailTab, openNativeAgentTab,

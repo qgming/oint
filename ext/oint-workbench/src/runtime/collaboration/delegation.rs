@@ -192,11 +192,10 @@ pub(super) fn prepare_agent(
     }
     let id = uid();
     let name = name.unwrap_or_else(|| format!("{}-{}", backend, &id[..8]));
-    let overview = actor.store.overview().map_err(|error| error.to_string())?;
-    let root = overview
-        .sessions
-        .iter()
-        .find(|item| item.id == group.root)
+    let root = actor
+        .store
+        .get_session(&group.root)
+        .map_err(|error| error.to_string())?
         .ok_or("主会话不存在")?;
     let project_cwd = if root.project_id.is_empty() {
         user_home_directory()?.to_string_lossy().into_owned()

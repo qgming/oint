@@ -531,11 +531,25 @@ impl Actor {
         let connection = self.connections.get_mut(session).ok_or("会话连接已关闭")?;
         let events = connection.frame(value)?;
         super::stream::extend(buffered, events);
-        let retained = usize::from(buffered.last().is_some_and(super::stream::is_stream));
-        let flush = buffered.len().saturating_sub(retained);
-        if flush > 0 {
-            let ready = buffered.drain(..flush).collect();
-            self.events(session, ready)?;
+        // Only flush mid-tick if a structural/interactive event arrived or the
+        // batch grew large; otherwise let Actor::pump flush all deltas from this
+        // tick inside a single SQLite transaction.
+        let needs_flush = buffered.len() >= 64
+            || buffered.iter().any(|event| {
+                !matches!(
+                    event,
+                    NativeEvent::TextDelta { .. }
+                        | NativeEvent::ReasoningDelta { .. }
+                        | NativeEvent::ToolUpdate { .. }
+                )
+            });
+        if needs_flush {
+            let retained = usize::from(buffered.last().is_some_and(super::stream::is_stream));
+            let flush = buffered.len().saturating_sub(retained);
+            if flush > 0 {
+                let ready = buffered.drain(..flush).collect();
+                self.events(session, ready)?;
+            }
         }
         let native_defaults = self.connections.get_mut(session).and_then(|connection| {
             connection
@@ -562,47 +576,104 @@ impl Actor {
         let events = super::stream::coalesce(events);
         let (events, host_tools) = super::native_tools::take_host_tools(events);
         let connection = self.connections.get_mut(session).ok_or("连接不存在")?;
-        let mut changed = false;
+        let mut content_changed = false;
+        let mut structural_changed = false;
         let mut catalog_changed = false;
-        if let Some(turn) = connection.turn.as_deref()
+
+        enum OwnedTimelineEvent {
+            Text {
+                delta: String,
+                source_id: Option<String>,
+            },
+            Reasoning {
+                delta: String,
+            },
+            Error {
+                detail: String,
+            },
+            Tool {
+                call_id: String,
+                name: Option<String>,
+                input: Option<String>,
+                output: Option<String>,
+                status: String,
+                append_output: bool,
+            },
+        }
+
+        let flush_timeline = |store: &Workbench,
+                              turn: Option<&str>,
+                              batch: &mut Vec<OwnedTimelineEvent>,
+                              content_changed: &mut bool|
+         -> Result<(), String> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let turn = turn.ok_or("CLI 事件缺少对应轮次")?;
+            let borrowed: Vec<oint_core::TimelineEvent<'_>> = batch
+                .iter()
+                .map(|item| match item {
+                    OwnedTimelineEvent::Text { delta, source_id } => {
+                        oint_core::TimelineEvent::Text {
+                            delta,
+                            source_id: source_id.as_deref(),
+                        }
+                    }
+                    OwnedTimelineEvent::Reasoning { delta } => {
+                        oint_core::TimelineEvent::Reasoning { delta }
+                    }
+                    OwnedTimelineEvent::Error { detail } => {
+                        oint_core::TimelineEvent::Error { detail }
+                    }
+                    OwnedTimelineEvent::Tool {
+                        call_id,
+                        name,
+                        input,
+                        output,
+                        status,
+                        append_output,
+                    } => oint_core::TimelineEvent::Tool(oint_core::ToolUpdate {
+                        call_id,
+                        name: name.as_deref(),
+                        input: input.as_deref(),
+                        output: output.as_deref(),
+                        status: Some(status.as_str()),
+                        append_output: *append_output,
+                    }),
+                })
+                .collect();
+            store
+                .apply_timeline_events(turn, &borrowed)
+                .map_err(|error| error.to_string())?;
+            batch.clear();
+            *content_changed = true;
+            Ok(())
+        };
+
+        let mut timeline_batch: Vec<OwnedTimelineEvent> = Vec::new();
+        if connection.turn.is_some()
             && let Some(notice) = connection.startup_notice.take()
         {
-            self.store
-                .append_error(turn, &notice)
-                .map_err(|error| error.to_string())?;
-            changed = true;
+            timeline_batch.push(OwnedTimelineEvent::Error { detail: notice });
         }
+
         for event in events {
-            let turn = connection.turn.as_deref().ok_or("CLI 事件缺少对应轮次");
             match event {
                 NativeEvent::CommandsChanged { catalog } => {
                     connection.commands = Some(catalog.into());
                     catalog_changed = true;
                     continue;
                 }
-                NativeEvent::SessionStarted { session_id } => {
-                    self.store
-                        .bind_native_context(session, connection.configuration.backend, &session_id)
-                        .map_err(|error| error.to_string())?;
-                }
                 NativeEvent::TextDelta { text, source_id } => {
-                    self.store
-                        .append_text_from_source(turn?, &text, source_id.as_deref())
-                        .map_err(|error| error.to_string())?;
+                    timeline_batch.push(OwnedTimelineEvent::Text {
+                        delta: text,
+                        source_id,
+                    });
+                    continue;
                 }
                 NativeEvent::ReasoningDelta { text, .. } => {
-                    self.store
-                        .append_reasoning(turn?, &text)
-                        .map_err(|error| error.to_string())?;
-                }
-                NativeEvent::ChildSessionUpdate { session_id, update } => {
-                    self.groups.record_native(
-                        &self.store,
-                        session,
-                        connection.configuration.backend.as_str(),
-                        &session_id,
-                        update,
-                    )?;
+                    timeline_batch.push(OwnedTimelineEvent::Reasoning { delta: text });
+                    continue;
                 }
                 NativeEvent::ToolUpdate {
                     call_id,
@@ -618,98 +689,134 @@ impl Actor {
                     {
                         state.mark_compacted();
                     }
-                    self.store
-                        .update_tool(
-                            turn?,
-                            oint_core::ToolUpdate {
-                                call_id: &call_id,
-                                name: name.as_deref(),
-                                input: input.as_deref(),
-                                output: output.as_deref(),
-                                status: Some(&status),
-                                append_output,
-                            },
-                        )
-                        .map_err(|error| error.to_string())?;
+                    timeline_batch.push(OwnedTimelineEvent::Tool {
+                        call_id,
+                        name,
+                        input,
+                        output,
+                        status,
+                        append_output,
+                    });
+                    continue;
                 }
-                NativeEvent::PermissionRequested {
-                    request_id,
-                    title,
-                    input,
-                    kind,
-                    options,
-                } => {
-                    // Unified policies are enforced at the native request boundary.  Never
-                    // auto-answer questions: those requests must remain visible to the user.
-                    if let Some(decision) = super::policy::automatic(
-                        connection.configuration.permission_mode,
-                        &connection.cwd,
-                        &kind,
-                        &title,
-                        &input,
-                        &options,
-                    ) {
-                        connection
-                            .approve(&request_id, decision)
-                            .map_err(|error| format!("自动权限决策发送失败：{error}"))?;
-                        changed = true;
-                        continue;
+                other => {
+                    flush_timeline(
+                        &self.store,
+                        connection.turn.as_deref(),
+                        &mut timeline_batch,
+                        &mut content_changed,
+                    )?;
+                    let turn = connection.turn.as_deref().ok_or("CLI 事件缺少对应轮次");
+                    match other {
+                        NativeEvent::SessionStarted { session_id } => {
+                            self.store
+                                .bind_native_context(
+                                    session,
+                                    connection.configuration.backend,
+                                    &session_id,
+                                )
+                                .map_err(|error| error.to_string())?;
+                        }
+                        NativeEvent::ChildSessionUpdate { session_id, update } => {
+                            self.groups.record_native(
+                                &self.store,
+                                session,
+                                connection.configuration.backend.as_str(),
+                                &session_id,
+                                update,
+                            )?;
+                        }
+                        NativeEvent::PermissionRequested {
+                            request_id,
+                            title,
+                            input,
+                            kind,
+                            options,
+                        } => {
+                            // Unified policies are enforced at the native request boundary.  Never
+                            // auto-answer questions: those requests must remain visible to the user.
+                            if let Some(decision) = super::policy::automatic(
+                                connection.configuration.permission_mode,
+                                &connection.cwd,
+                                &kind,
+                                &title,
+                                &input,
+                                &options,
+                            ) {
+                                connection
+                                    .approve(&request_id, decision)
+                                    .map_err(|error| format!("自动权限决策发送失败：{error}"))?;
+                                structural_changed = true;
+                                continue;
+                            }
+                            let summary = super::approval::summary(&kind, &title, &input);
+                            let request = super::approval::PendingApproval::new(
+                                request_id, &kind, &input, options,
+                            );
+                            let approval = self
+                                .store
+                                .request_approval(turn?, &request.request_id, &summary)
+                                .map_err(|error| error.to_string())?;
+                            connection.approvals.insert(approval.id, request);
+                        }
+                        NativeEvent::PermissionRevoked { request_id } => {
+                            if let Some(id) = connection.approvals.iter().find_map(|(key, value)| {
+                                (value.request_id == request_id).then(|| key.clone())
+                            }) {
+                                self.store
+                                    .revoke_approval(&id, turn?)
+                                    .map_err(|error| error.to_string())?;
+                                connection.approvals.remove(&id);
+                            }
+                        }
+                        NativeEvent::TurnCompleted { status, detail } => {
+                            use oint_cli::TurnStatus as NativeStatus;
+                            let terminal = match status {
+                                NativeStatus::Completed => TurnStatus::Completed,
+                                NativeStatus::Cancelled => TurnStatus::Cancelled,
+                                NativeStatus::Denied | NativeStatus::Error => TurnStatus::Failed,
+                                NativeStatus::Interrupted => TurnStatus::Interrupted,
+                            };
+                            if let Some(detail) = detail.as_deref()
+                                && matches!(terminal, TurnStatus::Failed | TurnStatus::Interrupted)
+                            {
+                                self.store
+                                    .append_error(turn?, detail)
+                                    .map_err(|error| error.to_string())?;
+                            }
+                            self.store
+                                .finish_turn(turn?, terminal)
+                                .map_err(|error| error.to_string())?;
+                            if matches!(terminal, TurnStatus::Failed | TurnStatus::Interrupted) {
+                                self.failures.insert(
+                                    session.into(),
+                                    detail.unwrap_or_else(|| {
+                                        "CLI 执行失败，请检查模型与登录状态".into()
+                                    }),
+                                );
+                            }
+                            connection.turn = None;
+                            connection.deadline = None;
+                            connection.approvals.clear();
+                            connection.revoke_bridge_approvals();
+                            self.last.insert(session.into(), terminal.as_str().into());
+                        }
+                        _ => continue,
                     }
-                    let summary = super::approval::summary(&kind, &title, &input);
-                    let request =
-                        super::approval::PendingApproval::new(request_id, &kind, &input, options);
-                    let approval = self
-                        .store
-                        .request_approval(turn?, &request.request_id, &summary)
-                        .map_err(|error| error.to_string())?;
-                    connection.approvals.insert(approval.id, request);
+                    structural_changed = true;
                 }
-                NativeEvent::PermissionRevoked { request_id } => {
-                    if let Some(id) = connection.approvals.iter().find_map(|(key, value)| {
-                        (value.request_id == request_id).then(|| key.clone())
-                    }) {
-                        self.store
-                            .revoke_approval(&id, turn?)
-                            .map_err(|error| error.to_string())?;
-                        connection.approvals.remove(&id);
-                    }
-                }
-                NativeEvent::TurnCompleted { status, detail } => {
-                    use oint_cli::TurnStatus as NativeStatus;
-                    let terminal = match status {
-                        NativeStatus::Completed => TurnStatus::Completed,
-                        NativeStatus::Cancelled => TurnStatus::Cancelled,
-                        NativeStatus::Denied | NativeStatus::Error => TurnStatus::Failed,
-                        NativeStatus::Interrupted => TurnStatus::Interrupted,
-                    };
-                    if let Some(detail) = detail.as_deref()
-                        && matches!(terminal, TurnStatus::Failed | TurnStatus::Interrupted)
-                    {
-                        self.store
-                            .append_error(turn?, detail)
-                            .map_err(|error| error.to_string())?;
-                    }
-                    self.store
-                        .finish_turn(turn?, terminal)
-                        .map_err(|error| error.to_string())?;
-                    if matches!(terminal, TurnStatus::Failed | TurnStatus::Interrupted) {
-                        self.failures.insert(
-                            session.into(),
-                            detail.unwrap_or_else(|| "CLI 执行失败，请检查模型与登录状态".into()),
-                        );
-                    }
-                    connection.turn = None;
-                    connection.deadline = None;
-                    connection.approvals.clear();
-                    connection.revoke_bridge_approvals();
-                    self.last.insert(session.into(), terminal.as_str().into());
-                }
-                _ => continue,
             }
-            changed = true;
         }
-        if changed {
+        flush_timeline(
+            &self.store,
+            connection.turn.as_deref(),
+            &mut timeline_batch,
+            &mut content_changed,
+        )?;
+        if structural_changed {
             self.session_changed(session);
+        } else if content_changed {
+            self.session_content_changed(session);
         }
         if catalog_changed {
             self.catalog_changed();
@@ -836,11 +943,9 @@ fn session_configuration(
     store: &oint_core::Workbench,
     session: &str,
 ) -> Result<oint_core::TurnConfiguration, String> {
-    let overview = store.overview().map_err(|error| error.to_string())?;
-    let session = overview
-        .sessions
-        .into_iter()
-        .find(|item| item.id == session)
+    let session = store
+        .get_session(session)
+        .map_err(|error| error.to_string())?
         .ok_or_else(|| "会话不存在".to_owned())?;
     Ok(oint_core::TurnConfiguration {
         backend: session.backend,

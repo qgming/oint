@@ -7,11 +7,8 @@ const STALL_THRESHOLD_MS: u64 = 15 * 60 * 1000;
 pub(super) fn session(actor: &Actor, id: &str) -> Result<Session, String> {
     actor
         .store
-        .overview()
+        .get_session(id)
         .map_err(|error| error.to_string())?
-        .sessions
-        .into_iter()
-        .find(|item| item.id == id)
         .ok_or_else(|| "会话不存在".into())
 }
 
@@ -212,19 +209,27 @@ impl Actor {
     }
 
     pub(crate) fn cleanup_collaboration_workspaces(&self, roots: &[String]) -> Result<(), String> {
-        let view = self.store.overview().map_err(|error| error.to_string())?;
         for root in roots {
             if let Some(group) = self.groups.get(root) {
-                if is_running(self, root)
-                    || group.agents.iter().any(|agent| is_running(self, &agent.id))
-                    || view.sessions.iter().any(|session| {
-                        (&session.id == root || group.find(&session.id).is_some())
-                            && matches!(
+                let is_db_active = |id: &str| {
+                    self.store
+                        .get_session(id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|session| {
+                            matches!(
                                 session.status,
                                 oint_core::SessionStatus::Running
                                     | oint_core::SessionStatus::AwaitingApproval
                             )
-                    })
+                        })
+                };
+                if is_running(self, root)
+                    || is_db_active(root)
+                    || group
+                        .agents
+                        .iter()
+                        .any(|agent| is_running(self, &agent.id) || is_db_active(&agent.id))
                 {
                     return Err("请先停止主会话和所有子智能体，再清理工作区".into());
                 }
@@ -339,14 +344,15 @@ impl Actor {
 
     pub(crate) fn pump_collaboration(&mut self) {
         capabilities::pump(self);
-        if self.groups.roots().is_empty() && self.groups.waits.is_empty() {
+        let active_roots = self.groups.active_roots(&self.connections);
+        if active_roots.is_empty() && self.groups.waits.is_empty() {
             return;
         }
         if Instant::now() < self.groups.next_tick {
             return;
         }
         self.groups.next_tick = Instant::now() + Duration::from_millis(60);
-        for root in self.groups.roots() {
+        for root in active_roots {
             if let Err(error) = self.pump_group(&root) {
                 self.error = Some(format!("协作执行失败：{error}"));
                 self.changed();
@@ -378,8 +384,11 @@ impl Actor {
         let Some(mut group) = self.groups.snapshot(root) else {
             return Ok(());
         };
-        let view = self.store.overview().map_err(|error| error.to_string())?;
-        let Some(owner) = view.sessions.iter().find(|item| item.id == root) else {
+        let Some(owner) = self
+            .store
+            .get_session(root)
+            .map_err(|error| error.to_string())?
+        else {
             self.groups.remove(root);
             return Ok(());
         };
@@ -421,10 +430,11 @@ impl Actor {
                 "idle"
             };
             if agent.member && status == "running" {
-                let session_updated = view
-                    .sessions
-                    .iter()
-                    .find(|s| s.id == agent.id)
+                let session_updated = self
+                    .store
+                    .get_session(&agent.id)
+                    .ok()
+                    .flatten()
                     .map_or(0, |s| s.updated_at.max(0) as u64);
                 let latest = agent.last_activity_at.max(session_updated);
                 if latest > agent.last_activity_at {

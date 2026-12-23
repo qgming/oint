@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, List, Scroll, signal, Text, View, type ListRef, type PasteEvent, type ScrollEvent } from "nsh";
+import { batch, cleanup, computed, effect, linkedSignal, List, Scroll, signal, Text, View, type ListRef, type PasteEvent, type ScrollEvent } from "nsh";
 import { Button, Collapsible, TextView } from "nsh/base";
 import { createAgentTimeline } from "../collaboration/agent-timeline";
 import { createCollaborationView } from "../collaboration/controller";
@@ -73,10 +73,10 @@ export function ManagedAgentDetailTab(props: {
 }) {
   const text = () => collaborationCopy(props.language);
   const view = createCollaborationView(() => props.parentSession);
-  const expanded = signal<Set<string>>(new Set(props.expandedTasksByAgent?.get(props.agentId)));
+  const expanded = linkedSignal<Set<string>>(() => new Set(props.expandedTasksByAgent?.get(props.agentId)));
   const timeline = createAgentTimeline(() => props.agentId);
   const messageList = signal<ListRef | undefined>(undefined);
-  const followingLatest = signal(true);
+  const followingLatest = linkedSignal(() => { props.agentId; return true; });
   const drafts = signal<Record<string, string>>({});
   const attachmentDrafts = signal<Record<string, Attachment[]>>({});
   const queuedByAgent = signal<Record<string, QueuedMessage[]>>({});
@@ -84,7 +84,7 @@ export function ManagedAgentDetailTab(props: {
   const pickingAttachments = signal(false);
   const sending = signal(false);
   const configuring = signal(false);
-  const actionError = signal("");
+  const actionError = linkedSignal(() => { props.agentId; return ""; });
 
   let disposed = false;
   let queueTask = false;
@@ -121,9 +121,6 @@ export function ManagedAgentDetailTab(props: {
     resetScrollFor = id;
     initialScrollPending = !!id;
     resetScrollTrackers();
-    followingLatest.set(true);
-    actionError.set("");
-    expanded.set(new Set(props.expandedTasksByAgent?.get(id)));
   });
 
   effect(() => {
@@ -364,31 +361,36 @@ export function ManagedAgentDetailTab(props: {
     if (!id || turn || paused || sending() || queueTask || disposed || agentSession().archived || !nextItem) return;
     queueTask = true;
     const cmdId = nextItem.commandId ?? makeCommandId("agent-queue");
-    queuedByAgent.update((current) => ({
-      ...current,
-      [id]: (current[id] ?? []).map((entry) => entry.id === nextItem.id ? { ...entry, commandId: cmdId, status: "sending", error: "" } : entry),
-    }));
-    sending.set(true);
-    void startTurn(id, cmdId, nextItem.text, nextItem.attachments ?? EMPTY_ATTACHMENTS)
-      .then(async () => {
-        if (disposed) return;
-        queuedByAgent.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== nextItem.id) }));
-        followingLatest.set(true);
-        await timeline.refresh();
-        props.onRefresh?.();
-      })
-      .catch((reason) => {
-        const message = reason instanceof Error ? reason.message : String(reason);
+    queueMicrotask(() => {
+      if (disposed) { queueTask = false; return; }
+      batch(() => {
         queuedByAgent.update((current) => ({
           ...current,
-          [id]: (current[id] ?? []).map((entry) => entry.id === nextItem.id ? { ...entry, commandId: cmdId, status: "failed", error: message } : entry),
+          [id]: (current[id] ?? []).map((entry) => entry.id === nextItem.id ? { ...entry, commandId: cmdId, status: "sending", error: "" } : entry),
         }));
-        showError(reason);
-      })
-      .finally(() => {
-        queueTask = false;
-        if (!disposed) sending.set(false);
+        sending.set(true);
       });
+      void startTurn(id, cmdId, nextItem.text, nextItem.attachments ?? EMPTY_ATTACHMENTS)
+        .then(async () => {
+          if (disposed) return;
+          queuedByAgent.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== nextItem.id) }));
+          followingLatest.set(true);
+          await timeline.refresh();
+          props.onRefresh?.();
+        })
+        .catch((reason) => {
+          const message = reason instanceof Error ? reason.message : String(reason);
+          queuedByAgent.update((current) => ({
+            ...current,
+            [id]: (current[id] ?? []).map((entry) => entry.id === nextItem.id ? { ...entry, commandId: cmdId, status: "failed", error: message } : entry),
+          }));
+          showError(reason);
+        })
+        .finally(() => {
+          queueTask = false;
+          if (!disposed) sending.set(false);
+        });
+    });
   });
 
   const configureAgentSession = async (

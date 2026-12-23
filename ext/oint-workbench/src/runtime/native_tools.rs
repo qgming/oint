@@ -130,12 +130,12 @@ impl Actor {
                 .connections
                 .get(session)
                 .is_some_and(|connection| connection.persistent.is_some())
-                || self.store.overview().ok().is_some_and(|view| {
-                    view.sessions.iter().any(|record| {
-                        record.id == session
-                            && record.session_mode == oint_core::SessionMode::Persistent
-                    })
-                });
+                || self
+                    .store
+                    .get_session(session)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|record| record.session_mode == oint_core::SessionMode::Persistent);
             let result = if persistent {
                 Err("持续模式下请使用 oint_checkpoint 记录已完成项和后续步骤，不提供 oint_todo 工具。".into())
             } else {

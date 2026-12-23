@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from "nsh";
+import { linkedSignal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import type { CollaborationCopy } from "../../collaboration/copy";
 import { participantName, type BoardPost, type CollaborationState } from "../../collaboration/types";
@@ -22,8 +22,7 @@ export function BoardPostCard(props: {
   post: BoardPost; state: CollaborationState; selected: boolean; showNewDivider?: boolean;
   text: CollaborationCopy; language: string; onSelect(seq: number): void;
 }) {
-  const expanded = signal(props.post.text.length <= 320);
-  effect(() => { if (props.selected) expanded.set(true); });
+  const expanded = linkedSignal(() => props.selected || props.post.text.length <= 320);
   const from = () => {
     const raw = props.post.author;
     if (raw === "user") return props.text.userKind;

@@ -389,14 +389,15 @@ impl Actor {
     }
 
     pub(crate) fn pump_kanban(&mut self) {
-        if self.kanban.board_ids().is_empty() {
+        let active_ids = self.kanban.active_board_ids();
+        if active_ids.is_empty() {
             return;
         }
         if Instant::now() < self.kanban.next_tick {
             return;
         }
         self.kanban.next_tick = Instant::now() + Duration::from_millis(120);
-        for board_id in self.kanban.board_ids() {
+        for board_id in active_ids {
             if let Err(error) = self.pump_single_board(&board_id) {
                 self.error = Some(format!("看板调度异常：{error}"));
                 self.changed();

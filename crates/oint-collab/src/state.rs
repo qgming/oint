@@ -1,13 +1,16 @@
-use super::*;
+use crate::{native::NativeAgent, workspace::Workspace};
+use oint_core::Workbench;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Group {
+pub struct Group {
     pub root: String,
     pub agents: Vec<Agent>,
     #[serde(default)]
-    pub native_agents: Vec<native::NativeAgent>,
+    pub native_agents: Vec<NativeAgent>,
     pub tasks: Vec<Delegation>,
     #[serde(default)]
     pub swarm: Option<Swarm>,
@@ -25,7 +28,7 @@ pub(crate) struct Group {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ActionReceipt {
+pub struct ActionReceipt {
     pub caller: String,
     pub request: String,
     pub fingerprint: String,
@@ -34,7 +37,7 @@ pub(crate) struct ActionReceipt {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Agent {
+pub struct Agent {
     pub id: String,
     pub parent: String,
     pub name: String,
@@ -44,7 +47,7 @@ pub(crate) struct Agent {
     pub stopped: bool,
     pub cwd: String,
     #[serde(default)]
-    pub workspace: Option<workspace::Workspace>,
+    pub workspace: Option<Workspace>,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
@@ -65,7 +68,7 @@ pub(crate) struct Agent {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Delegation {
+pub struct Delegation {
     pub task_id: String,
     pub parent: String,
     pub child_session_id: String,
@@ -89,7 +92,7 @@ pub(crate) struct Delegation {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Swarm {
+pub struct Swarm {
     pub id: String,
     pub name: String,
     pub status: String,
@@ -108,7 +111,7 @@ pub(crate) struct Swarm {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct BoardPost {
+pub struct BoardPost {
     pub seq: u64,
     pub id: String,
     pub author: String,
@@ -127,7 +130,7 @@ pub(crate) struct BoardPost {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Letter {
+pub struct Letter {
     pub id: String,
     pub from: String,
     pub to: String,
@@ -141,7 +144,7 @@ pub(crate) struct Letter {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Card {
+pub struct Card {
     pub id: String,
     pub subject: String,
     pub description: String,
@@ -151,14 +154,14 @@ pub(crate) struct Card {
     pub blocked_by: Vec<String>,
 }
 
-pub(super) fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-pub(super) fn uid() -> String {
+pub fn uid() -> String {
     Workbench::collaboration_id()
 }
 
@@ -167,7 +170,7 @@ fn is_mention_char(ch: char) -> bool {
 }
 
 /// Parses `@mention` wake tokens and `fyi @mention` non-waking tokens from text.
-pub(crate) fn extract_mentions(text: &str) -> (Vec<String>, Vec<String>) {
+pub fn extract_mentions(text: &str) -> (Vec<String>, Vec<String>) {
     let mut wake: Vec<String> = Vec::new();
     let mut fyi: Vec<String> = Vec::new();
     let bytes = text.as_bytes();
@@ -219,7 +222,6 @@ fn preceded_by_fyi(prefix: &str) -> bool {
             slice = stripped.trim_end();
             continue;
         }
-        // Skip previous `@token` in a chain like `fyi @alice @bob`
         if let Some(at) = slice.rfind('@') {
             let tail = &slice[at + 1..];
             if !tail.is_empty() && tail.chars().all(is_mention_char) {
@@ -264,7 +266,7 @@ impl Group {
         {
             return Err("协作状态无效或超过容量上限".into());
         }
-        let mut ids = std::collections::HashSet::new();
+        let mut ids = HashSet::new();
         ids.insert(self.root.as_str());
         for agent in &self.agents {
             if agent.id.is_empty() || !ids.insert(&agent.id) || agent.parent == agent.id {
@@ -273,7 +275,7 @@ impl Group {
         }
         for agent in &self.agents {
             let mut parent = agent.parent.as_str();
-            let mut path = std::collections::HashSet::from([agent.id.as_str()]);
+            let mut path = HashSet::from([agent.id.as_str()]);
             while parent != self.root {
                 if !path.insert(parent) {
                     return Err("子智能体关系不能形成环".into());
@@ -285,7 +287,7 @@ impl Group {
                     .as_str();
             }
         }
-        let mut tasks = std::collections::HashSet::new();
+        let mut tasks = HashSet::new();
         for task in &self.tasks {
             if !tasks.insert(&task.task_id)
                 || self.find(&task.child_session_id).is_none()
@@ -555,14 +557,18 @@ impl Group {
         });
     }
 
-    pub fn restore(&mut self) {
+    pub fn restore(&mut self) -> bool {
+        let mut changed = false;
         for agent in &mut self.native_agents {
-            agent.interrupt();
+            if agent.interrupt() {
+                changed = true;
+            }
         }
         if let Some(swarm) = &mut self.swarm
             && swarm.status == "active"
         {
             swarm.status = "paused".into();
+            changed = true;
         }
         for task in &mut self.tasks {
             if matches!(
@@ -572,22 +578,28 @@ impl Group {
                 task.status = "interrupted".into();
                 task.finished_at = Some(now());
                 task.notify = false;
+                changed = true;
             }
         }
         for agent in &mut self.agents {
-            agent.status = if agent.stopped {
+            let next = if agent.stopped {
                 "stopped"
             } else if agent.member {
                 "offline"
             } else {
                 "idle"
+            };
+            if agent.status != next {
+                agent.status = next.into();
+                changed = true;
             }
-            .into();
         }
         for letter in &mut self.mailbox {
             if !letter.delivered && !letter.turn.is_empty() && letter.error.is_empty() {
                 letter.error = "应用退出，投递结果未确认".into();
+                changed = true;
             }
         }
+        changed
     }
 }

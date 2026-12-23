@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/oint-core", "crates/oint-cli", "crates/oint-git", "crates/oint-search", "ext/oint-workbench"]
-default-members = ["crates/oint-core", "crates/oint-cli", "crates/oint-git", "crates/oint-search"]
+members = ["crates/oint-core", "crates/oint-cli", "crates/oint-git", "crates/oint-search", "crates/oint-kanban", "crates/oint-collab", "ext/oint-workbench"]
+default-members = ["crates/oint-core", "crates/oint-cli", "crates/oint-git", "crates/oint-search", "crates/oint-kanban", "crates/oint-collab"]
 resolver = "3"
 
 [workspace.package]

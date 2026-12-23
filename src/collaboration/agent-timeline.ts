@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, signal, untracked } from "nsh";
+import { batch, cleanup, effect, signal } from "nsh";
 import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "../conversation/message-window";
 import { messages, watch } from "../workbench";
 import { t } from "../i18n";
@@ -83,17 +83,20 @@ export function createAgentTimeline(session: () => string) {
   cleanup(() => { disposed = true; request++; unsubscribe(); if (timer) clearTimeout(timer); if (activityTimer) clearTimeout(activityTimer); });
   effect(() => {
     const id = session();
-    untracked(() => {
-      if (id === selected) return;
-      selected = id;
-      request++;
-      draining = true;
-      loadOlderNext = false;
-      activityRefreshedAt = 0;
-      if (activityTimer) { clearTimeout(activityTimer); activityTimer = undefined; }
-      page.set(null);
-      loading.set(false);
-      error.set("");
+    if (id === selected) return;
+    selected = id;
+    const token = ++request;
+    draining = true;
+    loadOlderNext = false;
+    activityRefreshedAt = 0;
+    if (activityTimer) { clearTimeout(activityTimer); activityTimer = undefined; }
+    queueMicrotask(() => {
+      if (disposed || token !== request) return;
+      batch(() => {
+        page.set(null);
+        loading.set(false);
+        error.set("");
+      });
       if (pending) dirty = true; else void load();
     });
   });

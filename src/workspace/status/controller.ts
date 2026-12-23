@@ -1,6 +1,8 @@
-import { cleanup, computed, effect, signal, untracked } from "nsh";
+import { batch, cleanup, computed, effect, signal } from "nsh";
 import { collaborationState, gitOverview, persistentStatus, type GitOverview, type PersistentStatus, type Session } from "../../workbench";
 import { reconcileCollaborationState, type CollaborationState } from "../../collaboration/types";
+
+const STATUS_POLL_MS = 2_500;
 
 export function createStatusView(open: () => boolean, session: () => Session) {
   const git = signal<GitOverview | null>(null);
@@ -21,17 +23,19 @@ export function createStatusView(open: () => boolean, session: () => Session) {
     const token = ++generation;
     let active = true;
     async function refresh() {
-      if (!active) return;
+      if (!active || token !== generation) return;
       await Promise.all([
         gitOverview(currentProjectId).then(
-          (value) => { if (active && token === generation) { git.set(value); gitError.set(""); } },
+          (value) => { if (active && token === generation) batch(() => { git.set(value); gitError.set(""); }); },
           (error) => { if (active && token === generation) gitError.set(String(error)); },
         ),
         collaborationState(currentSessionId).then(
           (value) => {
             if (!active || token !== generation) return;
-            group.set(reconcileCollaborationState(group(), value));
-            groupError.set("");
+            batch(() => {
+              group.set(reconcileCollaborationState(group(), value));
+              groupError.set("");
+            });
           },
           (error) => { if (active && token === generation) groupError.set(String(error)); },
         ),
@@ -41,10 +45,13 @@ export function createStatusView(open: () => boolean, session: () => Session) {
         ),
       ]);
       if (!active || token !== generation) return;
-      timer = setTimeout(() => { void refresh(); }, 2_000);
+      timer = setTimeout(() => { timer = undefined; void refresh(); }, STATUS_POLL_MS);
     }
-    untracked(() => { git.set(null); group.set(null); persistent.set(null); gitError.set(""); groupError.set(""); });
-    void refresh();
+    queueMicrotask(() => {
+      if (!active || token !== generation) return;
+      batch(() => { git.set(null); group.set(null); persistent.set(null); gitError.set(""); groupError.set(""); });
+      void refresh();
+    });
     return () => { active = false; generation++; if (timer) clearTimeout(timer); timer = undefined; };
   });
   const changes = () => {

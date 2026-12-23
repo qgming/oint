@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, untracked } from "nsh";
+import { batch, cleanup, effect, signal } from "nsh";
 import { nativeTranscriptPage, watch, type Message } from "../../workbench";
 import { nativeTranscriptMessageId, nativeSelection, type NativeAgent } from "./types";
 import { fillLatestGap, mergeMessages } from "../../conversation/message-window";
@@ -101,19 +101,22 @@ export function createNativeTimeline(agent: () => NativeAgent) {
     const current = agent();
     const identity = nativeSelection(current);
     const stamp = `${current.updatedAt}:${current.status}`;
-    untracked(() => {
-      if (identity === selected) {
-        if (stamp !== observed) { observed = stamp; schedule(); }
-        return;
-      }
-      selected = identity;
-      observed = stamp;
-      generation++;
-      activityRefreshedAt = 0;
-      if (activityTimer) { clearTimeout(activityTimer); activityTimer = undefined; }
-      messages.set([]);
-      nextBefore.set(null);
-      error.set("");
+    if (identity === selected) {
+      if (stamp !== observed) { observed = stamp; schedule(); }
+      return;
+    }
+    selected = identity;
+    observed = stamp;
+    const token = ++generation;
+    activityRefreshedAt = 0;
+    if (activityTimer) { clearTimeout(activityTimer); activityTimer = undefined; }
+    queueMicrotask(() => {
+      if (disposed || token !== generation) return;
+      batch(() => {
+        messages.set([]);
+        nextBefore.set(null);
+        error.set("");
+      });
       if (pending) dirty = true; else void load();
     });
   });

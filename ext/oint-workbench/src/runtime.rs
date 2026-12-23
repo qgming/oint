@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
@@ -344,12 +344,42 @@ pub(crate) enum Command {
     },
 }
 
+/// Event-driven wakeup signal for the actor thread so idle dispatch latency
+/// stays sub-millisecond while idle CPU usage approaches zero.
+#[derive(Default)]
+pub(crate) struct ActorWake {
+    notified: Mutex<bool>,
+    condvar: Condvar,
+}
+
+impl ActorWake {
+    pub(crate) fn wake(&self) {
+        let mut notified = self.notified.lock().unwrap_or_else(|e| e.into_inner());
+        *notified = true;
+        self.condvar.notify_one();
+    }
+
+    pub(crate) fn wait(&self, timeout: Duration) {
+        let mut notified = self.notified.lock().unwrap_or_else(|e| e.into_inner());
+        if *notified {
+            *notified = false;
+            return;
+        }
+        let (mut guard, _) = self
+            .condvar
+            .wait_timeout(notified, timeout)
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = false;
+    }
+}
+
 /// The handle owns a single actor, bounded queues and coalesced change notifications.
 /// Dropping the final handle asks the actor to release only its owned processes.
 pub(crate) struct Client {
     normal: SyncSender<Command>,
     control: SyncSender<Command>,
     stopped: Arc<AtomicBool>,
+    wake: Arc<ActorWake>,
     changes: watch::Receiver<ChangeStamp>,
     model_cache: Arc<crate::model_catalog::CatalogCache>,
     home: PathBuf,
@@ -372,6 +402,7 @@ impl Client {
         let (normal, rx) = mpsc::sync_channel(32);
         let (control, controls) = mpsc::sync_channel(16);
         let stopped = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new(ActorWake::default());
         let runtime_id = format!(
             "{}-{}",
             std::process::id(),
@@ -421,15 +452,17 @@ impl Client {
             .filter(|path| path.is_dir())
             .unwrap_or_else(|| user_home.clone());
         let stop = stopped.clone();
+        let worker_wake = wake.clone();
         let worker = thread::Builder::new()
             .name("oint-workbench".into())
-            .spawn(move || actor.run(rx, controls, stop))
+            .spawn(move || actor.run(rx, controls, stop, worker_wake))
             .map_err(|e| format!("cannot start workbench worker: {e}"))?;
         let home_dir = home.clone();
         let client = Arc::new(Self {
             normal,
             control,
             stopped,
+            wake,
             changes: subscription,
             model_cache,
             home: home_dir,
@@ -451,12 +484,17 @@ impl Client {
         identity: String,
         catalog: ModelCatalogView,
     ) {
-        if !self.stopped.load(Ordering::Acquire) {
-            let _ = self.normal.try_send(Command::ApplyModelCatalog {
-                backend,
-                identity,
-                catalog,
-            });
+        if !self.stopped.load(Ordering::Acquire)
+            && self
+                .normal
+                .try_send(Command::ApplyModelCatalog {
+                    backend,
+                    identity,
+                    catalog,
+                })
+                .is_ok()
+        {
+            self.wake.wake();
         }
     }
 
@@ -475,6 +513,7 @@ impl Client {
         let stopped = self.stopped.clone();
         let cache = self.model_cache.clone();
         let sender = self.normal.clone();
+        let wake = self.wake.clone();
         let _ = thread::Builder::new()
             .name("oint-model-prewarm".into())
             .spawn(move || {
@@ -485,12 +524,15 @@ impl Client {
                     if let Ok(catalog) = cache.load(&entry, &root, "", true)
                         && let Ok(models) = catalog.models
                         && !stopped.load(Ordering::Acquire)
+                        && sender
+                            .try_send(Command::ApplyModelCatalog {
+                                backend: entry.id,
+                                identity: catalog.identity,
+                                catalog: models,
+                            })
+                            .is_ok()
                     {
-                        let _ = sender.try_send(Command::ApplyModelCatalog {
-                            backend: entry.id,
-                            identity: catalog.identity,
-                            catalog: models,
-                        });
+                        wake.wake();
                     }
                 }
             });
@@ -508,6 +550,7 @@ impl Client {
 
     pub(crate) fn stop_and_join(&self) -> Result<(), String> {
         self.stopped.store(true, Ordering::Release);
+        self.wake.wake();
         let mut worker_slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(worker) = worker_slot.as_ref() {
             let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
@@ -561,6 +604,7 @@ impl Client {
         queue
             .try_send(make(reply))
             .map_err(|_| "工作台命令队列已满或已关闭；未接受此次操作".to_owned())?;
+        self.wake.wake();
         // If the caller goes away after enqueue, the accepted command still runs.
         // The caller must reuse commandId rather than inventing a retry.
         result
@@ -585,6 +629,7 @@ mod shutdown_tests {
             normal: mpsc::sync_channel(1).0,
             control: mpsc::sync_channel(1).0,
             stopped: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(ActorWake::default()),
             changes: watch::channel(ChangeStamp {
                 runtime_id: "test".into(),
                 sequence: 1,
@@ -715,6 +760,16 @@ impl Actor {
         }
     }
 
+    /// Scoped notification for streaming content updates (text/reasoning/tool
+    /// deltas) that do not alter the project/session list or global topology.
+    fn session_content_changed(&self, session: &str) {
+        self.publish_scoped_change(true, false, Some(session));
+        let root = self.groups.root_of(session);
+        if root != session && self.groups.get(&root).is_some() {
+            self.publish_scoped_change(true, false, Some(&root));
+        }
+    }
+
     fn publish_change(&self, workspace: bool, catalog: bool) {
         self.publish_scoped_change(workspace, catalog, None);
     }
@@ -756,11 +811,13 @@ impl Actor {
         rx: Receiver<Command>,
         controls: Receiver<Command>,
         stopped: Arc<AtomicBool>,
+        wake: Arc<ActorWake>,
     ) -> Result<(), String> {
         'running: while !stopped.load(Ordering::Acquire) {
             // Bound work per tick so a noisy CLI cannot starve cancel/approval.
             let started = Instant::now();
-            for _ in 0..8 {
+            let mut handled_full_batch = false;
+            for step in 0..8 {
                 let command = match controls.try_recv() {
                     Ok(command) => Some(command),
                     Err(_) => match rx.try_recv() {
@@ -771,10 +828,11 @@ impl Actor {
                 };
                 if let Some(command) = command {
                     self.handle(command);
+                    if step == 7 || started.elapsed() >= Duration::from_millis(2) {
+                        handled_full_batch = true;
+                        break;
+                    }
                 } else {
-                    break;
-                }
-                if started.elapsed() >= Duration::from_millis(2) {
                     break;
                 }
             }
@@ -783,12 +841,28 @@ impl Actor {
             self.pump_collaboration();
             self.pump_kanban();
             self.pump_native_tools();
-            let active = self.connections.values().any(|connection| {
-                connection.turn.is_some()
-                    || connection.pending.is_some()
-                    || connection.deadline.is_some()
-            });
-            thread::sleep(Duration::from_millis(if active { 4 } else { 16 }));
+            if handled_full_batch || stopped.load(Ordering::Acquire) {
+                continue;
+            }
+            let io_active = !self.attachment_starts.is_empty()
+                || !self.native_tools.is_empty()
+                || self.connections.values().any(|connection| {
+                    connection.turn.is_some()
+                        || connection.pending.is_some()
+                        || connection.deadline.is_some()
+                });
+            let wait_timeout = if io_active {
+                Duration::from_millis(4)
+            } else if self.groups.has_active_work(&self.connections)
+                || self.kanban.has_active_work()
+            {
+                Duration::from_millis(60)
+            } else {
+                // Truly idle: park on Condvar with 1s safety heartbeat;
+                // any incoming UI command or shutdown wakes in <50us.
+                Duration::from_millis(1000)
+            };
+            wake.wait(wait_timeout);
         }
         // Covers window disposal/VM teardown too. A Job handle is never global.
         self.shutdown()
@@ -1353,11 +1427,10 @@ impl Actor {
     }
 
     fn session_command_context(&mut self, session: &str) -> Result<SessionCommandContext, String> {
-        let view = self.store.overview().map_err(|error| error.to_string())?;
-        let target = view
-            .sessions
-            .into_iter()
-            .find(|target| target.id == session)
+        let target = self
+            .store
+            .get_session(session)
+            .map_err(|error| error.to_string())?
             .ok_or("会话不存在")?;
         let backend = self
             .agent_catalog()?
@@ -1701,11 +1774,10 @@ impl Actor {
     }
 
     fn persistent_status(&self, session: &str) -> Result<PersistentStatusView, String> {
-        let view = self.store.overview().map_err(|error| error.to_string())?;
-        let target = view
-            .sessions
-            .into_iter()
-            .find(|item| item.id == session)
+        let target = self
+            .store
+            .get_session(session)
+            .map_err(|error| error.to_string())?
             .ok_or_else(|| "会话不存在".to_owned())?;
         let state = self
             .connections

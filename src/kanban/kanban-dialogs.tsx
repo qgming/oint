@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from "nsh";
+import { batch, effect, signal, Text, View } from "nsh";
 import { Input, Select, Switch } from "nsh/base";
 import { FIELD, MENU, MENU_ITEM } from "../design/controls";
 import { Icon } from "../design/icons";
@@ -43,15 +43,19 @@ export function CreateSessionKanbanDialog(props: {
   const gitInitError = signal("");
 
   effect(() => {
-    if (props.open()) {
-      const s = props.session();
-      title.set(s?.title && s.title !== t("workspace.newSession") ? s.title : "");
-      description.set("");
-      autoFlow.set(true);
-      error.set("");
-      gitInitOpen.set(false);
-      gitInitError.set("");
-    }
+    if (!props.open()) return;
+    const s = props.session();
+    queueMicrotask(() => {
+      if (!props.open()) return;
+      batch(() => {
+        title.set(s?.title && s.title !== t("workspace.newSession") ? s.title : "");
+        description.set("");
+        autoFlow.set(true);
+        error.set("");
+        gitInitOpen.set(false);
+        gitInitError.set("");
+      });
+    });
   });
 
   const finalizeCreate = async () => {
@@ -204,13 +208,17 @@ export function AddStageDialog(props: {
   const error = signal("");
 
   effect(() => {
-    if (props.open()) {
-      title.set("");
-      summary.set("");
-      checkCommand.set("");
-      pauseGate.set(false);
-      error.set("");
-    }
+    if (!props.open()) return;
+    queueMicrotask(() => {
+      if (!props.open()) return;
+      batch(() => {
+        title.set("");
+        summary.set("");
+        checkCommand.set("");
+        pauseGate.set(false);
+        error.set("");
+      });
+    });
   });
 
   const handleConfirm = async () => {
@@ -281,14 +289,18 @@ export function ModuleEditorDialog(props: {
   };
 
   effect(() => {
-    if (props.open()) {
-      const mod = props.editing();
-      title.set(mod?.title ?? "");
-      prompt.set(mod?.prompt ?? "");
-      cli.set(mod?.cli || props.catalog.defaultBackend || availableBackends()[0]?.id || "claude");
-      workspace.set(mod ? (mod.readonly ? "readonly" : mod.workspace || "worktree") : "worktree");
-      error.set("");
-    }
+    if (!props.open()) return;
+    const mod = props.editing();
+    queueMicrotask(() => {
+      if (!props.open()) return;
+      batch(() => {
+        title.set(mod?.title ?? "");
+        prompt.set(mod?.prompt ?? "");
+        cli.set(mod?.cli || props.catalog.defaultBackend || availableBackends()[0]?.id || "claude");
+        workspace.set(mod ? (mod.readonly ? "readonly" : mod.workspace || "worktree") : "worktree");
+        error.set("");
+      });
+    });
   });
 
   const handleConfirm = async () => {

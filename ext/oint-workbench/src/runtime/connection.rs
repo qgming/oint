@@ -110,27 +110,28 @@ impl Connection {
                     .find(|backend| backend.id == configuration.backend.as_str())
             })
             .map(crate::model_catalog::backend_identity);
-        let view = actor.store.overview().map_err(|error| error.to_string())?;
-        let target = view
-            .sessions
-            .iter()
-            .find(|item| item.id == session)
+        let target = actor
+            .store
+            .get_session(session)
+            .map_err(|error| error.to_string())?
             .ok_or("会话不存在")?;
         let home = if target.project_id.is_empty() {
             Some(user_home_directory()?)
         } else {
             None
         };
-        let project = view
-            .projects
-            .iter()
-            .find(|item| item.id == target.project_id);
         let project_path = actor
             .groups
             .session_cwd(session)
             .or_else(|| actor.kanban.session_cwd(session))
             .map(PathBuf::from)
-            .or_else(|| project.map(|project| PathBuf::from(&project.path)))
+            .or_else(|| {
+                if target.project_id.is_empty() {
+                    None
+                } else {
+                    actor.store.project_path(&target.project_id).ok()
+                }
+            })
             .or(home)
             .ok_or("项目不存在")?;
         let cwd_text = working_directory_text(&project_path);

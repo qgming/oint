@@ -1,4 +1,4 @@
-import { Canvas, cleanup, colorScheme, computed, effect, Path2D, signal, Text, token, View, type CanvasRenderingContext2D } from "nsh";
+import { Canvas, cleanup, colorScheme, computed, effect, linkedSignal, Path2D, signal, Text, token, View, type CanvasRenderingContext2D } from "nsh";
 import { Button } from "nsh/base";
 import type { CollaborationCopy } from "../../collaboration/copy";
 import { StatusDot } from "../../collaboration/controls";
@@ -21,7 +21,7 @@ export function TeamGraphView(props: {
   state: CollaborationState; lead?: Session; selected: number; text: CollaborationCopy;
   onSelectPost(seq: number): void; onSelectSession?(id: string): void;
 }) {
-  const replay = signal<ReplayState | null>(null);
+  const replay = linkedSignal<ReplayState | null>(() => { props.state.root; return null; });
   const width = signal(1);
   const fullGraph = computed<TeamGraph>(() => teamGraph(props.state));
   const replayPosts = () => fullGraph().posts;
@@ -39,18 +39,9 @@ export function TeamGraphView(props: {
   const color = (index: number) => index < 0 ? token("muted-foreground") : COLORS[colorScheme()][index % 5];
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let root = props.state.root;
   let context: CanvasRenderingContext2D | undefined;
   let drawn: TeamGraph | undefined;
   let paths = new Map<string, Path2D>();
-
-  effect(() => {
-    const nextRoot = props.state.root;
-    if (root !== nextRoot) {
-      root = nextRoot;
-      replay.set(null);
-    }
-  });
 
   effect(() => {
     const current = replay();

@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, untracked } from "nsh";
+import { batch, cleanup, effect, signal } from "nsh";
 import { magpieModels, type Backend } from "../workbench";
 
 export function usesMagpie(agent?: Backend) {
@@ -39,11 +39,14 @@ export function useMagpieModels(source: () => Backend | undefined) {
   effect(() => {
     const agent = source();
     const ready = usesMagpie(agent) && agent?.available && agent.enabled;
-    untracked(() => {
-      generation++;
-      ids.set([]);
-      pending.set(false);
-      error.set("");
+    const token = ++generation;
+    queueMicrotask(() => {
+      if (token !== generation) return;
+      batch(() => {
+        ids.set([]);
+        pending.set(false);
+        error.set("");
+      });
       if (ready) void refresh();
     });
   });

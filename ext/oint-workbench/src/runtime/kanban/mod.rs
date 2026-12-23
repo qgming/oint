@@ -3,103 +3,16 @@ use crate::kanban_dto::{
     KanbanBoardView, KanbanDiffSummaryView, KanbanEventView, KanbanModuleView, KanbanStageView,
 };
 use oint_core::{BackendId, KanbanSessionSpec, PermissionMode};
-use std::collections::HashMap;
 
 mod engine;
-mod state;
 #[cfg(test)]
 mod tests;
 mod tools;
 
-pub(super) use state::*;
-
-pub(super) struct KanbanStore {
-    boards: HashMap<String, KanbanBoard>,
-    pub next_tick: Instant,
-}
-
-impl KanbanStore {
-    pub(super) fn load(workbench: &Workbench) -> Result<Self, String> {
-        let mut boards = HashMap::new();
-        for (id, project_id, orchestrator_session_id, raw) in workbench
-            .kanban_boards()
-            .map_err(|error| error.to_string())?
-        {
-            let mut board: KanbanBoard = serde_json::from_str(&raw)
-                .map_err(|error| format!("看板状态损坏（{id}）：{error}"))?;
-            board.id = id.clone();
-            board.project_id = project_id;
-            board.orchestrator_session_id = orchestrator_session_id;
-            let was_running = board.status == "running";
-            board.restore_after_restart();
-            if was_running {
-                let encoded = serde_json::to_string(&board).map_err(|error| error.to_string())?;
-                workbench
-                    .save_kanban_board(&id, &encoded, &[])
-                    .map_err(|error| error.to_string())?;
-            }
-            boards.insert(id, board);
-        }
-        Ok(Self {
-            boards,
-            next_tick: Instant::now(),
-        })
-    }
-
-    pub(super) fn get(&self, board_id: &str) -> Option<&KanbanBoard> {
-        self.boards.get(board_id)
-    }
-
-    pub(super) fn snapshot(&self, board_id: &str) -> Option<KanbanBoard> {
-        self.boards.get(board_id).cloned()
-    }
-
-    pub(super) fn board_ids(&self) -> Vec<String> {
-        self.boards.keys().cloned().collect()
-    }
-
-    pub(super) fn board_for_session(&self, session_id: &str) -> Option<&KanbanBoard> {
-        self.boards
-            .values()
-            .find(|board| board.owns_session(session_id))
-    }
-
-    pub(super) fn session_cwd(&self, session_id: &str) -> Option<&str> {
-        self.boards
-            .values()
-            .find_map(|board| board.module_cwd(session_id))
-    }
-
-    pub(super) fn owns_session(&self, session_id: &str) -> bool {
-        self.board_for_session(session_id).is_some()
-    }
-
-    pub(super) fn remove(&mut self, board_id: &str) {
-        self.boards.remove(board_id);
-    }
-
-    pub(super) fn prune_for_project(&mut self, project_id: &str) {
-        self.boards
-            .retain(|_, board| board.project_id != project_id);
-    }
-
-    pub(super) fn commit(
-        &mut self,
-        workbench: &Workbench,
-        board: KanbanBoard,
-        new_modules: &[KanbanSessionSpec],
-    ) -> Result<(), String> {
-        let state = serde_json::to_string(&board).map_err(|error| error.to_string())?;
-        if state.len() > MAX_BOARD_STATE_BYTES {
-            return Err("看板状态已达到容量上限".into());
-        }
-        workbench
-            .save_kanban_board(&board.id, &state, new_modules)
-            .map_err(|error| error.to_string())?;
-        self.boards.insert(board.id.clone(), board);
-        Ok(())
-    }
-}
+pub(super) use oint_kanban::{
+    KanbanBoard, KanbanGitState, KanbanModule, KanbanStage, KanbanStore, ModuleDiffSummary,
+    ModuleWorktree, now_ms,
+};
 
 pub(super) fn parse_backend(value: &str) -> Result<BackendId, String> {
     BackendId::parse(value)
@@ -184,89 +97,16 @@ impl Actor {
                     .collect()
             })
             .unwrap_or_default();
-        let cli_list = if enabled_clis.is_empty() {
-            "claude, codex, pi, antigravity, opencode".to_owned()
-        } else {
-            enabled_clis.join(", ")
-        };
-
-        if board.orchestrator_session_id == session_id {
-            let mut stage_summary = String::new();
-            for (index, stage) in board.stages.iter().enumerate() {
-                stage_summary.push_str(&format!(
-                    "- 阶段 {}「{}」[{}] ({} 个板块)\n",
-                    index + 1,
-                    stage.title,
-                    stage.status,
-                    stage.modules.len()
-                ));
-                for module in &stage.modules {
-                    stage_summary.push_str(&format!(
-                        "  - 板块「{}」(id={}, cli={}, status={})\n",
-                        module.title, module.id, module.cli, module.status
-                    ));
-                }
-            }
-            if stage_summary.is_empty() {
-                stage_summary.push_str("（尚未拆分阶段与板块）\n");
-            }
-            return Some(format!(
-                "[Oint 看板主控协议]\n\
-                 你是看板「{}」(boardId={}) 的主控会话（Orchestrator）。\n\
-                 - 看板当前状态：{}；自动流转：{}；可用 Agent CLI：{}\n\
-                 - 你的职责：与用户讨论需求后，调用 `oint_kanban(action=\"set_plan\", stages=[...])` 将任务拆分为有序的阶段（Stage）与可并行执行的板块（Module）。每个板块都会作为独立根会话运行（拥有独立上下文、独立 Git Worktree，并可自行启用蜂群 `oint_swarm`）。\n\
-                 - 提交规划后系统会等待用户在右侧栏「看板」面板点击「确认并开始执行」（开始前用户可随时与你对话调整计划）；运行中你可以随时用 `oint_kanban(action=\"read_module\" | \"send_module\" | \"set_handoff\" | \"pause_board\" | \"resume_board\")` 与各板块交互。\n\
-                 - 当前看板结构：\n{}",
-                board.title,
-                board.id,
-                board.status,
-                if board.auto_flow { "开启" } else { "关闭" },
-                cli_list,
-                stage_summary
-            ));
-        }
-
-        // Module session prompt prefix
-        let (si, mi) = board.find_module(session_id)?;
-        let stage = &board.stages[si];
-        let module = &stage.modules[mi];
-        let prev_handoff = si
-            .checked_sub(1)
-            .and_then(|prev| board.stages.get(prev))
-            .map(|prev| prev.handoff_brief.trim())
-            .filter(|text| !text.is_empty())
-            .unwrap_or("（无前置阶段交接简报）");
-        Some(format!(
-            "[Oint 看板板块执行上下文]\n\
-             你正在执行看板「{}」的第 {} 阶段「{}」中的板块「{}」(moduleId={})。\n\
-             - 你拥有完全独立的会话上下文与隔离工作区（{}），如有需要可自由调用 `oint_swarm`（蜂群模式）或 `oint_delegate`。\n\
-             - 前置阶段交接简报：\n{}\n\
-             - 完成或遇到阻塞问题时，请调用 `oint_kanban(action=\"report_progress\", summary=\"...\", escalate=false|true)` 汇报简洁结果（包含改动文件与验证依据）。",
-            board.title,
-            si + 1,
-            stage.title,
-            module.title,
-            module.id,
-            if module.readonly {
-                "只读模式"
-            } else if module.workspace == "shared" {
-                "共享集成分支工作区"
-            } else {
-                "独立 Git Worktree"
-            },
-            prev_handoff
-        ))
+        oint_kanban::build_prompt_prefix(board, session_id, &enabled_clis)
     }
 
     pub(crate) fn kanban_board_view(&self, board: &KanbanBoard) -> KanbanBoardView {
-        let overview = self.store.overview().ok();
-        let project = overview
-            .as_ref()
-            .and_then(|ov| ov.projects.iter().find(|p| p.id == board.project_id));
+        let project = self.store.get_project(&board.project_id).ok().flatten();
         let project_name = project
+            .as_ref()
             .map(|p| p.name.clone())
             .unwrap_or_else(|| "未知项目".into());
-        let project_path = project.map(|p| p.path.clone()).unwrap_or_default();
+        let project_path = project.map(|p| p.path).unwrap_or_default();
 
         let stages = board
             .stages
@@ -384,7 +224,6 @@ impl Actor {
     ) -> Result<Vec<KanbanBoardView>, String> {
         let mut boards: Vec<&KanbanBoard> = self
             .kanban
-            .boards
             .values()
             .filter(|board| project_id.is_none_or(|pid| pid.is_empty() || board.project_id == pid))
             .collect();
@@ -422,11 +261,10 @@ impl Actor {
         if self.kanban.board_for_session(session_id).is_some() {
             return Err("当前会话已存在看板".into());
         }
-        let overview = self.store.overview().map_err(|error| error.to_string())?;
-        let session = overview
-            .sessions
-            .iter()
-            .find(|item| item.id == session_id)
+        let session = self
+            .store
+            .get_session(session_id)
+            .map_err(|error| error.to_string())?
             .ok_or_else(|| "找不到目标会话".to_owned())?;
         if session.project_id.trim().is_empty() {
             return Err("当前会话未关联项目目录，请先在项目下新建会话后再创建看板".into());
@@ -494,7 +332,7 @@ impl Actor {
         self.store
             .attach_kanban_board(&board_id, &project_id, session_id, &encoded)
             .map_err(|error| error.to_string())?;
-        self.kanban.boards.insert(board_id, board.clone());
+        self.kanban.insert(board.clone());
         self.changed();
         Ok(self.kanban_board_view(&board))
     }
@@ -899,7 +737,7 @@ impl Actor {
         self.store
             .delete_kanban_module_session(board_id, &module.session_id, &encoded)
             .map_err(|error| error.to_string())?;
-        self.kanban.boards.insert(board.id.clone(), board.clone());
+        self.kanban.insert(board.clone());
         self.changed();
         Ok(self.kanban_board_view(&board))
     }

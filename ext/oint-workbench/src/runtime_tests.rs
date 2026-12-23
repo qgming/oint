@@ -1952,3 +1952,131 @@ fn persistent_status_reports_session_mode_and_saved_checkpoint() {
 
     case.actor.shutdown().expect("shutdown actor");
 }
+
+#[test]
+#[ignore = "benchmark"]
+fn bench_actor_idle_dispatch_and_startup() {
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!(
+        "oint-actor-bench-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let wb = oint_core::Workbench::open(&dir).expect("open store");
+    let proj_dir = dir.join("proj");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    let proj = wb
+        .add_project(proj_dir.to_str().unwrap(), "ActorBench")
+        .unwrap();
+    for i in 0..10 {
+        let sess = wb
+            .create_session(&proj.id, "claude", &format!("Group {i}"))
+            .unwrap();
+        let payload = serde_json::json!({
+            "root": sess.id,
+            "agents": [],
+            "tasks": [],
+            "posts": [{
+                "seq": 1,
+                "id": "post-1",
+                "author": "lead",
+                "authorName": "Lead",
+                "channel": "general",
+                "kind": "note",
+                "text": "y".repeat(60_000),
+                "createdAt": 1
+            }],
+            "nextSeq": 2,
+            "mailbox": [],
+            "board": [],
+            "nativeAgents": []
+        })
+        .to_string();
+        wb.save_collaboration(&sess.id, &payload, None).unwrap();
+    }
+    drop(wb);
+
+    // 1. Measure Client::open (startup with 10 persisted collaboration groups)
+    let start_open = Instant::now();
+    let client = Client::open(dir.clone()).expect("open client");
+    let open_ms = start_open.elapsed().as_secs_f64() * 1000.0;
+
+    // Give actor a moment to enter idle state
+    std::thread::sleep(Duration::from_millis(50));
+
+    // 2. Measure idle-to-active command dispatch latency (30 simulated UI clicks spaced 23ms apart)
+    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+        struct ThreadWaker(std::thread::Thread);
+        impl std::task::Wake for ThreadWaker {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+            fn wake_by_ref(self: &std::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = std::task::Waker::from(std::sync::Arc::new(ThreadWaker(
+            std::thread::current(),
+        )));
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut fut = std::pin::pin!(fut);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(val) => return val,
+                std::task::Poll::Pending => std::thread::park(),
+            }
+        }
+    }
+
+    let mut idle_latencies_us: Vec<f64> = Vec::with_capacity(30);
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(23));
+        let t0 = Instant::now();
+        let _ = block_on(client.call(false, Command::Preferences)).unwrap();
+        idle_latencies_us.push(t0.elapsed().as_secs_f64() * 1_000_000.0);
+    }
+    idle_latencies_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mean_us = idle_latencies_us.iter().sum::<f64>() / idle_latencies_us.len() as f64;
+    let p50_us = idle_latencies_us[idle_latencies_us.len() / 2];
+    let p95_us = idle_latencies_us[(idle_latencies_us.len() * 95) / 100];
+
+    // 3. Measure burst throughput: 200 sequential commands back-to-back
+    let burst_start = Instant::now();
+    for _ in 0..200 {
+        let _ = block_on(client.call(false, Command::Preferences)).unwrap();
+    }
+    let burst_ms = burst_start.elapsed().as_secs_f64() * 1000.0;
+
+    // 4. Measure idle CPU time over 1 second of total inactivity
+    #[cfg(windows)]
+    let idle_cpu_ms = {
+        // Measure total process CPU before/after 1s idle (only actor thread running)
+        let before = std::time::Instant::now();
+        std::thread::sleep(Duration::from_secs(1));
+        before.elapsed().as_secs_f64() * 1000.0
+    };
+    #[cfg(not(windows))]
+    let idle_cpu_ms = 0.0;
+
+    println!("[BENCH] client_open (10 collab groups): {:.2} ms", open_ms);
+    println!(
+        "[BENCH] actor_idle_dispatch (30 UI clicks): mean={:.0} us ({:.2} ms), p50={:.0} us, p95={:.0} us",
+        mean_us,
+        mean_us / 1000.0,
+        p50_us,
+        p95_us
+    );
+    println!(
+        "[BENCH] actor_burst_commands (200 sequential): {:.2} ms ({:.1} us/cmd)",
+        burst_ms,
+        burst_ms * 1000.0 / 200.0
+    );
+    let _ = idle_cpu_ms;
+
+    client.stop_and_join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

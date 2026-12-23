@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, signal, untracked } from "nsh";
+import { batch, cleanup, computed, effect, linkedSignal, signal } from "nsh";
 import { messageText, toolInput, NATIVE_TRANSCRIPT_MESSAGE_PREFIX, type Message } from "../../workbench";
 import { utf8Bytes } from "../../utf8";
 import { t } from "../../i18n";
@@ -17,6 +17,14 @@ export function canRetainLoadedBody(
 export const DEFAULT_AUTO_BODY_BYTES = 256 * 1024;
 export const FULL_BODY_AUTO_BYTES = 16 * 1024 * 1024;
 
+interface LoadedBodyState {
+  id: string;
+  text: string;
+  loaded: number;
+  basePreview: string;
+  baseTotal: number;
+}
+
 export function useMessageBody(
   message: () => Message,
   input = false,
@@ -24,74 +32,66 @@ export function useMessageBody(
   nativeAutomatic = true,
   maxAutoBytes = DEFAULT_AUTO_BODY_BYTES,
 ) {
-  const body = signal<string | null>(null);
-  const loaded = signal(0);
-  const reading = signal(false);
-  const error = signal("");
-  let identity = "";
-  let generation = 0;
+  const bodyState = signal<LoadedBodyState | null>(null);
   const preview = computed(() => input ? message().toolInput : message().text);
   const total = computed(() => input ? message().toolInputBytes : message().textBytes);
-  const text = computed(() => body() ?? preview());
+  const contentKey = computed(() => `${message().id}:${total()}:${preview().length}`);
+  const reading = linkedSignal(() => { message().id; return false; });
+  const error = linkedSignal(() => { contentKey(); return ""; });
+  let disposed = false;
+  let requestSeq = 0;
+
+  const retained = computed(() => {
+    const state = bodyState();
+    const current = message();
+    if (!state) return null;
+    return canRetainLoadedBody(state.id, current.id, state.baseTotal, total(), state.basePreview, preview()) ? state : null;
+  });
+  const text = computed(() => retained()?.text ?? preview());
   const previewBytes = computed(() => !input && !message().textTruncated ? total() : utf8Bytes(preview()));
-  const offset = computed(() => loaded() || previewBytes());
+  const offset = computed(() => retained()?.loaded ?? previewBytes());
   const remaining = computed(() => offset() < total());
   const exceedsAutoLimit = computed(() => !message().id.startsWith(NATIVE_TRANSCRIPT_MESSAGE_PREFIX) && total() > maxAutoBytes);
-  let previousPreview = "";
-  let previousTotal = 0;
-  cleanup(() => { generation += 1; });
-
-  effect(() => {
-    const current = message();
-    const currentPreview = preview();
-    const currentTotal = total();
-    const sameMessage = identity === current.id;
-    const sameContent = sameMessage && currentTotal === previousTotal && currentPreview === previousPreview;
-    if (sameContent) return;
-    const appended = canRetainLoadedBody(identity, current.id, previousTotal, currentTotal, previousPreview, currentPreview);
-    identity = current.id;
-    previousPreview = currentPreview;
-    previousTotal = currentTotal;
-    if (!appended) {
-      generation += 1;
-      // Most streaming deltas retain the loaded body; skip no-op writes so the
-      // effect does not invalidate the surrounding graph on every token.
-      untracked(() => {
-        if (body() !== null) body.set(null);
-        if (loaded() !== 0) loaded.set(0);
-        if (reading()) reading.set(false);
-      });
-    }
-    untracked(() => { if (error()) error.set(""); });
-  });
+  cleanup(() => { disposed = true; requestSeq += 1; });
 
   const loadMore = async () => {
-    if (reading() || !remaining()) return;
-    const id = message().id;
+    if (disposed || reading() || !remaining()) return;
+    const currentMessage = message();
+    const id = currentMessage.id;
+    const basePreview = preview();
+    const baseTotal = total();
     const current = text();
     const start = offset();
-    const request = generation;
-    const valid = () => request === generation && id === message().id;
-    reading.set(true);
-    error.set("");
+    const request = ++requestSeq;
+    const valid = () => !disposed && request === requestSeq
+      && canRetainLoadedBody(id, message().id, baseTotal, total(), basePreview, preview());
+    batch(() => {
+      reading.set(true);
+      error.set("");
+    });
     try {
       const chunk = await (input ? toolInput(id, start) : messageText(id, start));
       if (!valid()) return;
       if (!chunk) throw new Error(input ? t("timeline.readInputFailed") : t("timeline.readTextFailed"));
-      batch(() => {
-        body.set(current + chunk);
-        loaded.set(start + utf8Bytes(chunk));
+      bodyState.set({
+        id,
+        text: current + chunk,
+        loaded: start + utf8Bytes(chunk),
+        basePreview,
+        baseTotal,
       });
     } catch (reason) {
       if (valid()) error.set(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      if (valid()) reading.set(false);
+      if (!disposed && request === requestSeq) reading.set(false);
     }
   };
 
   effect(() => {
     const native = message().id.startsWith(NATIVE_TRANSCRIPT_MESSAGE_PREFIX);
-    if ((automatic() || native && nativeAutomatic) && remaining() && !reading() && !error() && (native || total() <= maxAutoBytes)) void loadMore();
+    if ((automatic() || native && nativeAutomatic) && remaining() && !reading() && !error() && (native || total() <= maxAutoBytes)) {
+      queueMicrotask(() => { void loadMore(); });
+    }
   });
 
   return { text, remaining, reading, error, exceedsAutoLimit, loadMore };

@@ -1208,6 +1208,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oint-collab"
+version = "0.1.0"
+dependencies = [
+ "oint-cli",
+ "oint-core",
+ "oint-git",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oint-core"
 version = "0.1.0"
 dependencies = [
@@ -1223,6 +1234,15 @@ name = "oint-git"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "oint-kanban"
+version = "0.1.0"
+dependencies = [
+ "oint-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1248,8 +1268,10 @@ dependencies = [
  "imagesize",
  "nsh-core",
  "oint-cli",
+ "oint-collab",
  "oint-core",
  "oint-git",
+ "oint-kanban",
  "oint-search",
  "reqwest",
  "serde",

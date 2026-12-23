@@ -1,5 +1,5 @@
 import { Button, Input, Menu, MenuItem } from "nsh/base";
-import { cleanup, effect, Picker, Scroll, signal, Text, View, type InputRef, type ViewRef } from "nsh";
+import { batch, cleanup, effect, Picker, Scroll, signal, Text, View, type InputRef, type ViewRef } from "nsh";
 import { MENU } from "../design/controls";
 import { Icon, ProjectIcon, PROJECT_ICON_CATEGORIES, PROJECT_ICONS, type ProjectIconCategory } from "../design/icons";
 import { ModalDialog as EditDialogFrame } from "../design/modal-dialog";
@@ -102,11 +102,16 @@ function dialogState<T>(read: () => T | null, key: (target: T) => string, resetD
     const nextKey = next ? key(next) : null;
     if (nextKey === activeKey) return;
     activeKey = nextKey;
-    generation += 1;
-    saving.set(false);
-    error.set("");
-    target.set(next);
-    if (next) resetDraft?.(next);
+    const token = ++generation;
+    queueMicrotask(() => {
+      if (disposed || token !== generation) return;
+      batch(() => {
+        saving.set(false);
+        error.set("");
+        target.set(next);
+        if (next) resetDraft?.(next);
+      });
+    });
   });
   cleanup(() => {
     disposed = true;

@@ -40,7 +40,7 @@ function App() {
   let momentumMessages = false;
   let messageScrollIntentUntil = 0;
   const {
-    state, projects, sessions, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
+    state, projects, sessions, projectIndex, sessionIndex, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
     kanbanBoards, boardIndex, upsertKanbanBoard, loadKanbanBoards,
     tabs, activeTabId, activeTab, selectTab, closeTab,
     openKanbanBoardTab, openAgentDetailTab, openNativeAgentTab,
@@ -123,12 +123,14 @@ function App() {
   }, { when: "notEditing" });
 
   const resolvedTabs = computed<ResolvedWorkspaceTab[]>(() => {
+    const currentTabs = tabs();
     const active = activeTabId();
-    const sessionMap = new Map(sessions().map((item) => [item.id, item]));
-    const projectMap = new Map(projects().map((item) => [item.id, item]));
+    const sessionMap = sessionIndex();
+    const projectMap = projectIndex();
     const boards = boardIndex();
-    const collab = page()?.collaborationState ?? null;
-    return tabs().map((tab): ResolvedWorkspaceTab => {
+    const needsCollab = currentTabs.some((tab) => tab.kind === "agent-detail" || tab.kind === "native-agent");
+    const collab = needsCollab ? (page()?.collaborationState ?? null) : null;
+    return currentTabs.map((tab): ResolvedWorkspaceTab => {
       if (tab.kind === "session") {
         const s = sessionMap.get(tab.sessionId) ?? (selected()?.id === tab.sessionId ? selected() : undefined);
         const p = s?.projectId ? projectMap.get(s.projectId) : undefined;

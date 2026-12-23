@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(super) const MAX_EVENTS: usize = 120;
-pub(super) const MAX_BOARD_STATE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_EVENTS: usize = 120;
+pub const MAX_BOARD_STATE_BYTES: usize = 4 * 1024 * 1024;
 
-pub(super) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
@@ -13,7 +13,7 @@ pub(super) fn now_ms() -> u64 {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ModuleDiffSummary {
+pub struct ModuleDiffSummary {
     pub files_changed: u32,
     pub insertions: u32,
     pub deletions: u32,
@@ -21,7 +21,7 @@ pub(crate) struct ModuleDiffSummary {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ModuleWorktree {
+pub struct ModuleWorktree {
     pub worktree_path: String,
     pub branch: String,
     pub base_commit: String,
@@ -31,7 +31,7 @@ pub(crate) struct ModuleWorktree {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct KanbanGitState {
+pub struct KanbanGitState {
     pub enabled: bool,
     pub git_root: String,
     pub baseline_branch: String,
@@ -44,7 +44,7 @@ pub(crate) struct KanbanGitState {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct KanbanModule {
+pub struct KanbanModule {
     pub id: String,
     #[serde(default)]
     pub key: String,
@@ -94,7 +94,7 @@ fn default_module_status() -> String {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct KanbanStage {
+pub struct KanbanStage {
     pub id: String,
     pub title: String,
     #[serde(default)]
@@ -120,7 +120,7 @@ fn default_stage_status() -> String {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct KanbanEvent {
+pub struct KanbanEvent {
     pub id: String,
     pub kind: String,
     pub message: String,
@@ -133,14 +133,14 @@ pub(crate) struct KanbanEvent {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PendingOrchestratorNote {
+pub struct PendingOrchestratorNote {
     pub id: String,
     pub text: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct KanbanBoard {
+pub struct KanbanBoard {
     pub id: String,
     pub project_id: String,
     pub orchestrator_session_id: String,
@@ -288,4 +288,20 @@ impl KanbanBoard {
             .take(8)
             .collect()
     }
+}
+
+pub fn board_needs_pump(board: &KanbanBoard) -> bool {
+    if board.status == "running" || !board.pending_notes.is_empty() {
+        return true;
+    }
+    board.stages.iter().any(|stage| {
+        stage.status == "active"
+            && stage.modules.iter().any(|module| {
+                module.dispatched
+                    && !matches!(
+                        module.status.as_str(),
+                        "completed" | "merged" | "failed" | "merge_conflict"
+                    )
+            })
+    })
 }

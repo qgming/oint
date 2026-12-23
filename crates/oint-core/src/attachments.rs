@@ -225,7 +225,7 @@ pub(crate) fn load_message_attachments(
     let (Some(first), Some(last)) = (messages.first(), messages.last()) else {
         return Ok(());
     };
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare_cached(
         "SELECT attachments.message_id, attachments.id, attachments.name, attachments.media_type,
                 attachments.size, attachments.hash
          FROM message_attachments attachments JOIN messages ON messages.id = attachments.message_id
@@ -253,14 +253,17 @@ pub(crate) fn load_message_attachments(
             ))
         },
     )?;
-    let indexes: HashMap<String, usize> = messages
-        .iter()
-        .enumerate()
-        .map(|(index, message)| (message.id.clone(), index))
-        .collect();
+    let mut indexes: Option<HashMap<String, usize>> = None;
     for row in rows {
         let (message_id, attachment) = row?;
-        if let Some(index) = indexes.get(&message_id) {
+        let map = indexes.get_or_insert_with(|| {
+            messages
+                .iter()
+                .enumerate()
+                .map(|(index, message)| (message.id.clone(), index))
+                .collect()
+        });
+        if let Some(index) = map.get(&message_id) {
             messages[*index].attachments.push(attachment);
         }
     }

@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { backendLabel } from "../configuration";
 import { FOCUS, ICON_BUTTON, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../design/controls";
@@ -20,8 +20,14 @@ import {
   type KanbanStage,
   type Project,
 } from "../workbench";
-import { AddStageDialog, ModuleEditorDialog } from "./kanban-dialogs";
-import { kanbanStatusMeta } from "./kanban-status";
+import {
+  canRetryModule,
+  createKanbanActions,
+  KanbanConflictBanner,
+  KanbanErrorBanner,
+  KanbanStageDialogs,
+  KanbanStatusPill,
+} from "./kanban-shared";
 
 function ModuleCard(props: {
   module: KanbanModule;
@@ -31,9 +37,6 @@ function ModuleCard(props: {
   onRetry(): void;
   busy: boolean;
 }) {
-  const status = () => kanbanStatusMeta(props.module.status);
-  const canRetry = () => props.module.status === "failed" || props.module.status === "merge_conflict";
-
   return (
     <View
       testID={`kanban-module-card-${props.module.id}`}
@@ -48,10 +51,7 @@ function ModuleCard(props: {
           <View class="flex-row items-center gap-2">
             <AgentIcon backend={props.module.cli} size={15} />
             <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-semibold text-foreground">{props.module.title}</Text>
-            <View class={`shrink-0 flex-row items-center gap-1 rounded-full px-1.5 py-0.5 ${status().pillClass}`}>
-              <View class={`h-1.5 w-1.5 rounded-full ${status().dotClass}`} />
-              <Text class="text-[10px] font-medium">{status().label}</Text>
-            </View>
+            <KanbanStatusPill status={props.module.status} />
           </View>
 
           {!!props.module.prompt && (
@@ -94,12 +94,7 @@ function ModuleCard(props: {
             <Text class="line-clamp-2 rounded bg-destructive/10 px-2 py-1 text-[11px] leading-4 text-destructive">{props.module.error}</Text>
           )}
 
-          {props.module.conflictFiles.length > 0 && (
-            <View class="gap-0.5 rounded bg-destructive/10 px-2 py-1">
-              <Text class="text-[10px] font-medium text-destructive">{t("kanban.board.conflictBanner", { count: props.module.conflictFiles.length })}</Text>
-              <Text class="truncate font-mono text-[10px] text-destructive/80">{props.module.conflictFiles.join(", ")}</Text>
-            </View>
-          )}
+          {props.module.conflictFiles.length > 0 && <KanbanConflictBanner files={props.module.conflictFiles} spaced />}
         </Button>
       </View>
 
@@ -113,7 +108,7 @@ function ModuleCard(props: {
           <Text class="text-[11px]">{t("kanban.board.openModuleTab")}</Text>
         </Button>
         <View class="flex-row items-center gap-1">
-          {canRetry() && (
+          {canRetryModule(props.module) && (
             <Button
               testID={`kanban-module-retry-${props.module.id}`}
               disabled={props.busy}
@@ -160,8 +155,6 @@ function StageColumn(props: {
   onDeleteModule(moduleId: string): void;
   onRetryModule(moduleId: string): void;
 }) {
-  const status = () => kanbanStatusMeta(props.stage.status);
-
   return (
     <View
       testID={`kanban-stage-col-${props.stage.id}`}
@@ -173,10 +166,7 @@ function StageColumn(props: {
             <Text class="font-mono text-[10px] font-semibold text-muted-foreground">S{props.stageNumber}</Text>
           </View>
           <Text class="min-w-0 flex-1 truncate text-xs font-semibold">{props.stage.title}</Text>
-          <View class={`shrink-0 flex-row items-center gap-1 rounded-full px-1.5 py-0.5 ${status().pillClass}`}>
-            <View class={`h-1.5 w-1.5 rounded-full ${status().dotClass}`} />
-            <Text class="text-[10px] font-medium">{status().label}</Text>
-          </View>
+          <KanbanStatusPill status={props.stage.status} />
         </View>
         {!!props.stage.summary && (
           <Text class="line-clamp-2 text-[11px] leading-4 text-muted-foreground">{props.stage.summary}</Text>
@@ -269,28 +259,9 @@ export function KanbanBoardView(props: {
   onOpenModuleSession(sessionId: string): void;
   onDeleteBoard(board: KanbanBoard): void;
 }) {
-  const busy = signal(false);
-  const actionError = signal("");
-  const addStageOpen = signal(false);
-  const moduleDialogStageId = signal("");
-  const editingModule = signal<KanbanModule | null>(null);
-  const moduleDialogOpen = () => !!moduleDialogStageId();
+  const actions = createKanbanActions(props.onBoardUpdated);
+  const { busy, actionError, addStageOpen, runAction } = actions;
 
-  const runAction = async (fn: () => Promise<KanbanBoard>) => {
-    if (busy()) return;
-    busy.set(true);
-    actionError.set("");
-    try {
-      const updated = await fn();
-      props.onBoardUpdated(updated);
-    } catch (reason) {
-      actionError.set(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      busy.set(false);
-    }
-  };
-
-  const status = () => kanbanStatusMeta(props.board.status);
   const hasModules = () => props.board.stages.some((s) => s.modules.length > 0);
   const canStart = () => props.board.status === "planning" || props.board.status === "awaiting_confirmation";
 
@@ -303,10 +274,7 @@ export function KanbanBoardView(props: {
           <ProjectIcon icon={props.project?.icon ?? "folder"} name={props.project?.name ?? props.board.projectName} projectId={props.board.projectId} size={18} />
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             <Text class="min-w-0 truncate text-xs font-medium">{props.board.title}</Text>
-            <View class={`shrink-0 flex-row items-center gap-1 rounded px-1.5 py-0.5 ${status().pillClass}`}>
-              <View class={`h-1.5 w-1.5 rounded-full ${status().dotClass}`} />
-              <Text class="text-[10px] font-medium">{status().label}</Text>
-            </View>
+            <KanbanStatusPill status={props.board.status} rounded="rounded" />
             {!!props.board.integrationBranch && (
               <View class="hidden shrink-0 flex-row items-center gap-1 rounded bg-muted px-1.5 py-0.5 sm:flex">
                 <Icon name="gitBranch" size={11} class="text-muted-foreground" />
@@ -393,13 +361,7 @@ export function KanbanBoardView(props: {
             </Text>
           </View>
         )}
-        {!!actionError() && (
-          <View class="shrink-0 flex-row items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2">
-            <Icon name="circleAlert" size={14} class="text-destructive" />
-            <Text class="min-w-0 flex-1 text-xs text-destructive">{actionError()}</Text>
-            <Button class={ICON_BUTTON} onPress={() => actionError.set("")}><Icon name="close" size={12} /></Button>
-          </View>
-        )}
+        {!!actionError() && <KanbanErrorBanner error={actionError()} onDismiss={() => actionError.set("")} />}
 
         {/* Horizontal Stage Pipeline Swimlanes */}
         <If
@@ -427,11 +389,11 @@ export function KanbanBoardView(props: {
                   stage={stage()}
                   stageNumber={idx() + 1}
                   busy={busy()}
-                  onAddModule={() => { editingModule.set(null); moduleDialogStageId.set(stage().id); }}
+                  onAddModule={() => actions.openAddModule(stage().id)}
                   onDeleteStage={() => { void runAction(() => deleteKanbanStage(props.board.id, stage().id)); }}
                   onApproveGate={() => { void runAction(() => approveKanbanStageGate(props.board.id, stage().id)); }}
                   onOpenModule={props.onOpenModuleSession}
-                  onEditModule={(mod) => { editingModule.set(mod); moduleDialogStageId.set(stage().id); }}
+                  onEditModule={(mod) => actions.openEditModule(stage().id, mod)}
                   onDeleteModule={(moduleId) => { void runAction(() => deleteKanbanModule(props.board.id, moduleId)); }}
                   onRetryModule={(moduleId) => { void runAction(() => retryKanbanModule(props.board.id, moduleId)); }}
                 />
@@ -441,19 +403,10 @@ export function KanbanBoardView(props: {
         </If>
       </View>
 
-      <AddStageDialog
-        open={addStageOpen}
+      <KanbanStageDialogs
         boardId={props.board.id}
-        onClose={() => addStageOpen.set(false)}
-        onUpdated={props.onBoardUpdated}
-      />
-      <ModuleEditorDialog
-        open={moduleDialogOpen}
-        boardId={props.board.id}
-        stageId={moduleDialogStageId}
-        editing={editingModule}
         catalog={props.catalog}
-        onClose={() => { moduleDialogStageId.set(""); editingModule.set(null); }}
+        actions={actions}
         onUpdated={props.onBoardUpdated}
       />
     </View>

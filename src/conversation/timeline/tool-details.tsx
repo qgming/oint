@@ -90,10 +90,10 @@ function ToolImageCard(props: { src?: string; path?: string; projectId: string; 
     const targetPath = props.path;
     const projectId = props.projectId;
     const id = ++request;
-    image.set("");
     releaseImage();
     queueMicrotask(() => {
       if (id !== request) return;
+      image.set("");
       natural.set(null);
       if (current) {
         image.set(current);
