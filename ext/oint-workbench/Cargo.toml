@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-nsh-core = "=0.10.1"
+nsh-core = "=0.11.0"
 oint-core = { path = "../../crates/oint-core" }
 oint-cli = { path = "../../crates/oint-cli" }
 oint-git = { path = "../../crates/oint-git" }

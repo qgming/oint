@@ -2025,9 +2025,8 @@ fn bench_actor_idle_dispatch_and_startup() {
                 self.0.unpark();
             }
         }
-        let waker = std::task::Waker::from(std::sync::Arc::new(ThreadWaker(
-            std::thread::current(),
-        )));
+        let waker =
+            std::task::Waker::from(std::sync::Arc::new(ThreadWaker(std::thread::current())));
         let mut cx = std::task::Context::from_waker(&waker);
         let mut fut = std::pin::pin!(fut);
         loop {

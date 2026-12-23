@@ -216,16 +216,13 @@ impl Protocol {
                     };
                     let started = method == "item/started";
                     let summary = codex_compaction_summary(item);
-                    if let Some(active) = self.active.as_mut() {
-                        if started {
-                            let terminal =
-                                active.compaction_statuses.get(id).is_some_and(|status| {
-                                    matches!(status.as_str(), "completed" | "error" | "cancelled")
-                                });
-                            if !terminal {
-                                active.compaction_id = Some(id.to_owned());
-                                active.compaction_outputs.remove(id);
-                            }
+                    if started && let Some(active) = self.active.as_mut() {
+                        let terminal = active.compaction_statuses.get(id).is_some_and(|status| {
+                            matches!(status.as_str(), "completed" | "error" | "cancelled")
+                        });
+                        if !terminal {
+                            active.compaction_id = Some(id.to_owned());
+                            active.compaction_outputs.remove(id);
                         }
                     }
                     self.compaction(
@@ -235,13 +232,11 @@ impl Protocol {
                         false,
                         &mut out,
                     );
-                    if !started {
-                        if let Some(active) = self.active.as_mut() {
-                            if active.compaction_id.as_deref() == Some(id) {
-                                active.compaction_id = None;
-                            }
-                            active.compaction_completed_id = Some(id.to_owned());
+                    if !started && let Some(active) = self.active.as_mut() {
+                        if active.compaction_id.as_deref() == Some(id) {
+                            active.compaction_id = None;
                         }
+                        active.compaction_completed_id = Some(id.to_owned());
                     }
                     return Ok(out);
                 }
@@ -302,11 +297,9 @@ impl Protocol {
                         .and_then(|active| active.tool_outputs.get(id).map(String::as_str));
                     let output = tool_output(&merged_item, streamed);
                     let status = tool_status(&merged_item, complete);
-                    if let Some(active) = self.active.as_mut() {
-                        if complete {
-                            active.finished_tools.insert(id.into());
-                            active.tool_outputs.remove(id);
-                        }
+                    if complete && let Some(active) = self.active.as_mut() {
+                        active.finished_tools.insert(id.into());
+                        active.tool_outputs.remove(id);
                     }
                     let input = tool_input(&merged_item);
                     if collab && let Some(active) = self.active.as_mut() {

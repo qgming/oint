@@ -135,7 +135,9 @@ impl Actor {
                     .get_session(session)
                     .ok()
                     .flatten()
-                    .is_some_and(|record| record.session_mode == oint_core::SessionMode::Persistent);
+                    .is_some_and(|record| {
+                        record.session_mode == oint_core::SessionMode::Persistent
+                    });
             let result = if persistent {
                 Err("持续模式下请使用 oint_checkpoint 记录已完成项和后续步骤，不提供 oint_todo 工具。".into())
             } else {

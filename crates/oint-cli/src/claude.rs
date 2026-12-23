@@ -4,12 +4,15 @@ use super::*;
 
 const MAX_CLAUDE_TRACKED_MESSAGES: usize = 8;
 
+type TrackedBlock = (Option<u64>, String, bool);
+type TrackedBlockMap = HashMap<String, Vec<TrackedBlock>>;
+
 #[derive(Default)]
 pub(super) struct ClaudeBlocks {
     text_order: VecDeque<String>,
-    text: HashMap<String, Vec<(Option<u64>, String, bool)>>,
+    text: TrackedBlockMap,
     thinking_order: VecDeque<String>,
-    thinking: HashMap<String, Vec<(Option<u64>, String, bool)>>,
+    thinking: TrackedBlockMap,
 }
 
 impl ClaudeBlocks {
@@ -61,9 +64,9 @@ impl ClaudeBlocks {
 
     fn tracked_entries<'a>(
         order: &mut VecDeque<String>,
-        map: &'a mut HashMap<String, Vec<(Option<u64>, String, bool)>>,
+        map: &'a mut TrackedBlockMap,
         message_id: &str,
-    ) -> &'a mut Vec<(Option<u64>, String, bool)> {
+    ) -> &'a mut Vec<TrackedBlock> {
         if !map.contains_key(message_id) {
             while order.len() >= MAX_CLAUDE_TRACKED_MESSAGES {
                 if let Some(evicted) = order.pop_front() {
@@ -78,7 +81,7 @@ impl ClaudeBlocks {
 
     fn record_stream(
         order: &mut VecDeque<String>,
-        map: &mut HashMap<String, Vec<(Option<u64>, String, bool)>>,
+        map: &mut TrackedBlockMap,
         message_id: &str,
         block_index: u64,
         delta: &str,
@@ -100,7 +103,7 @@ impl ClaudeBlocks {
 
     fn reconcile_assistant<'a>(
         order: &mut VecDeque<String>,
-        map: &mut HashMap<String, Vec<(Option<u64>, String, bool)>>,
+        map: &mut TrackedBlockMap,
         message_id: &str,
         text: &'a str,
     ) -> Option<&'a str> {

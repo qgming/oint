@@ -173,7 +173,11 @@ fn group_needs_pump(group: &Group, connections: &HashMap<String, Connection>) ->
     {
         return true;
     }
-    if group.tasks.iter().any(|task| !dispatch::terminal(&task.status)) {
+    if group
+        .tasks
+        .iter()
+        .any(|task| !dispatch::terminal(&task.status))
+    {
         return true;
     }
     if group

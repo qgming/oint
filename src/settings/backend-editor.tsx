@@ -128,7 +128,7 @@ export function BackendEditor(props: {
       onConfirm={() => { void save(); }}>
       <View class="gap-2">
         <Text class="text-xs">{t("settings.backend.executablePath")}</Text>
-        <Input testID={"backend-path-" + props.backend().id} accessibilityLabel={t("settings.backend.pathLabel", { name: label() })} class={FIELD} placeholder={t("settings.backend.optional")} disabled={props.disabled || pending()} value={path()} onChange={({ value }) => { path.set(value); edited(); }} onSubmit={() => { void save(); }} />
+        <Input testID={"backend-path-" + props.backend().id} accessibilityLabel={t("settings.backend.pathLabel", { name: label() })} autoCorrect={false} class={FIELD} placeholder={t("settings.backend.optional")} disabled={props.disabled || pending()} value={path()} onChange={({ value }) => { path.set(value); edited(); }} onSubmit={() => { void save(); }} />
       </View>
       {props.backend().id === "antigravity" && <AntigravitySettings
         mode={launchMode()} path={magpieExecutable()}

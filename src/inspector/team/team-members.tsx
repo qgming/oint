@@ -117,6 +117,7 @@ export function TeamMembers(props: {
       <Icon name="search" size={12} class="text-muted-foreground" />
       <Input
         testID="swarm-members-search"
+        autoCorrect={false}
         class="min-w-0 flex-1 text-xs"
         placeholder={props.text.searchMembersPlaceholder}
         value={query()}

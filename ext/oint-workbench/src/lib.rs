@@ -202,7 +202,10 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
             5
         }
         "builtinTool.oint_code_index.maxChars" => {
-            if !matches!(value, "4000" | "6000" | "10000" | "16000" | "24000" | "30000") {
+            if !matches!(
+                value,
+                "4000" | "6000" | "10000" | "16000" | "24000" | "30000"
+            ) {
                 return Err("代码索引单次输出上限无效".into());
             }
             5
@@ -1003,6 +1006,7 @@ impl Workbench {
             .await
     }
 
+    /// Starts a new conversation turn with optional imported attachments.
     pub async fn start_turn_with_attachments(
         sys: System,
         session_id: String,
@@ -1036,6 +1040,7 @@ impl Workbench {
             .await
     }
 
+    /// Imports a base64-encoded attachment (up to 10 MiB) into the workbench blob store.
     pub async fn import_attachment(
         sys: System,
         name: String,
@@ -1064,6 +1069,7 @@ impl Workbench {
             .map(Into::into)
     }
 
+    /// Reads an imported attachment back from the workbench blob store as base64.
     pub async fn read_attachment(
         sys: System,
         attachment: AttachmentView,

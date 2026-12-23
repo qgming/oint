@@ -155,7 +155,8 @@ pub fn handle_login(token: &str) -> bool {
         assert_eq!(outline.symbols.len(), 2);
 
         // Read symbol code
-        let detail = query_symbol_detail(&root, &db, None, Some("verify_token"), None, 4000).unwrap();
+        let detail =
+            query_symbol_detail(&root, &db, None, Some("verify_token"), None, 4000).unwrap();
         assert!(detail.code.contains("parse_claims(raw)"));
 
         // Call graph: handle_login -> verify_token -> parse_claims
@@ -233,7 +234,10 @@ pub fn count_rows(tx: &Connection) -> usize {
         let graph =
             query_call_graph(&db, None, Some("Workbench::prepare"), None, "callers", 20).unwrap();
         let caller_names: Vec<&str> = graph.callers.iter().map(|c| c.name.as_str()).collect();
-        assert!(caller_names.contains(&"boot"), "self.prepare() should match: {caller_names:?}");
+        assert!(
+            caller_names.contains(&"boot"),
+            "self.prepare() should match: {caller_names:?}"
+        );
         assert!(
             caller_names.contains(&"start_app"),
             "workbench.prepare() should match: {caller_names:?}"
@@ -271,7 +275,8 @@ export function BuiltinToolsSettings() {
         .unwrap();
 
         // Giant App.tsx mentioning settings once among hundreds of lines
-        let mut big_app = String::from("export function AppRoot() {\n  const x = openSettings();\n");
+        let mut big_app =
+            String::from("export function AppRoot() {\n  const x = openSettings();\n");
         for i in 0..400 {
             big_app.push_str(&format!("  const line_{i} = {i};\n"));
         }
@@ -355,17 +360,9 @@ export interface UpdateStatus {
         index_project_sync(&root, &db, &ProjectIndexConfig::default(), true, &cancel).unwrap();
 
         // Symbol truncation preserves closing fence and reports remaining lines + startLine hint
-        let part1 = query_symbol_detail_range(
-            &root,
-            &db,
-            None,
-            Some("long_worker"),
-            None,
-            None,
-            None,
-            800,
-        )
-        .unwrap();
+        let part1 =
+            query_symbol_detail_range(&root, &db, None, Some("long_worker"), None, None, None, 800)
+                .unwrap();
         assert!(part1.truncated);
         assert!(part1.remaining_lines > 0);
         let compact1 = format_symbol_compact(&part1, 800);
@@ -399,23 +396,23 @@ export interface UpdateStatus {
         assert!(outline_text.contains("lines left of"));
 
         // Outline range filter continues from later line and omits repeated Imports
-        let outline_tail =
-            query_outline_filtered(&db, "src/runtime.rs", Some(70), None, Some("function"), None)
-                .unwrap();
+        let outline_tail = query_outline_filtered(
+            &db,
+            "src/runtime.rs",
+            Some(70),
+            None,
+            Some("function"),
+            None,
+        )
+        .unwrap();
         assert!(!outline_tail.symbols.is_empty());
         assert!(outline_tail.paginated);
         assert!(outline_tail.symbols.iter().all(|s| s.end_line >= 70));
 
         // Explicit limit trims symbol list while recording total_symbols
-        let outline_limited = query_outline_filtered(
-            &db,
-            "src/runtime.rs",
-            None,
-            None,
-            Some("function"),
-            Some(3),
-        )
-        .unwrap();
+        let outline_limited =
+            query_outline_filtered(&db, "src/runtime.rs", None, None, Some("function"), Some(3))
+                .unwrap();
         assert_eq!(outline_limited.symbols.len(), 3);
         assert!(outline_limited.total_symbols > 3);
 
@@ -483,7 +480,11 @@ export interface UpdateStatus {
         index_project_sync(&root, &db, &ProjectIndexConfig::default(), true, &cancel).unwrap();
 
         let rust_outline = query_outline(&db, "src/fixture.rs").unwrap();
-        let rust_names: Vec<&str> = rust_outline.symbols.iter().map(|s| s.name.as_str()).collect();
+        let rust_names: Vec<&str> = rust_outline
+            .symbols
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
         assert_eq!(rust_names, vec!["real_fn"]);
         assert!(
             rust_outline.imports.is_empty(),
@@ -544,7 +545,8 @@ export interface UpdateStatus {
             respawn_cg.target_path,
             "ext/wb/src/runtime/collaboration/teams/respawn.rs"
         );
-        let respawn_callers: Vec<&str> = respawn_cg.callers.iter().map(|c| c.name.as_str()).collect();
+        let respawn_callers: Vec<&str> =
+            respawn_cg.callers.iter().map(|c| c.name.as_str()).collect();
         assert!(
             respawn_callers.contains(&"action"),
             "teams.rs::action calling respawn::prepare must be indexed: {respawn_callers:?}"
@@ -556,9 +558,15 @@ export interface UpdateStatus {
         assert!(respawn_cg.callers.iter().all(|c| c.confidence == "high"));
 
         // `capabilities::prepare` must NOT absorb `respawn/tests.rs` callers
-        let cap_cg =
-            query_call_graph(&db, None, Some("capabilities::prepare"), None, "callers", 20)
-                .unwrap();
+        let cap_cg = query_call_graph(
+            &db,
+            None,
+            Some("capabilities::prepare"),
+            None,
+            "callers",
+            20,
+        )
+        .unwrap();
         assert_eq!(cap_cg.target_path, "ext/wb/src/runtime/capabilities.rs");
         assert!(
             cap_cg.callers.is_empty(),
@@ -828,7 +836,8 @@ export function RiskBanner() {
 
         let db = project_db_path(&data, "proj_v4_full").unwrap();
         let cancel = AtomicBool::new(false);
-        let report = index_project_sync(&root, &db, &ProjectIndexConfig::default(), true, &cancel).unwrap();
+        let report =
+            index_project_sync(&root, &db, &ProjectIndexConfig::default(), true, &cancel).unwrap();
         assert!(report.resolved_edges > 0);
         assert!(report.resolved_edges <= report.total_edges);
 
@@ -837,28 +846,42 @@ export function RiskBanner() {
         assert_eq!(overview.resolved_edges, report.resolved_edges);
         assert_eq!(overview.total_edges, report.total_edges);
         assert!(
-            !overview.key_files.iter().any(|f| f.path.contains("third_party") || f.path.contains("nested_repo")),
+            !overview
+                .key_files
+                .iter()
+                .any(|f| f.path.contains("third_party") || f.path.contains("nested_repo")),
             "submodules and nested git repos must be excluded: {:?}",
             overview.key_files
         );
 
         // 1. Go struct-field resolution: a.store.SetKillSwitch() -> Store::SetKillSwitch
-        let store_cg = query_call_graph(&db, None, Some("Store.SetKillSwitch"), None, "callers", 20).unwrap();
+        let store_cg =
+            query_call_graph(&db, None, Some("Store.SetKillSwitch"), None, "callers", 20).unwrap();
         assert!(
-            store_cg.callers.iter().any(|c| c.qualified_name == "API::handleSetKillSwitch"),
+            store_cg
+                .callers
+                .iter()
+                .any(|c| c.qualified_name == "API::handleSetKillSwitch"),
             "Go a.store.SetKillSwitch should resolve to Store::SetKillSwitch: {:?}",
             store_cg.callers
         );
 
         // 2. Go route callback + cross-language TS->Go HTTP route synthesis!
-        let handler_cg = query_call_graph(&db, None, Some("API.handleSetKillSwitch"), None, "both", 20).unwrap();
+        let handler_cg =
+            query_call_graph(&db, None, Some("API.handleSetKillSwitch"), None, "both", 20).unwrap();
         assert!(
-            handler_cg.callers.iter().any(|c| c.qualified_name == "API::registerRoutes" && c.relation == "callback"),
+            handler_cg
+                .callers
+                .iter()
+                .any(|c| c.qualified_name == "API::registerRoutes" && c.relation == "callback"),
             "Go route registration callback should link registerRoutes -> handleSetKillSwitch: {:?}",
             handler_cg.callers
         );
         assert!(
-            handler_cg.callers.iter().any(|c| c.qualified_name == "api.setKillSwitch" && c.relation == "route"),
+            handler_cg
+                .callers
+                .iter()
+                .any(|c| c.qualified_name == "api.setKillSwitch" && c.relation == "route"),
             "Cross-language HTTP route should link TS api.setKillSwitch -> Go API::handleSetKillSwitch: {:?}",
             handler_cg.callers
         );
@@ -866,7 +889,10 @@ export function RiskBanner() {
         // 3. JSX renders edge: RiskBanner -> KillSwitchModal
         let risk_cg = query_call_graph(&db, None, Some("RiskBanner"), None, "callees", 20).unwrap();
         assert!(
-            risk_cg.callees.iter().any(|c| c.name == "KillSwitchModal" && c.relation == "renders"),
+            risk_cg
+                .callees
+                .iter()
+                .any(|c| c.name == "KillSwitchModal" && c.relation == "renders"),
             "JSX component usage should create renders edge: {:?}",
             risk_cg.callees
         );
@@ -900,7 +926,10 @@ export function RiskBanner() {
             },
         )
         .unwrap();
-        assert!(!exp.flow_steps.is_empty(), "explore should discover cross-language flow steps");
+        assert!(
+            !exp.flow_steps.is_empty(),
+            "explore should discover cross-language flow steps"
+        );
         assert!(
             exp.flow_steps.iter().any(|s| s.relation == "route"),
             "explore flow should include cross-language route edge: {:?}",
@@ -908,7 +937,10 @@ export function RiskBanner() {
         );
         assert!(
             exp.slices.iter().any(|s| s.path.ends_with(".go"))
-                && exp.slices.iter().any(|s| s.path.ends_with(".ts") || s.path.ends_with(".tsx")),
+                && exp
+                    .slices
+                    .iter()
+                    .any(|s| s.path.ends_with(".ts") || s.path.ends_with(".tsx")),
             "explore slices should span both backend Go and frontend TS: {:?}",
             exp.slices.iter().map(|s| &s.path).collect::<Vec<_>>()
         );
@@ -973,7 +1005,10 @@ pub fn enforce_policy(tool: &str) -> bool {
         // Nested JSON keys indexed with exact line numbers
         let json_outline = query_outline(&db, "locales/approval.json").unwrap();
         assert!(
-            json_outline.symbols.iter().any(|s| s.qualified_name == "approval.title.zh-CN"),
+            json_outline
+                .symbols
+                .iter()
+                .any(|s| s.qualified_name == "approval.title.zh-CN"),
             "nested JSON key path should be indexed: {:?}",
             json_outline.symbols
         );
@@ -993,7 +1028,10 @@ pub fn enforce_policy(tool: &str) -> bool {
         .unwrap();
         assert!(!hits.is_empty());
         assert!(
-            hits[0].hit_lines.iter().any(|hl| hl.line == 3 && hl.text.contains("oint_code_index")),
+            hits[0]
+                .hit_lines
+                .iter()
+                .any(|hl| hl.line == 3 && hl.text.contains("oint_code_index")),
             "search with root should populate exact hit_lines: {:?}",
             hits[0].hit_lines
         );
@@ -1102,8 +1140,14 @@ pub fn enforce_policy(tool: &str) -> bool {
         assert_eq!(grep_capped.per_file_totals.get("src/many.rs"), Some(&12));
         assert_eq!(grep_capped.per_file_totals.get("src/other.rs"), Some(&2));
         let rendered = format_grep_compact(&grep_capped, 4_000);
-        assert!(rendered.contains("src/many.rs [rust] (12 matches)"), "missing total count:\n{rendered}");
-        assert!(rendered.contains("+6 more matches in this file"), "missing hidden-match hint:\n{rendered}");
+        assert!(
+            rendered.contains("src/many.rs [rust] (12 matches)"),
+            "missing total count:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("+6 more matches in this file"),
+            "missing hidden-match hint:\n{rendered}"
+        );
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&data);
@@ -1137,7 +1181,11 @@ pub fn enforce_policy(tool: &str) -> bool {
             &root,
             &db,
             &[],
-            &["Provider".into(), "tiny_helper".into(), "long_worker".into()],
+            &[
+                "Provider".into(),
+                "tiny_helper".into(),
+                "long_worker".into(),
+            ],
             &[],
             5_000,
         )
@@ -1155,10 +1203,19 @@ pub fn enforce_policy(tool: &str) -> bool {
             batch.entries[0].other_candidates
         );
         // Water-filling lets tiny items use only what they need so long_worker gets the bulk of 5_000 chars
-        assert!(!batch.entries[2].truncated, "long_worker should fit intact via water-filling");
+        assert!(
+            !batch.entries[2].truncated,
+            "long_worker should fit intact via water-filling"
+        );
         let rendered = format_batch_symbols_compact(&batch);
-        assert!(rendered.contains("Disambiguation: other matches exist"), "missing disambiguation hint:\n{rendered}");
-        assert!(rendered.contains("loc)"), "missing true line-count header:\n{rendered}");
+        assert!(
+            rendered.contains("Disambiguation: other matches exist"),
+            "missing disambiguation hint:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("loc)"),
+            "missing true line-count header:\n{rendered}"
+        );
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&data);
@@ -1225,7 +1282,10 @@ pub fn enforce_policy(tool: &str) -> bool {
             mc.lines
         );
         let cg_text = format_call_graph_compact(&cg, 2_000);
-        assert!(cg_text.contains("L4, L5, L6"), "expected formatted multi-line list:\n{cg_text}");
+        assert!(
+            cg_text.contains("L4, L5, L6"),
+            "expected formatted multi-line list:\n{cg_text}"
+        );
 
         let impact = query_impact(&db, None, Some("target_op"), None, 2, 15).unwrap();
         let mc_imp = impact
@@ -1235,7 +1295,10 @@ pub fn enforce_policy(tool: &str) -> bool {
             .expect("multi_caller should be in confirmed callers");
         assert_eq!(mc_imp.lines, vec![4, 5, 6]);
         assert!(
-            impact.potential_files.iter().any(|p| p == "crates/alpha/src/importer.rs"),
+            impact
+                .potential_files
+                .iter()
+                .any(|p| p == "crates/alpha/src/importer.rs"),
             "same-crate importer should be included: {:?}",
             impact.potential_files
         );
@@ -1245,7 +1308,10 @@ pub fn enforce_policy(tool: &str) -> bool {
             impact.potential_files
         );
         assert!(
-            !impact.potential_files.iter().any(|p| p == "crates/beta/src/main.rs"),
+            !impact
+                .potential_files
+                .iter()
+                .any(|p| p == "crates/beta/src/main.rs"),
             "unrelated crate importing generic `core` must not appear: {:?}",
             impact.potential_files
         );
@@ -1262,9 +1328,17 @@ pub fn enforce_policy(tool: &str) -> bool {
         fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
         fs::create_dir_all(root.join("vendor_sub")).unwrap();
         // Fake git submodule marker
-        fs::write(root.join("vendor_sub/.git"), "gitdir: ../.git/modules/vendor_sub\n").unwrap();
+        fs::write(
+            root.join("vendor_sub/.git"),
+            "gitdir: ../.git/modules/vendor_sub\n",
+        )
+        .unwrap();
         fs::write(root.join("vendor_sub/ignored.ts"), "export const x = 1;\n").unwrap();
-        fs::write(root.join("node_modules/pkg/index.js"), "module.exports = 1;\n").unwrap();
+        fs::write(
+            root.join("node_modules/pkg/index.js"),
+            "module.exports = 1;\n",
+        )
+        .unwrap();
 
         fs::write(
             root.join("src/shared.ts"),
@@ -1288,16 +1362,38 @@ pub fn enforce_policy(tool: &str) -> bool {
 
         // TS `const` vs `let` kinds + deduplicated imports
         let shared_outline = query_outline(&db, "src/shared.ts").unwrap();
-        assert!(shared_outline.symbols.iter().any(|s| s.name == "API_URL" && s.kind == "const"));
-        assert!(shared_outline.symbols.iter().any(|s| s.name == "mutableCounter" && s.kind == "variable"));
+        assert!(
+            shared_outline
+                .symbols
+                .iter()
+                .any(|s| s.name == "API_URL" && s.kind == "const")
+        );
+        assert!(
+            shared_outline
+                .symbols
+                .iter()
+                .any(|s| s.name == "mutableCounter" && s.kind == "variable")
+        );
 
         let a_outline = query_outline(&db, "src/a.ts").unwrap();
-        assert_eq!(a_outline.imports, vec!["./shared".to_string()], "imports should be deduplicated");
+        assert_eq!(
+            a_outline.imports,
+            vec!["./shared".to_string()],
+            "imports should be deduplicated"
+        );
 
         // Overview surfaces importer_count + excluded_dirs + excluded_submodules
         let ov = query_overview(&db, 10, 10).unwrap();
-        assert!(ov.excluded_dirs.contains(&"node_modules".to_string()), "excluded_dirs: {:?}", ov.excluded_dirs);
-        assert!(ov.excluded_submodules.contains(&"vendor_sub".to_string()), "excluded_submodules: {:?}", ov.excluded_submodules);
+        assert!(
+            ov.excluded_dirs.contains(&"node_modules".to_string()),
+            "excluded_dirs: {:?}",
+            ov.excluded_dirs
+        );
+        assert!(
+            ov.excluded_submodules.contains(&"vendor_sub".to_string()),
+            "excluded_submodules: {:?}",
+            ov.excluded_submodules
+        );
         let shared_hub = ov
             .key_files
             .iter()
@@ -1305,8 +1401,14 @@ pub fn enforce_policy(tool: &str) -> bool {
             .expect("src/shared.ts should appear in key_files");
         assert_eq!(shared_hub.importer_count, 2);
         let ov_text = format_overview_compact(&ov, 2_500);
-        assert!(ov_text.contains("Excluded (pruned):"), "missing excluded summary:\n{ov_text}");
-        assert!(ov_text.contains("2 importers"), "missing importer count:\n{ov_text}");
+        assert!(
+            ov_text.contains("Excluded (pruned):"),
+            "missing excluded summary:\n{ov_text}"
+        );
+        assert!(
+            ov_text.contains("2 importers"),
+            "missing importer count:\n{ov_text}"
+        );
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&data);
@@ -1370,17 +1472,25 @@ pub fn enforce_policy(tool: &str) -> bool {
         assert!(query_outline(&db, "docs/guide.md").is_err());
 
         // TS -> Rust FFI edge
-        let cg_ffi = query_call_graph(&db, None, Some("toggle_kill_switch"), None, "callers", 10).unwrap();
+        let cg_ffi =
+            query_call_graph(&db, None, Some("toggle_kill_switch"), None, "callers", 10).unwrap();
         assert!(
-            cg_ffi.callers.iter().any(|c| c.name == "triggerPause" && c.relation == "ffi"),
+            cg_ffi
+                .callers
+                .iter()
+                .any(|c| c.name == "triggerPause" && c.relation == "ffi"),
             "expected TS->Rust ffi edge from triggerPause: {:?}",
             cg_ffi.callers
         );
 
         // Rust enum dispatch edge from toggle_kill_switch -> apply_pause (resolved arm handler)
-        let cg_disp = query_call_graph(&db, None, Some("toggle_kill_switch"), None, "callees", 10).unwrap();
+        let cg_disp =
+            query_call_graph(&db, None, Some("toggle_kill_switch"), None, "callees", 10).unwrap();
         assert!(
-            cg_disp.callees.iter().any(|c| c.name == "apply_pause" && c.relation == "dispatch"),
+            cg_disp
+                .callees
+                .iter()
+                .any(|c| c.name == "apply_pause" && c.relation == "dispatch"),
             "expected Rust enum dispatch edge to apply_pause: {:?}",
             cg_disp.callees
         );
@@ -1402,9 +1512,14 @@ pub fn enforce_policy(tool: &str) -> bool {
         )
         .unwrap();
         assert!(
-            exp.slices.iter().any(|s| s.path.ends_with(".rs") || s.path.ends_with(".ts")),
+            exp.slices
+                .iter()
+                .any(|s| s.path.ends_with(".rs") || s.path.ends_with(".ts")),
             "expected doc-to-code 2nd-hop pivot to pull in code slices: {:?}",
-            exp.slices.iter().map(|s| (&s.path, &s.qualified_name)).collect::<Vec<_>>()
+            exp.slices
+                .iter()
+                .map(|s| (&s.path, &s.qualified_name))
+                .collect::<Vec<_>>()
         );
 
         let _ = fs::remove_dir_all(&root);
@@ -1424,7 +1539,11 @@ pub fn enforce_policy(tool: &str) -> bool {
         fs::create_dir_all(root.join("web/src/pages")).unwrap();
 
         // Markdown must be skipped completely
-        fs::write(root.join("README.md"), "# Ignored Readme\n\nfunc fake() {}\n").unwrap();
+        fs::write(
+            root.join("README.md"),
+            "# Ignored Readme\n\nfunc fake() {}\n",
+        )
+        .unwrap();
 
         // Large TS closure with >450 repeated signal() calls before calling deleteKanbanBoard()
         let mut big_ts = String::from(
@@ -1455,7 +1574,11 @@ pub fn enforce_policy(tool: &str) -> bool {
         .unwrap();
 
         // Go module with store.Account referenced purely as a qualified type (no function calls)
-        fs::write(root.join("server/go.mod"), "module example.com/app\n\ngo 1.22\n").unwrap();
+        fs::write(
+            root.join("server/go.mod"),
+            "module example.com/app\n\ngo 1.22\n",
+        )
+        .unwrap();
         fs::write(
             root.join("server/internal/store/models.go"),
             "package store\n\ntype Account struct {\n\tID string\n\tName string\n}\n",
@@ -1555,15 +1678,9 @@ pub fn enforce_policy(tool: &str) -> bool {
         );
 
         // 5. Explicit truncation warning text in batch_symbols
-        let batch = query_batch_symbols(
-            &root,
-            &db,
-            &[],
-            &["createWorkspace".to_string()],
-            &[],
-            900,
-        )
-        .unwrap();
+        let batch =
+            query_batch_symbols(&root, &db, &[], &["createWorkspace".to_string()], &[], 900)
+                .unwrap();
         let batch_txt = format_batch_symbols_compact(&batch);
         assert!(
             batch_txt.contains("do NOT treat L") && batch_txt.contains("as block end"),
@@ -1604,9 +1721,14 @@ pub fn enforce_policy(tool: &str) -> bool {
         let data = temp_dir("real-repo-smoke");
         let db = project_db_path(&data, "oint_real").unwrap();
         let cancel = AtomicBool::new(false);
-        let summary =
-            index_project_sync(&repo_root, &db, &ProjectIndexConfig::default(), true, &cancel)
-                .unwrap();
+        let summary = index_project_sync(
+            &repo_root,
+            &db,
+            &ProjectIndexConfig::default(),
+            true,
+            &cancel,
+        )
+        .unwrap();
         eprintln!(
             "=== OINT SUMMARY: files={} symbols={} resolved_edges={}/{} ({:.1}%) duration={}ms ===",
             summary.total_files,
@@ -1623,15 +1745,32 @@ pub fn enforce_policy(tool: &str) -> bool {
 
         // Task 2: raw strings in crates/oint-index/src/lib.rs
         let lib_outline = query_outline(&db, "crates/oint-index/src/lib.rs").unwrap();
-        let lib_syms: Vec<&str> = lib_outline.symbols.iter().map(|s| s.name.as_str()).collect();
-        eprintln!("=== lib.rs symbols ({}): {:?} ===", lib_syms.len(), lib_syms);
-        assert!(!lib_syms.contains(&"prepare"), "fake prepare from raw string leaked!");
-        assert!(!lib_syms.contains(&"query_rows"), "fake query_rows from raw string leaked!");
+        let lib_syms: Vec<&str> = lib_outline
+            .symbols
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        eprintln!(
+            "=== lib.rs symbols ({}): {:?} ===",
+            lib_syms.len(),
+            lib_syms
+        );
+        assert!(
+            !lib_syms.contains(&"prepare"),
+            "fake prepare from raw string leaked!"
+        );
+        assert!(
+            !lib_syms.contains(&"query_rows"),
+            "fake query_rows from raw string leaked!"
+        );
 
         // Task 2: call_graph for prepare / capabilities::prepare / respawn::prepare
         for q in ["prepare", "capabilities::prepare", "respawn::prepare"] {
             let cg = query_call_graph(&db, None, Some(q), None, "both", 12).unwrap();
-            eprintln!("=== call_graph({q}) ===\n{}", format_call_graph_compact(&cg, 2000));
+            eprintln!(
+                "=== call_graph({q}) ===\n{}",
+                format_call_graph_compact(&cg, 2000)
+            );
             if q == "capabilities::prepare" {
                 assert!(
                     !cg.callees.iter().any(|c| c.path.contains("tests/")),
@@ -1655,7 +1794,10 @@ pub fn enforce_policy(tool: &str) -> bool {
                 },
             )
             .unwrap();
-            eprintln!("=== search({q}) ===\n{}", format_search_compact(q, &hits, 2000));
+            eprintln!(
+                "=== search({q}) ===\n{}",
+                format_search_compact(q, &hits, 2000)
+            );
         }
 
         // V4 Hero: explore + grep + impact on oint
@@ -1674,10 +1816,16 @@ pub fn enforce_policy(tool: &str) -> bool {
             },
         )
         .unwrap();
-        eprintln!("=== OINT explore(permission approval hook) ===\n{}", format_explore_compact(&exp, 4500));
+        eprintln!(
+            "=== OINT explore(permission approval hook) ===\n{}",
+            format_explore_compact(&exp, 4500)
+        );
 
         let imp = query_impact(&db, None, Some("capabilities::prepare"), None, 2, 15).unwrap();
-        eprintln!("=== OINT impact(capabilities::prepare) ===\n{}", format_impact_compact(&imp, 2000));
+        eprintln!(
+            "=== OINT impact(capabilities::prepare) ===\n{}",
+            format_impact_compact(&imp, 2000)
+        );
 
         // v6 checks on Oint: zero markdown, deleteKanbanBoard -> ext/oint-workbench FFI + createWorkspace caller
         let oint_ov = query_overview(&db, 12, 10).unwrap();
@@ -1686,8 +1834,19 @@ pub fn enforce_policy(tool: &str) -> bool {
             "oint index should contain zero markdown files: {:?}",
             oint_ov.languages
         );
-        let del_cg = query_call_graph(&db, None, Some("deleteKanbanBoard"), Some("src/workbench.ts"), "both", 15).unwrap();
-        eprintln!("=== OINT call_graph(deleteKanbanBoard) ===\n{}", format_call_graph_compact(&del_cg, 2000));
+        let del_cg = query_call_graph(
+            &db,
+            None,
+            Some("deleteKanbanBoard"),
+            Some("src/workbench.ts"),
+            "both",
+            15,
+        )
+        .unwrap();
+        eprintln!(
+            "=== OINT call_graph(deleteKanbanBoard) ===\n{}",
+            format_call_graph_compact(&del_cg, 2000)
+        );
         let rust_del_cg = query_call_graph(
             &db,
             None,
@@ -1697,7 +1856,10 @@ pub fn enforce_policy(tool: &str) -> bool {
             15,
         )
         .unwrap();
-        eprintln!("=== OINT call_graph(ext Workbench::delete_kanban_board) ===\n{}", format_call_graph_compact(&rust_del_cg, 2000));
+        eprintln!(
+            "=== OINT call_graph(ext Workbench::delete_kanban_board) ===\n{}",
+            format_call_graph_compact(&rust_del_cg, 2000)
+        );
 
         // Optional extra real repo check via OINT_INDEX_BENCH_EXTRA_REPO env var
         if let Some(extra_root) = std::env::var_os("OINT_INDEX_BENCH_EXTRA_REPO").map(PathBuf::from)

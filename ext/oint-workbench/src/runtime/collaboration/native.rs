@@ -4,9 +4,9 @@ use oint_cli::{NativeEvent, protocol::ChildUpdate};
 #[cfg(test)]
 mod tests;
 
-pub(crate) use oint_collab::native::{MAX_NATIVE_AGENTS as MAX_AGENTS, NativeAgent};
 #[cfg(test)]
 pub(crate) use oint_collab::native::LegacyNativeMessage;
+pub(crate) use oint_collab::native::{MAX_NATIVE_AGENTS as MAX_AGENTS, NativeAgent};
 
 impl GroupStore {
     pub(in crate::runtime) fn record_native(

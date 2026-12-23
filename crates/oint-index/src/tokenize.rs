@@ -340,9 +340,18 @@ mod tests {
 
     #[test]
     fn splits_camel_pascal_and_snake_case() {
-        assert_eq!(split_identifier("getUserById"), vec!["get", "user", "by", "id"]);
-        assert_eq!(split_identifier("HTTPSConnection"), vec!["https", "connection"]);
-        assert_eq!(split_identifier("accept_native_tool"), vec!["accept", "native", "tool"]);
+        assert_eq!(
+            split_identifier("getUserById"),
+            vec!["get", "user", "by", "id"]
+        );
+        assert_eq!(
+            split_identifier("HTTPSConnection"),
+            vec!["https", "connection"]
+        );
+        assert_eq!(
+            split_identifier("accept_native_tool"),
+            vec!["accept", "native", "tool"]
+        );
     }
 
     #[test]

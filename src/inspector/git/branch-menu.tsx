@@ -160,6 +160,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
           <Icon name="search" size={13} class="text-muted-foreground" />
           <Input
             testID="git-branch-search"
+            autoCorrect={false}
             class="min-w-0 flex-1 text-xs"
             placeholder={t("inspector.branch.searchPlaceholder")}
             value={query()}

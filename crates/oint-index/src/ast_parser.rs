@@ -76,7 +76,10 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     if collapsed.chars().count() <= max_chars {
         return collapsed;
     }
-    let mut out: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+    let mut out: String = collapsed
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
     out.push('…');
     out
 }
@@ -164,9 +167,7 @@ fn push_unique_call(
     let same_target = calls
         .iter()
         .filter(|c| {
-            c.qualifier == call.qualifier
-                && c.name == call.name
-                && c.edge_kind == call.edge_kind
+            c.qualifier == call.qualifier && c.name == call.name && c.edge_kind == call.edge_kind
         })
         .count();
     if same_target >= MAX_LINES_PER_CALLEE {
@@ -339,7 +340,8 @@ fn is_go_http_route_method(name: &str) -> Option<&'static str> {
 fn collect_go_params(param_list: Node<'_>, src: &str, local_types: &mut HashMap<String, String>) {
     let mut cursor = param_list.walk();
     for child in param_list.named_children(&mut cursor) {
-        if child.kind() != "parameter_declaration" && child.kind() != "variadic_parameter_declaration"
+        if child.kind() != "parameter_declaration"
+            && child.kind() != "variadic_parameter_declaration"
         {
             continue;
         }
@@ -435,7 +437,13 @@ fn extract_go(root: Node<'_>, src: &str, lines: &[&str], out: &mut ParsedFile) {
                     let mut calls = Vec::new();
                     let mut seen = HashSet::new();
                     if let Some(ty_node) = spec.child_by_field_name("type") {
-                        collect_go_qualified_types(ty_node, src, &import_aliases, &mut calls, &mut seen);
+                        collect_go_qualified_types(
+                            ty_node,
+                            src,
+                            &import_aliases,
+                            &mut calls,
+                            &mut seen,
+                        );
                     }
                     out.symbols.push(ParsedSymbol {
                         name: name.clone(),
@@ -698,10 +706,7 @@ fn collect_go_struct_fields(
                     }
                     if !had_name {
                         // Embedded struct field
-                        struct_fields.insert(
-                            (struct_name.to_owned(), ty_name.clone()),
-                            ty_name,
-                        );
+                        struct_fields.insert((struct_name.to_owned(), ty_name.clone()), ty_name);
                     }
                 }
             }
@@ -770,52 +775,53 @@ fn walk_go_body(
     routes: &mut Vec<ParsedRoute>,
 ) {
     // Track route groups like `authed := api.Group("/v1")` or `api := r.Group("/api")`
-    if matches!(node.kind(), "short_var_declaration" | "assignment_statement")
-        && let (Some(lhs), Some(rhs)) = (
-            node.child_by_field_name("left"),
-            node.child_by_field_name("right"),
-        ) {
-            let lhs_ident = lhs
-                .named_child(0)
-                .filter(|n| n.kind() == "identifier")
-                .map(|n| node_text(n, src).trim().to_owned());
-            if let Some(var_name) = lhs_ident {
-                if let Some(call_node) = rhs.named_child(0).filter(|n| n.kind() == "call_expression")
+    if matches!(
+        node.kind(),
+        "short_var_declaration" | "assignment_statement"
+    ) && let (Some(lhs), Some(rhs)) = (
+        node.child_by_field_name("left"),
+        node.child_by_field_name("right"),
+    ) {
+        let lhs_ident = lhs
+            .named_child(0)
+            .filter(|n| n.kind() == "identifier")
+            .map(|n| node_text(n, src).trim().to_owned());
+        if let Some(var_name) = lhs_ident {
+            if let Some(call_node) = rhs.named_child(0).filter(|n| n.kind() == "call_expression") {
+                if let Some(func_node) = call_node.child_by_field_name("function")
+                    && func_node.kind() == "selector_expression"
                 {
-                    if let Some(func_node) = call_node.child_by_field_name("function")
-                        && func_node.kind() == "selector_expression"
-                    {
-                        let op = func_node
-                            .child_by_field_name("operand")
-                            .map(|n| node_text(n, src).trim())
-                            .unwrap_or("");
-                        let field = func_node
-                            .child_by_field_name("field")
-                            .map(|n| node_text(n, src).trim())
-                            .unwrap_or("");
-                        if field == "Group" {
-                            if let Some(args) = call_node.child_by_field_name("arguments")
-                                && let Some(first_str) = first_go_string_arg(args, src) {
-                                    let parent_prefix =
-                                        route_prefixes.get(op).cloned().unwrap_or_default();
-                                    let combined = join_route_paths(&parent_prefix, &first_str);
-                                    route_prefixes.insert(var_name.clone(), combined);
-                                }
-                        } else if let Some(base_prefix) = route_prefixes.get(op).cloned()
-                            && matches!(field, "With" | "Use" | "WithMiddleware")
+                    let op = func_node
+                        .child_by_field_name("operand")
+                        .map(|n| node_text(n, src).trim())
+                        .unwrap_or("");
+                    let field = func_node
+                        .child_by_field_name("field")
+                        .map(|n| node_text(n, src).trim())
+                        .unwrap_or("");
+                    if field == "Group" {
+                        if let Some(args) = call_node.child_by_field_name("arguments")
+                            && let Some(first_str) = first_go_string_arg(args, src)
                         {
-                            route_prefixes.insert(var_name.clone(), base_prefix);
+                            let parent_prefix = route_prefixes.get(op).cloned().unwrap_or_default();
+                            let combined = join_route_paths(&parent_prefix, &first_str);
+                            route_prefixes.insert(var_name.clone(), combined);
                         }
+                    } else if let Some(base_prefix) = route_prefixes.get(op).cloned()
+                        && matches!(field, "With" | "Use" | "WithMiddleware")
+                    {
+                        route_prefixes.insert(var_name.clone(), base_prefix);
                     }
-                } else if let Some(unary) = rhs.named_child(0) {
-                    // `x := &Engine{}` or `x := Engine{}`
-                    let raw_rhs = node_text(unary, src).trim();
-                    if let Some(ty) = extract_go_composite_type(raw_rhs) {
-                        local_types.insert(var_name, ty);
-                    }
+                }
+            } else if let Some(unary) = rhs.named_child(0) {
+                // `x := &Engine{}` or `x := Engine{}`
+                let raw_rhs = node_text(unary, src).trim();
+                if let Some(ty) = extract_go_composite_type(raw_rhs) {
+                    local_types.insert(var_name, ty);
                 }
             }
         }
+    }
 
     if node.kind() == "qualified_type" {
         if let (Some(pkg_node), Some(name_node)) = (
@@ -890,31 +896,34 @@ fn walk_go_body(
                     if let Some(http_method) = is_go_http_route_method(&field)
                         && let Some(args) = node.child_by_field_name("arguments")
                         && let Some(raw_route) = first_go_string_arg(args, src)
-                            && is_route_path_literal(&raw_route)
-                        {
-                            let op_name = func_node
-                                .child_by_field_name("operand")
-                                .map(|n| node_text(n, src).trim())
-                                .unwrap_or("");
-                            let prefix = route_prefixes.get(op_name).map(String::as_str).unwrap_or("");
-                            let full_path = join_route_paths(prefix, &raw_route);
-                            let (h_name, h_qual) = extract_go_route_handler(
-                                args,
-                                src,
-                                import_aliases,
-                                struct_fields,
-                                local_types,
-                            );
-                            routes.push(ParsedRoute {
-                                role: "server".into(),
-                                method: http_method.into(),
-                                path: full_path,
-                                symbol_index: Some(sym_idx),
-                                handler_name: h_name,
-                                handler_qualifier: h_qual,
-                                line,
-                            });
-                        }
+                        && is_route_path_literal(&raw_route)
+                    {
+                        let op_name = func_node
+                            .child_by_field_name("operand")
+                            .map(|n| node_text(n, src).trim())
+                            .unwrap_or("");
+                        let prefix = route_prefixes
+                            .get(op_name)
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        let full_path = join_route_paths(prefix, &raw_route);
+                        let (h_name, h_qual) = extract_go_route_handler(
+                            args,
+                            src,
+                            import_aliases,
+                            struct_fields,
+                            local_types,
+                        );
+                        routes.push(ParsedRoute {
+                            role: "server".into(),
+                            method: http_method.into(),
+                            path: full_path,
+                            symbol_index: Some(sym_idx),
+                            handler_name: h_name,
+                            handler_qualifier: h_qual,
+                            line,
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -925,13 +934,8 @@ fn walk_go_body(
             let mut ac = args.walk();
             for arg in args.named_children(&mut ac) {
                 if arg.kind() == "selector_expression" {
-                    let (qual, style, field) = resolve_go_selector(
-                        arg,
-                        src,
-                        import_aliases,
-                        struct_fields,
-                        local_types,
-                    );
+                    let (qual, style, field) =
+                        resolve_go_selector(arg, src, import_aliases, struct_fields, local_types);
                     // Only treat as callback if operand resolved to a known receiver/struct/package
                     // and field looks like a function/method (not ALL_CAPS const or obvious field)
                     if !field.is_empty()
@@ -1011,7 +1015,8 @@ fn resolve_go_selector(
                 .map(|n| node_text(n, src).trim())
                 .unwrap_or("");
             if let Some(owner_ty) = local_types.get(inner_op)
-                && let Some(field_ty) = struct_fields.get(&(owner_ty.clone(), inner_field.to_owned()))
+                && let Some(field_ty) =
+                    struct_fields.get(&(owner_ty.clone(), inner_field.to_owned()))
             {
                 return (field_ty.clone(), "method".into(), field);
             }
@@ -1338,13 +1343,12 @@ fn collect_rust_params(params: Node<'_>, src: &str, local_types: &mut HashMap<St
         let Some(ty) = child.child_by_field_name("type") else {
             continue;
         };
-        let var_name = node_text(pat, src)
-            .trim()
-            .trim_start_matches("mut ")
-            .trim();
+        let var_name = node_text(pat, src).trim().trim_start_matches("mut ").trim();
         let ty_name = rust_base_type(ty, src);
         if !var_name.is_empty()
-            && var_name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            && var_name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
             && !ty_name.is_empty()
         {
             local_types.insert(var_name.to_owned(), ty_name);
@@ -1352,12 +1356,7 @@ fn collect_rust_params(params: Node<'_>, src: &str, local_types: &mut HashMap<St
     }
 }
 
-fn flatten_rust_use(
-    node: Node<'_>,
-    src: &str,
-    prefix: &str,
-    imports: &mut Vec<ParsedImport>,
-) {
+fn flatten_rust_use(node: Node<'_>, src: &str, prefix: &str, imports: &mut Vec<ParsedImport>) {
     if imports.len() >= 128 {
         return;
     }
@@ -1375,13 +1374,19 @@ fn flatten_rust_use(
             let name = node_text(node, src).trim();
             let full = join(prefix, name);
             let alias = full.rsplit("::").next().unwrap_or(&full).to_owned();
-            imports.push(ParsedImport { target: full, alias });
+            imports.push(ParsedImport {
+                target: full,
+                alias,
+            });
         }
         "scoped_identifier" => {
             let text = node_text(node, src).trim();
             let full = join(prefix, text);
             let alias = full.rsplit("::").next().unwrap_or(&full).to_owned();
-            imports.push(ParsedImport { target: full, alias });
+            imports.push(ParsedImport {
+                target: full,
+                alias,
+            });
         }
         "use_wildcard" => {
             let text = node_text(node, src).trim();
@@ -1576,7 +1581,16 @@ fn first_rust_arm_call(
                 if !field.is_empty()
                     && !matches!(
                         field,
-                        "send" | "clone" | "unwrap" | "ok" | "map" | "map_err" | "as_deref" | "as_str" | "to_owned" | "into"
+                        "send"
+                            | "clone"
+                            | "unwrap"
+                            | "ok"
+                            | "map"
+                            | "map_err"
+                            | "as_deref"
+                            | "as_str"
+                            | "to_owned"
+                            | "into"
                     )
                 {
                     let receiver = func_node
@@ -1868,11 +1882,12 @@ fn walk_rust_body(
     if node.kind() == "let_declaration"
         && let Some(pat) = node.child_by_field_name("pattern")
     {
-        let var_name = node_text(pat, src)
-            .trim()
-            .trim_start_matches("mut ")
-            .trim();
-        if !var_name.is_empty() && var_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        let var_name = node_text(pat, src).trim().trim_start_matches("mut ").trim();
+        if !var_name.is_empty()
+            && var_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
             if let Some(ty) = node.child_by_field_name("type") {
                 let ty_name = rust_base_type(ty, src);
                 if !ty_name.is_empty() {
@@ -2157,7 +2172,14 @@ fn extract_ts_top_level(node: Node<'_>, src: &str, lines: &[&str], out: &mut Par
             let mut calls = Vec::new();
             let mut seen = HashSet::new();
             if let Some(body_node) = body {
-                walk_ts_body(body_node, src, sym_idx, &mut calls, &mut seen, &mut out.routes);
+                walk_ts_body(
+                    body_node,
+                    src,
+                    sym_idx,
+                    &mut calls,
+                    &mut seen,
+                    &mut out.routes,
+                );
             }
             out.symbols.push(ParsedSymbol {
                 name: name.clone(),
@@ -2288,7 +2310,14 @@ fn extract_ts_top_level(node: Node<'_>, src: &str, lines: &[&str], out: &mut Par
                     let mut calls = Vec::new();
                     let mut seen = HashSet::new();
                     if let Some(body_node) = body {
-                        walk_ts_body(body_node, src, sym_idx, &mut calls, &mut seen, &mut out.routes);
+                        walk_ts_body(
+                            body_node,
+                            src,
+                            sym_idx,
+                            &mut calls,
+                            &mut seen,
+                            &mut out.routes,
+                        );
                     }
                     out.symbols.push(ParsedSymbol {
                         name: name.clone(),
@@ -2652,17 +2681,18 @@ fn walk_ts_body(
                             || lower.contains("request")
                             || lower.starts_with("api"))
                             && let Some(args) = node.child_by_field_name("arguments")
-                            && let Some(path) = first_ts_route_arg(args, src) {
-                                routes.push(ParsedRoute {
-                                    role: "client".into(),
-                                    method: "ANY".into(),
-                                    path,
-                                    symbol_index: Some(sym_idx),
-                                    handler_name: String::new(),
-                                    handler_qualifier: String::new(),
-                                    line,
-                                });
-                            }
+                            && let Some(path) = first_ts_route_arg(args, src)
+                        {
+                            routes.push(ParsedRoute {
+                                role: "client".into(),
+                                method: "ANY".into(),
+                                path,
+                                symbol_index: Some(sym_idx),
+                                handler_name: String::new(),
+                                handler_qualifier: String::new(),
+                                line,
+                            });
+                        }
                     }
                     "member_expression" => {
                         let prop = f
@@ -2747,7 +2777,10 @@ fn walk_ts_body(
                     (String::new(), raw.to_owned())
                 };
                 if comp.chars().next().is_some_and(char::is_uppercase)
-                    && !matches!(comp.as_str(), "Fragment" | "Suspense" | "Show" | "For" | "Switch" | "Match")
+                    && !matches!(
+                        comp.as_str(),
+                        "Fragment" | "Suspense" | "Show" | "For" | "Switch" | "Match"
+                    )
                 {
                     push_unique_call(
                         calls,
@@ -3121,13 +3154,7 @@ fn extract_json(root: Node<'_>, src: &str, out: &mut ParsedFile) {
     }
 }
 
-fn walk_json_object(
-    obj: Node<'_>,
-    src: &str,
-    prefix: &str,
-    depth: usize,
-    out: &mut ParsedFile,
-) {
+fn walk_json_object(obj: Node<'_>, src: &str, prefix: &str, depth: usize, out: &mut ParsedFile) {
     if depth > 4 || out.symbols.len() >= MAX_JSON_SYMBOLS {
         return;
     }

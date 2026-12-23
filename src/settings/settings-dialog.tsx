@@ -438,7 +438,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
           </View>
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.archive")} testID="settings-page-archive" style={{ display: page() === "archive" ? "flex" : "none" }}>
             {props.sessions === undefined ? <EmptyState icon="archive" title={t("settings.archive.unavailable")} /> : <>
-              <Input testID="settings-archive-search" accessibilityLabel={t("settings.archive.searchLabel")} class={`${FIELD} mb-3`} placeholder={t("settings.archive.searchPlaceholder")} value={archiveSearch()} onChange={({ value }) => { archiveSearch.set(value); archiveLimit.set(40); }} />
+              <Input testID="settings-archive-search" accessibilityLabel={t("settings.archive.searchLabel")} autoCorrect={false} class={`${FIELD} mb-3`} placeholder={t("settings.archive.searchPlaceholder")} value={archiveSearch()} onChange={({ value }) => { archiveSearch.set(value); archiveLimit.set(40); }} />
               {!!archiveError() && <Text role="alert" class="mb-3 text-xs text-destructive">{archiveError()}</Text>}
               {!!archiveSaved() && <Text accessibilityLiveRegion="polite" class="mb-3 text-xs text-muted-foreground">{archiveSaved()}</Text>}
               <Each of={archived().slice(0, archiveLimit())} key={(session) => session.id}>

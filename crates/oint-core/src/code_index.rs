@@ -123,7 +123,8 @@ impl Workbench {
     ) -> Result<ProjectIndexConfigRecord> {
         validate_id(project_id, "project id")?;
         let encoded = encode_ignores(extra_ignores)?;
-        let clamped_bytes = max_file_bytes.clamp(MIN_INDEX_MAX_FILE_BYTES, MAX_INDEX_MAX_FILE_BYTES);
+        let clamped_bytes =
+            max_file_bytes.clamp(MIN_INDEX_MAX_FILE_BYTES, MAX_INDEX_MAX_FILE_BYTES);
         let timestamp = now_millis();
         let connection = self.lock_connection()?;
         if !exists(

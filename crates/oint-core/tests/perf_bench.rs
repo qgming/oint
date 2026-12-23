@@ -124,8 +124,11 @@ fn bench_session_lookup_and_reads() {
         let turn = wb
             .start_turn(&target_session, &format!("cmd-{t}"), "question")
             .unwrap();
-        wb.append_text(&turn.id, "Here is a detailed response with markdown and code.")
-            .unwrap();
+        wb.append_text(
+            &turn.id,
+            "Here is a detailed response with markdown and code.",
+        )
+        .unwrap();
         wb.update_tool(
             &turn.id,
             ToolUpdate {
@@ -221,7 +224,11 @@ fn bench_startup_reopen() {
         samples.push(t.elapsed());
         drop(wb);
     }
-    let avg_ms = samples.iter().map(|d| d.as_secs_f64() * 1000.0).sum::<f64>() / samples.len() as f64;
+    let avg_ms = samples
+        .iter()
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .sum::<f64>()
+        / samples.len() as f64;
     println!("[BENCH] workbench_open (avg of 5): {:.2} ms", avg_ms);
     cleanup(&dir);
 }

@@ -574,5 +574,4 @@ impl Workbench {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(approvals)
     }
-
 }

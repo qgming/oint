@@ -14,16 +14,16 @@ use oint_core::{ProjectIndexConfigRecord, Workbench};
 use oint_index::{
     ExploreParams, FileLineRange, GrepParams, IndexProgress, IndexRunReport, ProjectIndexConfig,
     SearchParams, clear_project_index, count_stale_files, format_batch_symbols_compact,
-    format_call_graph_compact, format_explore_compact, format_grep_compact,
-    format_impact_compact, format_outline_compact, format_overview_compact, format_search_compact,
-    format_symbol_compact, is_schema_current, project_db_path, query_batch_symbols,
-    query_call_graph, query_explore, query_grep, query_impact, query_outline_filtered,
-    query_overview, query_search_with_root, query_symbol_detail_range, read_summary, run_index,
+    format_call_graph_compact, format_explore_compact, format_grep_compact, format_impact_compact,
+    format_outline_compact, format_overview_compact, format_search_compact, format_symbol_compact,
+    is_schema_current, project_db_path, query_batch_symbols, query_call_graph, query_explore,
+    query_grep, query_impact, query_outline_filtered, query_overview, query_search_with_root,
+    query_symbol_detail_range, read_summary, run_index,
 };
 use serde_json::Value;
 
-use crate::code_index_dto::*;
 use super::ActorWake;
+use crate::code_index_dto::*;
 
 const DEFAULT_AGENT_MAX_CHARS: usize = 6000;
 const DEFAULT_SYMBOL_MAX_CHARS: usize = 10_000;
@@ -152,9 +152,7 @@ impl CodeIndexRuntime {
         project_id: &str,
         check_stale: bool,
     ) -> Result<ProjectIndexStatusView, String> {
-        let root = store
-            .project_path(project_id)
-            .map_err(|e| e.to_string())?;
+        let root = store.project_path(project_id).map_err(|e| e.to_string())?;
         let record = store
             .project_index_config(project_id)
             .map_err(|e| e.to_string())?;
@@ -216,9 +214,7 @@ impl CodeIndexRuntime {
         if self.jobs.contains_key(project_id) {
             return self.status(store, project_id, false);
         }
-        let root = store
-            .project_path(project_id)
-            .map_err(|e| e.to_string())?;
+        let root = store.project_path(project_id).map_err(|e| e.to_string())?;
         let record = store
             .project_index_config(project_id)
             .map_err(|e| e.to_string())?;
@@ -344,7 +340,12 @@ fn parse_string_list(value: Option<&Value>) -> Vec<String> {
 fn parse_i64_list(value: Option<&Value>) -> Vec<i64> {
     value
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_i64).filter(|v| *v > 0).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_i64)
+                .filter(|v| *v > 0)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -395,9 +396,15 @@ pub(super) fn execute_agent_tool(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or("缺少 action 参数（支持 explore / grep / batch_symbols / impact / search / outline / symbol / call_graph / overview / status / reindex）。")?;
-    let explicit_limit = input.get("limit").and_then(Value::as_u64).map(|v| v as usize);
+    let explicit_limit = input
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
     let limit = explicit_limit.unwrap_or(15);
-    let explicit_max_chars = input.get("maxChars").and_then(Value::as_u64).map(|v| v as usize);
+    let explicit_max_chars = input
+        .get("maxChars")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
     let effective_default = match action {
         "explore" => default_max_chars.max(DEFAULT_EXPLORE_MAX_CHARS),
         "batch_symbols" => default_max_chars.max(DEFAULT_BATCH_MAX_CHARS),
@@ -459,7 +466,10 @@ pub(super) fn execute_agent_tool(
                 .collect();
             let mut excl_parts = Vec::new();
             if !summary.excluded_submodules.is_empty() {
-                excl_parts.push(format!("submodules=[{}]", summary.excluded_submodules.join(", ")));
+                excl_parts.push(format!(
+                    "submodules=[{}]",
+                    summary.excluded_submodules.join(", ")
+                ));
             }
             if !summary.excluded_dirs.is_empty() {
                 excl_parts.push(format!("dirs=[{}]", summary.excluded_dirs.join(", ")));
@@ -479,7 +489,11 @@ pub(super) fn execute_agent_tool(
                 stale,
                 (summary.db_bytes / 1024).max(1),
                 summary.last_duration_ms.unwrap_or(0),
-                if langs.is_empty() { "none".into() } else { langs.join(", ") }
+                if langs.is_empty() {
+                    "none".into()
+                } else {
+                    langs.join(", ")
+                }
             ))
         }
         "reindex" => {
@@ -488,7 +502,11 @@ pub(super) fn execute_agent_tool(
             let report = run_index(root, db_path, config, full, &cancel, |_| {})?;
             Ok(format!(
                 "Code Index {} completed in {} ms: {} total files ({} indexed, {} unchanged, {} removed, {} skipped), {} symbols, {} resolved / {} total edges.",
-                if full { "full rebuild" } else { "incremental sync" },
+                if full {
+                    "full rebuild"
+                } else {
+                    "incremental sync"
+                },
                 report.duration_ms,
                 report.total_files,
                 report.indexed_files,

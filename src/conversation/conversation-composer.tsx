@@ -199,6 +199,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           testID="message-input"
           ref={(ref) => { input = ref; }}
           multiline
+          autoCorrect={false}
           submitBehavior="submit"
           pasteMaxSize={MAX_ATTACHMENT_BYTES}
           class="min-h-14 max-h-64 bg-transparent px-3 pt-3 pb-1.5 text-sm leading-5"

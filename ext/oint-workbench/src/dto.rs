@@ -99,6 +99,7 @@ pub struct AgentCatalog {
     pub backends: Vec<BackendView>,
     pub default_backend: String,
     pub default_permission_mode: String,
+    #[prop(ts = "\"native\"")]
     pub execution_mode: String,
 }
 

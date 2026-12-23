@@ -1450,7 +1450,10 @@ impl Actor {
                 check_stale,
                 reply,
             } => {
-                let _ = reply.send(self.code_index.status(&self.store, &project_id, check_stale));
+                let _ = reply.send(
+                    self.code_index
+                        .status(&self.store, &project_id, check_stale),
+                );
             }
             Command::CodeIndexStart {
                 project_id,

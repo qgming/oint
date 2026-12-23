@@ -1,7 +1,7 @@
 {
   "name": "Oint",
   "id": "com.qgming.oint",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "build": 1,
   "icon": "assets/branding/oint.png",
   "appearance": "system",
@@ -35,6 +35,12 @@
   },
   "application": {
     "quitMode": "lastWindowClosed"
+  },
+  "windows": {
+    "removeOnUninstall": [
+      "workbench/code-index",
+      "workbench/attachments"
+    ]
   },
   "window": {
     "title": "Oint",

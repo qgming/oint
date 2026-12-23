@@ -229,6 +229,7 @@ export function TeamSurface(props: TeamSurfaceProps) {
               <Icon name="search" size={12} class="text-muted-foreground" />
               <Input
                 testID="swarm-board-search"
+                autoCorrect={false}
                 class="min-w-0 flex-1 text-xs"
                 placeholder={text().searchBoardPlaceholder}
                 value={boardQuery()}

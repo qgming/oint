@@ -776,9 +776,11 @@ impl Actor {
                             connection.approvals.insert(approval.id, request);
                         }
                         NativeEvent::PermissionRevoked { request_id } => {
-                            if let Some(id) = connection.approvals.iter().find_map(|(key, value)| {
-                                (value.request_id == request_id).then(|| key.clone())
-                            }) {
+                            if let Some(id) =
+                                connection.approvals.iter().find_map(|(key, value)| {
+                                    (value.request_id == request_id).then(|| key.clone())
+                                })
+                            {
                                 self.store
                                     .revoke_approval(&id, turn?)
                                     .map_err(|error| error.to_string())?;

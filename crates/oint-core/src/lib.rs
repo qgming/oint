@@ -41,10 +41,10 @@ mod kanban;
 pub use kanban::KanbanSessionSpec;
 mod native_context;
 pub use native_context::{NativeContextHistory, NativeContextMessage};
+mod blobs;
 mod native_transcript;
 mod persistent;
 mod project_icons;
-mod blobs;
 mod schema;
 mod timeline;
 mod turns;
@@ -966,7 +966,9 @@ fn insert_message_chunks(
 
 fn next_sequence(connection: &impl Deref<Target = Connection>, session_id: &str) -> Result<i64> {
     let sequence: i64 = connection
-        .prepare_cached("SELECT COALESCE(MAX(sequence), 0) + 1 FROM messages WHERE session_id = ?1")?
+        .prepare_cached(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM messages WHERE session_id = ?1",
+        )?
         .query_row([session_id], |row| row.get(0))?;
     Ok(sequence)
 }
@@ -1058,7 +1060,9 @@ struct TurnState {
 
 fn load_turn_state(transaction: &Transaction<'_>, turn_id: &str) -> Result<Option<TurnState>> {
     Ok(transaction
-        .prepare_cached("SELECT id, session_id, status, assistant_message_id FROM turns WHERE id = ?1")?
+        .prepare_cached(
+            "SELECT id, session_id, status, assistant_message_id FROM turns WHERE id = ?1",
+        )?
         .query_row([turn_id], |row| {
             Ok(TurnState {
                 session_id: row.get(1)?,

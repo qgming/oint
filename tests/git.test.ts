@@ -15,9 +15,14 @@ test("Git and Diff load on demand and keep index, working tree and combined prev
   expect(model.patches).toHaveLength(0);
   await app.press("id:git-file-staged-src/a.ts");
   await app.waitFor("id:git-patch");
+  await app.waitFor("id:git-prev-hunk");
+  await app.waitFor("id:git-next-hunk");
+  await app.press("id:git-next-hunk");
+  await app.press("id:git-prev-hunk");
   await app.press("id:git-layout");
   expect(app.accessibility("id:git-layout")?.selected).toBe(true);
   await app.press("id:git-back");
+  expect(app.shows("id:git-next-hunk")).toBe(false);
   await app.press("id:git-file-changes-src/a.ts");
   await app.waitFor("id:git-patch");
   await app.press("id:inspector-add-surface");

@@ -167,3 +167,41 @@ test("updates without native install support open a browser without downloading"
   expect(calls.stages).toBe(0);
   controller.dispose();
 });
+
+test("restart resets to available and prompts redownload on ERR_NSH_UPDATE_NOT_DOWNLOADED", async () => {
+  let failRestart = true;
+  const { controller, calls } = controllerFixture({
+    restart: async () => {
+      calls.restarts += 1;
+      if (failRestart) throw Object.assign(new Error("update not downloaded"), { code: "ERR_NSH_UPDATE_NOT_DOWNLOADED" });
+    },
+  });
+  await controller.check();
+  await controller.download();
+  expect(controller.status()).toBe("readyOnQuit");
+  await controller.restart();
+  expect(controller.status()).toBe("available");
+  expect(controller.progress()).toBe(null);
+  expect(controller.error()).toContain("重新下载");
+  failRestart = false;
+  await controller.download();
+  expect(controller.status()).toBe("readyOnQuit");
+  expect(controller.error()).toBe("");
+  await controller.restart();
+  expect(calls.restarts).toBe(2);
+  controller.dispose();
+});
+
+test("installOnQuit resets to available when nested cause reports ERR_NSH_UPDATE_NOT_DOWNLOADED", async () => {
+  const { controller } = controllerFixture({
+    stage: async () => {
+      throw Object.assign(new Error("stage failed"), { cause: { code: "ERR_NSH_UPDATE_NOT_DOWNLOADED" } });
+    },
+  });
+  await controller.check();
+  await controller.download();
+  expect(controller.status()).toBe("available");
+  expect(controller.progress()).toBe(null);
+  expect(controller.error()).toContain("重新下载");
+  controller.dispose();
+});

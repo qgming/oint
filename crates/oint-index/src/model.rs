@@ -367,4 +367,3 @@ pub struct ExploreResult {
     pub slices: Vec<ExploreCodeSlice>,
     pub related: Vec<ExploreRelatedSymbol>,
 }
-

@@ -23,7 +23,7 @@ export function AntigravitySettings(props: {
     </SettingRow>
     {magpie() && <View class="gap-2">
       <Text class="text-xs">{t("settings.antigravity.magpiePath")}</Text>
-      <Input testID="magpie-path" accessibilityLabel={t("settings.antigravity.magpiePath")} class={FIELD} placeholder={t("settings.antigravity.magpiePlaceholder")} value={props.path} disabled={props.disabled} onChange={({ value }) => props.onPath(value)} onSubmit={props.onSave} />
+      <Input testID="magpie-path" accessibilityLabel={t("settings.antigravity.magpiePath")} autoCorrect={false} class={FIELD} placeholder={t("settings.antigravity.magpiePlaceholder")} value={props.path} disabled={props.disabled} onChange={({ value }) => props.onPath(value)} onSubmit={props.onSave} />
     </View>}
   </View>;
 }

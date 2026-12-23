@@ -282,4 +282,3 @@ pub(crate) fn recover_active_work(connection: &Connection) -> Result<()> {
     transaction.commit()?;
     Ok(())
 }
-

@@ -646,7 +646,11 @@ fn scan_calls_in_range(
                 while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                     j += 1;
                 }
-                if j + 2 < bytes.len() && bytes[j] == b':' && bytes[j + 1] == b':' && bytes[j + 2] == b'<' {
+                if j + 2 < bytes.len()
+                    && bytes[j] == b':'
+                    && bytes[j + 1] == b':'
+                    && bytes[j + 2] == b'<'
+                {
                     let mut depth = 0i32;
                     j += 2;
                     while j < bytes.len() {
@@ -666,23 +670,27 @@ fn scan_calls_in_range(
                         j += 1;
                     }
                 }
-                if j < bytes.len() && bytes[j] == b'('
-                    && ident.len() >= 2 && ident != self_name && !is_keyword(ident) {
-                        let (qualifier, call_style) = detect_call_context(line, start);
-                        let key = (ident.to_owned(), qualifier.clone(), call_style);
-                        if seen.insert(key) {
-                            calls.push(ParsedCall {
-                                name: ident.to_owned(),
-                                qualifier,
-                                call_style: call_style.to_owned(),
-                                edge_kind: "calls".into(),
-                                line: line_no,
-                            });
-                            if calls.len() >= 256 {
-                                return calls;
-                            }
+                if j < bytes.len()
+                    && bytes[j] == b'('
+                    && ident.len() >= 2
+                    && ident != self_name
+                    && !is_keyword(ident)
+                {
+                    let (qualifier, call_style) = detect_call_context(line, start);
+                    let key = (ident.to_owned(), qualifier.clone(), call_style);
+                    if seen.insert(key) {
+                        calls.push(ParsedCall {
+                            name: ident.to_owned(),
+                            qualifier,
+                            call_style: call_style.to_owned(),
+                            edge_kind: "calls".into(),
+                            line: line_no,
+                        });
+                        if calls.len() >= 256 {
+                            return calls;
                         }
                     }
+                }
             } else {
                 i += 1;
             }
@@ -701,7 +709,12 @@ fn find_brace_end(cleaned_lines: &[String], start_idx: usize, base_depth: i32) -
     let mut paren_depth: i32 = 0;
     let mut opened = false;
     let max_scan = (start_idx + 1200).min(cleaned_lines.len());
-    for (idx, line) in cleaned_lines.iter().enumerate().take(max_scan).skip(start_idx) {
+    for (idx, line) in cleaned_lines
+        .iter()
+        .enumerate()
+        .take(max_scan)
+        .skip(start_idx)
+    {
         let mut saw_top_semicolon = false;
         for ch in line.chars() {
             if !opened {
@@ -848,10 +861,7 @@ fn build_signature(lines: &[&str], idx: usize) -> String {
             }
             joined.push(' ');
             joined.push_str(t);
-            if find_top_level_open_brace(&joined).is_some()
-                || t.contains(';')
-                || t.contains("=>")
-            {
+            if find_top_level_open_brace(&joined).is_some() || t.contains(';') || t.contains("=>") {
                 break;
             }
         }
@@ -882,7 +892,9 @@ fn extract_brace_import(language: &str, trimmed_raw: &str) -> Option<String> {
         }
         "c" | "cpp" => {
             if let Some(rest) = trimmed_raw.strip_prefix("#include") {
-                let target = rest.trim().trim_matches(|c| c == '"' || c == '<' || c == '>');
+                let target = rest
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '<' || c == '>');
                 if !target.is_empty() {
                     return Some(target.to_owned());
                 }
@@ -957,7 +969,9 @@ fn match_brace_declaration(
                 && !trimmed.ends_with(';')
             {
                 let before = s[..paren_idx].trim();
-                let name = before.split(|c: char| c.is_whitespace() || c == '*' || c == '&' || c == ':').next_back()?;
+                let name = before
+                    .split(|c: char| c.is_whitespace() || c == '*' || c == '&' || c == ':')
+                    .next_back()?;
                 if extract_ident(name) == Some(name)
                     && !is_keyword(name)
                     && before.contains(char::is_whitespace)
@@ -1140,7 +1154,11 @@ fn parse_ruby(lines: &[&str]) -> ParsedFile {
     let mut symbols = Vec::new();
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        for (prefix, kind) in [("class ", "class"), ("module ", "module"), ("def ", "function")] {
+        for (prefix, kind) in [
+            ("class ", "class"),
+            ("module ", "module"),
+            ("def ", "function"),
+        ] {
             if let Some(rest) = trimmed.strip_prefix(prefix) {
                 let target = rest.trim_start_matches("self.");
                 if let Some(name) = extract_ident(target) {
@@ -1244,10 +1262,11 @@ fn validate_id(id: &str) -> bool {
         assert_eq!(find.qualified_name, "AccountService::find_user");
         assert_eq!(find.kind, "method");
         assert!(find.doc_summary.contains("Finds a user by ID"));
-        assert!(find
-            .calls
-            .iter()
-            .any(|c| c.name == "validate_id" && c.call_style == "free"));
+        assert!(
+            find.calls
+                .iter()
+                .any(|c| c.name == "validate_id" && c.call_style == "free")
+        );
     }
 
     #[test]
@@ -1264,15 +1283,34 @@ export function BuiltinTools(props: { actions: string }) {
 }
 "#;
         let parsed_ts = parse_source("typescript", ts);
-        let ts_targets: Vec<&str> = parsed_ts.imports.iter().map(|i| i.target.as_str()).collect();
-        assert_eq!(ts_targets, vec!["nsh"]);
-        assert!(parsed_ts.symbols.iter().any(|s| s.name == "WidgetProps" && s.kind == "interface"));
-        let render = parsed_ts.symbols.iter().find(|s| s.name == "renderWidget").unwrap();
-        assert!(render
-            .calls
+        let ts_targets: Vec<&str> = parsed_ts
+            .imports
             .iter()
-            .any(|c| c.name == "buildLayout" && c.call_style == "free"));
-        let builtin = parsed_ts.symbols.iter().find(|s| s.name == "BuiltinTools").unwrap();
+            .map(|i| i.target.as_str())
+            .collect();
+        assert_eq!(ts_targets, vec!["nsh"]);
+        assert!(
+            parsed_ts
+                .symbols
+                .iter()
+                .any(|s| s.name == "WidgetProps" && s.kind == "interface")
+        );
+        let render = parsed_ts
+            .symbols
+            .iter()
+            .find(|s| s.name == "renderWidget")
+            .unwrap();
+        assert!(
+            render
+                .calls
+                .iter()
+                .any(|c| c.name == "buildLayout" && c.call_style == "free")
+        );
+        let builtin = parsed_ts
+            .symbols
+            .iter()
+            .find(|s| s.name == "BuiltinTools")
+            .unwrap();
         assert_eq!(builtin.end_line - builtin.start_line, 3);
         assert!(builtin.signature.contains("actions: string"));
 
@@ -1285,7 +1323,11 @@ class Indexer:
         return scan_files(root)
 "#;
         let parsed_py = parse_source("python", py);
-        let py_targets: Vec<&str> = parsed_py.imports.iter().map(|i| i.target.as_str()).collect();
+        let py_targets: Vec<&str> = parsed_py
+            .imports
+            .iter()
+            .map(|i| i.target.as_str())
+            .collect();
         assert_eq!(py_targets, vec!["os"]);
         let run = parsed_py.symbols.iter().find(|s| s.name == "run").unwrap();
         assert_eq!(run.qualified_name, "Indexer.run");
@@ -1306,21 +1348,23 @@ impl Repo {
 "#;
         let parsed = parse_source("rust", src);
         let work = parsed.symbols.iter().find(|s| s.name == "work").unwrap();
-        assert!(work
-            .calls
-            .iter()
-            .any(|c| c.name == "prepare" && c.qualifier == "self" && c.call_style == "method"));
-        assert!(work
-            .calls
-            .iter()
-            .any(|c| c.name == "prepare" && c.qualifier == "Connection" && c.call_style == "method"));
-        assert!(work
-            .calls
-            .iter()
-            .any(|c| c.name == "prepare" && c.qualifier == "Store" && c.call_style == "scoped"));
-        assert!(work
-            .calls
-            .iter()
-            .any(|c| c.name == "free_prepare" && c.qualifier.is_empty() && c.call_style == "free"));
+        assert!(
+            work.calls
+                .iter()
+                .any(|c| c.name == "prepare" && c.qualifier == "self" && c.call_style == "method")
+        );
+        assert!(work.calls.iter().any(|c| c.name == "prepare"
+            && c.qualifier == "Connection"
+            && c.call_style == "method"));
+        assert!(
+            work.calls
+                .iter()
+                .any(|c| c.name == "prepare" && c.qualifier == "Store" && c.call_style == "scoped")
+        );
+        assert!(
+            work.calls.iter().any(|c| c.name == "free_prepare"
+                && c.qualifier.is_empty()
+                && c.call_style == "free")
+        );
     }
 }

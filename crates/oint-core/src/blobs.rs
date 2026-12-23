@@ -95,5 +95,4 @@ impl Workbench {
         file.read_exact(&mut output)?;
         Ok(output)
     }
-
 }

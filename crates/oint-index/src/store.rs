@@ -386,7 +386,10 @@ fn parse_gitmodules_paths(root: &Path) -> HashSet<String> {
 
 /// Collects actual existing excluded submodules (nested `.git` / `.gitmodules`)
 /// and top-level ignored directories present under `root` for transparent reporting.
-fn collect_excluded_entries(root: &Path, config: &ProjectIndexConfig) -> (Vec<String>, Vec<String>) {
+fn collect_excluded_entries(
+    root: &Path,
+    config: &ProjectIndexConfig,
+) -> (Vec<String>, Vec<String>) {
     let mut submodules = HashSet::<String>::new();
     let mut dirs = HashSet::<String>::new();
 
@@ -1011,7 +1014,8 @@ fn index_single_file(
 
     if parsed.symbols.is_empty() {
         let chunks = slice_line_chunks(&lines, 1, lines.len() as u32, 8_000, 4);
-        let file_label = code_search_terms(file.rel_path.rsplit('/').next().unwrap_or(&file.rel_path));
+        let file_label =
+            code_search_terms(file.rel_path.rsplit('/').next().unwrap_or(&file.rel_path));
         for chunk in chunks {
             tx.execute(
                 "INSERT INTO chunks_fts(file_id, symbol_id, rel_path, symbol_name, signature, body)
@@ -1189,7 +1193,11 @@ fn discover_go_modules(root: &Path) -> Vec<GoModuleRoot> {
         for line in raw.lines() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("module ") {
-                let mod_path = rest.split_whitespace().next().unwrap_or("").trim_matches('"');
+                let mod_path = rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches('"');
                 if !mod_path.is_empty() {
                     mods.push(GoModuleRoot {
                         subdir,
@@ -1262,8 +1270,7 @@ fn ts_import_matches_file(src_dir: &str, import_target: &str, cand_rel_path: &st
         .or_else(|| resolved.strip_suffix(".tsx"))
         .or_else(|| resolved.strip_suffix(".jsx"))
         .unwrap_or(&resolved);
-    cand_no_ext == resolved_no_ext
-        || cand_no_ext == format!("{resolved_no_ext}/index")
+    cand_no_ext == resolved_no_ext || cand_no_ext == format!("{resolved_no_ext}/index")
 }
 
 fn languages_compatible(a: &str, b: &str) -> bool {
@@ -1284,14 +1291,19 @@ fn build_file_scope(rel_path: String, language: String, package_name: String) ->
         String::new()
     };
     let (package_scope, package_ident) = if parts.len() >= 2
-        && matches!(parts[0], "crates" | "packages" | "ext" | "apps" | "libs" | "services")
-    {
+        && matches!(
+            parts[0],
+            "crates" | "packages" | "ext" | "apps" | "libs" | "services"
+        ) {
         (
             format!("{}/{}", parts[0], parts[1]),
             parts[1].replace('-', "_").to_lowercase(),
         )
     } else if parts.len() >= 2 {
-        (parts[0].to_owned(), parts[0].replace('-', "_").to_lowercase())
+        (
+            parts[0].to_owned(),
+            parts[0].replace('-', "_").to_lowercase(),
+        )
     } else {
         (".".to_owned(), String::new())
     };
@@ -1545,8 +1557,7 @@ fn resolve_call_edges(conn: &mut Connection, root: &Path) -> Result<(), String> 
             })
             .map_err(|e| format!("查询导入作用域失败：{e}"))?;
         for row in rows {
-            let (file_id, target, alias) =
-                row.map_err(|e| format!("解析导入作用域失败：{e}"))?;
+            let (file_id, target, alias) = row.map_err(|e| format!("解析导入作用域失败：{e}"))?;
             file_imports
                 .entry(file_id)
                 .or_default()
@@ -1622,9 +1633,9 @@ fn resolve_call_edges(conn: &mut Connection, root: &Path) -> Result<(), String> 
     let mut rust_callables_by_name = HashMap::<String, Vec<usize>>::new();
     for (idx, sym) in symbols.iter().enumerate() {
         if matches!(sym.kind.as_str(), "method" | "function")
-            && files.get(&sym.file_id).is_some_and(|f| {
-                f.language == "rust" && !is_test_file_path(&f.rel_path)
-            })
+            && files
+                .get(&sym.file_id)
+                .is_some_and(|f| f.language == "rust" && !is_test_file_path(&f.rel_path))
         {
             rust_callables_by_name
                 .entry(sym.name.clone())
@@ -1634,17 +1645,22 @@ fn resolve_call_edges(conn: &mut Connection, root: &Path) -> Result<(), String> 
     }
 
     let empty_imports: Vec<(String, String)> = Vec::new();
-    let mut resolved = Vec::<(i64, Option<i64>, &'static str, Option<&'static str>)>::with_capacity(
-        edges.len(),
-    );
+    let mut resolved =
+        Vec::<(i64, Option<i64>, &'static str, Option<&'static str>)>::with_capacity(edges.len());
 
     for edge in &edges {
         let Some(src_file) = files.get(&edge.src_file_id) else {
             resolved.push((edge.id, None, "low", None));
             continue;
         };
-        let reset_ffi = if edge.kind == "ffi" { Some("calls") } else { None };
-        let imports = file_imports.get(&edge.src_file_id).unwrap_or(&empty_imports);
+        let reset_ffi = if edge.kind == "ffi" {
+            Some("calls")
+        } else {
+            None
+        };
+        let imports = file_imports
+            .get(&edge.src_file_id)
+            .unwrap_or(&empty_imports);
         let src_parent = src_parents
             .get(&edge.src_symbol_id)
             .map(String::as_str)
@@ -1784,7 +1800,9 @@ fn resolve_call_edges(conn: &mut Connection, root: &Path) -> Result<(), String> 
             .prepare("UPDATE edges SET dst_symbol_id = ?1, confidence = ?2 WHERE id = ?3")
             .map_err(|e| format!("准备调用边更新失败：{e}"))?;
         let mut update_kind_stmt = tx
-            .prepare("UPDATE edges SET dst_symbol_id = ?1, confidence = ?2, kind = ?3 WHERE id = ?4")
+            .prepare(
+                "UPDATE edges SET dst_symbol_id = ?1, confidence = ?2, kind = ?3 WHERE id = ?4",
+            )
             .map_err(|e| format!("准备 FFI 调用边更新失败：{e}"))?;
         for (edge_id, dst_id, confidence, new_kind) in resolved {
             if let Some(kind) = new_kind {
@@ -1810,7 +1828,8 @@ fn resolve_call_edges(conn: &mut Connection, root: &Path) -> Result<(), String> 
     }
     synthesize_route_edges(&tx, &files, &symbols, &by_name)?;
     compute_symbol_pagerank(&tx)?;
-    tx.commit().map_err(|e| format!("提交调用链关联失败：{e}"))?;
+    tx.commit()
+        .map_err(|e| format!("提交调用链关联失败：{e}"))?;
     Ok(())
 }
 
@@ -1829,7 +1848,10 @@ fn camel_to_snake_ident(name: &str) -> Option<String> {
             if idx > 0 {
                 let prev = chars[idx - 1];
                 let next_is_lower = chars.get(idx + 1).is_some_and(|c| c.is_ascii_lowercase());
-                if prev.is_ascii_lowercase() || prev.is_ascii_digit() || (prev.is_ascii_uppercase() && next_is_lower) {
+                if prev.is_ascii_lowercase()
+                    || prev.is_ascii_digit()
+                    || (prev.is_ascii_uppercase() && next_is_lower)
+                {
                     out.push('_');
                     has_upper = true;
                 }
@@ -1905,12 +1927,13 @@ fn compute_file_importer_counts(
                     .push(fid);
             }
             if info.rel_path.ends_with("/mod.rs")
-                && let Some(parent_dir) = info.dir.rsplit('/').next() {
-                    rust_crate_mod_files
-                        .entry((crate_prefix.to_owned(), parent_dir.to_ascii_lowercase()))
-                        .or_default()
-                        .push(fid);
-                }
+                && let Some(parent_dir) = info.dir.rsplit('/').next()
+            {
+                rust_crate_mod_files
+                    .entry((crate_prefix.to_owned(), parent_dir.to_ascii_lowercase()))
+                    .or_default()
+                    .push(fid);
+            }
             if info.rel_path.ends_with("/lib.rs") {
                 rust_crate_mod_files
                     .entry((crate_prefix.to_owned(), "lib".into()))
@@ -2133,8 +2156,7 @@ fn synthesize_route_edges(
     // 1. Cross-language HTTP route synthesis (client -> server)
     let mut server_by_path = HashMap::<String, Vec<(String, i64, String)>>::new();
     for ep in endpoints.iter().filter(|e| e.role == "server") {
-        let handler_id = resolve_route_handler_symbol(ep, files, symbols, by_name)
-            .or(ep.symbol_id);
+        let handler_id = resolve_route_handler_symbol(ep, files, symbols, by_name).or(ep.symbol_id);
         if let Some(hid) = handler_id {
             server_by_path
                 .entry(ep.path_norm.clone())
@@ -2192,8 +2214,7 @@ fn synthesize_route_edges(
     // 2. Rust enum command dispatch synthesis (dispatch_send -> dispatch_recv handler)
     let mut recv_by_variant = HashMap::<String, Vec<i64>>::new();
     for ep in endpoints.iter().filter(|e| e.role == "dispatch_recv") {
-        let handler_id = resolve_route_handler_symbol(ep, files, symbols, by_name)
-            .or(ep.symbol_id);
+        let handler_id = resolve_route_handler_symbol(ep, files, symbols, by_name).or(ep.symbol_id);
         if let Some(hid) = handler_id {
             let list = recv_by_variant.entry(ep.raw_path.clone()).or_default();
             if !list.contains(&hid) {
@@ -2339,11 +2360,7 @@ fn compute_symbol_pagerank(tx: &Transaction<'_>) -> Result<(), String> {
         std::mem::swap(&mut rank, &mut next);
     }
 
-    let max_rank = rank
-        .iter()
-        .copied()
-        .fold(0.0f64, f64::max)
-        .max(1e-12);
+    let max_rank = rank.iter().copied().fold(0.0f64, f64::max).max(1e-12);
 
     let mut upd = tx
         .prepare("UPDATE symbols SET pagerank = ?1 WHERE id = ?2")
@@ -2453,7 +2470,10 @@ fn resolve_single_edge(
     if edge.kind == "renders" || style == "jsx" {
         let mut scored: Vec<(i32, i64, &'static str)> = Vec::new();
         for cand in cands {
-            if !matches!(cand.kind.as_str(), "function" | "class" | "const" | "method") {
+            if !matches!(
+                cand.kind.as_str(),
+                "function" | "class" | "const" | "method"
+            ) {
                 continue;
             }
             let Some(cand_file) = files.get(&cand.file_id) else {
@@ -2479,7 +2499,10 @@ fn resolve_single_edge(
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         if let Some(&(top, id, conf)) = scored.first() {
-            if scored.get(1).is_some_and(|&(s2, _, _)| s2 == top && top < 100) {
+            if scored
+                .get(1)
+                .is_some_and(|&(s2, _, _)| s2 == top && top < 100)
+            {
                 return None;
             }
             return Some((id, conf));
@@ -2507,7 +2530,11 @@ fn resolve_single_edge(
             if let Some(ref rel_dir) = target_rel_dir {
                 if cand_file.dir.eq_ignore_ascii_case(rel_dir) {
                     let kind_bonus = if is_type_ref {
-                        if matches!(cand.kind.as_str(), "struct" | "interface") { 10 } else { 5 }
+                        if matches!(cand.kind.as_str(), "struct" | "interface") {
+                            10
+                        } else {
+                            5
+                        }
                     } else if cand.kind == "function" {
                         10
                     } else {
@@ -2526,7 +2553,10 @@ fn resolve_single_edge(
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         if let Some(&(top, id, conf)) = scored.first() {
-            if scored.get(1).is_some_and(|&(s2, _, _)| s2 == top && top < 100) {
+            if scored
+                .get(1)
+                .is_some_and(|&(s2, _, _)| s2 == top && top < 100)
+            {
                 return None;
             }
             return Some((id, conf));
@@ -2588,7 +2618,10 @@ fn resolve_single_edge(
                 .collect();
             scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
             if let Some(&(top_score, id)) = scored.first() {
-                if scored.get(1).is_some_and(|&(s2, _)| s2 == top_score && top_score < 100) {
+                if scored
+                    .get(1)
+                    .is_some_and(|&(s2, _)| s2 == top_score && top_score < 100)
+                {
                     return None;
                 }
                 return Some((id, "high"));
@@ -2654,7 +2687,10 @@ fn resolve_single_edge(
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         if let Some(&(top_score, id, conf)) = scored.first() {
-            if scored.get(1).is_some_and(|&(s2, _, _)| s2 == top_score && top_score < 100) {
+            if scored
+                .get(1)
+                .is_some_and(|&(s2, _, _)| s2 == top_score && top_score < 100)
+            {
                 return None;
             }
             return Some((id, conf));
@@ -2704,10 +2740,24 @@ fn resolve_single_edge(
             }
 
             if exact_type_match && (same_file || same_go_pkg || same_pkg || imported) {
-                let score = 110 + if same_file { 20 } else if same_go_pkg || same_dir { 15 } else { 8 };
+                let score = 110
+                    + if same_file {
+                        20
+                    } else if same_go_pkg || same_dir {
+                        15
+                    } else {
+                        8
+                    };
                 scored.push((score, cand.id, "high"));
             } else if recv_match && (same_file || same_go_pkg || same_pkg || imported) {
-                let score = 95 + if same_file { 20 } else if same_dir { 12 } else { 8 };
+                let score = 95
+                    + if same_file {
+                        20
+                    } else if same_dir {
+                        12
+                    } else {
+                        8
+                    };
                 scored.push((score, cand.id, "high"));
             } else if exact_type_match {
                 scored.push((85, cand.id, "high"));
@@ -2793,7 +2843,10 @@ fn resolve_single_edge(
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     if let Some(&(top_score, id, conf)) = scored.first() {
-        if scored.get(1).is_some_and(|&(s2, _, _)| s2 == top_score && top_score < 90) {
+        if scored
+            .get(1)
+            .is_some_and(|&(s2, _, _)| s2 == top_score && top_score < 90)
+        {
             return None;
         }
         return Some((id, conf));

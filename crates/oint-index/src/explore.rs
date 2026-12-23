@@ -182,7 +182,8 @@ fn render_smart_symbol_slice(
     let span = clamped_end.saturating_sub(start_line).saturating_add(1);
 
     if span <= max_intact_lines {
-        let (code, last_ln, trunc) = format_lines_range(lines, start_line, clamped_end, char_budget);
+        let (code, last_ln, trunc) =
+            format_lines_range(lines, start_line, clamped_end, char_budget);
         return (code, start_line, last_ln, trunc);
     }
 
@@ -211,10 +212,11 @@ fn render_smart_symbol_slice(
     let mut merged: Vec<(u32, u32)> = Vec::new();
     for (ws, we) in windows {
         if let Some(last) = merged.last_mut()
-            && ws <= last.1.saturating_add(2) {
-                last.1 = last.1.max(we);
-                continue;
-            }
+            && ws <= last.1.saturating_add(2)
+        {
+            last.1 = last.1.max(we);
+            continue;
+        }
         merged.push((ws, we));
     }
 
@@ -292,9 +294,9 @@ pub fn query_grep(
         .map(|s| s.trim().trim_start_matches("./").replace('\\', "/"))
         .filter(|s| !s.is_empty());
     let path_like = path_filter.as_ref().map(|p| format!("{p}%"));
-    let is_single_file = path_filter.as_deref().is_some_and(|p| {
-        p.rsplit('/').next().is_some_and(|tail| tail.contains('.'))
-    });
+    let is_single_file = path_filter
+        .as_deref()
+        .is_some_and(|p| p.rsplit('/').next().is_some_and(|tail| tail.contains('.')));
 
     let compiled_re = if params_in.is_regex {
         Some(
@@ -418,15 +420,9 @@ pub fn query_grep(
 
     let matched_files = per_file_matches.len() as u64;
     let quotas: Vec<usize> = if is_single_file || total_matches <= limit as u64 {
-        per_file_matches
-            .iter()
-            .map(|fm| fm.lines.len())
-            .collect()
+        per_file_matches.iter().map(|fm| fm.lines.len()).collect()
     } else {
-        let needs: Vec<usize> = per_file_matches
-            .iter()
-            .map(|fm| fm.lines.len())
-            .collect();
+        let needs: Vec<usize> = per_file_matches.iter().map(|fm| fm.lines.len()).collect();
         water_fill_budgets(&needs, limit, 1)
     };
 
@@ -512,13 +508,12 @@ pub fn format_grep_compact(result: &IndexedGrepResult, max_chars: usize) -> Stri
         .map(|h| h.text.chars().count() + h.symbol_name.len() + 36)
         .sum::<usize>()
         + result.per_file_totals.len() * 48;
-    let compact_text_limit: Option<usize> = if result.hits.len() > 25
-        && estimated_chars + reserve + 120 > max_chars
-    {
-        Some(80)
-    } else {
-        None
-    };
+    let compact_text_limit: Option<usize> =
+        if result.hits.len() > 25 && estimated_chars + reserve + 120 > max_chars {
+            Some(80)
+        } else {
+            None
+        };
     let mode_tag = if result.is_regex { "regex " } else { "" };
     let mut out = format!(
         "Indexed Grep {mode_tag}\"{}\" ({} shown / {} total matches in {} files, scanned {} indexed files):\n",
@@ -543,17 +538,18 @@ pub fn format_grep_compact(result: &IndexedGrepResult, max_chars: usize) -> Stri
             return;
         }
         if let Some(&total_in_file) = result.per_file_totals.get(file)
-            && total_in_file > shown_in_file {
-                let more = total_in_file - shown_in_file;
-                let note = format!(
-                    "  ... (+{more} more matches in this file; pass pathPrefix=\"{file}\" or raise limit)\n"
-                );
-                let nc = note.chars().count();
-                if *out_chars + nc + reserve <= max_chars {
-                    out.push_str(&note);
-                    *out_chars += nc;
-                }
+            && total_in_file > shown_in_file
+        {
+            let more = total_in_file - shown_in_file;
+            let note = format!(
+                "  ... (+{more} more matches in this file; pass pathPrefix=\"{file}\" or raise limit)\n"
+            );
+            let nc = note.chars().count();
+            if *out_chars + nc + reserve <= max_chars {
+                out.push_str(&note);
+                *out_chars += nc;
             }
+        }
     };
 
     for (shown, hit) in result.hits.iter().enumerate() {
@@ -596,7 +592,8 @@ pub fn format_grep_compact(result: &IndexedGrepResult, max_chars: usize) -> Stri
         };
         let line_text = match compact_text_limit {
             Some(limit) if hit.text.chars().count() > limit => {
-                let mut truncated: String = hit.text.chars().take(limit.saturating_sub(1)).collect();
+                let mut truncated: String =
+                    hit.text.chars().take(limit.saturating_sub(1)).collect();
                 truncated.push('…');
                 truncated
             }
@@ -629,17 +626,14 @@ pub fn format_grep_compact(result: &IndexedGrepResult, max_chars: usize) -> Stri
         );
     }
 
-    let hidden_files = result
-        .per_file_totals
-        .len()
-        .saturating_sub(
-            result
-                .hits
-                .iter()
-                .map(|h| h.path.as_str())
-                .collect::<HashSet<_>>()
-                .len(),
-        );
+    let hidden_files = result.per_file_totals.len().saturating_sub(
+        result
+            .hits
+            .iter()
+            .map(|h| h.path.as_str())
+            .collect::<HashSet<_>>()
+            .len(),
+    );
     if !stopped_early && hidden_files > 0 && out_chars + 100 <= max_chars {
         out.push_str(&format!(
             "\n…({hidden_files} additional matched files not shown within limit; raise limit or add pathPrefix)\n"
@@ -773,7 +767,11 @@ pub fn query_batch_symbols(
     }
 
     for range in ranges.iter().take(16) {
-        let norm_path = range.path.trim().trim_start_matches("./").replace('\\', "/");
+        let norm_path = range
+            .path
+            .trim()
+            .trim_start_matches("./")
+            .replace('\\', "/");
         if norm_path.is_empty() {
             continue;
         }
@@ -930,7 +928,11 @@ pub fn format_batch_symbols_compact(result: &BatchSymbolsResult) -> String {
     );
     for (idx, item) in result.entries.iter().enumerate() {
         if let Some(ref err) = item.error {
-            out.push_str(&format!("\n### {}. {} — ERROR: {err}\n", idx + 1, item.label));
+            out.push_str(&format!(
+                "\n### {}. {} — ERROR: {err}\n",
+                idx + 1,
+                item.label
+            ));
             continue;
         }
         let id_tag = item
@@ -1070,8 +1072,20 @@ fn rust_use_mentions_token(imp_target: &str, token: &str) -> bool {
 fn is_generic_stem(stem: &str) -> bool {
     matches!(
         stem,
-        "mod" | "lib" | "main" | "index" | "types" | "utils" | "util" | "common" | "helpers"
-            | "init" | "__init__" | "config" | "error" | "errors"
+        "mod"
+            | "lib"
+            | "main"
+            | "index"
+            | "types"
+            | "utils"
+            | "util"
+            | "common"
+            | "helpers"
+            | "init"
+            | "__init__"
+            | "config"
+            | "error"
+            | "errors"
     )
 }
 
@@ -1093,11 +1107,10 @@ fn import_matches_target_file(
     }
     let target_dir = target_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     let target_no_ext = strip_code_ext(target_path);
-    let target_no_index = target_no_ext.strip_suffix("/index").unwrap_or(target_no_ext);
-    let target_stem = target_no_ext
-        .rsplit('/')
-        .next()
+    let target_no_index = target_no_ext
+        .strip_suffix("/index")
         .unwrap_or(target_no_ext);
+    let target_stem = target_no_ext.rsplit('/').next().unwrap_or(target_no_ext);
 
     match target_lang {
         "typescript" | "javascript" => {
@@ -1142,16 +1155,16 @@ fn import_matches_target_file(
             if !crate_ok {
                 return false;
             }
-            let stem_match = !is_generic_stem(target_stem)
-                && rust_use_mentions_token(imp, target_stem);
+            let stem_match =
+                !is_generic_stem(target_stem) && rust_use_mentions_token(imp, target_stem);
             let sym_match = target_name.len() >= 3
                 && (rust_use_mentions_token(imp, target_name) || imp_alias == target_name);
             let parent_mod = target_dir
                 .rsplit('/')
                 .next()
                 .filter(|m| !m.is_empty() && *m != "src" && !is_generic_stem(m));
-            let parent_match = target_stem == "mod"
-                && parent_mod.is_some_and(|m| rust_use_mentions_token(imp, m));
+            let parent_match =
+                target_stem == "mod" && parent_mod.is_some_and(|m| rust_use_mentions_token(imp, m));
             stem_match || sym_match || parent_match
         }
         "python" => {
@@ -1492,7 +1505,8 @@ fn extract_pivot_identifiers(snippet: &str) -> Vec<String> {
     let mut out = Vec::<String>::new();
     let mut seen = HashSet::<String>::new();
     let mut push = |tok: &str| {
-        let trimmed = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.');
+        let trimmed =
+            tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.');
         if trimmed.len() < 4 || trimmed.len() > 64 || is_pivot_stopword(trimmed) {
             return;
         }
@@ -1527,19 +1541,21 @@ fn extract_pivot_identifiers(snippet: &str) -> Vec<String> {
     for line in snippet.lines() {
         let trimmed = line.trim();
         if let Some(after_q) = trimmed.strip_prefix('"')
-            && let Some(end_q) = after_q.find('"') {
-                let key = &after_q[..end_q];
-                let after_key = after_q[end_q + 1..].trim_start();
-                if after_key.starts_with(':') {
-                    if key.contains('.') {
-                        push(key);
-                    }
-                    if let Some(last) = key.rsplit('.').next()
-                        && (last.chars().any(|c| c.is_ascii_uppercase()) || last.contains('_')) {
-                            push(last);
-                        }
+            && let Some(end_q) = after_q.find('"')
+        {
+            let key = &after_q[..end_q];
+            let after_key = after_q[end_q + 1..].trim_start();
+            if after_key.starts_with(':') {
+                if key.contains('.') {
+                    push(key);
+                }
+                if let Some(last) = key.rsplit('.').next()
+                    && (last.chars().any(|c| c.is_ascii_uppercase()) || last.contains('_'))
+                {
+                    push(last);
                 }
             }
+        }
     }
 
     // 3. CamelCase / snake_case identifiers in prose
@@ -1590,9 +1606,10 @@ pub fn query_explore(
             params_in.name,
             params_in.path_prefix,
         )
-            && seed_set.insert(row.0) {
-                seed_ids.push(row.0);
-            }
+        && seed_set.insert(row.0)
+    {
+        seed_ids.push(row.0);
+    }
 
     if !query.is_empty() {
         if let Ok(hits) = query_search_with_root(
@@ -1643,40 +1660,41 @@ pub fn query_explore(
         };
         if let Some(pat) = grep_pat
             && pat.chars().count() >= 3
-                && let Ok(grep_res) = query_grep(
-                    root,
-                    db_path,
-                    GrepParams {
-                        pattern: pat,
-                        is_regex: false,
-                        case_sensitive: false,
-                        language: params_in.language,
-                        path_prefix: params_in.path_prefix,
-                        limit: 10,
-                    },
-                ) {
-                    for gh in grep_res.hits {
-                        if is_doc_or_config_lang(&gh.language) && doc_pivot_sources.len() < 4 {
-                            doc_pivot_sources.push((
-                                gh.path.clone(),
-                                gh.line.saturating_sub(2).max(1),
-                                gh.line + 4,
-                            ));
-                        }
-                        if let Some(sid) = gh.symbol_id {
-                            focus_lines_by_sym.entry(sid).or_default().push(gh.line);
-                            if seed_ids.len() < 6
-                                && (wants_tests || !is_test_symbol(&gh.path, &gh.symbol_name))
-                                && seed_set.insert(sid)
-                            {
-                                seed_ids.push(sid);
-                            }
-                        }
-                        if grep_hits.len() < 8 {
-                            grep_hits.push(gh);
-                        }
+            && let Ok(grep_res) = query_grep(
+                root,
+                db_path,
+                GrepParams {
+                    pattern: pat,
+                    is_regex: false,
+                    case_sensitive: false,
+                    language: params_in.language,
+                    path_prefix: params_in.path_prefix,
+                    limit: 10,
+                },
+            )
+        {
+            for gh in grep_res.hits {
+                if is_doc_or_config_lang(&gh.language) && doc_pivot_sources.len() < 4 {
+                    doc_pivot_sources.push((
+                        gh.path.clone(),
+                        gh.line.saturating_sub(2).max(1),
+                        gh.line + 4,
+                    ));
+                }
+                if let Some(sid) = gh.symbol_id {
+                    focus_lines_by_sym.entry(sid).or_default().push(gh.line);
+                    if seed_ids.len() < 6
+                        && (wants_tests || !is_test_symbol(&gh.path, &gh.symbol_name))
+                        && seed_set.insert(sid)
+                    {
+                        seed_ids.push(sid);
                     }
                 }
+                if grep_hits.len() < 8 {
+                    grep_hits.push(gh);
+                }
+            }
+        }
     }
 
     let mut sym_cache = HashMap::<i64, LoadedSymbol>::new();
@@ -1751,10 +1769,11 @@ pub fn query_explore(
                         }
                         focus_lines_by_sym.entry(sid).or_default().push(gh.line);
                         if seed_set.insert(sid)
-                            && let Some(s) = load_symbol_by_id(&conn, sid)? {
-                                sym_cache.insert(sid, s);
-                                promoted_code_seeds.push(sid);
-                            }
+                            && let Some(s) = load_symbol_by_id(&conn, sid)?
+                        {
+                            sym_cache.insert(sid, s);
+                            promoted_code_seeds.push(sid);
+                        }
                     }
                     if grep_hits.len() < 10 {
                         grep_hits.push(gh);
@@ -1880,11 +1899,13 @@ pub fn query_explore(
                         .and_modify(|e| e.0 = e.0.max(boost))
                         .or_insert((boost, format!("{rel} target of {cur_qname}")));
                 }
-                if hop + 1 < max_depth && visited.insert(dst_id)
-                    && let Some(s) = load_symbol_by_id(&conn, dst_id)? {
-                        sym_cache.insert(dst_id, s);
-                        frontier.push_back((dst_id, hop + 1));
-                    }
+                if hop + 1 < max_depth
+                    && visited.insert(dst_id)
+                    && let Some(s) = load_symbol_by_id(&conn, dst_id)?
+                {
+                    sym_cache.insert(dst_id, s);
+                    frontier.push_back((dst_id, hop + 1));
+                }
             }
         }
 
@@ -1939,11 +1960,13 @@ pub fn query_explore(
                         .and_modify(|e| e.0 = e.0.max(boost))
                         .or_insert((boost, format!("{rel} caller of {cur_qname}")));
                 }
-                if hop + 1 < max_depth && visited.insert(src_id)
-                    && let Some(s) = load_symbol_by_id(&conn, src_id)? {
-                        sym_cache.insert(src_id, s);
-                        frontier.push_back((src_id, hop + 1));
-                    }
+                if hop + 1 < max_depth
+                    && visited.insert(src_id)
+                    && let Some(s) = load_symbol_by_id(&conn, src_id)?
+                {
+                    sym_cache.insert(src_id, s);
+                    frontier.push_back((src_id, hop + 1));
+                }
             }
         }
     }
@@ -1959,9 +1982,10 @@ pub fn query_explore(
     });
     for &(nid, _, _) in ranked_neighbors.iter().take(18) {
         if !sym_cache.contains_key(&nid)
-            && let Some(s) = load_symbol_by_id(&conn, nid)? {
-                sym_cache.insert(nid, s);
-            }
+            && let Some(s) = load_symbol_by_id(&conn, nid)?
+        {
+            sym_cache.insert(nid, s);
+        }
     }
 
     let flow_budget = (flow_steps.len().min(16) * 110).min(total_budget / 4);
@@ -1979,8 +2003,10 @@ pub fn query_explore(
             return -100;
         };
         let loc = sym.end_line.saturating_sub(sym.start_line) + 1;
-        let is_trivial_const = matches!(sym.kind.as_str(), "const" | "variable" | "property" | "field")
-            && loc <= 2
+        let is_trivial_const = matches!(
+            sym.kind.as_str(),
+            "const" | "variable" | "property" | "field"
+        ) && loc <= 2
             && *flow_degree.get(&sid).unwrap_or(&0) == 0;
         if is_trivial_const {
             return -50 - base_rank as i32;
@@ -2033,8 +2059,7 @@ pub fn query_explore(
         let cap = if idx < 2 { 6_400 } else { 3_600 };
         let need = if let Some(sym) = sym_cache.get(&sid) {
             let lines = read_file_lines_cached(root, &sym.path, &mut file_cache);
-            estimate_formatted_chars(lines, sym.start_line, sym.end_line)
-                .clamp(400, cap)
+            estimate_formatted_chars(lines, sym.start_line, sym.end_line).clamp(400, cap)
         } else {
             0
         };
@@ -2050,9 +2075,10 @@ pub fn query_explore(
         let Some(sym) = sym_cache.get(&sid) else {
             continue;
         };
-        if covered_spans.iter().any(|(p, cs, ce)| {
-            p == &sym.path && sym.start_line >= *cs && sym.end_line <= *ce
-        }) {
+        if covered_spans
+            .iter()
+            .any(|(p, cs, ce)| p == &sym.path && sym.start_line >= *cs && sym.end_line <= *ce)
+        {
             sliced_ids.insert(sid);
             continue;
         }
@@ -2102,7 +2128,10 @@ pub fn query_explore(
         remaining_code_budget = remaining_code_budget.saturating_sub(used);
         covered_spans.push((sym.path.clone(), s_start, s_end));
         sliced_ids.insert(sid);
-        let total_sym_lines = sym.end_line.saturating_sub(sym.start_line).saturating_add(1);
+        let total_sym_lines = sym
+            .end_line
+            .saturating_sub(sym.start_line)
+            .saturating_add(1);
         slices.push(ExploreCodeSlice {
             symbol_id: Some(sym.id),
             path: sym.path.clone(),

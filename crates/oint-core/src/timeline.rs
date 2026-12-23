@@ -73,11 +73,7 @@ impl Workbench {
 
     /// Persists a batch of timeline events for a single turn inside one SQLite
     /// transaction, coalescing adjacent same-role text/reasoning deltas.
-    pub fn apply_timeline_events(
-        &self,
-        turn_id: &str,
-        events: &[TimelineEvent<'_>],
-    ) -> Result<()> {
+    pub fn apply_timeline_events(&self, turn_id: &str, events: &[TimelineEvent<'_>]) -> Result<()> {
         if events.is_empty() {
             return Ok(());
         }
@@ -144,8 +140,8 @@ impl Workbench {
                                 let next_source = next_source.filter(|s| !s.is_empty());
                                 if next_source == source_id {
                                     if !next_delta.is_empty() {
-                                        let buf = combined
-                                            .get_or_insert_with(|| (*delta).to_owned());
+                                        let buf =
+                                            combined.get_or_insert_with(|| (*delta).to_owned());
                                         buf.push_str(next_delta);
                                     }
                                     j += 1;
@@ -176,8 +172,7 @@ impl Workbench {
                         while j < events.len() {
                             if let TimelineEvent::Reasoning { delta: next_delta } = &events[j] {
                                 if !next_delta.is_empty() {
-                                    let buf =
-                                        combined.get_or_insert_with(|| (*delta).to_owned());
+                                    let buf = combined.get_or_insert_with(|| (*delta).to_owned());
                                     buf.push_str(next_delta);
                                 }
                                 j += 1;
@@ -310,9 +305,7 @@ fn apply_tool_tx(
 ) -> Result<String> {
     let name = update.name.map(|value| truncate_utf8_bytes(value, 1024));
     let existing: Option<String> = transaction
-        .prepare_cached(
-            "SELECT message_id FROM message_tools WHERE turn_id = ?1 AND call_id = ?2",
-        )?
+        .prepare_cached("SELECT message_id FROM message_tools WHERE turn_id = ?1 AND call_id = ?2")?
         .query_row(params![turn_id, update.call_id], |row| row.get(0))
         .optional()?;
     let id = if let Some(id) = existing {

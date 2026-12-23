@@ -18,7 +18,6 @@ pub use store::KanbanStore;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn sample_board(id: &str, status: &str) -> KanbanBoard {
         KanbanBoard {
@@ -70,7 +69,7 @@ mod tests {
 
     #[test]
     fn store_tracks_active_boards_sessions_and_prunes_by_project() {
-        let dir = PathBuf::from(std::env::temp_dir()).join(format!("oint-kanban-test-{}", now_ms()));
+        let dir = std::env::temp_dir().join(format!("oint-kanban-test-{}", now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("workbench.db");
         let core = oint_core::Workbench::open(&db).unwrap();
@@ -89,7 +88,9 @@ mod tests {
         assert!(store.owns_session("mod-sess-b-run"));
         assert!(!store.owns_session("unrelated"));
         assert_eq!(
-            store.board_for_session("mod-sess-b-run").map(|b| b.id.as_str()),
+            store
+                .board_for_session("mod-sess-b-run")
+                .map(|b| b.id.as_str()),
             Some("b-run")
         );
         assert_eq!(store.board_ids().len(), 2);

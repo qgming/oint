@@ -1,5 +1,5 @@
-import { computed, List, signal, Text, View } from "nsh";
-import { Button, Checkbox, DiffView, Input } from "nsh/base";
+import { computed, linkedSignal, List, signal, Text, View } from "nsh";
+import { Button, Checkbox, DiffView, Input, type DiffStats, type DiffViewRef } from "nsh/base";
 import { IconButton, PRIMARY_BUTTON, ROW } from "../../design/controls";
 import { Icon } from "../../design/icons";
 import type { ChangeStats, Project } from "../../workbench";
@@ -39,6 +39,13 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
   const { selected, busy, summary, error, patch, rows, commitMessage, amend } = view;
   const list = computed((previous: ListSnapshot<ChangeRow> | undefined) => listSnapshot(rows(), previous));
   const split = signal(false);
+  const diffStats = linkedSignal<DiffStats | null>(() => {
+    selected();
+    patch();
+    return null;
+  });
+  let diffView: DiffViewRef | undefined;
+  const hunkCount = () => diffStats()?.hunks ?? 0;
   const caption = () => selected()?.file.path ?? summary()?.branch ?? props.project?.name ?? "Git";
   const stagedCount = computed(() => (summary()?.files ?? []).filter((file) => !file.conflicted && ![" ", "?"].includes(file.index)).length);
   const totals = computed(() => {
@@ -75,6 +82,11 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
           <IconButton testID="git-back" icon="arrowLeft" label={t("inspector.git.back")} onPress={view.back} />
           <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium" accessibilityLabel={caption()} tooltip={<Hint text={caption()} />}>{caption()}</Text>
           <Counts value={selected()?.stats} />
+          {!notice() && <>
+            {hunkCount() > 0 && <Text testID="git-hunk-count" class="shrink-0 text-[11px] text-muted-foreground">{t("inspector.git.hunkCount", { count: hunkCount() })}</Text>}
+            <IconButton testID="git-prev-hunk" icon="arrowUp" label={t("inspector.git.previousHunk")} disabled={busy() || (diffStats() !== null && hunkCount() === 0)} onPress={() => { void diffView?.previousHunk(); }} />
+            <IconButton testID="git-next-hunk" icon="arrowDown" label={t("inspector.git.nextHunk")} disabled={busy() || (diffStats() !== null && hunkCount() === 0)} onPress={() => { void diffView?.nextHunk(); }} />
+          </>}
           <IconButton testID="git-layout" icon="panelRight" selected={split()} label={split() ? t("inspector.git.unified") : t("inspector.git.split")} onPress={() => split.set(!split())} />
         </>
       ) : props.grouped && props.project && summary() ? (
@@ -107,7 +119,18 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
     </View>
 
     {!!notice() && !emptyCentered() && <Text testID="git-notice" accessibilityLiveRegion="polite" class={"px-3 py-3 text-xs " + (error() ? "text-destructive" : "text-muted-foreground")}>{notice()}</Text>}
-    {selected() ? !notice() && <DiffView testID="git-patch" class="min-h-0 flex-1" patch={patch()} language={selected()!.file.path} layout={split() ? "split" : "unified"} fontSize={12} lineHeight={19} softWrap />
+    {selected() ? !notice() && <DiffView
+      testID="git-patch"
+      ref={(ref) => { diffView = ref; }}
+      class="min-h-0 flex-1"
+      patch={patch()}
+      language={selected()!.file.path}
+      layout={split() ? "split" : "unified"}
+      fontSize={12}
+      lineHeight={19}
+      softWrap
+      onStatsChange={({ stats }) => diffStats.set(stats)}
+    />
       : emptyCentered() ? (
         <InspectorEmptyState
           icon={props.grouped ? "git" : "inspectorDiff"}
@@ -148,6 +171,7 @@ export function GitSurface(props: { project?: Project | null; grouped: boolean }
         <Input
           testID="git-commit-message"
           multiline
+          autoCorrect={false}
           class="min-h-14 max-h-28 rounded-lg border border-input bg-card px-2.5 py-2 text-xs leading-4"
           placeholder={t("inspector.git.commitPlaceholder")}
           accessibilityLabel={t("inspector.git.commitMessage")}

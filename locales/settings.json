@@ -290,6 +290,7 @@
       "author": { "en": "Author", "zh-CN": "作者" },
       "source": { "en": "Source", "zh-CN": "开源地址" },
       "restartBusy": { "en": "Tasks are still running or waiting for input. Finish them before restarting.", "zh-CN": "仍有运行中的任务或待处理交互，请完成后再重启。" },
+      "notDownloaded": { "en": "The downloaded update is no longer available. Please download it again.", "zh-CN": "已下载的更新已失效或丢失，请重新下载更新。" },
       "network": { "en": "%{message}. Could not reach the GitHub Release update service: latest.json and its signature come from GitHub Releases, and downloads may redirect to the Release CDN; the GitHub page being reachable does not make this download path reachable. Make sure your VPN's TUN/global mode covers Oint traffic, or set HTTPS_PROXY/ALL_PROXY (or HTTP_PROXY) before starting Oint and try again.", "zh-CN": "%{message}。无法连接 GitHub Release 更新服务：更新清单 latest.json 和签名文件由 GitHub Release 提供，下载可能会重定向到 Release CDN；GitHub 页面可访问并不代表这条下载链路可达。请确认 VPN 的 TUN/全局模式覆盖 Oint 流量，或在启动 Oint 前设置 HTTPS_PROXY/ALL_PROXY（也可设置 HTTP_PROXY）后重试。" },
       "downloadingWithBytes": { "en": "Downloading update… %{received}%{total}", "zh-CN": "正在下载更新… %{received}%{total}" },
       "ofTotal": { "en": " / %{total}", "zh-CN": " / %{total}" }

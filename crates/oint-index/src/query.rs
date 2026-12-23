@@ -379,11 +379,7 @@ pub(crate) fn is_test_symbol(path: &str, qualified_name: &str) -> bool {
         || lower.ends_with("_test")
 }
 
-fn test_rank_multiplier(
-    path: &str,
-    qualified_name: &str,
-    query_wants_tests: bool,
-) -> f64 {
+fn test_rank_multiplier(path: &str, qualified_name: &str, query_wants_tests: bool) -> f64 {
     if !query_wants_tests && is_test_symbol(path, qualified_name) {
         0.52
     } else {
@@ -434,12 +430,19 @@ fn collapse_enclosing_impl_hits(hits: &mut Vec<SearchHit>) {
             return true;
         }
         !method_spans.iter().any(|(p, ms, me)| {
-            p == &h.path && *ms >= h.start_line && *me <= h.end_line && (*ms > h.start_line || *me < h.end_line)
+            p == &h.path
+                && *ms >= h.start_line
+                && *me <= h.end_line
+                && (*ms > h.start_line || *me < h.end_line)
         })
     });
 }
 
-fn apply_per_file_diversity_cap(hits: Vec<SearchHit>, limit: usize, max_per_file: usize) -> Vec<SearchHit> {
+fn apply_per_file_diversity_cap(
+    hits: Vec<SearchHit>,
+    limit: usize,
+    max_per_file: usize,
+) -> Vec<SearchHit> {
     if max_per_file == 0 || hits.len() <= limit {
         return hits.into_iter().take(limit).collect();
     }
@@ -559,9 +562,9 @@ pub fn query_search_with_root(
         .map(|s| s.trim().trim_start_matches("./").replace('\\', "/"))
         .filter(|s| !s.is_empty());
     let path_like = path_filter.as_ref().map(|p| format!("{p}%"));
-    let is_single_file_filter = path_filter.as_deref().is_some_and(|p| {
-        p.rsplit('/').next().is_some_and(|tail| tail.contains('.'))
-    });
+    let is_single_file_filter = path_filter
+        .as_deref()
+        .is_some_and(|p| p.rsplit('/').next().is_some_and(|tail| tail.contains('.')));
 
     let query_lower = query.to_lowercase();
     let is_cjk_query = contains_cjk(query);
@@ -732,7 +735,11 @@ pub fn query_search_with_root(
             }
             let name_cov = token_coverage(&query_tokens, &qname);
             let path_cov = token_coverage(&query_tokens, &path);
-            let path_bonus = if path_cov >= 0.99 { 18.0 } else { path_cov * 12.0 };
+            let path_bonus = if path_cov >= 0.99 {
+                18.0
+            } else {
+                path_cov * 12.0
+            };
             let kind_bonus = match kind.as_str() {
                 "function" | "method" | "class" | "struct" => 4.0,
                 _ => 0.0,
@@ -745,18 +752,12 @@ pub fn query_search_with_root(
             if name_cov == 0.0 {
                 score = score.min(52.0);
             }
-            if !exact_idents.is_empty()
-                && !combined_meta.to_lowercase().contains(&exact_idents[0])
+            if !exact_idents.is_empty() && !combined_meta.to_lowercase().contains(&exact_idents[0])
             {
                 score *= 0.72;
             }
             score *= test_rank_multiplier(&path, &qname, query_wants_tests);
-            score *= non_code_rank_multiplier(
-                &language,
-                &path,
-                has_explicit_filter,
-                is_cjk_query,
-            );
+            score *= non_code_rank_multiplier(&language, &path, has_explicit_filter, is_cjk_query);
             let snippet = if doc.is_empty() { sig.clone() } else { doc };
             let hit = SearchHit {
                 symbol_id: Some(id),
@@ -914,7 +915,11 @@ pub fn query_search_with_root(
                 score *= cov_factor;
 
                 // Boost when symbol name or file path directly matches query tokens
-                let path_bonus = if path_cov >= 0.99 { 18.0 } else { path_cov * 11.0 };
+                let path_bonus = if path_cov >= 0.99 {
+                    18.0
+                } else {
+                    path_cov * 11.0
+                };
                 score += name_cov * 26.0 + path_bonus;
 
                 // Exact phrase / literal substring bonus (huge for CJK phrases and exact literals)
@@ -932,12 +937,8 @@ pub fn query_search_with_root(
                 }
 
                 score *= test_rank_multiplier(&path, &display_qname, query_wants_tests);
-                score *= non_code_rank_multiplier(
-                    &language,
-                    &path,
-                    has_explicit_filter,
-                    is_cjk_query,
-                );
+                score *=
+                    non_code_rank_multiplier(&language, &path, has_explicit_filter, is_cjk_query);
 
                 let hit = SearchHit {
                     symbol_id: if sym_id_raw > 0 {
@@ -1134,7 +1135,9 @@ pub fn query_symbol_detail(
     file_hint: Option<&str>,
     max_chars: usize,
 ) -> Result<SymbolDetail, String> {
-    query_symbol_detail_range(root, db_path, symbol_id, name, file_hint, None, None, max_chars)
+    query_symbol_detail_range(
+        root, db_path, symbol_id, name, file_hint, None, None, max_chars,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1153,9 +1156,20 @@ pub fn query_symbol_detail_range(
     let total_budget = max_chars.clamp(500, 32_000);
     let code_budget = total_budget.saturating_sub(360).max(256);
 
-    let (row, other_candidates) = resolve_symbol_with_candidates(&conn, symbol_id, name, file_hint)?;
-    let (id, rel_path, language, sym_name, qname, kind, signature, doc_summary, start_line, end_line) =
-        row;
+    let (row, other_candidates) =
+        resolve_symbol_with_candidates(&conn, symbol_id, name, file_hint)?;
+    let (
+        id,
+        rel_path,
+        language,
+        sym_name,
+        qname,
+        kind,
+        signature,
+        doc_summary,
+        start_line,
+        end_line,
+    ) = row;
 
     let abs_path = root.join(&rel_path);
     let content = fs::read_to_string(&abs_path)
@@ -1164,9 +1178,7 @@ pub fn query_symbol_detail_range(
     let sym_end_clamped = (end_line as usize).min(lines.len()) as u32;
     let total_lines = sym_end_clamped.saturating_sub(start_line).saturating_add(1);
 
-    let req_start = range_start_line
-        .unwrap_or(start_line)
-        .max(start_line);
+    let req_start = range_start_line.unwrap_or(start_line).max(start_line);
     if req_start > sym_end_clamped {
         return Err(format!(
             "请求的起始行 L{req_start} 超出了符号 {qname} 的范围（L{start_line}-L{sym_end_clamped}）。"
@@ -1683,7 +1695,9 @@ pub fn format_overview_compact(overview: &OverviewResult, max_chars: usize) -> S
                 let c = line.chars().count();
                 if out_chars + c + reserve > max_chars {
                     let omitted = overview.directories.len().saturating_sub(shown);
-                    out.push_str(&format!("…({omitted} more directories omitted; increase maxChars)\n"));
+                    out.push_str(&format!(
+                        "…({omitted} more directories omitted; increase maxChars)\n"
+                    ));
                     return out;
                 }
                 out.push_str(&line);
@@ -1704,7 +1718,9 @@ pub fn format_overview_compact(overview: &OverviewResult, max_chars: usize) -> S
                 let c = line.chars().count();
                 if out_chars + c + reserve > max_chars {
                     let omitted = overview.key_files.len().saturating_sub(shown);
-                    out.push_str(&format!("…({omitted} more key files omitted; increase maxChars)\n"));
+                    out.push_str(&format!(
+                        "…({omitted} more key files omitted; increase maxChars)\n"
+                    ));
                     return out;
                 }
                 out.push_str(&line);
@@ -1725,10 +1741,7 @@ pub fn format_search_compact(query: &str, hits: &[SearchHit], max_chars: usize) 
     let mut out_chars = out.chars().count();
 
     for (idx, h) in hits.iter().enumerate() {
-        let id_tag = h
-            .symbol_id
-            .map(|id| format!(" #{id}"))
-            .unwrap_or_default();
+        let id_tag = h.symbol_id.map(|id| format!(" #{id}")).unwrap_or_default();
         let span = format_line_span(h.start_line, h.end_line);
         let mut entry = format!(
             "{}. [{}{}] {} ({}:{span})\n",
@@ -1840,7 +1853,10 @@ pub fn format_outline_compact(outline: &OutlineResult, max_chars: usize) -> Stri
     out
 }
 
-pub(crate) fn format_other_candidates_note(target_name: &str, others: &[SymbolCandidate]) -> String {
+pub(crate) fn format_other_candidates_note(
+    target_name: &str,
+    others: &[SymbolCandidate],
+) -> String {
     if others.is_empty() {
         return String::new();
     }
@@ -1909,7 +1925,9 @@ pub fn format_symbol_compact(detail: &SymbolDetail, _max_chars: usize) -> String
             detail.remaining_lines, next_line, detail.end_line, detail.id, next_line
         ));
     } else if detail.truncated {
-        out.push_str("…(truncated due to maxChars budget; increase maxChars to view full symbol)\n");
+        out.push_str(
+            "…(truncated due to maxChars budget; increase maxChars to view full symbol)\n",
+        );
     }
     if !detail.other_candidates.is_empty() {
         out.push_str(&format_other_candidates_note(
@@ -1967,7 +1985,9 @@ pub fn format_call_graph_compact(graph: &CallGraphResult, max_chars: usize) -> S
             let c = line.chars().count();
             if shown > 0 && out_chars + c + reserve > max_chars {
                 let omitted = graph.callers.len().saturating_sub(shown);
-                out.push_str(&format!("…({omitted} more callers omitted; increase maxChars)\n"));
+                out.push_str(&format!(
+                    "…({omitted} more callers omitted; increase maxChars)\n"
+                ));
                 return out;
             }
             out.push_str(&line);
@@ -2015,7 +2035,9 @@ pub fn format_call_graph_compact(graph: &CallGraphResult, max_chars: usize) -> S
                 let c = line.chars().count();
                 if shown > 0 && out_chars + c + reserve > max_chars {
                     let omitted = graph.callees.len().saturating_sub(shown);
-                    out.push_str(&format!("…({omitted} more callees omitted; increase maxChars)\n"));
+                    out.push_str(&format!(
+                        "…({omitted} more callees omitted; increase maxChars)\n"
+                    ));
                     return out;
                 }
                 out.push_str(&line);

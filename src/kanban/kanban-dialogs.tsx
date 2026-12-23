@@ -257,7 +257,7 @@ export function AddStageDialog(props: {
       </View>
       <View class="gap-1.5">
         <Text class="text-xs font-medium">{t("kanban.dialog.stageCheckCommand")}</Text>
-        <Input testID="kanban-stage-check" class={`${FIELD} font-mono text-xs`} placeholder={t("kanban.dialog.stageCheckPlaceholder")} value={checkCommand()} onChange={({ value }) => checkCommand.set(value)} />
+        <Input testID="kanban-stage-check" autoCorrect={false} class={`${FIELD} font-mono text-xs`} placeholder={t("kanban.dialog.stageCheckPlaceholder")} value={checkCommand()} onChange={({ value }) => checkCommand.set(value)} />
       </View>
       <View class="flex-row items-center gap-3 rounded-lg border border-border bg-muted/20 p-3">
         <Text class="min-w-0 flex-1 text-xs">{t("kanban.dialog.stagePauseGate")}</Text>

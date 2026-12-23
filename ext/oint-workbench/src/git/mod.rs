@@ -75,6 +75,7 @@ impl From<oint_git::GitOverview> for GitOverview {
 #[derive(Clone, Debug, JsObject)]
 pub struct GitBranchItem {
     pub name: String,
+    #[prop(ts = "\"local\" | \"remote\" | \"tag\"")]
     pub kind: String,
     pub current: bool,
     pub upstream: String,

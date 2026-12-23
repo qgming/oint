@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 1.2.5" src="https://img.shields.io/badge/version-1.2.5-171717?style=flat-square" />
+  <img alt="Version 1.2.6" src="https://img.shields.io/badge/version-1.2.6-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -50,7 +50,8 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 | 子智能体与团队 | 展示 CLI 子会话、委派、团队任务与成员消息 |
 | 网络搜索 | 内置 `oint_search`，自研搜索包支持 Bing、百度、搜狗、360 免费来源及 AnySearch、Tavily API 来源 |
 | 网页内容 | 内置 `oint_fetch`，安全读取公开网页正文供 Agent 分析 |
-| 文件与 Git | 浏览项目文件、查看 Git 状态与差异 |
+| 代码索引 | 内置 `oint_code_index`，基于 SQLite FTS5 与 Tree-sitter AST 为项目提供本地符号检索、大纲、调用图与影响分析 |
+| 文件与 Git | 浏览项目文件、查看 Git 状态与差异（支持并排/统一视图与变更块跳转） |
 | Windows 工作台 | 原生可调整面板、主题、设置及 PTY 终端 |
 
 具体 CLI 能力受各 CLI 的当前协议、安装版本和本机认证状态限制。桌面端更新由 NSH 从 GitHub Releases 检查和安装；发布包通过 `v<major>.<minor>.<patch>` tag 构建并发布。普通用户始终检查稳定版。
@@ -62,7 +63,7 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 ### 准备工具链
 
 - Windows 10/11 x64
-- NSH CLI 0.10.1
+- NSH CLI 0.11.0
 - Rust / Cargo 1.97+ 与 Windows MSVC 工具链
 - 需要连接的本机 Agent CLI，以及其官方要求的认证或 runtime
 
@@ -79,6 +80,21 @@ nsh test
 nsh run --target windows
 ```
 
+常用 NSH 0.11.0 开发辅助命令：
+
+```powershell
+# 仅运行受当前改动影响的相关测试
+nsh test --changed
+
+# 运行桌面应用并显示实时帧率 HUD，便于排查滚动与渲染性能
+nsh run --target windows --fps
+
+# 拉取并固化离线依赖，用于离线环境类型检查与测试
+nsh vendor
+nsh check --offline
+nsh test --offline
+```
+
 创建 Windows 打包并在新目录运行：
 
 ```powershell
@@ -90,11 +106,16 @@ nsh package --target windows --out .nsh/out/manual-acceptance --run
 ## 架构
 
 ```text
-App.tsx + src/                 NSH 原生 TSX 工作台
+App.tsx + src/                    NSH 原生 TSX 工作台
           ↓ typed native bridge
-ext/oint-workbench             Rust 工作台、状态、权限与执行编排
-          ├── crates/oint-core 持久化领域库与 SQLite
-          └── crates/oint-cli  CLI 协议、进程与 Windows 生命周期
+ext/oint-workbench                Rust 工作台、状态、权限与执行编排
+          ├── crates/oint-core    持久化领域库与 SQLite
+          ├── crates/oint-cli     CLI 协议、进程与 Windows 生命周期
+          ├── crates/oint-index   本地代码索引（SQLite FTS5 + Tree-sitter AST）
+          ├── crates/oint-git     Git 状态、差异与 Worktree 管理
+          ├── crates/oint-kanban  多阶段看板编排领域逻辑
+          ├── crates/oint-collab  蜂群与子智能体协作领域逻辑
+          └── crates/oint-search  内置网络搜索与网页正文提取
                     ↓ argv + stdio / ACP
           本机 Agent CLI 进程
 ```
@@ -113,7 +134,7 @@ ext/oint-workbench             Rust 工作台、状态、权限与执行编排
 
 ### 自动检查
 
-`.github/workflows/ci.yml` 会在推送到任意分支和 Pull Request 更新时运行 Rust 格式检查、严格 Clippy 检查、发布脚本回归、NSH 类型检查、Rust 测试与 NSH UI/集成测试。流水线固定使用 Rust 1.97.0 与 NSH 0.10.1，并缓存 Cargo 依赖及 Rust/NSH 原生构建产物；同一分支或 PR 的新提交会取消旧校验，生成的 NSH JUnit 报告保留 7 天，即使测试失败也会上传。只有推送到 GitHub 才会触发，单纯的本地提交不会占用本机资源。
+`.github/workflows/ci.yml` 会在推送到任意分支和 Pull Request 更新时运行 Rust 格式检查、严格 Clippy 检查、发布脚本回归、NSH 类型检查、Rust 测试与 NSH UI/集成测试。流水线固定使用 Rust 1.97.0 与 NSH 0.11.0，并缓存 Cargo 依赖及 Rust/NSH 原生构建产物；同一分支或 PR 的新提交会取消旧校验，生成的 NSH JUnit 报告保留 7 天，即使测试失败也会上传。只有推送到 GitHub 才会触发，单纯的本地提交不会占用本机资源。
 
 ### 推送 Tag 自动发布
 
@@ -124,7 +145,7 @@ git tag -a v0.1.7 -m "Oint 0.1.7"
 git push origin v0.1.7
 ```
 
-`.github/workflows/release.yml` 在 Windows runner 上固定使用 Rust 1.97.0 与 NSH 0.10.1，检查和测试通过后构建 Windows x64 应用并创建 GitHub Release：
+`.github/workflows/release.yml` 在 Windows runner 上固定使用 Rust 1.97.0 与 NSH 0.11.0，检查和测试通过后构建 Windows x64 应用并创建 GitHub Release：
 
 - 普通分支提交与 PR 不生成安装包；只有新的 `v*` Tag 触发发布。发布不因后续分支提交而取消，复用原生构建缓存，并保留测试报告及 Windows 包作为 Actions 产物。
 - 应用版本取自 Tag（移除 `v` 和 `+` 后的构建元数据），构建号取自 GitHub Actions run number；如 `v0.1.4+build.2` 仍打包应用版本 `0.1.4`。只修改本次构建的 `nsh.json`，不会自动提交或改动仓库版本；已有 Tag 不覆盖。

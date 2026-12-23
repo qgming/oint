@@ -88,6 +88,10 @@ export function createUpdateController(options: UpdateControllerOptions = {}) {
       if (controller.signal.aborted) {
         progress.set(null);
         status.set("available");
+      } else if (isUpdateNotDownloadedError(reason)) {
+        progress.set(null);
+        error.set(t("settings.update.notDownloaded"));
+        status.set(update() ? "available" : "idle");
       } else {
         error.set(errorMessage(reason));
         status.set("error");
@@ -122,8 +126,14 @@ export function createUpdateController(options: UpdateControllerOptions = {}) {
       await dependencies.restart();
     } catch (reason) {
       if (disposed) return;
-      error.set(errorMessage(reason));
-      status.set("readyOnQuit");
+      if (isUpdateNotDownloadedError(reason)) {
+        progress.set(null);
+        error.set(t("settings.update.notDownloaded"));
+        status.set(update() ? "available" : "idle");
+      } else {
+        error.set(errorMessage(reason));
+        status.set("readyOnQuit");
+      }
     }
   };
 
@@ -143,6 +153,21 @@ export type UpdateController = ReturnType<typeof createUpdateController>;
 
 function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
+}
+
+function isUpdateNotDownloadedError(reason: unknown): boolean {
+  const seen = new Set<unknown>();
+  const inspect = (value: unknown, depth: number): boolean => {
+    if (value == null || depth > 4 || seen.has(value)) return false;
+    if (typeof value === "string") return value.includes("ERR_NSH_UPDATE_NOT_DOWNLOADED");
+    if (typeof value !== "object") return false;
+    seen.add(value);
+    const candidate = value as Record<string, unknown>;
+    if (candidate.code === "ERR_NSH_UPDATE_NOT_DOWNLOADED") return true;
+    if (typeof candidate.message === "string" && candidate.message.includes("ERR_NSH_UPDATE_NOT_DOWNLOADED")) return true;
+    return inspect(candidate.cause, depth + 1);
+  };
+  return inspect(reason, 0);
 }
 
 function updateCheckErrorMessage(reason: unknown): string {

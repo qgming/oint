@@ -79,6 +79,7 @@ export function ModelPicker(props: ModelPickerProps) {
             <Icon name="search" size={14} class="text-muted-foreground" />
             <Input
               testID="model-search"
+              autoCorrect={false}
               class="min-w-0 flex-1 text-xs"
               accessibilityLabel={t("conversation.model.search")}
               placeholder={t("conversation.model.searchPlaceholder")}

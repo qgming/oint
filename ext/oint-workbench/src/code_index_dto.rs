@@ -10,6 +10,7 @@ pub struct IndexLanguageStatView {
 
 #[derive(Clone, Debug, JsObject)]
 pub struct IndexProgressView {
+    #[prop(ts = "\"scanning\" | \"indexing\" | \"linking\" | \"finalizing\" | \"done\"")]
     pub phase: String,
     pub scanned_files: u64,
     pub total_files: u64,
@@ -20,6 +21,7 @@ pub struct IndexProgressView {
 #[derive(Clone, Debug, JsObject)]
 pub struct ProjectIndexStatusView {
     pub project_id: String,
+    #[prop(ts = "\"idle\" | \"unindexed\" | \"indexing\" | \"ready\" | \"stale\" | \"error\"")]
     pub state: String,
     pub indexed: bool,
     pub total_files: u64,
@@ -31,6 +33,7 @@ pub struct ProjectIndexStatusView {
     pub last_indexed_at: u64,
     pub last_duration_ms: u64,
     pub error: String,
+    #[prop(nullable)]
     pub progress: Option<IndexProgressView>,
     pub languages: Vec<IndexLanguageStatView>,
 }
