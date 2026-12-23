@@ -222,9 +222,17 @@ impl Actor {
         } else {
             text.to_owned()
         };
+        let code_index_prefix = self
+            .store
+            .get_preferences()
+            .ok()
+            .and_then(|prefs| self.code_index.prompt_prefix(&self.store, session, &prefs));
         let swarm_prefix = combine_prefixes(
-            self.kanban_prompt_prefix(session),
-            self.swarm_prompt_prefix(session),
+            combine_prefixes(
+                self.kanban_prompt_prefix(session),
+                self.swarm_prompt_prefix(session),
+            ),
+            code_index_prefix,
         );
         self.connections
             .get(session)
@@ -325,9 +333,17 @@ impl Actor {
         } else {
             text.to_owned()
         };
+        let code_index_prefix = self
+            .store
+            .get_preferences()
+            .ok()
+            .and_then(|prefs| self.code_index.prompt_prefix(&self.store, session, &prefs));
         let swarm_prefix = combine_prefixes(
-            self.kanban_prompt_prefix(session),
-            self.swarm_prompt_prefix(session),
+            combine_prefixes(
+                self.kanban_prompt_prefix(session),
+                self.swarm_prompt_prefix(session),
+            ),
+            code_index_prefix,
         );
         let sent = self
             .connection(session, &turn.configuration)
@@ -866,6 +882,7 @@ impl Actor {
         self.session_changed(session);
     }
     pub(super) fn shutdown(&mut self) -> Result<(), String> {
+        self.code_index.cancel_all();
         self.wake_all_tools("shutdown");
         for (_, pending) in self.attachment_starts.drain() {
             settle_attachment_start(pending, "工作台已关闭，附件尚未发送");

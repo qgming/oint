@@ -146,6 +146,7 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
         native_context::create_schema(&transaction)?;
         persistent::create_schema(&transaction)?;
         kanban::create_schema(&transaction)?;
+        code_index::create_schema(&transaction)?;
         transaction.commit()?;
         return Ok(());
     }
@@ -182,6 +183,7 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
     native_context::create_schema(connection)?;
     persistent::create_schema(connection)?;
     kanban::create_schema(connection)?;
+    code_index::create_schema(connection)?;
     Ok(())
 }
 

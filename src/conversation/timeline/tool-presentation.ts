@@ -287,6 +287,10 @@ function isOintSearchName(name: string): boolean {
   return matchesToolSuffix(name, "oint_search");
 }
 
+function isOintCodeIndexName(name: string): boolean {
+  return matchesToolSuffix(name, "oint_code_index");
+}
+
 function isOintClockName(name: string): boolean {
   return matchesToolSuffix(name, "oint_clock");
 }
@@ -791,6 +795,7 @@ function kindFor(name: string, input: unknown, output: unknown, shell: ToolPrese
   if (/^(?:write|write_file|writefile|create_file|createfile)$/.test(lowered)) return "write";
   if (diffs.length || /^(?:edit|edit_file|multiedit|multi_edit|apply_patch|patch|file_change|replace)$/.test(lowered)) return "edit";
   if (plan || isOintTodoName(name) || /^(?:todowrite|todoread|update_plan|updateplan|plan)$/i.test(lowered)) return "plan";
+  if (isOintCodeIndexName(name)) return "search";
   if (search.files.length) return "search";
   if (search.web || search.results.length || search.page) return "web";
   if (fetch || isFetchToolName(name)) return "fetch";
@@ -826,7 +831,22 @@ function titleFor(kind: ToolKind, name: string, input: unknown, output: unknown,
   }
   if (kind === "terminal") return simple(displayShellCommand(shell?.command ?? ""));
   if (kind === "edit" || kind === "write" || kind === "delete" || kind === "read") return file || diffs[0]?.path || name;
-  if (kind === "web" || kind === "search") return search.queries[0] || search.page || search.files[0]?.path || field(item, "pattern", "glob", "regex") || name;
+  if (kind === "web" || kind === "search") {
+    if (isOintCodeIndexName(name)) {
+      const action = field(item, "action") || "status";
+      const target = simple(field(item, "query", "pattern", "name", "symbol", "path"));
+      if (target) return `${action} · ${target}`;
+      const batchCount =
+        (Array.isArray(item?.symbolIds) ? item.symbolIds.length : 0)
+        + (Array.isArray(item?.names) ? item.names.length : 0)
+        + (Array.isArray(item?.ranges) ? item.ranges.length : 0);
+      if (action === "batch_symbols" && batchCount > 0) return `${action} · ${batchCount}`;
+      const symId = numberField(item, "symbolId");
+      if (symId !== undefined) return `${action} · #${symId}`;
+      return action;
+    }
+    return search.queries[0] || search.page || search.files[0]?.path || field(item, "pattern", "glob", "regex") || name;
+  }
   if (kind === "fetch") return safeUrl(field(item, "url", "uri")) || fetch?.url || name;
   if (kind === "image") return field(item, "path", "file_path", "filePath") || rawPath.split(/[\\/]/).at(-1) || "";
   if (kind === "agent") return simple(agentTask) || field(item, "description", "name") || name;
@@ -954,7 +974,10 @@ function createToolPresentation(message: Message): ToolPresentation {
   const planExplanation = planResult?.explanation ?? "";
   const completed = planResult?.steps.filter((step) => step.status === "completed").length ?? 0;
   const counts = additions + deletions ? "+" + additions + " / −" + deletions : planResult ? completed + "/" + planResult.steps.length : shell?.exitCode !== undefined ? t("timeline.exitCodeSubtitle", { code: shell.exitCode }) : "";
-  return { kind, icon: icons[kind], title, label: t(labels[kind]), displayLabel: t(labels[kind]), status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, warnings: search.warnings, note: search.note, ...(search.deferred || fetch?.deferred ? { deferred: true } : {}), ...(fetch ? { fetch } : {}), ...(clock ? { clock } : {}), ...(sleep ? { sleep } : {}), ...(checkpoint ? { checkpoint } : {}), ...(readMeta ? { readMeta } : {}), images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
+  const isCodeIndex = isOintCodeIndexName(message.toolName);
+  const resolvedIcon: IconName = isCodeIndex ? "inspectorIndex" : icons[kind];
+  const resolvedLabel = isCodeIndex ? t("timeline.tool.codeIndex") : t(labels[kind]);
+  return { kind, icon: resolvedIcon, title, label: resolvedLabel, displayLabel: resolvedLabel, status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, warnings: search.warnings, note: search.note, ...(search.deferred || fetch?.deferred ? { deferred: true } : {}), ...(fetch ? { fetch } : {}), ...(clock ? { clock } : {}), ...(sleep ? { sleep } : {}), ...(checkpoint ? { checkpoint } : {}), ...(readMeta ? { readMeta } : {}), images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
 }
 
 export function relativeProjectPath(projectRoot: string, target: string): string | null {

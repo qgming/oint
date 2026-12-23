@@ -201,6 +201,116 @@ impl Actor {
             });
             return;
         }
+        if name == "oint_code_index" {
+            let preferences = match self.store.get_preferences() {
+                Ok(preferences) => preferences,
+                Err(error) => {
+                    self.complete_native_tool(
+                        session,
+                        &request_id,
+                        reply,
+                        Err(format!("无法读取代码索引设置：{error}")),
+                    );
+                    return;
+                }
+            };
+            let project_id = match self.store.get_session(session) {
+                Ok(Some(record)) if !record.project_id.is_empty() => record.project_id,
+                Ok(_) => {
+                    self.complete_native_tool(
+                        session,
+                        &request_id,
+                        reply,
+                        Err("当前会话未绑定项目，无法使用代码索引工具。".into()),
+                    );
+                    return;
+                }
+                Err(error) => {
+                    self.complete_native_tool(
+                        session,
+                        &request_id,
+                        reply,
+                        Err(format!("无法读取会话项目信息：{error}")),
+                    );
+                    return;
+                }
+            };
+            let root = match self.store.project_path(&project_id) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.complete_native_tool(
+                        session,
+                        &request_id,
+                        reply,
+                        Err(format!("无法定位项目目录：{error}")),
+                    );
+                    return;
+                }
+            };
+            let cfg_record = match self.store.project_index_config(&project_id) {
+                Ok(cfg) => cfg,
+                Err(error) => {
+                    self.complete_native_tool(
+                        session,
+                        &request_id,
+                        reply,
+                        Err(format!("无法读取项目索引配置：{error}")),
+                    );
+                    return;
+                }
+            };
+            let db_path = match self.code_index.db_path(&project_id) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.complete_native_tool(session, &request_id, reply, Err(error));
+                    return;
+                }
+            };
+            let config = oint_index::ProjectIndexConfig {
+                enabled: cfg_record.enabled,
+                auto_sync: cfg_record.auto_sync,
+                extra_ignores: cfg_record.extra_ignores,
+                max_file_bytes: cfg_record.max_file_bytes,
+            };
+            let default_max_chars = super::code_index::preferred_max_chars(&preferences);
+            let timeout = super::code_index::tool_timeout(&input);
+            let (sender, result) = oneshot::channel();
+            let wake = self.wake.clone();
+            let input = input.clone();
+            let spawned = std::thread::Builder::new()
+                .name("oint-code-index-tool".into())
+                .spawn(move || {
+                    let out = super::code_index::execute_agent_tool(
+                        &root,
+                        &db_path,
+                        &config,
+                        input,
+                        default_max_chars,
+                    );
+                    let _ = sender.send(out);
+                    wake.wake();
+                });
+            if let Err(error) = spawned {
+                self.complete_native_tool(
+                    session,
+                    &request_id,
+                    reply,
+                    Err(format!("无法启动代码索引查询线程：{error}")),
+                );
+                return;
+            }
+            self.native_tools.push(PendingTool {
+                session: session.into(),
+                turn,
+                request: request_id,
+                reply,
+                result,
+                deadline: Instant::now() + timeout,
+                waker: None,
+                sleep: None,
+            });
+            return;
+        }
         if name == "oint_search" {
             let preferences = match self.store.get_preferences() {
                 Ok(preferences) => preferences,

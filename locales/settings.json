@@ -69,6 +69,7 @@
       "saveFailed": { "en": "The setting was not saved. Try again.", "zh-CN": "设置未保存，请重试。" },
       "searchSaveFailed": { "en": "The search setting was not saved. Try again.", "zh-CN": "搜索设置未保存，请重试。" },
       "fetchSaveFailed": { "en": "The web reader setting was not saved. Try again.", "zh-CN": "网页读取设置未保存，请重试。" },
+      "codeIndexSaveFailed": { "en": "The code index setting was not saved. Try again.", "zh-CN": "代码索引设置未保存，请重试。" },
       "sourcesSaveFailed": { "en": "The search source setting was not saved.", "zh-CN": "搜索来源设置未保存。" },
       "credentialSaveFailed": { "en": "The API key was not saved.", "zh-CN": "API Key 未能保存。" },
       "credentialRemoveFailed": { "en": "The API key was not removed.", "zh-CN": "API Key 未能删除。" },
@@ -163,6 +164,14 @@
         "capability2": { "en": "Each module runs an independent CLI session & Git worktree and can natively launch its own Swarm or subagents", "zh-CN": "每个模块拥有独立 CLI 上下文与 Git Worktree，并可按需在内部启用蜂群或子智能体" },
         "capability3": { "en": "Stage-level auto-merge and handoff briefs advance the pipeline with Plan Gate & red-light pauses", "zh-CN": "支持启动前计划确认门禁、按阶段自动 squash 合并与交接简报，遇冲突或失败自动红灯暂停" }
       },
+      "codeIndex": {
+        "label": { "en": "Project code index", "zh-CN": "项目代码索引" },
+        "summary": { "en": "Lets the Agent query each project's local Tree-sitter AST, cross-language call/route graph, and full-text index to locate and read code in 1-3 calls with far fewer tokens.", "zh-CN": "让 Agent 查询每个项目的本地 Tree-sitter AST、跨语言调用/路由图与全文索引，以 1–3 次调用和更少 Token 精准定位与读取代码。" },
+        "capability1": { "en": "Per-project isolated SQLite + FTS5 + Tree-sitter AST index managed in the right sidebar", "zh-CN": "每个项目独立 SQLite + FTS5 + Tree-sitter AST 索引库，可在右侧栏可视化管理索引状态" },
+        "capability2": { "en": "One-shot explore (search + cross-language flow + code slices), AST-attributed grep, batch_symbols, impact analysis, outline, and call_graph", "zh-CN": "支持一步 explore（检索 + 跨语言链路 + 源码切片）、带 AST 归属的 grep、批量 batch_symbols、影响面 impact、大纲与调用图" },
+        "capability3": { "en": "Incremental indexing by mtime & SHA-256 hash while respecting .gitignore and custom ignore rules", "zh-CN": "基于 mtime 与 SHA-256 哈希增量更新，自动遵守 .gitignore 与自定义忽略规则" },
+        "capability4": { "en": "Runs locally with zero external dependencies and compacts output within a token budget", "zh-CN": "纯本地零外部依赖运行，按字符预算输出紧凑结构化结果以节省上下文 Token" }
+      },
       "source": {
         "bing": { "en": "Bing", "zh-CN": "Bing" },
         "bingDescription": { "en": "Bing web search", "zh-CN": "Bing 网页搜索" },
@@ -198,7 +207,10 @@
       "maxCharsLabel": { "en": "Maximum web page characters", "zh-CN": "网页正文最大字符数" },
       "seconds": { "en": "%{value}s", "zh-CN": "%{value} 秒" },
       "characters": { "en": "%{value} characters", "zh-CN": "%{value} 字符" },
-      "fetchHint": { "en": "Only extracts body text from publicly accessible pages. To prevent intranet requests, redirects are not followed and HTTP proxies are not used. Use a VPN in TUN/global mode when a proxy network is required. Page text is truncated to the configured limit.", "zh-CN": "仅提取可公开访问的网页正文；为防止内网请求，不跟随跳转或使用 HTTP 代理。需要代理网络时，请使用 VPN TUN/全局模式。页面文本会截断到设定上限。" }
+      "fetchHint": { "en": "Only extracts body text from publicly accessible pages. To prevent intranet requests, redirects are not followed and HTTP proxies are not used. Use a VPN in TUN/global mode when a proxy network is required. Page text is truncated to the configured limit.", "zh-CN": "仅提取可公开访问的网页正文；为防止内网请求，不跟随跳转或使用 HTTP 代理。需要代理网络时，请使用 VPN TUN/全局模式。页面文本会截断到设定上限。" },
+      "codeIndexMaxChars": { "en": "Max response budget", "zh-CN": "单次返回字符上限" },
+      "codeIndexMaxCharsLabel": { "en": "Maximum code index response characters", "zh-CN": "代码索引单次返回最大字符数" },
+      "codeIndexHint": { "en": "Controls the default character budget returned to Agent CLIs per oint_code_index call. Smaller budgets save more context tokens; per-project indexing is managed in the right sidebar's Code Index panel.", "zh-CN": "控制 Agent CLI 每次调用 oint_code_index 的默认返回字符预算。较小的预算可更显著节省上下文 Token；单个项目的索引构建与更新可在右侧栏「代码索引」面板中管理。" }
     },
     "archive": {
       "unavailable": { "en": "Archive is unavailable", "zh-CN": "归档尚未接入" },

@@ -66,6 +66,11 @@ const TOOLS = [
     summary: "settings.tools.kanban.summary",
     capabilities: ["settings.tools.kanban.capability1", "settings.tools.kanban.capability2", "settings.tools.kanban.capability3"],
   },
+  {
+    id: "oint_code_index", group: "other" as const, label: "settings.tools.codeIndex.label", icon: "inspectorIndex" as const,
+    summary: "settings.tools.codeIndex.summary",
+    capabilities: ["settings.tools.codeIndex.capability1", "settings.tools.codeIndex.capability2", "settings.tools.codeIndex.capability3", "settings.tools.codeIndex.capability4"],
+  },
 ] as const satisfies readonly { id: string; group: ToolGroupId; label: TranslationKey; icon: IconName; summary: TranslationKey; capabilities: readonly TranslationKey[] }[];
 
 const TOOL_GROUPS: readonly { id: ToolGroupId; label: TranslationKey }[] = [
@@ -82,6 +87,7 @@ type PaidSourceId = "anysearch" | "tavily";
 type SearchSourceId = SearchSource | PaidSourceId;
 type SearchSettings = { sources: SearchSourceId[]; timeoutSeconds: "5" | "10" | "15" | "20"; language: "en" | "zh" };
 type FetchSettings = { timeoutSeconds: "5" | "10" | "15" | "20"; maxChars: "4000" | "8000" | "12000" | "20000" };
+type CodeIndexSettings = { maxChars: "4000" | "6000" | "10000" | "16000" | "24000" | "30000" };
 const SEARCH_SOURCES: { id: SearchSource; label: TranslationKey; description: TranslationKey }[] = [
   { id: "bing", label: "settings.tools.source.bing", description: "settings.tools.source.bingDescription" },
   { id: "baidu", label: "settings.tools.source.baidu", description: "settings.tools.source.baiduDescription" },
@@ -96,6 +102,7 @@ type CredentialState = Record<PaidSourceId, boolean>;
 const DEFAULT_SEARCH_SETTINGS: SearchSettings = { sources: ["bing", "baidu", "sogou", "360"], timeoutSeconds: "10", language: "en" };
 const DEFAULT_CREDENTIALS: CredentialState = { anysearch: false, tavily: false };
 const DEFAULT_FETCH_SETTINGS: FetchSettings = { timeoutSeconds: "10", maxChars: "8000" };
+const DEFAULT_CODE_INDEX_SETTINGS: CodeIndexSettings = { maxChars: "6000" };
 const defaults: States = {
   oint_swarm: true,
   oint_board_post: true,
@@ -108,10 +115,12 @@ const defaults: States = {
   oint_delegate: true,
   oint_todo: true,
   oint_kanban: true,
+  oint_code_index: true,
 };
 const preferenceKey = (tool: ToolId) => `builtinTool.${tool}`;
 const searchPreferenceKey = (setting: keyof SearchSettings) => `builtinTool.oint_search.${setting === "timeoutSeconds" ? "timeoutSeconds" : setting}`;
 const fetchPreferenceKey = (setting: keyof FetchSettings) => `builtinTool.oint_fetch.${setting}`;
+const codeIndexPreferenceKey = (setting: keyof CodeIndexSettings) => `builtinTool.oint_code_index.${setting}`;
 
 export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "preferences" | "setPreference" | "searchCredentialConfigured" | "setSearchCredential" | "removeSearchCredential"> }) {
   const states = signal<States>({ ...defaults });
@@ -125,6 +134,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
   const credentialWarning = signal("");
   const credentialDrafts = signal<Record<PaidSourceId, string>>({ anysearch: "", tavily: "" });
   const fetchSettings = signal<FetchSettings>({ ...DEFAULT_FETCH_SETTINGS });
+  const codeIndexSettings = signal<CodeIndexSettings>({ ...DEFAULT_CODE_INDEX_SETTINGS });
   let request = 0;
   let disposed = false;
   cleanup(() => { disposed = true; request++; });
@@ -152,6 +162,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
       credentials.set(Object.fromEntries(configured) as CredentialState);
       credentialWarning.set(credentialFailures.length ? t("settings.tools.credentialWarning", { names: credentialFailures.join(t("settings.tools.listSeparator")) }) : "");
       fetchSettings.set(readFetchSettings(saved));
+      codeIndexSettings.set(readCodeIndexSettings(saved));
       ready.set(true);
     } catch (reason) {
       if (!disposed && current === request) {
@@ -167,6 +178,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
           oint_delegate: false,
           oint_todo: false,
           oint_kanban: false,
+          oint_code_index: false,
         });
         ready.set(false);
         error.set(message(reason));
@@ -228,6 +240,24 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
     } catch (reason) {
       if (!disposed) {
         fetchSettings.update((current) => ({ ...current, [setting]: previous }));
+        error.set(message(reason));
+      }
+    } finally {
+      if (!disposed) saving.set("");
+    }
+  };
+
+  const updateCodeIndexSetting = async <K extends keyof CodeIndexSettings,>(setting: K, value: CodeIndexSettings[K]) => {
+    if (!ready() || loading() || saving()) return;
+    const previous = codeIndexSettings()[setting];
+    codeIndexSettings.update((current) => ({ ...current, [setting]: value }));
+    saving.set("oint_code_index");
+    error.set("");
+    try {
+      if (!await props.actions.setPreference(codeIndexPreferenceKey(setting), String(value))) throw new Error(t("settings.tools.codeIndexSaveFailed"));
+    } catch (reason) {
+      if (!disposed) {
+        codeIndexSettings.update((current) => ({ ...current, [setting]: previous }));
         error.set(message(reason));
       }
     } finally {
@@ -354,6 +384,15 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
                   </View>
                 </View>
               </View>}
+              {tool.id === "oint_code_index" && <View testID="builtin-tool-code-index-options" class="gap-3 rounded-lg border border-border p-3">
+                <Text class="text-xs leading-5 text-muted-foreground">{t("settings.tools.codeIndexHint")}</Text>
+                <View class="min-w-40 gap-1">
+                  <Text class="text-xs font-medium">{t("settings.tools.codeIndexMaxChars")}</Text>
+                  <Select testID="code-index-max-chars" accessibilityLabel={t("settings.tools.codeIndexMaxCharsLabel")} value={codeIndexSettings().maxChars} items={["4000", "6000", "10000", "16000", "24000", "30000"].map((value) => ({ value, title: t("settings.tools.characters", { value: Number(value).toLocaleString(locale()) }) }))} disabled={!ready() || loading() || !!saving()}
+                    onChange={({ value }) => { if (value === "4000" || value === "6000" || value === "10000" || value === "16000" || value === "24000" || value === "30000") void updateCodeIndexSetting("maxChars", value); }}
+                    trigger={<View testID="code-index-max-chars" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{t("settings.tools.characters", { value: Number(codeIndexSettings().maxChars).toLocaleString(locale()) })}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
+                </View>
+              </View>}
               <View class="gap-1 rounded-lg border border-border p-3">
                 <View class="flex-row items-center gap-3">
                   <View class="min-w-0 flex-1 gap-1"><Text class="text-xs font-medium">{t("settings.tools.autoCall")}</Text><Text class="text-xs leading-5 text-muted-foreground">{t("settings.tools.autoCallHint")}</Text></View>
@@ -383,6 +422,17 @@ function readStates(preferences: Preferences): States {
     oint_delegate: values.get(preferenceKey("oint_delegate")) !== "false",
     oint_todo: values.get(preferenceKey("oint_todo")) !== "false",
     oint_kanban: values.get(preferenceKey("oint_kanban")) !== "false",
+    oint_code_index: values.get(preferenceKey("oint_code_index")) !== "false",
+  };
+}
+
+function readCodeIndexSettings(preferences: Preferences): CodeIndexSettings {
+  const values = new Map(preferences.map(({ key, value }) => [key, value]));
+  const maxChars = values.get(codeIndexPreferenceKey("maxChars"));
+  return {
+    maxChars: maxChars === "4000" || maxChars === "6000" || maxChars === "10000" || maxChars === "16000" || maxChars === "24000" || maxChars === "30000"
+      ? maxChars
+      : DEFAULT_CODE_INDEX_SETTINGS.maxChars,
   };
 }
 

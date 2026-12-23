@@ -369,6 +369,33 @@ test("Claude SendMessage tool is a sent child-agent message", () => {
   });
 });
 
+test("presents oint_code_index calls cleanly across all agent backends", () => {
+  for (const name of ["oint_code_index", "mcp__oint__oint_code_index", "oint / oint_code_index"]) {
+    const search = presentTool(tool(name, { action: "search", query: "authenticate" }, { ok: true, summary: "3 hits" }));
+    expect(search).toMatchObject({
+      kind: "search",
+      icon: "inspectorIndex",
+      label: "代码索引",
+      displayLabel: "代码索引",
+      title: "search · authenticate",
+    });
+  }
+  const overview = presentTool(tool("oint_code_index", { action: "overview" }, { ok: true }));
+  expect(overview).toMatchObject({ kind: "search", icon: "inspectorIndex", title: "overview" });
+  const outline = presentTool(tool("oint_code_index", { action: "outline", path: "src/auth.rs" }, { ok: true }));
+  expect(outline).toMatchObject({ kind: "search", icon: "inspectorIndex", title: "outline · src/auth.rs" });
+  const explore = presentTool(tool("oint_code_index", { action: "explore", query: "kill-switch" }, { ok: true }));
+  expect(explore).toMatchObject({ kind: "search", icon: "inspectorIndex", title: "explore · kill-switch" });
+  const grep = presentTool(tool("oint_code_index", { action: "grep", pattern: "/api/v1/kill-switch" }, { ok: true }));
+  expect(grep).toMatchObject({ kind: "search", icon: "inspectorIndex", title: "grep · /api/v1/kill-switch" });
+  const impact = presentTool(tool("oint_code_index", { action: "impact", name: "Store.SetKillSwitch" }, { ok: true }));
+  expect(impact).toMatchObject({ kind: "search", icon: "inspectorIndex", title: "impact · Store.SetKillSwitch" });
+  const batch = presentTool(tool("oint_code_index", { action: "batch_symbols", symbolIds: [1, 2], names: ["foo"] }, { ok: true }));
+  expect(batch).toMatchObject({ kind: "search", icon: "inspectorIndex", title: "batch_symbols · 3" });
+  const symById = presentTool(tool("oint_code_index", { action: "symbol", symbolId: 42 }, { ok: true }));
+  expect(symById).toMatchObject({ kind: "search", icon: "inspectorIndex", title: "symbol · #42" });
+});
+
 test("Codex collaboration wait calls use the final agent state message rather than an echoed prompt", () => {
   const input = { type: "collabAgentToolCall", tool: "wait", receiverThreadIds: [], prompt: "Original task prompt." };
   const result = presentTool(tool("wait", input, { ...input, agentsStates: { child: { status: "completed", message: "Completed review with no issues." } } }));

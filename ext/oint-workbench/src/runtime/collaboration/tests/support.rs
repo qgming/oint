@@ -85,6 +85,7 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         session_sequences: vec![],
     });
     let kanban = crate::runtime::kanban::KanbanStore::load(&store).unwrap();
+    let wake = Arc::new(crate::runtime::ActorWake::default());
     let actor = Actor {
         store,
         fixture: None,
@@ -100,6 +101,11 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         runtime_id,
         groups,
         kanban,
+        code_index: crate::runtime::code_index::CodeIndexRuntime::new(
+            directory.clone(),
+            wake.clone(),
+        ),
+        wake,
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: vec![],
         process_stops: Default::default(),

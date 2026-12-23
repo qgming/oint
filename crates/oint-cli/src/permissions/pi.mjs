@@ -32,6 +32,7 @@ export default function install(pi) {
     oint_kanban: "Kanban orchestration",
     oint_search: "Web search",
     oint_fetch: "Web page reader",
+    oint_code_index: "Project code index",
     oint_todo: "Session todo list",
     oint_clock: "Persistent clock",
     oint_sleep: "Preemptible sleep",

@@ -43,6 +43,7 @@
       "edit": { "en": "Edit file", "zh-CN": "编辑文件" },
       "delete": { "en": "Delete file", "zh-CN": "删除文件" },
       "search": { "en": "Search files", "zh-CN": "搜索文件" },
+      "codeIndex": { "en": "Code index", "zh-CN": "代码索引" },
       "web": { "en": "Web search", "zh-CN": "网页搜索" },
       "fetch": { "en": "Read web page", "zh-CN": "读取网页" },
       "agent": { "en": "Dispatch subagent", "zh-CN": "派遣子智能体" },

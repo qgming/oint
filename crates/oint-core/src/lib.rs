@@ -30,6 +30,11 @@ use uuid::Uuid;
 
 mod agent_settings;
 mod attachments;
+mod code_index;
+pub use code_index::{
+    DEFAULT_INDEX_MAX_FILE_BYTES, MAX_INDEX_MAX_FILE_BYTES, MIN_INDEX_MAX_FILE_BYTES,
+    ProjectIndexConfigRecord,
+};
 mod collaboration;
 pub use collaboration::Participant;
 mod kanban;

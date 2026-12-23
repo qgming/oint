@@ -120,6 +120,7 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         session_sequences: vec![],
     });
     let kanban = crate::runtime::kanban::KanbanStore::load(&store).unwrap();
+    let wake = Arc::new(crate::runtime::ActorWake::default());
     Actor {
         store,
         fixture: Some(fixture),
@@ -137,6 +138,11 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         runtime_id,
         groups,
         kanban,
+        code_index: crate::runtime::code_index::CodeIndexRuntime::new(
+            std::env::temp_dir().join("oint-test-code-index-unused"),
+            wake.clone(),
+        ),
+        wake,
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: Vec::new(),
         process_stops: Arc::new(Mutex::new(Vec::new())),

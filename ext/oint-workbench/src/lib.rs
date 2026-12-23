@@ -1,5 +1,6 @@
 //! A typed, narrow business bridge. Durable state and process execution belong
 //! to the application runtime, never to a view or a message subscription.
+mod code_index_dto;
 mod collaboration_dto;
 #[path = "dto.rs"]
 mod dto;
@@ -23,6 +24,7 @@ use std::{
 
 use nsh_core::{element::Local, prelude::*};
 
+use code_index_dto::*;
 use collaboration_dto::CollaborationStateView;
 use dto::*;
 use files::{DirectoryPage, FilePreview};
@@ -150,6 +152,7 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
         | "builtinTool.oint_kanban"
         | "builtinTool.oint_search"
         | "builtinTool.oint_fetch"
+        | "builtinTool.oint_code_index"
         | "builtinTool.oint_clock"
         | "builtinTool.oint_sleep"
         | "builtinTool.oint_checkpoint"
@@ -195,6 +198,12 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
         "builtinTool.oint_fetch.maxChars" => {
             if !matches!(value, "4000" | "8000" | "12000" | "20000") {
                 return Err("网页读取长度无效".into());
+            }
+            5
+        }
+        "builtinTool.oint_code_index.maxChars" => {
+            if !matches!(value, "4000" | "6000" | "10000" | "16000" | "24000" | "30000") {
+                return Err("代码索引单次输出上限无效".into());
             }
             5
         }
@@ -1530,6 +1539,57 @@ impl Workbench {
             .map_err(|error| error.to_string())?
     }
 
+    /// Reads the code index status, stats, language breakdown, and config for a project.
+    pub async fn project_index_status(
+        sys: System,
+        project_id: String,
+        check_stale: bool,
+    ) -> Result<ProjectIndexStatusView, String> {
+        bounded(&project_id, 256, "项目 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::CodeIndexStatus {
+                project_id,
+                check_stale,
+                reply,
+            })
+            .await
+    }
+
+    /// Starts incremental or full background code indexing for a project.
+    pub async fn start_project_index(
+        sys: System,
+        project_id: String,
+        full: bool,
+    ) -> Result<ProjectIndexStatusView, String> {
+        bounded(&project_id, 256, "项目 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::CodeIndexStart {
+                project_id,
+                full,
+                reply,
+            })
+            .await
+    }
+
+    /// Cancels an in-flight background indexing job for a project.
+    pub async fn cancel_project_index(sys: System, project_id: String) -> Result<bool, String> {
+        bounded(&project_id, 256, "项目 ID")?;
+        current(&sys)?
+            .call(true, |reply| Command::CodeIndexCancel { project_id, reply })
+            .await
+    }
+
+    /// Clears a project's local code index database.
+    pub async fn clear_project_index(
+        sys: System,
+        project_id: String,
+    ) -> Result<ProjectIndexStatusView, String> {
+        bounded(&project_id, 256, "项目 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::CodeIndexClear { project_id, reply })
+            .await
+    }
+
     /// Explicit shutdown waits off the engine thread. VM teardown has an
     /// independent synchronous cleanup path; it does not rely on a JS callback.
     pub async fn shutdown(sys: System) -> Result<bool, String> {
@@ -1612,6 +1672,10 @@ mod preference_tests {
             ("builtinTool.oint_fetch", "true"),
             ("builtinTool.oint_fetch.timeoutSeconds", "10"),
             ("builtinTool.oint_fetch.maxChars", "12000"),
+            ("builtinTool.oint_code_index", "true"),
+            ("builtinTool.oint_code_index.maxChars", "4000"),
+            ("builtinTool.oint_code_index.maxChars", "24000"),
+            ("builtinTool.oint_code_index.maxChars", "30000"),
             ("language", "system"),
             ("language", "zh-CN"),
             ("language", "en"),
@@ -1638,6 +1702,8 @@ mod preference_tests {
             ("builtinTool.oint_fetch", "on"),
             ("builtinTool.oint_fetch.timeoutSeconds", "1"),
             ("builtinTool.oint_fetch.maxChars", "30000"),
+            ("builtinTool.oint_code_index.maxChars", "32000"),
+            ("builtinTool.oint_code_index.maxChars", "500"),
             ("builtinTool.unknown", "true"),
             ("lightStyle", ""),
             ("language", "zh"),

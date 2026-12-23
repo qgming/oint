@@ -2,9 +2,9 @@ import { computed, effect, Image, signal, Text, View } from "nsh";
 import { Icon as NativeIcon } from "nsh-icon";
 import {
   Activity, Archive, ArchiveRestore, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ArrowUpFromLine, ArrowUpRight, Bot, Brain, BriefcaseBusiness, Check, ChevronDown, ChevronLeft, ChevronRight,
-  Circle, CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, CircleStop, CircleX, Code, CodeXml, Columns3, Copy, Download, ExternalLink, Eye, File, FileDiff, FilePlus2, FilePenLine, Files, FileText, Folder, FolderKanban, FolderOpen, FolderPlus, FolderTree, GitBranch, GitMerge, Glasses, Globe, History,
+  Circle, CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, CircleStop, CircleX, Code, CodeXml, Columns3, Copy, Database, Download, ExternalLink, Eye, File, FileDiff, FilePlus2, FilePenLine, Files, FileText, Folder, FolderKanban, FolderOpen, FolderPlus, FolderTree, GitBranch, GitMerge, Glasses, Globe, History,
   Image as ImageIcon, ImageOff, Images, Info, Layers, Link, LoaderCircle, Maximize2, MessageSquare, Minus, Monitor, Moon, MoreHorizontal, NotebookPen, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, PanelRightOpen,
-  Pause, Pencil, Play, Plug, Plus, RefreshCw, RotateCcw, Search, Send, Settings, Shield, ShieldCheck, ShieldOff, ShieldQuestion, SquareKanban, SquareMenu, SquarePen, SquareTerminal, Clock, Clock3,
+  Pause, Pencil, Play, Plug, Plus, RefreshCw, RotateCcw, Search, SearchCode, Send, Settings, Shield, ShieldCheck, ShieldOff, ShieldQuestion, SquareKanban, SquareMenu, SquarePen, SquareTerminal, Clock, Clock3,
   ListTodo, Mail, Route, Sparkles, Square, Sun, Tag, Terminal, Trash2, TriangleAlert, UsersRound, Wrench, X, ZoomIn, ZoomOut,
 } from "nsh-icon-lucide";
 import claude from "../../assets/icons/agent/claude.svg";
@@ -34,7 +34,7 @@ const controls = {
   send: Send, arrowUp: ArrowUp, stop: Square, loader: LoaderCircle, warning: TriangleAlert, circleAlert: CircleAlert,
   monitor: Monitor, sun: Sun, moon: Moon,
   squareMenu: SquareMenu, gitBranch: GitBranch, fileDiff: FileDiff, usersRound: UsersRound, messageSquare: MessageSquare,
-  inspectorFiles: Files, inspectorDiff: FileDiff, inspectorAgents: Bot, inspectorTeam: UsersRound, inspectorTerminal: SquareTerminal,
+  inspectorFiles: Files, inspectorDiff: FileDiff, inspectorAgents: Bot, inspectorTeam: UsersRound, inspectorTerminal: SquareTerminal, inspectorIndex: SearchCode, database: Database,
   brain: Brain, wrench: Wrench, image: ImageIcon, imageOff: ImageOff, images: Images, notebook: NotebookPen, trash: Trash2, arrowDown: ArrowDown, arrowLeft: ArrowLeft, copy: Copy,
   pending: CircleMinus, interrupted: CircleStop, paused: CirclePause, circle: Circle, circleDot: CircleDot, clock: Clock, clock3: Clock3,
   write: FilePlus2, edit: FilePenLine, plan: ListTodo, mail: Mail, sparkles: Sparkles, route: Route,

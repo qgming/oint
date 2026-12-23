@@ -13,6 +13,8 @@ import {
   type GitBranchItem,
   type GitBranchesView,
   type GitRepoProbe,
+  type IndexLanguageStatView,
+  type IndexProgressView,
   type KanbanBoardView,
   type KanbanDiffSummaryView,
   type KanbanEventView,
@@ -23,6 +25,7 @@ import {
   type OverviewView,
   type PersistentCheckpointView,
   type PersistentStatusView,
+  type ProjectIndexStatusView,
   type SessionTodoItemView,
   type ProjectView,
   type SessionPage as NativeSessionPage,
@@ -63,7 +66,20 @@ export type KanbanModule = KanbanModuleView;
 export type KanbanEvent = KanbanEventView;
 export type KanbanDiffSummary = KanbanDiffSummaryView;
 let preferenceRequest: Promise<Preferences> | undefined;
-export type { ApprovalAnswer, CollaborationMembershipView, DirectoryPage, FileEntryView, FilePreview, GitBranchItem, GitBranchesView, GitRepoProbe, TerminalChunk };
+export type {
+  ApprovalAnswer,
+  CollaborationMembershipView,
+  DirectoryPage,
+  FileEntryView,
+  FilePreview,
+  GitBranchItem,
+  GitBranchesView,
+  GitRepoProbe,
+  IndexLanguageStatView,
+  IndexProgressView,
+  ProjectIndexStatusView,
+  TerminalChunk,
+};
 export type Turn = TurnView;
 export const NATIVE_TRANSCRIPT_MESSAGE_PREFIX = "nsh-native:";
 
@@ -333,6 +349,19 @@ export function answerApproval(
 }
 export function shutdown(): Promise<boolean> {
   return Workbench.shutdown();
+}
+
+export function projectIndexStatus(projectId: string, checkStale = false): Promise<ProjectIndexStatusView> {
+  return Workbench.projectIndexStatus(projectId, checkStale);
+}
+export function startProjectIndex(projectId: string, full = false): Promise<ProjectIndexStatusView> {
+  return Workbench.startProjectIndex(projectId, full);
+}
+export function cancelProjectIndex(projectId: string): Promise<boolean> {
+  return Workbench.cancelProjectIndex(projectId);
+}
+export function clearProjectIndex(projectId: string): Promise<ProjectIndexStatusView> {
+  return Workbench.clearProjectIndex(projectId);
 }
 
 export function watch(listener: (stamp: ChangeStamp) => void, scope: ChangeScope = "workspace", immediate = true): () => void {

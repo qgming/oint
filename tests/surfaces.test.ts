@@ -186,3 +186,22 @@ test("panel widths respect desktop bounds and leave room for the conversation", 
   expect(panelSizes(1920, true, true).inspector).toBe(480);
   expect(panelSizes(780, false, true, 300, 700).inspector).toBe(420);
 });
+
+test("inspector code index surface renders single-page overview without tabs or agent hint", async () => {
+  const { app } = await openApp();
+  await createProjectAndSession(app);
+  expect(app.shows("id:inspector-choose-index")).toBe(true);
+  await app.press("id:inspector-choose-index");
+  await app.waitFor("id:inspector-code-index");
+  expect(app.shows("id:code-index-project-select")).toBe(false);
+  expect(app.shows("id:code-index-project-title")).toBe(true);
+  expect(app.shows("id:code-index-tabs")).toBe(false);
+  expect(app.shows("id:code-index-tab-explore")).toBe(false);
+  expect(app.shows("id:code-index-tab-settings")).toBe(false);
+  await app.waitFor("id:code-index-build");
+  await app.press("id:code-index-build");
+  await app.waitFor("text:已就绪");
+  expect(app.shows("id:code-index-stat-files")).toBe(true);
+  expect(app.shows("id:code-index-stat-symbols")).toBe(true);
+  expect(app.texts().some((line) => line.includes("已接入"))).toBe(false);
+});

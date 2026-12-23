@@ -10,6 +10,7 @@ nsh-core = "=0.10.1"
 oint-core = { path = "../../crates/oint-core" }
 oint-cli = { path = "../../crates/oint-cli" }
 oint-git = { path = "../../crates/oint-git" }
+oint-index = { path = "../../crates/oint-index" }
 oint-search = { path = "../../crates/oint-search" }
 oint-kanban = { path = "../../crates/oint-kanban" }
 oint-collab = { path = "../../crates/oint-collab" }

@@ -54,6 +54,37 @@
     "terminal": {
       "exited": { "en": "Terminal exited", "zh-CN": "终端已退出" },
       "label": { "en": "Built-in terminal", "zh-CN": "内置终端" }
+    },
+    "codeIndex": {
+      "noProject": { "en": "Open a project session to manage its code index.", "zh-CN": "请先打开一个项目会话，再管理该项目的代码索引。" },
+      "emptyBody": { "en": "Build a local code index for this project so Agent CLIs can locate symbols, outlines, and call graphs with minimal tokens.", "zh-CN": "为当前项目建立本地代码索引，让 Agent CLI 以更少 Token 精准定位符号、文件大纲与调用关系。" },
+      "statusUnindexed": { "en": "Not indexed", "zh-CN": "未索引" },
+      "statusIndexing": { "en": "Indexing", "zh-CN": "索引中" },
+      "statusReady": { "en": "Ready", "zh-CN": "已就绪" },
+      "statusStale": { "en": "Stale", "zh-CN": "待更新" },
+      "statusError": { "en": "Error", "zh-CN": "失败" },
+      "build": { "en": "Build index", "zh-CN": "建立索引" },
+      "update": { "en": "Incremental update", "zh-CN": "增量更新" },
+      "updateNow": { "en": "Update now", "zh-CN": "立即更新" },
+      "rebuild": { "en": "Full rebuild", "zh-CN": "全量重建" },
+      "cancel": { "en": "Cancel indexing", "zh-CN": "取消索引" },
+      "clear": { "en": "Clear index", "zh-CN": "清空索引" },
+      "refresh": { "en": "Refresh & check changes", "zh-CN": "刷新并检测变更" },
+      "staleFiles": { "en": "%{count} changed files pending update", "zh-CN": "%{count} 个文件已变更待更新" },
+      "files": { "en": "Files", "zh-CN": "文件" },
+      "symbols": { "en": "Symbols", "zh-CN": "符号" },
+      "edges": { "en": "Call edges", "zh-CN": "调用关系" },
+      "lines": { "en": "Lines", "zh-CN": "代码行" },
+      "dbSize": { "en": "Index size", "zh-CN": "索引体积" },
+      "lastUpdated": { "en": "Last indexed", "zh-CN": "上次索引" },
+      "duration": { "en": "Duration", "zh-CN": "耗时" },
+      "never": { "en": "Never", "zh-CN": "尚未建立" },
+      "languages": { "en": "Languages", "zh-CN": "语言分布" },
+      "progressPhaseScanning": { "en": "Scanning workspace…", "zh-CN": "正在扫描工作区…" },
+      "progressPhaseIndexing": { "en": "Parsing & indexing files…", "zh-CN": "正在解析并写入索引…" },
+      "progressPhaseLinking": { "en": "Linking call graph…", "zh-CN": "正在构建调用图…" },
+      "progressPhaseFinalizing": { "en": "Finalizing…", "zh-CN": "正在收尾…" },
+      "progressCount": { "en": "%{scanned}/%{total} scanned · %{indexed} updated", "zh-CN": "已扫描 %{scanned}/%{total} · 更新 %{indexed}" }
     }
   },
   "design": {

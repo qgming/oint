@@ -1,5 +1,5 @@
 import { open } from "nsh/test";
-import type { Attachment, GitOverview, GitRepoProbe, KanbanBoard, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, PersistentStatus, Project, Session, SessionPage } from "../src/workbench";
+import type { Attachment, GitOverview, GitRepoProbe, KanbanBoard, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, PersistentStatus, Project, ProjectIndexStatusView, Session, SessionPage } from "../src/workbench";
 import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
 
@@ -58,6 +58,7 @@ export function fakeWorkbench() {
     gitError: "",
     git: { files: [], branch: "main", upstream: "", ahead: 0, behind: 0, detached: false, unborn: false, truncated: false } as GitOverview,
     gitProbes: new Map<string, GitRepoProbe>(),
+    codeIndexes: new Map<string, ProjectIndexStatusView>(),
     kanbanBoards: [] as KanbanBoard[],
     patches: [] as string[],
     stages: [] as [string, string, boolean][],
@@ -670,6 +671,67 @@ export function fakeWorkbench() {
         return board;
       },
       "Workbench.kanbanGitOverview": async (_boardId: string): Promise<GitOverview> => model.git,
+      "Workbench.projectIndexStatus": async (projectId: string, _checkStale: boolean): Promise<ProjectIndexStatusView> => {
+        return model.codeIndexes.get(projectId) ?? {
+          projectId,
+          state: "unindexed",
+          indexed: false,
+          totalFiles: 0,
+          totalSymbols: 0,
+          totalEdges: 0,
+          totalLines: 0,
+          dbBytes: 0,
+          staleFiles: 0,
+          lastIndexedAt: 0,
+          lastDurationMs: 0,
+          error: "",
+          progress: null,
+          languages: [],
+        };
+      },
+      "Workbench.startProjectIndex": async (projectId: string, _full: boolean): Promise<ProjectIndexStatusView> => {
+        const next: ProjectIndexStatusView = {
+          projectId,
+          state: "ready",
+          indexed: true,
+          totalFiles: 12,
+          totalSymbols: 48,
+          totalEdges: 30,
+          totalLines: 980,
+          dbBytes: 65536,
+          staleFiles: 0,
+          lastIndexedAt: Date.now(),
+          lastDurationMs: 120,
+          error: "",
+          progress: null,
+          languages: [{ language: "rust", files: 8, symbols: 32, lines: 700 }],
+        };
+        model.codeIndexes.set(projectId, next);
+        changed();
+        return next;
+      },
+      "Workbench.cancelProjectIndex": async (_projectId: string): Promise<boolean> => true,
+      "Workbench.clearProjectIndex": async (projectId: string): Promise<ProjectIndexStatusView> => {
+        const next: ProjectIndexStatusView = {
+          projectId,
+          state: "unindexed",
+          indexed: false,
+          totalFiles: 0,
+          totalSymbols: 0,
+          totalEdges: 0,
+          totalLines: 0,
+          dbBytes: 0,
+          staleFiles: 0,
+          lastIndexedAt: 0,
+          lastDurationMs: 0,
+          error: "",
+          progress: null,
+          languages: [],
+        };
+        model.codeIndexes.set(projectId, next);
+        changed();
+        return next;
+      },
     },
   };
   return { model, modules, changed };

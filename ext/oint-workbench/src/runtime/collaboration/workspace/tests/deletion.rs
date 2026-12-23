@@ -17,6 +17,7 @@ fn make_actor(data: &Path) -> Actor {
         session_sequences: vec![],
     });
     let kanban = crate::runtime::kanban::KanbanStore::load(&store).unwrap();
+    let wake = Arc::new(crate::runtime::ActorWake::default());
     Actor {
         store,
         fixture: None,
@@ -32,6 +33,11 @@ fn make_actor(data: &Path) -> Actor {
         runtime_id,
         groups,
         kanban,
+        code_index: crate::runtime::code_index::CodeIndexRuntime::new(
+            data.to_path_buf(),
+            wake.clone(),
+        ),
+        wake,
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: Vec::new(),
         process_stops: Default::default(),

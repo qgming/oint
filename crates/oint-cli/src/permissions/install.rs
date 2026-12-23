@@ -70,6 +70,7 @@ pub(crate) fn prepare(
             let settings = json!({
                 "permissions": {
                     "allow": [
+                        "mcp__oint__oint_code_index",
                         "mcp__oint__oint_delegate",
                         "mcp__oint__oint_swarm",
                         "mcp__oint__oint_board_post",

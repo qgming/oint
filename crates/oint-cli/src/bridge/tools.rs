@@ -106,6 +106,52 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
             }
         }),
         json!({
+            "name":"oint_code_index",
+            "description":"Query the project's prebuilt Tree-sitter AST + cross-language call/route graph index. Prefer this over Glob/Grep/Read cascades to answer codebase questions in 1-3 calls with minimal tokens. Recommended workflow: (1) action=explore (ONE-SHOT bundle: hybrid search + AST-attributed literal hits + cross-file/cross-language flow across calls/renders/callback/HTTP routes + verbatim auto-sliced code blocks — use this FIRST for most questions); (2) action=grep (indexed literal or regex search that attaches enclosing #symbolId, qualified name, and caller count to every match — beats raw grep); (3) action=batch_symbols (fetch multiple symbolIds, names, and/or file line ranges {path, startLine, endLine, aroundLine, radius} in ONE call); (4) action=impact (1-3 hop reverse blast-radius trace across calls, JSX renders, callbacks, HTTP routes, and imports). Also supports: overview (repo structure & hub files), search (ranked hybrid search with exact hit lines & per-file diversity), outline (file imports & AST symbol signatures with line/kind filters), symbol (exact source of one symbol with startLine/endLine pagination), call_graph (callers/callees with relation kind & confidence), status, reindex.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "action":{"type":"string","enum":["explore","grep","batch_symbols","impact","search","outline","symbol","call_graph","overview","status","reindex"]},
+                    "query":{"type":"string","maxLength":512},
+                    "pattern":{"type":"string","maxLength":512},
+                    "regex":{"type":"boolean"},
+                    "caseSensitive":{"type":"boolean"},
+                    "path":{"type":"string","maxLength":1024},
+                    "symbolId":{"type":"integer","minimum":1},
+                    "name":{"type":"string","maxLength":256},
+                    "symbolIds":{"type":"array","items":{"type":"integer","minimum":1},"maxItems":24},
+                    "names":{"type":"array","items":{"type":"string","minLength":1,"maxLength":256},"maxItems":24},
+                    "ranges":{
+                        "type":"array",
+                        "maxItems":24,
+                        "items":{
+                            "type":"object",
+                            "properties":{
+                                "path":{"type":"string","minLength":1,"maxLength":1024},
+                                "startLine":{"type":"integer","minimum":1},
+                                "endLine":{"type":"integer","minimum":1},
+                                "aroundLine":{"type":"integer","minimum":1},
+                                "radius":{"type":"integer","minimum":1,"maximum":120}
+                            },
+                            "required":["path"],
+                            "additionalProperties":false
+                        }
+                    },
+                    "language":{"type":"string","maxLength":64},
+                    "kind":{"type":"string","maxLength":128},
+                    "direction":{"type":"string","enum":["callers","callees","both"]},
+                    "depth":{"type":"integer","minimum":1,"maximum":3},
+                    "startLine":{"type":"integer","minimum":1},
+                    "endLine":{"type":"integer","minimum":1},
+                    "limit":{"type":"integer","minimum":1,"maximum":100},
+                    "maxChars":{"type":"integer","minimum":500,"maximum":32000},
+                    "full":{"type":"boolean"}
+                },
+                "required":["action"],
+                "additionalProperties":false
+            }
+        }),
+        json!({
             "name":"oint_delegate",
             "description":delegate_desc,
             "inputSchema":{
@@ -355,6 +401,7 @@ mod tests {
             vec![
                 "oint_fetch",
                 "oint_search",
+                "oint_code_index",
                 "oint_delegate",
                 "oint_swarm",
                 "oint_board_post",
@@ -374,6 +421,7 @@ mod tests {
             vec![
                 "oint_fetch",
                 "oint_search",
+                "oint_code_index",
                 "oint_delegate",
                 "oint_swarm",
                 "oint_board_post",

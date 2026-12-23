@@ -20,6 +20,8 @@ use serde_json::json;
 
 #[path = "runtime/approval.rs"]
 mod approval;
+#[path = "runtime/code_index.rs"]
+mod code_index;
 #[path = "runtime/collaboration/mod.rs"]
 mod collaboration;
 #[path = "runtime/connection.rs"]
@@ -48,6 +50,7 @@ pub(crate) use discovery::resolve as resolve_launcher;
 use discovery::*;
 use tokio::sync::{oneshot, watch};
 
+use crate::code_index_dto::*;
 use crate::collaboration_dto::CollaborationStateView;
 use crate::dto::*;
 use crate::kanban_dto::KanbanBoardView;
@@ -342,6 +345,24 @@ pub(crate) enum Command {
         squash: bool,
         reply: Reply<KanbanBoardView>,
     },
+    CodeIndexStatus {
+        project_id: String,
+        check_stale: bool,
+        reply: Reply<ProjectIndexStatusView>,
+    },
+    CodeIndexStart {
+        project_id: String,
+        full: bool,
+        reply: Reply<ProjectIndexStatusView>,
+    },
+    CodeIndexCancel {
+        project_id: String,
+        reply: Reply<bool>,
+    },
+    CodeIndexClear {
+        project_id: String,
+        reply: Reply<ProjectIndexStatusView>,
+    },
 }
 
 /// Event-driven wakeup signal for the actor thread so idle dispatch latency
@@ -439,6 +460,8 @@ impl Client {
             runtime_id: runtime_id.clone(),
             groups,
             kanban,
+            code_index: code_index::CodeIndexRuntime::new(home.clone(), wake.clone()),
+            wake: wake.clone(),
             native_tools: Vec::new(),
             process_stops: process_stops.clone(),
         };
@@ -681,6 +704,8 @@ struct Actor {
     runtime_id: String,
     groups: collaboration::GroupStore,
     kanban: kanban::KanbanStore,
+    code_index: code_index::CodeIndexRuntime,
+    wake: Arc<ActorWake>,
     native_tools: Vec<native_tools::PendingTool>,
     process_stops: Arc<Mutex<Vec<ProcessStop>>>,
 }
@@ -840,6 +865,9 @@ impl Actor {
             self.pump_attachment_starts();
             self.pump_collaboration();
             self.pump_kanban();
+            if self.code_index.pump() {
+                self.changed();
+            }
             self.pump_native_tools();
             if handled_full_batch || stopped.load(Ordering::Acquire) {
                 continue;
@@ -855,6 +883,7 @@ impl Actor {
                 Duration::from_millis(4)
             } else if self.groups.has_active_work(&self.connections)
                 || self.kanban.has_active_work()
+                || self.code_index.has_active_jobs()
             {
                 Duration::from_millis(60)
             } else {
@@ -1416,6 +1445,38 @@ impl Actor {
             } => {
                 let _ = reply.send(self.kanban_merge_to_baseline(&board_id, squash));
             }
+            Command::CodeIndexStatus {
+                project_id,
+                check_stale,
+                reply,
+            } => {
+                let _ = reply.send(self.code_index.status(&self.store, &project_id, check_stale));
+            }
+            Command::CodeIndexStart {
+                project_id,
+                full,
+                reply,
+            } => {
+                let result = self.code_index.start(&self.store, &project_id, full);
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::CodeIndexCancel { project_id, reply } => {
+                let cancelled = self.code_index.cancel(&project_id);
+                if cancelled {
+                    self.changed();
+                }
+                let _ = reply.send(Ok(cancelled));
+            }
+            Command::CodeIndexClear { project_id, reply } => {
+                let result = self.code_index.clear(&self.store, &project_id);
+                if result.is_ok() {
+                    self.changed();
+                }
+                let _ = reply.send(result);
+            }
         }
     }
 
@@ -1642,6 +1703,7 @@ impl Actor {
             .remove_project(project)
             .map_err(|error| error.to_string())?;
         self.kanban.prune_for_project(project);
+        self.code_index.remove_project(project);
         for session in sessions {
             self.connections.remove(&session);
             self.last.remove(&session);
