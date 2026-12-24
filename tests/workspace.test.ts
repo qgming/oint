@@ -46,7 +46,10 @@ test("sidebar new session creates a user-home conversation without a project", a
 });
 
 test("saved English preference renders the workbench and settings in English", async () => {
-  const { app } = await openApp((model) => model.preferences.set("language", "en"));
+  const { app } = await openApp((model) => {
+    model.storage.set("oint:ui-preference:v1:language", "en");
+    model.storage.set("oint:ui-preferences-migrated:v1", "1");
+  });
   expect(app.texts()).toContain("What should we build?");
   expect(app.texts()).not.toContain("我们要构建什么？");
   await app.press("id:navigation-settings");
@@ -84,7 +87,7 @@ test("settings language switches the app to English and persists", async () => {
   await app.press("id:settings-language");
   await app.waitFor("text:English");
   await app.press("text:English");
-  await app.waitUntil(() => model.preferences.get("language") === "en");
+  await app.waitUntil(() => model.uiPreferences.get("language") === "en");
   await app.waitUntil(() => app.texts().includes("General"));
   expect(app.texts()).toContain("Language");
   expect(app.texts()).toContain("Theme");
@@ -92,7 +95,7 @@ test("settings language switches the app to English and persists", async () => {
   await app.press("id:settings-language");
   await app.waitFor("text:简体中文");
   await app.press("text:简体中文");
-  await app.waitUntil(() => model.preferences.get("language") === "zh-CN");
+  await app.waitUntil(() => model.uiPreferences.get("language") === "zh-CN");
   await app.waitUntil(() => app.texts().includes("通用"));
 });
 
@@ -271,8 +274,10 @@ test("picks image and document attachments, removes one, then sends image-only a
   await app.press("id:composer-attach");
   await app.waitFor("id:composer-attachments");
   expect(model.importedAttachments.map((item) => [item.name, item.mediaType])).toEqual([["photo.png", "image/png"], ["notes.md", "text/markdown"]]);
+  expect(model.importedAttachments.map((item) => item.size)).toEqual([imageBytes.byteLength, documentBytes.byteLength]);
   const imageId = model.importedAttachments[0]!.id;
   const documentId = model.importedAttachments[1]!.id;
+  expect(imageId).not.toBe(documentId);
   await app.waitFor(`id:composer-attachments-image-${imageId}`);
   await app.waitFor(`id:composer-attachments-${documentId}`);
   await app.press(`id:composer-attachments-remove-${documentId}`);
@@ -667,9 +672,9 @@ test("previews supported project images without treating them as text files", as
 test("panel visibility is persisted as a local preference", async () => {
   const { app, model } = await openApp();
   await app.press("id:toggle-inspector");
-  await app.waitUntil(() => model.preferences.get("inspectorOpen") === "false");
+  await app.waitUntil(() => model.uiPreferences.get("inspectorOpen") === "false");
   await app.press("id:toggle-inspector");
-  await app.waitUntil(() => model.preferences.get("inspectorOpen") === "true");
+  await app.waitUntil(() => model.uiPreferences.get("inspectorOpen") === "true");
 });
 
 async function openCliSettings(app: Awaited<ReturnType<typeof openApp>>["app"]) {
@@ -843,6 +848,40 @@ test("model picker serves persisted catalogs while quietly refreshing", async ()
   await app.waitUntil(() => app.enabled("id:model-choice-cached-model"));
   expect(app.texts()).not.toContain("正在读取 CLI 选项…");
   await app.press("id:model-dismiss");
+  clearBackendModelCacheForTests();
+});
+
+test("model picker rechecks Rust when returning to a source and preserves its snapshot on failure", async () => {
+  clearBackendModelCacheForTests();
+  const { app, model } = await openApp((model) => {
+    model.catalog.defaultBackend = "pi";
+    const pi = model.catalog.backends.find((item) => item.id === "pi")!;
+    const codex = model.catalog.backends.find((item) => item.id === "codex")!;
+    Object.assign(pi, { defaultModel: "cached-model" });
+    Object.assign(codex, { available: true, status: "available", executablePath: "C:/fixture/codex.exe", defaultModel: "codex-model" });
+    for (const [backend, id] of [["pi", "cached-model"], ["codex", "codex-model"]]) {
+      model.modelCatalogs.set(backend, { models: [{ id, label: id, description: "", aliases: [], reasoningEfforts: [], defaultReasoningEffort: "" }], defaultModel: id, defaultReasoningEffort: "" });
+    }
+  });
+  await createProjectAndSession(app);
+  await app.press("id:session-model");
+  await app.waitUntil(() => app.enabled("id:model-choice-cached-model"));
+  const previousReads = model.modelRequests.filter((request) => request.backend === "pi").length;
+  expect(model.modelRequests.filter((request) => request.backend === "pi").at(-1)?.refresh).toBe(false);
+  await app.press("id:session-backend-choice-codex");
+  await app.waitUntil(() => app.enabled("id:model-choice-codex-model"));
+  model.modelError = "刷新模型目录失败";
+  await app.press("id:session-backend-choice-pi");
+  await app.waitUntil(() => model.modelRequests.filter((request) => request.backend === "pi").length > previousReads);
+  await app.waitFor("text:刷新模型目录失败");
+  expect(model.modelRequests.at(-1)?.refresh).toBe(false);
+  expect(app.enabled("id:model-choice-cached-model")).toBe(true);
+  expect(app.layout("id:model-choice-codex-model")).toBeNull();
+  model.modelError = "";
+  await app.press("id:model-retry");
+  await app.waitUntil(() => !app.texts().includes("刷新模型目录失败"));
+  expect(model.modelRequests.at(-1)?.refresh).toBe(true);
+  expect(app.enabled("id:model-choice-cached-model")).toBe(true);
   clearBackendModelCacheForTests();
 });
 

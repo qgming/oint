@@ -2,6 +2,8 @@ use super::*;
 use oint_cli::NativeEvent;
 
 const MAX_ATTACHMENT_TEXT_BYTES: usize = oint_core::MAX_MESSAGE_ATTACHMENT_BYTES;
+const MAX_TOOL_JSON_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TOOL_JSON_WRAPPERS: usize = 6;
 
 fn combine_prefixes(a: Option<String>, b: Option<String>) -> Option<String> {
     match (a, b) {
@@ -592,7 +594,7 @@ impl Actor {
 fn canonical_managed_tool_name(name: &str) -> Option<&'static str> {
     let trimmed = name.trim();
     let tail = trimmed.rsplit([':', '/', '.']).next().unwrap_or(trimmed);
-    let tail = tail.rsplit("__").next().unwrap_or(tail);
+    let tail = tail.rsplit("__").next().unwrap_or(tail).trim();
     match tail.to_ascii_lowercase().as_str() {
         "oint_delegate" => Some("oint_delegate"),
         "oint_swarm" => Some("oint_swarm"),
@@ -603,27 +605,71 @@ fn canonical_managed_tool_name(name: &str) -> Option<&'static str> {
 }
 
 fn parse_tool_json_payload(raw: Option<&str>) -> Value {
-    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(mut parsed) = raw.and_then(parse_tool_json_container) else {
         return Value::Null;
     };
-    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
-        return Value::Null;
-    };
-    if let Some(inner) = parsed
-        .get("content")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|item| item.get("text"))
-        .and_then(Value::as_str)
-        && let Ok(unwrapped) = serde_json::from_str::<Value>(inner.trim())
-    {
-        return unwrapped;
+    for _ in 0..MAX_TOOL_JSON_WRAPPERS {
+        let unwrapped = match &parsed {
+            Value::String(text) => parse_tool_json_container(text),
+            Value::Array(_) => tool_content_json(&parsed),
+            Value::Object(fields) => fields
+                .get("tool_use_result")
+                .and_then(|value| match value {
+                    Value::Object(_) | Value::Array(_) => Some(value.clone()),
+                    Value::String(text) => parse_tool_json_container(text),
+                    _ => None,
+                })
+                .or_else(|| fields.get("content").and_then(tool_content_json)),
+            _ => None,
+        };
+        let Some(next) = unwrapped else {
+            break;
+        };
+        parsed = next;
     }
     parsed
 }
 
+fn parse_tool_json_value(raw: &str) -> Option<Value> {
+    if raw.len() > MAX_TOOL_JSON_BYTES {
+        return None;
+    }
+    let text = raw.trim();
+    if text.is_empty() {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
+fn parse_tool_json_container(raw: &str) -> Option<Value> {
+    let value = parse_tool_json_value(raw)?;
+    match &value {
+        Value::Object(_) | Value::Array(_) => Some(value),
+        Value::String(inner) => parse_tool_json_value(inner)
+            .filter(|nested| {
+                matches!(
+                    nested,
+                    Value::Object(_) | Value::Array(_) | Value::String(_)
+                )
+            })
+            .map(|_| value),
+        _ => None,
+    }
+}
+
+fn tool_content_json(content: &Value) -> Option<Value> {
+    content.as_array()?.iter().find_map(|item| {
+        item.get("text")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| item.pointer("/content/text").and_then(Value::as_str))
+            .or_else(|| item.pointer("/content/content").and_then(Value::as_str))
+            .and_then(parse_tool_json_container)
+    })
+}
+
 fn synthesize_managed_tool_meta(
-    connection: &mut Connection,
+    calls: &mut HashMap<String, (String, Value)>,
     call_id: &str,
     name: Option<&str>,
     input: Option<&str>,
@@ -635,8 +681,7 @@ fn synthesize_managed_tool_meta(
         "completed" | "error" | "failed" | "cancelled" | "interrupted"
     );
     let canonical = name.and_then(canonical_managed_tool_name).or_else(|| {
-        connection
-            .collab_tool_calls
+        calls
             .get(call_id)
             .map(|(tool, _)| tool.as_str())
             .and_then(canonical_managed_tool_name)
@@ -644,29 +689,27 @@ fn synthesize_managed_tool_meta(
     let parsed_input = parse_tool_json_payload(input);
     let effective_input = if !parsed_input.is_null() {
         if !is_terminal {
-            if connection.collab_tool_calls.len() >= 64
-                && !connection.collab_tool_calls.contains_key(call_id)
-                && let Some(evict) = connection.collab_tool_calls.keys().next().cloned()
+            if calls.len() >= 64
+                && !calls.contains_key(call_id)
+                && let Some(evict) = calls.keys().next().cloned()
             {
-                connection.collab_tool_calls.remove(&evict);
+                calls.remove(&evict);
             }
-            connection.collab_tool_calls.insert(
+            calls.insert(
                 call_id.to_owned(),
                 (canonical.to_owned(), parsed_input.clone()),
             );
         } else {
-            connection.collab_tool_calls.remove(call_id);
+            calls.remove(call_id);
         }
         parsed_input
     } else if is_terminal {
-        connection
-            .collab_tool_calls
+        calls
             .remove(call_id)
             .map(|(_, saved)| saved)
             .unwrap_or(Value::Null)
     } else {
-        connection
-            .collab_tool_calls
+        calls
             .get(call_id)
             .map(|(_, saved)| saved.clone())
             .unwrap_or(Value::Null)
@@ -677,9 +720,15 @@ fn synthesize_managed_tool_meta(
     }
     match canonical {
         "oint_delegate" => oint_subagent::delegate_meta(call_id, &effective_input, &parsed_output),
-        "oint_swarm" => oint_swarm::swarm_tool_meta(call_id, &effective_input, &parsed_output),
-        "oint_board_post" => oint_swarm::board_post_meta(call_id, &effective_input, &parsed_output),
-        "oint_board_read" => oint_swarm::board_read_meta(call_id, &effective_input, &parsed_output),
+        "oint_swarm" => {
+            oint_collab::swarm::swarm_tool_meta(call_id, &effective_input, &parsed_output)
+        }
+        "oint_board_post" => {
+            oint_collab::swarm::board_post_meta(call_id, &effective_input, &parsed_output)
+        }
+        "oint_board_read" => {
+            oint_collab::swarm::board_read_meta(call_id, &effective_input, &parsed_output)
+        }
         _ => None,
     }
 }
@@ -853,7 +902,7 @@ impl Actor {
                     }
                     if meta.is_none() {
                         meta = synthesize_managed_tool_meta(
-                            connection,
+                            &mut connection.collab_tool_calls,
                             &call_id,
                             name.as_deref(),
                             input.as_deref(),
@@ -1186,3 +1235,7 @@ fn prepare_prompt_attachments(
     }
     Ok(prompt_attachments)
 }
+
+#[cfg(test)]
+#[path = "execution_tests.rs"]
+mod tests;

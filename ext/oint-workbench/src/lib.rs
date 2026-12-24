@@ -116,35 +116,9 @@ fn validate_backend(backend: &str) -> Result<(), String> {
 
 fn validate_preference(key: &str, value: &str) -> Result<(), String> {
     if key.len() > 64 || value.len() > 16 * 1024 {
-        return Err("界面偏好设置超出长度限制".into());
+        return Err("工作台设置超出长度限制".into());
     }
     let max = match key {
-        "selectedSession" | "selectedProject" | "activeTabId" => 256,
-        "sidebarWidth" | "inspectorWidth" => {
-            let width = value.parse::<u32>().map_err(|_| "面板宽度无效")?;
-            if !(160..=1200).contains(&width) {
-                return Err("面板宽度超出范围".into());
-            }
-            10
-        }
-        "sidebarOpen" | "inspectorOpen" => {
-            if !matches!(value, "true" | "false") {
-                return Err("面板状态无效".into());
-            }
-            5
-        }
-        "appearance" => {
-            if !matches!(value, "system" | "light" | "dark") {
-                return Err("外观设置无效".into());
-            }
-            6
-        }
-        "lightStyle" | "darkStyle" => {
-            if !matches!(value, "classic" | "blue" | "green" | "sand") {
-                return Err("配色样式无效".into());
-            }
-            7
-        }
         "builtinTool.oint_delegate"
         | "builtinTool.oint_swarm"
         | "builtinTool.oint_board_post"
@@ -210,38 +184,10 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
             }
             5
         }
-        "language" => {
-            if !matches!(value, "system" | "zh-CN" | "en") {
-                return Err("语言设置无效".into());
-            }
-            8
-        }
-        "expandedProjects" => {
-            let projects: Vec<String> =
-                serde_json::from_str(value).map_err(|_| "展开项目列表无效")?;
-            if projects.len() > 512
-                || projects
-                    .iter()
-                    .any(|project| project.is_empty() || project.len() > 256)
-            {
-                return Err("展开项目列表超出范围".into());
-            }
-            16 * 1024
-        }
-        "workspaceTabs" => {
-            let parsed: serde_json::Value =
-                serde_json::from_str(value).map_err(|_| "工作区标签列表无效")?;
-            let items = parsed.as_array().ok_or("工作区标签列表必须是数组")?;
-            if items.len() > 64 {
-                return Err("工作区标签数量超出上限".into());
-            }
-            16 * 1024
-        }
-        "modelCatalogCache" | "oint:model-catalogs:v1" => 16 * 1024,
-        _ => return Err("不支持的界面偏好设置".into()),
+        _ => return Err("不支持的运行设置".into()),
     };
     if value.len() > max {
-        return Err("界面偏好设置超出长度限制".into());
+        return Err("工作台设置超出长度限制".into());
     }
     Ok(())
 }
@@ -354,11 +300,6 @@ impl Workbench {
                 reply,
             })
             .await
-    }
-
-    /// Explicit, user-triggered native picker. Cancelling leaves state alone.
-    pub async fn choose_directory() -> Result<Option<String>, String> {
-        files::choose_directory().await
     }
 
     /// Opens a registered project's folder in the system file manager.
@@ -660,6 +601,7 @@ impl Workbench {
         project_id: String,
         backend: String,
         model: String,
+        refresh: bool,
     ) -> Result<ModelCatalogView, String> {
         validate_backend(&backend)?;
         if model.len() > 512 || model.chars().any(char::is_control) {
@@ -675,7 +617,7 @@ impl Workbench {
             .ok_or("请先在设置中启用 CLI 并检查路径。")?;
         let cache = client.model_cache();
         let entry_for_read = entry.clone();
-        let result = blocking(move || cache.load(&entry_for_read, &root, &model, true))
+        let result = blocking(move || cache.load(&entry_for_read, &root, &model, refresh))
             .await
             .map_err(|_| "读取 CLI 选项失败，请重试。")??;
         let models = result.models?;
@@ -866,12 +808,12 @@ impl Workbench {
             .await
     }
 
-    /// Lists saved UI preferences.
+    /// Lists runtime preferences and legacy UI entries for Storage migration.
     pub async fn preferences(sys: System) -> Result<Vec<PreferenceView>, String> {
         current(&sys)?.call(false, Command::Preferences).await
     }
 
-    /// Persists a single UI preference key-value pair.
+    /// Persists a validated runtime preference; UI preferences belong to Storage.
     pub async fn set_preference(sys: System, key: String, value: String) -> Result<bool, String> {
         validate_preference(&key, &value)?;
         current(&sys)?
@@ -1040,22 +982,16 @@ impl Workbench {
             .await
     }
 
-    /// Imports a base64-encoded attachment (up to 10 MiB) into the workbench blob store.
+    /// Imports an attachment's bytes (up to 10 MiB) into the workbench blob store.
     pub async fn import_attachment(
         sys: System,
         name: String,
         media_type: String,
-        data: String,
+        bytes: Vec<u8>,
     ) -> Result<AttachmentView, String> {
         bounded(&name, 512, "附件名称")?;
         bounded(&media_type, 128, "附件 MIME 类型")?;
-        if data.len() > oint_core::MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 + 4 {
-            return Err("附件编码超过 10 MiB 上限".into());
-        }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|_| "附件 Base64 编码无效")?;
-        if bytes.len() > 10 * 1024 * 1024 {
+        if bytes.len() > oint_core::MAX_ATTACHMENT_BYTES {
             return Err("单个附件不能超过 10 MiB".into());
         }
         current(&sys)?
@@ -1638,33 +1574,31 @@ mod preference_tests {
     use super::validate_preference;
 
     #[test]
-    fn accepts_the_language_preferences_the_settings_ui_writes() {
-        for value in ["system", "zh-CN", "en"] {
-            assert!(validate_preference("language", value).is_ok(), "{value}");
-        }
-        for value in ["", "zh", "zh-cn", "EN", "fr"] {
-            assert!(validate_preference("language", value).is_err(), "{value}");
+    fn rejects_preferences_owned_by_ui_storage() {
+        for key in [
+            "selectedSession",
+            "selectedProject",
+            "activeTabId",
+            "sidebarWidth",
+            "inspectorWidth",
+            "sidebarOpen",
+            "inspectorOpen",
+            "appearance",
+            "lightStyle",
+            "darkStyle",
+            "language",
+            "expandedProjects",
+            "workspaceTabs",
+            "modelCatalogCache",
+            "oint:model-catalogs:v1",
+        ] {
+            assert!(validate_preference(key, "").is_err(), "{key}");
         }
     }
 
     #[test]
-    fn allows_only_bounded_ui_keys_and_values() {
+    fn allows_only_bounded_runtime_keys_and_values() {
         for (key, value) in [
-            ("selectedSession", ""),
-            ("selectedSession", "session-id"),
-            ("selectedProject", ""),
-            ("selectedProject", "project-id"),
-            ("sidebarWidth", "260"),
-            ("inspectorWidth", "360"),
-            ("sidebarOpen", "true"),
-            ("inspectorOpen", "false"),
-            ("appearance", "system"),
-            ("appearance", "light"),
-            ("appearance", "dark"),
-            ("lightStyle", "classic"),
-            ("lightStyle", "sand"),
-            ("darkStyle", "blue"),
-            ("darkStyle", "green"),
             ("builtinTool.oint_delegate", "true"),
             ("builtinTool.oint_swarm", "false"),
             ("builtinTool.oint_board_post", "true"),
@@ -1682,23 +1616,11 @@ mod preference_tests {
             ("builtinTool.oint_code_index.maxChars", "4000"),
             ("builtinTool.oint_code_index.maxChars", "24000"),
             ("builtinTool.oint_code_index.maxChars", "30000"),
-            ("language", "system"),
-            ("language", "zh-CN"),
-            ("language", "en"),
-            ("expandedProjects", "[]"),
-            ("expandedProjects", "[\"project-id\"]"),
         ] {
             assert!(validate_preference(key, value).is_ok(), "{key}={value}");
         }
         for (key, value) in [
             ("unknown", "value"),
-            ("sidebarWidth", "159"),
-            ("inspectorWidth", "1201"),
-            ("sidebarWidth", "not-a-number"),
-            ("sidebarOpen", "1"),
-            ("inspectorOpen", "TRUE"),
-            ("appearance", "other"),
-            ("darkStyle", "unknown"),
             ("builtinTool.oint_delegate", "on"),
             ("builtinTool.oint_search", "maybe"),
             ("builtinTool.oint_search.sources", "bing,bing"),
@@ -1711,19 +1633,12 @@ mod preference_tests {
             ("builtinTool.oint_code_index.maxChars", "32000"),
             ("builtinTool.oint_code_index.maxChars", "500"),
             ("builtinTool.unknown", "true"),
-            ("lightStyle", ""),
-            ("language", "zh"),
-            ("language", "fr"),
-            ("expandedProjects", "[1]"),
-            ("expandedProjects", "[\"\"]"),
-            ("expandedProjects", "{}"),
         ] {
             assert!(validate_preference(key, value).is_err(), "{key}={value}");
         }
-        assert!(validate_preference("selectedSession", &"x".repeat(257)).is_err());
-        let too_many = serde_json::to_string(&vec!["project"; 513]).unwrap();
-        assert!(validate_preference("expandedProjects", &too_many).is_err());
-        assert!(validate_preference("expandedProjects", &"x".repeat(16 * 1024 + 1)).is_err());
+        assert!(
+            validate_preference("builtinTool.oint_search", &"x".repeat(16 * 1024 + 1)).is_err()
+        );
     }
 }
 

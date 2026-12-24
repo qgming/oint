@@ -7,7 +7,7 @@ rust-version.workspace = true
 [dependencies]
 oint-cli = { path = "../oint-cli" }
 oint-core = { path = "../oint-core" }
+oint-git = { path = "../oint-git" }
 oint-subagent = { path = "../oint-subagent" }
-oint-swarm = { path = "../oint-swarm" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

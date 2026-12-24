@@ -10,13 +10,12 @@ export interface BackendModelSource {
 }
 
 const EMPTY: ModelCatalog = { models: [], defaultModel: "", defaultReasoningEffort: "" };
-const CACHE_MS = 60_000;
 const STORAGE_KEY = "oint:model-catalogs:v1";
 const CACHE_LIMIT = 32;
 const CACHE_BYTES_LIMIT = 15 * 1024;
 type CachedCatalog = { catalog: ModelCatalog; createdAt: number; projectId: string; backend: string; identity?: string };
 const cache = new Map<string, CachedCatalog>();
-const requests = new Map<string, Promise<ModelCatalog>>();
+const requests = new Map<string, { promise: Promise<ModelCatalog>; refresh: boolean }>();
 const prewarmed = new Map<string, { catalog: ModelCatalog; identity: string }>();
 let cacheLoad: Promise<void> | undefined;
 
@@ -117,17 +116,17 @@ function cachedFor(source: BackendModelSource): CachedCatalog | undefined {
 
 function read(source: BackendModelSource, refresh: boolean): Promise<ModelCatalog> {
   const key = sourceKey(source);
-  const saved = cache.get(key);
-  if (!refresh && saved && Date.now() - saved.createdAt < CACHE_MS) return Promise.resolve(saved.catalog);
   const pending = requests.get(key);
-  if (pending) return pending;
-  const request = backendModels(source.projectId, source.backend, source.model).then((catalog) => {
+  if (pending && (!refresh || pending.refresh)) return pending.promise;
+  const request = backendModels(source.projectId, source.backend, source.model, refresh).then((catalog) => {
     cache.set(key, { catalog, createdAt: Date.now(), projectId: source.projectId, backend: source.backend, identity: source.identity });
     while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
     void persistCache().catch(() => {});
     return catalog;
-  }).finally(() => { requests.delete(key); });
-  requests.set(key, request);
+  }).finally(() => {
+    if (requests.get(key)?.promise === request) requests.delete(key);
+  });
+  requests.set(key, { promise: request, refresh });
   return request;
 }
 

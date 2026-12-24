@@ -1,4 +1,5 @@
 import { batch, computed, effect, setColorScheme, signal, windowSize, type ListRef } from "nsh";
+import { FileDialog } from "nsh/desktop";
 import { createInspector } from "../inspector/controller";
 import type { ConfirmationTarget } from "../navigation/edit-dialogs";
 import { createDrawerAnimator, type DrawerAnimator } from "../design/animated-panels";
@@ -10,13 +11,12 @@ import { seedPrewarmedCatalogs } from "../agents/models";
 import { sessionDefaults } from "../configuration";
 import { applyLanguage, LANGUAGE_PREFERENCE, languageRevision, shouldApplyStartupLanguage, t } from "../i18n";
 import { reconcileOverview } from "./overview";
-import { MAX_TOTAL_ATTACHMENT_BYTES, pasteAttachments, pickAttachments } from "../conversation/attachments";
-import type { PasteEvent } from "nsh";
+import { createWorkspaceComposer } from "./composer";
 import {
-  addProject, agentCatalog, archiveSession, changeStamp, chooseDirectory, configureSession, createSession,
-  cancelTurn, deleteKanbanBoard, deleteSession, hasWorkbenchChange, initialize, listKanbanBoards, messages, openProjectFolder, overview, preferences, refreshAgents,
-  removeProject, setPreference, startTurn, watch, type AgentCatalog,
-  type Attachment, type ChangeStamp, type KanbanBoard, type Overview, type Project, type Session,
+  addProject, agentCatalog, archiveSession, changeStamp, configureSession, createSession,
+  deleteKanbanBoard, deleteSession, hasWorkbenchChange, initialize, listKanbanBoards, messages, openProjectFolder, overview, preferences, refreshAgents,
+  removeProject, setPreference, watch, type AgentCatalog,
+  type ChangeStamp, type KanbanBoard, type Overview, type Project, type Session,
 } from "../workbench";
 import {
   agentDetailTabId, kanbanBoardTabId, nativeAgentTabId, parseTabs, pendingSessionTabId,
@@ -30,7 +30,6 @@ const EMPTY_CATALOG: AgentCatalog = { backends: [], defaultBackend: "claude", de
 const EMPTY = "";
 const DRAFT_HOME_SESSION_ID = "draft-home";
 const STALE_REFRESH = Symbol("stale-refresh");
-type QueuedMessage = { id: string; text: string; attachments?: Attachment[]; status: "queued" | "sending" | "failed"; error?: string; commandId?: string };
 type EditTarget = { kind: "project"; item: Project } | { kind: "session"; item: Session } | null;
 
 export function createWorkspace() {
@@ -43,16 +42,6 @@ export function createWorkspace() {
   const selectedSession = signal(EMPTY);
   const selectedProject = signal(EMPTY);
   const searchOpen = signal(false);
-  const draft = signal(EMPTY);
-  const drafts = signal<Record<string, string>>({});
-  const attachmentDrafts = signal<Record<string, Attachment[]>>({});
-  const pickingSession = signal(EMPTY);
-  const attachments = computed(() => attachmentDrafts()[selectedSession()] ?? []);
-  const pickingAttachments = computed(() => !!selectedSession() && pickingSession() === selectedSession());
-  const queued = signal<Record<string, QueuedMessage[]>>({});
-  const pausedQueues = signal<Record<string, boolean>>({});
-  const pendingCommands = signal<Record<string, { commandId: string; text: string; attachmentsKey: string; files: Attachment[] }[]>>({});
-  let queueTask = false;
   const sidebarWidth = signal<number | undefined>(undefined);
   const inspectorWidth = signal<number | undefined>(undefined);
   const sidebarOpen = signal(true);
@@ -69,6 +58,7 @@ export function createWorkspace() {
   const olderLoading = signal(false);
   const followingLatest = signal(true);
   let disposed = false;
+  let composer!: ReturnType<typeof createWorkspaceComposer>;
   let refreshQueued = false;
   let overviewQueued = false;
   let messagesQueued = false;
@@ -127,7 +117,6 @@ export function createWorkspace() {
     error.set(reason instanceof Error ? reason.message : String(reason));
     errorClearTimer = setTimeout(() => { if (!disposed) error.set(EMPTY); }, 6000);
   };
-  const commandId = (prefix: string) => prefix + "-" + Date.now() + "-" + Math.random().toString(36).slice(2);
   const persist = (key: string, value: string) => {
     // Keep preference writes ordered so an older resize cannot win a race.
     touchedPreferences.add(key);
@@ -250,7 +239,7 @@ export function createWorkspace() {
       selectedSession.set(session.id);
       selectedProject.set(projectId);
       selectFileProject(projectId);
-      draft.set(drafts()[session.id] ?? EMPTY);
+      composer.restoreDraft(session.id);
       page.set(null);
     });
     upsertTab({ id, kind: "pending-session", projectId }, true);
@@ -318,59 +307,6 @@ export function createWorkspace() {
     expanded.set(value);
     persist("expandedProjects", JSON.stringify([...value]));
   };
-  const saveDraft = (sessionId: string, value: string) => {
-    if (selectedSession() === sessionId) draft.set(value);
-    drafts.update((current) => ({ ...current, [sessionId]: value }));
-  };
-  const saveAttachments = (sessionId: string, value: Attachment[]) => {
-    attachmentDrafts.update((current) => ({ ...current, [sessionId]: value }));
-  };
-  const sessionAvailable = (sessionId: string) => sessionId === DRAFT_HOME_SESSION_ID
-    || state().sessions.some((session) => session.id === sessionId && !session.archived);
-  const mergeAttachments = (existing: Attachment[], incoming: Attachment[]) => {
-    const merged = [...new Map([...existing, ...incoming].map((attachment) => [attachment.id, attachment])).values()];
-    if (merged.reduce((total, attachment) => total + attachment.size, 0) > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error(t("workspace.error.attachmentTotal"));
-    return merged;
-  };
-  const addAttachments = async () => {
-    const id = selectedSession();
-    if (!id || disposed || pickingSession() || selected()?.archived || busy() || configurationBusy()) return;
-    pickingSession.set(id);
-    try {
-      const picked = await pickAttachments(attachmentDrafts()[id] ?? []);
-      if (disposed || !sessionAvailable(id)) return;
-      saveAttachments(id, mergeAttachments(attachmentDrafts()[id] ?? [], picked));
-    } catch (reason) {
-      if (!disposed && selectedSession() === id) showError(reason);
-    } finally {
-      if (!disposed && pickingSession() === id) pickingSession.set(EMPTY);
-    }
-  };
-  const pasteAttachmentFiles = async (paste: PasteEvent, pasteMaxSize: number) => {
-    const id = selectedSession();
-    if (!id || disposed || pickingSession() || selected()?.archived || busy() || configurationBusy()) return;
-    pickingSession.set(id);
-    error.set(EMPTY);
-    try {
-      const existing = attachmentDrafts()[id] ?? [];
-      const pasted = await pasteAttachments(existing, paste, pasteMaxSize);
-      if (disposed || !sessionAvailable(id)) return;
-      saveAttachments(id, mergeAttachments(existing, pasted));
-    } catch (reason) {
-      if (!disposed && selectedSession() === id) showError(reason);
-    } finally {
-      if (!disposed && pickingSession() === id) pickingSession.set(EMPTY);
-    }
-  };
-  const removeAttachment = (attachmentId: string) => {
-    const id = selectedSession();
-    if (!id || selected()?.archived || busy() || pickingAttachments()) return;
-    saveAttachments(id, (attachmentDrafts()[id] ?? []).filter((attachment) => attachment.id !== attachmentId));
-  };
-  const saveSelectedDraft = () => {
-    const id = selectedSession();
-    if (id) drafts.update((current) => ({ ...current, [id]: draft() }));
-  };
   const acceptCatalog = (next: AgentCatalog) => {
     seedPrewarmedCatalogs(next);
     catalog.set(next);
@@ -387,7 +323,7 @@ export function createWorkspace() {
   const chooseSession = (id: string) => {
     const session = state().sessions.find((item) => item.id === id) ?? (pendingSession()?.id === id ? pendingSession()! : undefined);
     if (!session) return;
-    saveSelectedDraft();
+    composer.saveSelectedDraft();
     archivedView.set(session.archived);
     scrollLatestOnRefresh = true;
     followingLatest.set(true);
@@ -396,7 +332,7 @@ export function createWorkspace() {
     selectFileProject(session.projectId);
     invalidateMessageRequests();
     page.set(null);
-    draft.set(drafts()[id] ?? EMPTY);
+    composer.restoreDraft(id);
     persist("selectedSession", id);
     if (id === DRAFT_HOME_SESSION_ID) {
       upsertTab({ id: pendingSessionTabId(session.projectId), kind: "pending-session", projectId: session.projectId }, true);
@@ -601,13 +537,13 @@ export function createWorkspace() {
               if (s) {
                 selectedSession.set(s.id);
                 selectedProject.set(s.projectId);
-                draft.set(drafts()[s.id] ?? EMPTY);
+                composer.restoreDraft(s.id);
               }
             }
           } else if (initialSession) {
             selectedSession.set(initialSession.id);
             selectedProject.set(initialSession.projectId);
-            draft.set(drafts()[initialSession.id] ?? EMPTY);
+            composer.restoreDraft(initialSession.id);
             const tab: WorkspaceTab = { id: sessionTabId(initialSession.id), kind: "session", sessionId: initialSession.id };
             tabs.set([tab]);
             activeTabId.set(tab.id);
@@ -657,7 +593,7 @@ export function createWorkspace() {
     }
   };
   const addProjectFromPicker = () => act(async () => {
-    const path = await chooseDirectory();
+    const path = await FileDialog.openFolder({ title: t("workspace.projectPicker.title"), buttonLabel: t("workspace.projectPicker.open") });
     if (!path) return;
     const project = await addProject(path);
     selectedProject.set(project.id);
@@ -665,7 +601,7 @@ export function createWorkspace() {
     saveExpanded(new Set([...expanded(), project.id]));
   });
   const newSession = (projectId = EMPTY) => act(async () => {
-    saveSelectedDraft();
+    composer.saveSelectedDraft();
     const session = await createSession(projectId);
     pendingSession.set(session);
     selectedProject.set(projectId);
@@ -674,7 +610,7 @@ export function createWorkspace() {
     archivedView.set(false);
     scrollLatestOnRefresh = true;
     followingLatest.set(true);
-    draft.set(drafts()[session.id] ?? EMPTY);
+    composer.restoreDraft(session.id);
     invalidateMessageRequests();
     page.set(null);
     persist("selectedSession", session.id);
@@ -730,7 +666,7 @@ export function createWorkspace() {
     void act(async () => {
       await archiveSession(session.id, !session.archived);
       if (!session.archived && selectedSession() === session.id) {
-        saveSelectedDraft();
+        composer.saveSelectedDraft();
         closeTab(sessionTabId(session.id));
         if (selectedSession() === session.id) {
           selectedSession.set(EMPTY);
@@ -782,11 +718,7 @@ export function createWorkspace() {
     if (removedBoardIds.size > 0) {
       kanbanBoards.update((current) => current.filter((item) => !removedBoardIds.has(item.id)));
     }
-    drafts.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
-    attachmentDrafts.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
-    queued.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
-    pausedQueues.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
-    pendingCommands.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
+    composer.removeSessions(ids);
     const deletingSelected = ids.has(selectedSession());
     const remainingTabs = tabs().filter((tab) => {
       if (tab.kind === "session" && ids.has(tab.sessionId)) return false;
@@ -808,7 +740,7 @@ export function createWorkspace() {
       if (ids.has(selectedSession())) {
         selectedSession.set(EMPTY);
         pendingSession.set(null);
-        draft.set(EMPTY);
+        composer.resetSelectedDraft();
         page.set(null);
       }
       persist("selectedSession", selectedSession());
@@ -846,10 +778,7 @@ export function createWorkspace() {
     selectedSession.set(session.id);
     selectedProject.set(EMPTY);
     selectFileProject(EMPTY);
-    saveDraft(session.id, draft());
-    saveAttachments(session.id, attachmentDrafts()[DRAFT_HOME_SESSION_ID] ?? []);
-    saveDraft(DRAFT_HOME_SESSION_ID, EMPTY);
-    saveAttachments(DRAFT_HOME_SESSION_ID, []);
+    composer.transferHomeDraft(session.id, composer.draft());
     archivedView.set(false);
     persist("selectedSession", session.id);
     const nextTab: WorkspaceTab = { id: sessionTabId(session.id), kind: "session", sessionId: session.id };
@@ -866,164 +795,21 @@ export function createWorkspace() {
     await refresh(true);
     return session;
   };
-  const send = () => act(async () => {
-    let id = selectedSession();
-    const text = draft();
-    let session = selected();
-    let files = attachmentDrafts()[id] ?? [];
-    const attachmentsKey = JSON.stringify(files);
-    if (!id || session?.archived || (!text.trim() && !files.length) || pickingAttachments() || page()?.activeTurnId || isActive(session?.status ?? "")) return;
-    if (id === DRAFT_HOME_SESSION_ID) {
-      session = await materializeHomeSession();
-      id = session.id;
-      files = attachmentDrafts()[id] ?? [];
-    }
-    const pending = pendingCommands()[id] ?? [];
-    const current = pending.find((entry) => entry.text === text && entry.attachmentsKey === attachmentsKey) ?? { commandId: commandId("ui"), text, attachmentsKey, files };
-    pendingCommands.update((commands) => ({ ...commands, [id]: pending.some((entry) => entry.commandId === current.commandId) ? pending : [...pending, current] }));
-    await startTurn(id, current.commandId, text, current.files);
-    pendingCommands.update((commands) => ({ ...commands, [id]: (commands[id] ?? []).filter((entry) => entry.commandId !== current.commandId) }));
-    if ((drafts()[id] ?? EMPTY) === text && JSON.stringify(attachmentDrafts()[id] ?? []) === attachmentsKey) {
-      batch(() => { saveDraft(id, EMPTY); saveAttachments(id, []); });
-    }
-    if (selectedSession() === id && drafts()[id] === EMPTY) {
-      scrollLatestOnRefresh = true;
-      invalidateMessageRequests();
-    }
-  });
-  const queueMessage = () => {
-    const id = selectedSession();
-    const text = draft();
-    const files = attachmentDrafts()[id] ?? [];
-    if (!id || (!text.trim() && !files.length) || pickingAttachments() || selected()?.archived || !isActive(selected()?.status ?? "")) return;
-    batch(() => {
-      queued.update((current) => ({ ...current, [id]: [...(current[id] ?? []), { id: commandId("queued"), text, attachments: files, status: "queued" }] }));
-      saveDraft(id, EMPTY);
-      saveAttachments(id, []);
-    });
-  };
-  const editQueued = (message: { id: string; text: string; attachments?: Attachment[] }) => {
-    const owner = Object.entries(queued()).find(([, messages]) => messages.some((item) => item.id === message.id));
-    if (!owner) return;
-    const [id] = owner;
-    const current = drafts()[id] ?? EMPTY;
-    const next = current && current !== message.text ? current + "\n\n" + message.text : current || message.text;
-    try {
-      const files = mergeAttachments(attachmentDrafts()[id] ?? [], message.attachments ?? []);
-      batch(() => {
-        saveDraft(id, next);
-        saveAttachments(id, files);
-        queued.update((messages) => ({ ...messages, [id]: (messages[id] ?? []).filter((item) => item.id !== message.id) }));
-      });
-    } catch (reason) { showError(reason); }
-  };
-  const removeQueued = (messageId: string) => {
-    const owner = Object.entries(queued()).find(([, messages]) => messages.some((item) => item.id === messageId));
-    if (!owner) return;
-    const [id] = owner;
-    queued.update((messages) => ({ ...messages, [id]: (messages[id] ?? []).filter((item) => item.id !== messageId) }));
-  };
-  const retryQueued = (messageId: string) => {
-    const owner = Object.entries(queued()).find(([, messages]) => messages.some((item) => item.id === messageId));
-    if (!owner) return;
-    const [id] = owner;
-    queued.update((messages) => ({ ...messages, [id]: (messages[id] ?? []).map((item) => item.id === messageId && item.status === "failed" ? { ...item, status: "queued", error: "" } : item) }));
-  };
-  const resumeQueued = () => {
-    const id = selectedSession();
-    if (!id || selected()?.archived) return;
-    pausedQueues.update((current) => ({ ...current, [id]: false }));
-  };
-  const cancelActiveTurn = () => act(async () => {
-    const current = page();
-    if (!current?.activeTurnId || current.sessionId !== selectedSession()) return;
-    pausedQueues.update((queues) => ({ ...queues, [current.sessionId]: true }));
-    await cancelTurn(current.sessionId, current.activeTurnId);
-    await refresh();
-  });
-  const runQueued = async (id: string, item: QueuedMessage) => {
-    if (queueTask || disposed) return;
-    const session = state().sessions.find((entry) => entry.id === id);
-    if (!id || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || !session || session.archived || isActive(session.status) || pausedQueues()[id] || item.status !== "queued") return;
-    queueTask = true;
-    const command = item.commandId ?? commandId("queue");
-    queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === item.id ? { ...entry, commandId: command, status: "sending", error: "" } : entry) }));
-    busy.set(true);
-    error.set(EMPTY);
-    try {
-      const currentSession = state().sessions.find((entry) => entry.id === id);
-      if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) throw new Error(t("workspace.error.stateChanged"));
-      await startTurn(id, command, item.text, item.attachments ?? []);
-      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== item.id) }));
-      if (selectedSession() === id) {
-        scrollLatestOnRefresh = true;
-        invalidateMessageRequests();
-      }
-      await refresh();
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason);
-      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === item.id ? { ...entry, commandId: command, status: "failed", error: message } : entry) }));
-      if (selectedSession() === id) showError(reason);
-    } finally {
-      queueTask = false;
-      if (!disposed) busy.set(false);
-    }
-  };
-  const waitForTurnToStop = async (id: string) => {
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      await refresh();
-      const current = page();
-      if (current?.sessionId === id && !current.activeTurnId && !isActive(state().sessions.find((entry) => entry.id === id)?.status ?? "")) return;
-      await new Promise<void>((resolve) => setTimeout(resolve, 100));
-    }
-    throw new Error(t("workspace.error.stillStopping"));
-  };
-  const sendQueuedNow = async (messageId: string) => {
-    if (queueTask || disposed) return;
-    const id = selectedSession();
-    const item = queued()[id]?.find((entry) => entry.id === messageId);
-    const session = state().sessions.find((entry) => entry.id === id);
-    if (!id || !item || item.status === "sending" || !session || session.archived) return;
-    queueTask = true;
-    busy.set(true);
-    error.set(EMPTY);
-    const command = item.commandId ?? commandId("queue");
-    queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === messageId ? { ...entry, commandId: command, status: "sending", error: "" } : entry) }));
-    try {
-      const activeTurnId = page()?.sessionId === id ? page()?.activeTurnId : null;
-      if (activeTurnId) {
-        const cancelled = await cancelTurn(id, activeTurnId);
-        if (!cancelled) throw new Error(t("workspace.error.stopFailed"));
-        await waitForTurnToStop(id);
-      } else {
-        await refresh();
-      }
-      const currentSession = state().sessions.find((entry) => entry.id === id);
-      if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) {
-        throw new Error(t("workspace.error.stillProcessing"));
-      }
-      await startTurn(id, command, item.text, item.attachments ?? []);
-      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== messageId) }));
-      if (selectedSession() === id) {
-        scrollLatestOnRefresh = true;
-        invalidateMessageRequests();
-      }
-      await refresh();
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason);
-      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === messageId ? { ...entry, commandId: command, status: "failed", error: message } : entry) }));
-      if (selectedSession() === id) showError(reason);
-    } finally {
-      queueTask = false;
-      if (!disposed) busy.set(false);
-    }
-  };
-  effect(() => {
-    const id = selectedSession();
-    const currentPage = page();
-    const item = queued()[id]?.[0];
-    if (!id || currentPage?.sessionId !== id || currentPage.activeTurnId || !item || item.status !== "queued" || selected()?.archived || pausedQueues()[id] || busy()) return;
-    queueMicrotask(() => { void runQueued(id, item); });
+  composer = createWorkspaceComposer({
+    state,
+    selectedSession,
+    selected,
+    page,
+    busy,
+    configurationBusy,
+    error,
+    disposed: () => disposed,
+    refresh,
+    materializeHomeSession,
+    invalidateMessages: invalidateMessageRequests,
+    markScrollLatest: () => { scrollLatestOnRefresh = true; },
+    showError,
+    message: t,
   });
 
   return {
@@ -1036,10 +822,10 @@ export function createWorkspace() {
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, confirmDeleteBoard, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
-    page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
-    attachments, pickingAttachments, addAttachments, pasteAttachmentFiles, removeAttachment,
-    queued: () => queued()[selectedSession()] ?? [], queuePaused: () => pausedQueues()[selectedSession()] ?? false,
-    queueMessage, editQueued, removeQueued, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
+    page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft: composer.draft, saveDraft: composer.saveDraft, send: () => act(composer.send),
+    attachments: composer.attachments, pickingAttachments: composer.pickingAttachments, addAttachments: composer.addAttachments, pasteAttachmentFiles: composer.pasteAttachmentFiles, removeAttachment: composer.removeAttachment,
+    queued: composer.selectedQueue, queuePaused: composer.selectedQueuePaused,
+    queueMessage: composer.queueMessage, editQueued: composer.editQueued, removeQueued: composer.removeQueued, retryQueued: composer.retryQueued, resumeQueued: composer.resumeQueued, cancelActiveTurn: () => act(composer.cancelActiveTurn), sendQueuedNow: composer.sendQueuedNow,
     busy, configurationBusy, error, act, refresh,
   };
 }

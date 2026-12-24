@@ -1,6 +1,9 @@
 import type { IconName } from "../../design/icons";
 import { locale, t, type TranslationKey } from "../../i18n";
 import type { Message } from "../../workbench";
+import {
+  contentTexts, field, managedOutput, nonEmptyField, numberField, outputRecord, parse, rawTextContent, record, structuredOutput, text,
+} from "./tool-presentation-data";
 
 export type ToolKind = "terminal" | "read" | "write" | "edit" | "delete" | "search" | "web" | "fetch" | "agent" | "capabilities" | "swarm" | "kanban" | "image" | "plan" | "message" | "mcp" | "compaction" | "clock" | "sleep" | "checkpoint" | "tool";
 export type ToolDiff = { path: string; lines: { kind: "context" | "added" | "removed"; text: string }[]; additions: number; deletions: number };
@@ -236,16 +239,9 @@ const labels: Record<ToolKind, TranslationKey> = {
 };
 const rasterTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
 const imageExtensions = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i;
-const MAX_PARSE_TEXT = 30 * 1024 * 1024;
 const MAX_DIFF_TEXT = 160_000;
 const MAX_DIFF_LINES = 1_200;
 const MAX_IMAGE_BASE64 = Math.ceil((20 * 1024 * 1024 * 4) / 3) + 4;
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
-
-function outputRecord(value: unknown): Record<string, unknown> | undefined { return record(record(value)?.tool_use_result) ?? record(value); }
 
 const DELEGATE_TOOL = /(?:^|__|\s*\/\s*|\.)oint_delegate$/i;
 const SWARM_TOOL = /(?:^|__|\s*\/\s*|\.)oint_swarm$/i;
@@ -258,76 +254,6 @@ function managedTool(name: string): "delegate" | "swarm" | "board_post" | "board
   if (BOARD_POST_TOOL.test(name)) return "board_post";
   if (BOARD_READ_TOOL.test(name)) return "board_read";
   return undefined;
-}
-
-function managedOutput(value: unknown): Record<string, unknown> | undefined {
-  const fields = outputRecord(value);
-  const content = Array.isArray(value) ? value : fields?.content;
-  for (const text of contentTexts(content)) {
-    const body = record(parse(text));
-    if (body) return body;
-  }
-  return fields;
-}
-
-function contentItemText(item: unknown): string {
-  const direct = field(item, "text");
-  if (direct) return direct;
-  const nested = record(item)?.content;
-  return field(nested, "text") || field(nested, "content");
-}
-
-function contentTexts(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return value.flatMap((item) => {
-      const text = contentItemText(item);
-      return text ? [text] : [];
-    });
-  }
-  const single = contentItemText(value);
-  return single ? [single] : [];
-}
-
-/** Unwraps structured tool output across Codex, Claude, OpenCode, Antigravity and Pi transports. */
-function structuredOutput(value: unknown): Record<string, unknown> | undefined {
-  let current = value;
-  for (let depth = 0; depth < 6; depth += 1) {
-    if (typeof current === "string") {
-      if (!current.trim() || current.length > MAX_PARSE_TEXT) return undefined;
-      const parsed = parse(current);
-      if (parsed === current) return undefined;
-      current = parsed;
-      continue;
-    }
-    if (Array.isArray(current)) {
-      const blocks = contentTexts(current);
-      if (blocks.length) { current = blocks.join("\n"); continue; }
-      return undefined;
-    }
-    const fields = record(current);
-    if (!fields) return undefined;
-    const wrapped = record(fields.tool_use_result);
-    if (wrapped) { current = wrapped; continue; }
-    if (Array.isArray(fields.content) && !("results" in fields) && !("warnings" in fields) && !("characters" in fields)) {
-      const blocks = contentTexts(fields.content);
-      if (blocks.length) { current = blocks.join("\n"); continue; }
-    }
-    return fields;
-  }
-  return record(current);
-}
-
-function rawTextContent(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) return contentTexts(value).join("\n");
-  const fields = record(value);
-  if (!fields) return "";
-  const wrapped = record(fields.tool_use_result);
-  if (wrapped) return rawTextContent(wrapped);
-  if (Array.isArray(fields.content)) return contentTexts(fields.content).join("\n");
-  if (typeof fields.text === "string") return fields.text;
-  if (fields.content !== undefined) return rawTextContent(fields.content);
-  return "";
 }
 
 function isContextWrapperName(name: string): boolean {
@@ -477,39 +403,6 @@ function isSwarmWakeName(name: string): boolean {
 
 function isFetchToolName(name: string): boolean {
   return ["oint_fetch", "webfetch", "web_fetch", "fetch", "read_url", "browse", "open_url"].some((tool) => matchesToolSuffix(name, tool));
-}
-
-function parse(value: string): unknown {
-  if (value.length > MAX_PARSE_TEXT) return value;
-  const trimmed = value.trim();
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return value;
-  try { return JSON.parse(trimmed); } catch { return value; }
-}
-
-function field(value: unknown, ...names: string[]): string {
-  const fields = record(value);
-  for (const name of names) if (typeof fields?.[name] === "string") return fields[name] as string;
-  return "";
-}
-
-function nonEmptyField(value: unknown, ...names: string[]): string {
-  for (const name of names) {
-    const content = field(value, name);
-    if (content.trim()) return content;
-  }
-  return "";
-}
-
-function numberField(value: unknown, ...names: string[]): number | undefined {
-  const fields = record(value);
-  for (const name of names) if (typeof fields?.[name] === "number" && Number.isFinite(fields[name])) return fields[name] as number;
-  return undefined;
-}
-
-function text(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value === undefined || value === null) return "";
-  try { return JSON.stringify(value, null, 2) ?? String(value); } catch { return String(value); }
 }
 
 export function safeUrl(value: unknown): string {

@@ -2,6 +2,7 @@ import { open } from "nsh/test";
 import type { Attachment, GitOverview, GitRepoProbe, KanbanBoard, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, PersistentStatus, Project, ProjectIndexStatusView, Session, SessionPage } from "../src/workbench";
 import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
+import { UI_PREFERENCE_PREFIX } from "../src/preferences";
 
 export function fakeWorkbench() {
   const listeners = new Set<(stamp: ChangeStamp) => void>();
@@ -15,6 +16,8 @@ export function fakeWorkbench() {
   // Tests assert the Chinese UI; production follows the device until a
   // language is chosen in Settings.
   const savedPreferences = new Map<string, string>([["language", "zh-CN"]]);
+  const storage = new Map<string, string>();
+  const uiPreferences = new Map<string, string>();
   const storedAttachments = new Map<string, Uint8Array>();
   const defaultBackends: Backend[] = [
     { id: "claude", label: "Claude", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
@@ -24,7 +27,9 @@ export function fakeWorkbench() {
     { id: "opencode", label: "OpenCode", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
   ];
   const model = {
-    pickerPath: "C:/fixture/project",
+    pickerPath: "C:/fixture/project" as string | null,
+    pickerError: "",
+    pickerRequests: [] as { title: string; buttonLabel: string }[],
     overview: {
       runtimeId: "test-runtime",
       sequence,
@@ -65,13 +70,16 @@ export function fakeWorkbench() {
     openedFolders: [] as string[],
     files: new Map<string, string>(),
     preferences: savedPreferences,
+    uiPreferences,
+    storage,
+    preferenceWrites: [] as { key: string; value: string }[],
     searchCredentials: new Map<string, string>(),
     catalog: { backends: defaultBackends, defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native" } satisfies AgentCatalog,
     catalogGate: undefined as Promise<void> | undefined,
     catalogError: "",
     catalogRequests: 0,
     modelCatalogs: new Map<string, ModelCatalog>(),
-    modelRequests: [] as { projectId: string; backend: string; model: string }[],
+    modelRequests: [] as { projectId: string; backend: string; model: string; refresh: boolean }[],
     modelError: "",
     commandCatalogs: new Map<string, CommandCatalog>(),
     commandRequests: [] as { sessionId: string; backend: string; refresh: boolean }[],
@@ -185,6 +193,20 @@ export function fakeWorkbench() {
     return { id: turnId, replayed: false, status };
   };
   const modules = {
+    "nsh": {
+      "Storage.getItem": async (key: string) => storage.get(key) ?? null,
+      "Storage.setItem": async (key: string, value: string) => {
+        storage.set(key, value);
+        if (key.startsWith(UI_PREFERENCE_PREFIX)) uiPreferences.set(key.slice(UI_PREFERENCE_PREFIX.length), value);
+      },
+    },
+    "nsh/desktop": {
+      "FileDialog.openFolder": async (options: { title: string; buttonLabel: string }) => {
+        model.pickerRequests.push(options);
+        if (model.pickerError) throw new Error(model.pickerError);
+        return model.pickerPath;
+      },
+    },
     "oint-workbench": {
       "Workbench.initialize": async () => { model.initializeRequests += 1; return model.overview; },
       "Workbench.changeStamp": () => { model.stampRequests += 1; return stamp(); },
@@ -209,8 +231,8 @@ export function fakeWorkbench() {
         changed("catalog");
         return model.catalog;
       },
-      "Workbench.backendModels": async (projectId: string, backend: string, selection: string) => {
-        model.modelRequests.push({ projectId, backend, model: selection });
+      "Workbench.backendModels": async (projectId: string, backend: string, selection: string, refresh: boolean) => {
+        model.modelRequests.push({ projectId, backend, model: selection, refresh });
         if (model.modelError) throw new Error(model.modelError);
         const agent = model.catalog.backends.find((item) => item.id === backend)!;
         const catalog = model.modelCatalogs.get(backend) ?? { models: agent.models, defaultModel: agent.defaultModel, defaultReasoningEffort: agent.defaultReasoningEffort };
@@ -259,6 +281,7 @@ export function fakeWorkbench() {
       },
 
       "Workbench.setPreference": async (key: string, value: string) => {
+        model.preferenceWrites.push({ key, value });
         savedPreferences.set(key, value);
         changed("preferences");
         return true;
@@ -266,7 +289,6 @@ export function fakeWorkbench() {
       "Workbench.searchCredentialConfigured": async (provider: string) => model.searchCredentials.has(provider),
       "Workbench.setSearchCredential": async (provider: string, value: string) => { model.searchCredentials.set(provider, value); return true; },
       "Workbench.removeSearchCredential": async (provider: string) => { model.searchCredentials.delete(provider); return true; },
-      "Workbench.chooseDirectory": async () => model.pickerPath,
       "Workbench.addProject": async (path: string) => {
         const project: Project = {
           id: `project-${nextId++}`,
@@ -363,10 +385,11 @@ export function fakeWorkbench() {
         model.imageReads++;
         return "data:image/png;base64,iVBORw0KGgo=";
       },
-      "Workbench.importAttachment": async (name: string, mediaType: string, data: string): Promise<Attachment> => {
-        const hash = `sha256-${data.length}-${Array.from(data).reduce((sum, character) => (sum * 31 + character.charCodeAt(0)) >>> 0, 7).toString(16)}`;
-        const attachment: Attachment = { id: `attachment-${hash}`, name, mediaType, size: Buffer.from(data, "base64").length, hash };
-        storedAttachments.set(hash, new Uint8Array(Buffer.from(data, "base64")));
+      "Workbench.importAttachment": async (name: string, mediaType: string, data: Uint8Array | Record<string, number>): Promise<Attachment> => {
+        const bytes = data instanceof Uint8Array ? data : Uint8Array.from(Object.values(data));
+        const hash = `sha256-${bytes.length}-${Array.from(bytes).reduce((sum, byte) => (sum * 31 + byte) >>> 0, 7).toString(16)}`;
+        const attachment: Attachment = { id: `attachment-${hash}`, name, mediaType, size: bytes.length, hash };
+        storedAttachments.set(hash, new Uint8Array(bytes));
         model.importedAttachments.push(attachment);
         return attachment;
       },

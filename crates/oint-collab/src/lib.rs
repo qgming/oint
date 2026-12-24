@@ -3,6 +3,7 @@
 
 pub mod native;
 pub mod state;
+pub mod swarm;
 pub mod workspace;
 
 pub use native::{LegacyNativeMessage, MAX_NATIVE_AGENTS, NativeAgent};

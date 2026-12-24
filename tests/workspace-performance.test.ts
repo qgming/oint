@@ -8,7 +8,8 @@ test("startup reuses the initialized overview and loads the selected message pag
   const bridge = fake.modules["oint-workbench"];
   const project = await bridge["Workbench.addProject"]("C:/fixture/project");
   const session = await bridge["Workbench.createSession"](project.id);
-  fake.model.preferences.set("selectedSession", session.id);
+  fake.model.storage.set("oint:ui-preference:v1:selectedSession", session.id);
+  fake.model.storage.set("oint:ui-preferences-migrated:v1", "1");
   const app = await open("../App.tsx", { width: 1180, height: 780, modules: fake.modules });
   await app.waitFor("id:message-input");
   await app.waitUntil(() => fake.model.messageRequests.length > 0);
@@ -85,8 +86,9 @@ test("background session changes refresh sidebar notices without rereading the s
   const project = await bridge["Workbench.addProject"]("C:/fixture/project");
   const selected = await bridge["Workbench.createSession"](project.id);
   const background = await bridge["Workbench.createSession"](project.id);
-  fake.model.preferences.set("selectedSession", selected.id);
-  fake.model.preferences.set("expandedProjects", JSON.stringify([project.id]));
+  fake.model.storage.set("oint:ui-preference:v1:selectedSession", selected.id);
+  fake.model.storage.set("oint:ui-preference:v1:expandedProjects", JSON.stringify([project.id]));
+  fake.model.storage.set("oint:ui-preferences-migrated:v1", "1");
   const app = await open("../App.tsx", { width: 1180, height: 780, modules: fake.modules });
   await app.waitFor("id:message-input");
   await app.wait(220);

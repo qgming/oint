@@ -1,3 +1,4 @@
+import { Storage } from "nsh";
 import {
   Workbench,
   type ApprovalAnswer,
@@ -41,6 +42,7 @@ import { createImageUrlCache, type ImageUrlLease } from "./design/image-urls";
 import { parseCollaborationResult, type CollaborationInput, type CollaborationTool } from "./collaboration/types";
 import { watchWorkbench, type ChangeScope } from "./workbench-changes";
 import { t } from "./i18n";
+import { createPreferenceStore } from "./preferences";
 export { hasWorkbenchChange } from "./workbench-changes";
 
 // Rust's generated DTOs are the only wire contract, including Option/null.
@@ -75,7 +77,10 @@ export type KanbanStage = KanbanStageView;
 export type KanbanModule = KanbanModuleView;
 export type KanbanEvent = KanbanEventView;
 export type KanbanDiffSummary = KanbanDiffSummaryView;
-let preferenceRequest: Promise<Preferences> | undefined;
+const preferenceStore = createPreferenceStore(Storage, {
+  read: () => Workbench.preferences(),
+  write: (key, value) => Workbench.setPreference(key, value),
+});
 export type {
   ApprovalAnswer,
   CollaborationMembershipView,
@@ -125,8 +130,8 @@ export function refreshAgents(): Promise<AgentCatalog> {
 export function magpieModels(): Promise<string[]> {
   return Workbench.magpieModels();
 }
-export function backendModels(projectId: string, backend: string, model = ""): Promise<ModelCatalog> {
-  return Workbench.backendModels(projectId, backend, model);
+export function backendModels(projectId: string, backend: string, model = "", refresh = false): Promise<ModelCatalog> {
+  return Workbench.backendModels(projectId, backend, model, refresh);
 }
 export function sessionCommands(sessionId: string, refresh = false): Promise<CommandCatalog> {
   return Workbench.sessionCommands(sessionId, refresh);
@@ -148,9 +153,6 @@ export function removeProject(projectId: string): Promise<boolean> {
 }
 export function deleteSession(sessionId: string): Promise<boolean> {
   return Workbench.deleteSession(sessionId);
-}
-export function chooseDirectory(): Promise<string | null> {
-  return Workbench.chooseDirectory();
 }
 export function openProjectFolder(projectId: string): Promise<boolean> {
   return Workbench.openProjectFolder(projectId);
@@ -293,10 +295,10 @@ export function archiveSession(sessionId: string, archived: boolean): Promise<Se
   return Workbench.archiveSession(sessionId, archived);
 }
 export function preferences(): Promise<Preferences> {
-  return preferenceRequest ??= Workbench.preferences().finally(() => { preferenceRequest = undefined; });
+  return preferenceStore.read();
 }
 export function setPreference(key: string, value: string): Promise<boolean> {
-  return Workbench.setPreference(key, value);
+  return preferenceStore.write(key, value);
 }
 export function searchCredentialConfigured(provider: string): Promise<boolean> {
   return Workbench.searchCredentialConfigured(provider);
@@ -340,8 +342,8 @@ export function startTurn(
 ): Promise<Turn> {
   return attachments.length ? Workbench.startTurnWithAttachments(sessionId, commandId, text, attachments) : Workbench.startTurn(sessionId, commandId, text);
 }
-export function importAttachment(name: string, mediaType: string, data: string): Promise<Attachment> {
-  return Workbench.importAttachment(name, mediaType, data);
+export function importAttachment(name: string, mediaType: string, bytes: Uint8Array): Promise<Attachment> {
+  return Workbench.importAttachment(name, mediaType, bytes);
 }
 export function readAttachment(attachment: Attachment): Promise<string> {
   return Workbench.readAttachment(attachment);

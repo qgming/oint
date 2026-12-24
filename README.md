@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 1.2.7" src="https://img.shields.io/badge/version-1.2.7-171717?style=flat-square" />
+  <img alt="Version 1.2.8" src="https://img.shields.io/badge/version-1.2.8-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -114,7 +114,7 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
           ├── crates/oint-index   本地代码索引（SQLite FTS5 + Tree-sitter AST）
           ├── crates/oint-git     Git 状态、差异与 Worktree 管理
           ├── crates/oint-kanban  多阶段看板编排领域逻辑
-          ├── crates/oint-collab  蜂群与子智能体协作领域逻辑
+          ├── crates/oint-collab  蜂群、子智能体与公告板协作领域逻辑
           └── crates/oint-search  内置网络搜索与网页正文提取
                     ↓ argv + stdio / ACP
           本机 Agent CLI 进程
@@ -125,6 +125,8 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
 ## 数据与恢复
 
 新版使用应用标识 `com.qgming.oint` 对应的 NSH 数据目录及当前 schema。开发或隔离测试时可以设置绝对路径环境变量 `OINT_NSH_DATA_HOME` 覆盖工作台数据根目录。项目、会话和 CLI 原生上下文按各自协议恢复；中断的工作不会被静默重发，过期审批必须重新确认。未知 schema、损坏数据库及写入失败会明确报错并保留诊断，不静默清空数据。
+
+语言、主题、面板、工作区标签和模型目录快照等界面偏好由 NSH `Storage` 保存；首次使用时导入旧数据库中通过校验的界面偏好，不覆盖已有 Storage 值。内置工具开关与执行设置继续由 Rust 校验和持久化。
 
 委派子智能体未显式指定模型或思考强度时，Oint 不把主会话模型或旧缓存值传给子 CLI，而由对应 CLI 使用自身默认配置；运行层在启动握手和当前会话配置通知后记录实际默认值。子智能体复用主会话的权限模式。CLI 原生子智能体交互仍受其协议支持范围限制：Oint 不把子智能体审批请求转交主会话审批，避免使用错误会话上下文授权；不支持独立回复路由的原生 child 请求会被隔离/拒绝或显示为等待，不能视为已由主会话批准。
 
@@ -185,6 +187,7 @@ NSH updater 根据当前安装版本与清单中的可用基线选择增量补�
 - Claude 从初始化与 `commands_changed` 读取目录；Pi 使用 `get_commands`；OpenCode/Antigravity 使用 ACP `available_commands_update`。仅显示协议真实公布的可执行内容，不虚构终端专用指令。
 - Codex 从 `skills/list` 读取技能，在浮层中显示 `/技能名`，实际填入 CLI 原生的 `$技能名`；不将 Codex 终端专用 `/` 命令作为 app-server 指令执行。Magpie 未提供可枚举的指令目录时明确提示限制。
 - 模型和指令共享原生 CLI 探测与缓存，同来源请求复用进行中的读取，最多同时探测两个 CLI；缓存按项目、模型、CLI 配置和可执行文件身份隔离。活跃会话优先使用其已公布的目录，动态更新只通知目录，不写入会话正文。
+- 模型目录的 TTL 与失效判断由 Rust 统一负责，TS 保留即时展示快照和并发请求去重；返回旧来源仍会询问 Rust，刷新失败不清除已有快照。
 - 提供手动刷新与失败重试；切换 CLI 或项目后，旧目录不会覆盖新的来源，缓存及等待队列均限制容量。
 
 ### 性能回归
@@ -198,6 +201,7 @@ NSH updater 根据当前安装版本与清单中的可用基线选择增量补�
 - 工作台错误边界提供明确的错误与恢复入口；退出先持久化活动任务的中断状态，再在有限等待时间内关闭运行层、Windows Job 与 PTY 终端。
 - `nsh test` 覆盖一万行原生列表的局部读取和更新、四千条消息与八百封邮件、深层/循环代理关系以及协作行缓存失效等回归。
 - 性能收益需在相同运行环境和样本下测量；单一热点的加速倍数不代表整个应用，真实 CLI、磁盘、网络及图形渲染仍需独立采样。
+- 可设置 `OINT_PROFILE_GIT=1` 在标准错误输出中记录 Git 操作类别、参数数量、耗时和退出状态；`OINT_PROFILE_ACTOR=1` 记录超过或等于 25 ms 的看板阶段及 100 ms 的 Actor tick。默认关闭，不记录路径、参数内容或会话正文；先采样真实热点，再决定是否调整调度。
 
 ## 许可
 

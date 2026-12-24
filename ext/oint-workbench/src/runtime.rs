@@ -2,6 +2,7 @@
 use base64::Engine as _;
 use std::{
     collections::HashMap,
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -60,6 +61,19 @@ const MAX_CONNECTIONS: usize = 8;
 const MAX_INPUT: usize = 64 * 1024;
 const MAX_TURN_INPUT: usize = oint_core::MAX_INPUT_BYTES;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+const PROFILE_ENV: &str = "OINT_PROFILE_ACTOR";
+const PROFILE_SLOW_PHASE: Duration = Duration::from_millis(25);
+const PROFILE_SLOW_TICK: Duration = Duration::from_millis(100);
+
+fn actor_profile_enabled() -> bool {
+    std::env::var_os(PROFILE_ENV).is_some_and(|value| {
+        let value = value.to_string_lossy();
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
 
 pub(crate) fn user_home_directory() -> Result<PathBuf, String> {
     #[cfg(windows)]
@@ -887,11 +901,31 @@ impl Actor {
             self.pump();
             self.pump_attachment_starts();
             self.pump_collaboration();
+            let kanban_started = Instant::now();
             self.pump_kanban();
+            let kanban_elapsed = kanban_started.elapsed();
+            if kanban_elapsed >= PROFILE_SLOW_PHASE && actor_profile_enabled() {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "[oint-workbench] actor_phase=kanban elapsed_ms={:.1} active_boards={}",
+                    kanban_elapsed.as_secs_f64() * 1000.0,
+                    self.kanban.active_board_ids().len()
+                );
+            }
             if self.code_index.pump() {
                 self.changed();
             }
             self.pump_native_tools();
+            let tick_elapsed = started.elapsed();
+            if tick_elapsed >= PROFILE_SLOW_TICK && actor_profile_enabled() {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "[oint-workbench] actor_tick elapsed_ms={:.1} handled_full_batch={} connections={}",
+                    tick_elapsed.as_secs_f64() * 1000.0,
+                    handled_full_batch,
+                    self.connections.len()
+                );
+            }
             if handled_full_batch || stopped.load(Ordering::Acquire) {
                 continue;
             }

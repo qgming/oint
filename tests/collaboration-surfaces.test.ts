@@ -170,7 +170,7 @@ test("collaboration UI: isolated session status selects the same child again aft
   await app.press("id:session-status-agent-isolated-child");
   await app.waitFor("id:agent-messages");
   expect(app.shows("id:agents-back")).toBe(false);
-  expect(model.preferences.get("selectedSession")).toBe("session-2");
+  expect(model.uiPreferences.get("selectedSession")).toBe("session-2");
 });
 
 test("collaboration UI: isolated session status exposes errors without fabricating agent or Git state", async () => {

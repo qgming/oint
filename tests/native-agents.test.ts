@@ -128,7 +128,7 @@ test("native agent UI: isolated status selection reopens the original native tra
   await app.press("id:session-status-native-agent-native-worker");
   await app.waitFor("id:native-agent-transcript");
   expect(model.overview.sessions).toHaveLength(1);
-  expect(model.preferences.get("selectedSession")).toBe("session-2");
+  expect(model.uiPreferences.get("selectedSession")).toBe("session-2");
   expect(model.collaborationRequests).toHaveLength(0);
 });
 

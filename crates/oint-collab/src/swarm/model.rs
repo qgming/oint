@@ -1,4 +1,4 @@
-use crate::workspace::Workspace;
+use super::workspace::Workspace;
 use oint_core::Workbench;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -80,16 +80,6 @@ impl JsValue for VerifiedImage {
     }
 }
 
-pub async fn choose_directory() -> Result<Option<String>, String> {
-    let answer = file_dialog()
-        .title("打开项目 / Open project")
-        .button_label("打开 / Open")
-        .open_folder();
-    Ok(answer
-        .await?
-        .map(|path| path.to_string_lossy().into_owned()))
-}
-
 pub async fn open_folder(root: PathBuf) -> Result<bool, String> {
     let answer = open_path(root);
     answer.await?;

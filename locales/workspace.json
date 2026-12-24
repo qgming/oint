@@ -18,6 +18,10 @@
       "stillProcessing": { "en": "The conversation is still processing. The message remains in the queue.", "zh-CN": "会话仍在处理中，消息已保留在队列中。" }
     },
     "newSession": { "en": "New conversation", "zh-CN": "新会话" },
+    "projectPicker": {
+      "title": { "en": "Open project", "zh-CN": "打开项目" },
+      "open": { "en": "Open", "zh-CN": "打开" }
+    },
     "tabs": {
       "label": { "en": "Workspace tabs", "zh-CN": "工作区标签页" },
       "allTabs": { "en": "All tabs", "zh-CN": "所有标签页" },

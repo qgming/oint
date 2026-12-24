@@ -121,10 +121,12 @@ async function addAttachmentFiles(existing: Attachment[], items: { file?: File; 
   }
   const merged = new Map(existing.map((attachment) => [attachment.hash, attachment]));
   for (const item of prepared) {
-    const encoded = Buffer.from(item.bytes.buffer, item.bytes.byteOffset, item.bytes.byteLength).toString("base64");
-    const attachment = await importAttachment(item.name, item.mediaType, encoded);
+    const attachment = await importAttachment(item.name, item.mediaType, item.bytes);
     if (!merged.has(attachment.hash)) merged.set(attachment.hash, attachment);
-    if (attachmentKind(attachment) === "image") cachePreview(attachment.hash, Promise.resolve(`data:${attachment.mediaType};base64,${encoded}`));
+    if (attachmentKind(attachment) === "image") {
+      const encoded = Buffer.from(item.bytes.buffer, item.bytes.byteOffset, item.bytes.byteLength).toString("base64");
+      cachePreview(attachment.hash, Promise.resolve(`data:${attachment.mediaType};base64,${encoded}`));
+    }
   }
   return [...merged.values()];
 }

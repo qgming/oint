@@ -7,24 +7,25 @@ test("theme selection persists independent light and dark styles", async () => {
   const { app, model } = await openApp();
   await app.press("id:navigation-settings");
   await app.press("id:settings-appearance-light");
-  await app.waitUntil(() => model.preferences.get("appearance") === "light");
+  await app.waitUntil(() => model.uiPreferences.get("appearance") === "light");
   expect(app.viewStyle("id:theme-classic")?.borderWidths).toBeFalsy();
   expect(app.viewStyle("id:theme-classic")?.backgroundColor).toBe(app.viewStyle("id:theme-blue")?.backgroundColor);
   expect(app.accessibility("id:theme-classic")?.selected).toBe(true);
   await app.press("id:theme-blue");
-  await app.waitUntil(() => model.preferences.get("lightStyle") === "blue");
+  await app.waitUntil(() => model.uiPreferences.get("lightStyle") === "blue");
   await app.press("id:settings-appearance-dark");
-  await app.waitUntil(() => model.preferences.get("appearance") === "dark");
+  await app.waitUntil(() => model.uiPreferences.get("appearance") === "dark");
   await app.press("id:theme-green");
-  await app.waitUntil(() => model.preferences.get("darkStyle") === "green");
+  await app.waitUntil(() => model.uiPreferences.get("darkStyle") === "green");
   await app.press("id:theme-sand");
   await app.press("id:settings-close");
   await app.press("id:navigation-settings");
   await app.waitUntil(() => app.accessibility("id:theme-sand")?.selected === true);
   await app.press("id:settings-appearance-light");
   await app.waitUntil(() => app.accessibility("id:theme-blue")?.selected === true);
-  expect(model.preferences.get("darkStyle")).toBe("sand");
-  expect(model.preferences.get("lightStyle")).toBe("blue");
+  expect(model.uiPreferences.get("darkStyle")).toBe("sand");
+  expect(model.uiPreferences.get("lightStyle")).toBe("blue");
+  expect(model.preferenceWrites).toHaveLength(0);
 });
 
 test("session deletion can be cancelled and project removal clears the remaining selection", async () => {
@@ -50,7 +51,7 @@ test("session deletion can be cancelled and project removal clears the remaining
   await app.waitFor("id:empty-state");
   expect(model.overview.sessions).toHaveLength(0);
   expect(model.overview.projects).toHaveLength(0);
-  expect(model.preferences.get("selectedSession")).toBe("");
+  expect(model.uiPreferences.get("selectedSession")).toBe("");
 });
 
 test("archive settings require confirmation before deleting the selected record", async () => {
@@ -75,7 +76,8 @@ test("archive settings require confirmation before deleting the selected record"
 
 test("borderless settings cards and shared buttons use a stronger light surface without changing dark opacity", async () => {
   const { app, model } = await openApp((model) => {
-    model.preferences.set("appearance", "light");
+    model.storage.set("oint:ui-preference:v1:appearance", "light");
+    model.storage.set("oint:ui-preferences-migrated:v1", "1");
   });
   await app.press("id:navigation-settings");
   await app.press("id:settings-appearance-light");
@@ -95,7 +97,7 @@ test("borderless settings cards and shared buttons use a stronger light surface 
   expect(app.viewStyle("id:builtin-tool-oint_swarm")?.backgroundColor).toBe("#edededff");
   await app.press("id:settings-tab-general");
   await app.press("id:settings-appearance-dark");
-  await app.waitUntil(() => model.preferences.get("appearance") === "dark");
+  await app.waitUntil(() => model.uiPreferences.get("appearance") === "dark");
   expect(app.viewStyle("id:theme-classic")?.backgroundColor).toBe("#2929294d");
   await app.press("id:settings-tab-about");
   expect(app.viewStyle("id:settings-update-card")?.backgroundColor).toBe("#2929294d");
@@ -112,7 +114,7 @@ test("focused inputs and their containers use subtle borders in every theme and 
       await app.press("id:settings-tab-general");
       await app.press(`id:settings-appearance-${mode}`);
       await app.press(`id:theme-${style}`);
-      await app.waitUntil(() => model.preferences.get("appearance") === mode && app.accessibility(`id:theme-${style}`)?.selected === true);
+      await app.waitUntil(() => model.uiPreferences.get("appearance") === mode && app.accessibility(`id:theme-${style}`)?.selected === true);
       await app.press("id:settings-close");
       const focusBorders = Array(4).fill(PALETTES[style][mode].ring + "99");
       await app.type("id:message-input", "draft");
@@ -260,5 +262,5 @@ test("global session search modal opens centered near the top, reveals matches o
   // Clicking the matching session switches to it and closes the modal.
   await app.press(`id:session-search-item-${firstSession.id}`);
   await app.waitUntil(() => !app.shows("id:session-search-surface"));
-  expect(model.preferences.get("selectedSession")).toBe(firstSession.id);
+  expect(model.uiPreferences.get("selectedSession")).toBe(firstSession.id);
 });

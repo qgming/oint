@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/oint-core", "crates/oint-subagent", "crates/oint-swarm", "crates/oint-cli", "crates/oint-git", "crates/oint-search", "crates/oint-kanban", "crates/oint-collab", "crates/oint-index", "ext/oint-workbench"]
-default-members = ["crates/oint-core", "crates/oint-subagent", "crates/oint-swarm", "crates/oint-cli", "crates/oint-git", "crates/oint-search", "crates/oint-kanban", "crates/oint-collab", "crates/oint-index"]
+members = ["crates/oint-core", "crates/oint-subagent", "crates/oint-cli", "crates/oint-git", "crates/oint-search", "crates/oint-kanban", "crates/oint-collab", "crates/oint-index", "ext/oint-workbench"]
+default-members = ["crates/oint-core", "crates/oint-subagent", "crates/oint-cli", "crates/oint-git", "crates/oint-search", "crates/oint-kanban", "crates/oint-collab", "crates/oint-index"]
 resolver = "3"
 
 [workspace.package]

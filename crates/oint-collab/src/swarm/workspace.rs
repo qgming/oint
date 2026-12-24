@@ -1,4 +1,4 @@
-use crate::model::Agent;
+use super::model::Agent;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 

@@ -99,18 +99,18 @@ test("native workbench resize and double click defaults persist through the work
   await app.wait(220);
   const sidebar = app.layout("id:workbench-resize-sidebar")!.x;
   await app.drag("id:workbench-resize-sidebar", { x: 30, y: 0 });
-  await app.waitUntil(() => model.preferences.has("sidebarWidth"));
-  const resized = model.preferences.get("sidebarWidth")!;
+  await app.waitUntil(() => model.uiPreferences.has("sidebarWidth"));
+  const resized = model.uiPreferences.get("sidebarWidth")!;
   expect(Number(resized) > sidebar).toBe(true);
   await app.press("id:navigation-collapse");
   await app.wait(220);
   await app.press("id:toggle-sidebar");
   await app.wait(220);
-  expect(model.preferences.get("sidebarWidth")).toBe(resized);
+  expect(model.uiPreferences.get("sidebarWidth")).toBe(resized);
   await app.press("id:workbench-resize-sidebar");
   await app.press("id:workbench-resize-sidebar");
-  await app.waitUntil(() => model.preferences.get("sidebarWidth") !== resized);
-  const reset = Number(model.preferences.get("sidebarWidth"));
+  await app.waitUntil(() => model.uiPreferences.get("sidebarWidth") !== resized);
+  const reset = Number(model.uiPreferences.get("sidebarWidth"));
   expect(Math.abs(reset - sidebar - 4) <= 1).toBe(true);
 });
 

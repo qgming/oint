@@ -1,5 +1,5 @@
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
     sync::mpsc,
@@ -10,6 +10,33 @@ use std::{
 const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
 const STDERR_LIMIT: usize = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
+const PROFILE_ENV: &str = "OINT_PROFILE_GIT";
+const PROFILE_OPERATIONS: &[&str] = &[
+    "add",
+    "branch",
+    "cat-file",
+    "checkout",
+    "commit",
+    "config",
+    "diff",
+    "fetch",
+    "for-each-ref",
+    "init",
+    "log",
+    "ls-files",
+    "merge",
+    "pull",
+    "push",
+    "reset",
+    "restore",
+    "rev-parse",
+    "rm",
+    "show",
+    "status",
+    "symbolic-ref",
+    "update-ref",
+    "worktree",
+];
 
 #[derive(Clone, Debug)]
 pub struct CommandOutput {
@@ -19,7 +46,67 @@ pub struct CommandOutput {
     pub success: bool,
 }
 
+fn profile_enabled() -> bool {
+    std::env::var_os(PROFILE_ENV).is_some_and(|value| {
+        let value = value.to_string_lossy();
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+fn profile_operation(args: &[&str]) -> &'static str {
+    let mut parameters = args.iter().copied();
+    while let Some(argument) = parameters.next() {
+        if argument == "-c" {
+            parameters.next();
+            continue;
+        }
+        if argument.starts_with('-') {
+            continue;
+        }
+        return PROFILE_OPERATIONS
+            .iter()
+            .copied()
+            .find(|operation| *operation == argument)
+            .unwrap_or("other");
+    }
+    "other"
+}
+
+fn profile_command(args: &[&str], elapsed: Duration, result: &Result<CommandOutput, String>) {
+    if !profile_enabled() {
+        return;
+    }
+    let outcome = match result {
+        Ok(output) => format!(
+            "status={} success={}",
+            output
+                .status_code
+                .map_or_else(|| "signal".to_owned(), |code| code.to_string()),
+            output.success
+        ),
+        Err(_) => "error=true".to_owned(),
+    };
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "[oint-git] operation={} arg_count={} elapsed_ms={:.1} {}",
+        profile_operation(args),
+        args.len(),
+        elapsed.as_secs_f64() * 1000.0,
+        outcome
+    );
+}
+
 pub fn git_raw(root: &Path, args: &[&str]) -> Result<CommandOutput, String> {
+    let started = Instant::now();
+    let result = run_git_raw(root, args);
+    profile_command(args, started.elapsed(), &result);
+    result
+}
+
+fn run_git_raw(root: &Path, args: &[&str]) -> Result<CommandOutput, String> {
     let mut command = Command::new("git");
     command
         .args([
@@ -146,4 +233,31 @@ pub fn worktree_git_raw(root: &Path, args: &[&str]) -> Result<CommandOutput, Str
     let mut parameters = vec!["-c", null, "-c", "submodule.recurse=false"];
     parameters.extend_from_slice(args);
     git_raw(root, &parameters)
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::profile_operation;
+
+    #[test]
+    fn profile_labels_ignore_worktree_configuration_and_commit_text() {
+        assert_eq!(
+            profile_operation(&[
+                "-c",
+                "core.hooksPath=NUL",
+                "-c",
+                "submodule.recurse=false",
+                "commit",
+                "-m",
+                "private message",
+            ]),
+            "commit"
+        );
+        assert_eq!(
+            profile_operation(&["worktree", "add", "private path"]),
+            "worktree"
+        );
+        assert_eq!(profile_operation(&["unexpected-private-value"]), "other");
+        assert_eq!(profile_operation(&[]), "other");
+    }
 }

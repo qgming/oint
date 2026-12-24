@@ -1,7 +1,3 @@
-//! Pure-Rust multi-agent swarm collaboration engine: blackboard channels,
-//! `@mention` / `fyi` wake routing, coordinator lifecycle metadata, and
-//! isolated git worktree workspace management.
-
 pub mod board;
 pub mod coordinator;
 pub mod model;

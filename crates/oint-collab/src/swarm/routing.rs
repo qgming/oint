@@ -1,4 +1,4 @@
-use crate::model::Agent;
+use super::model::Agent;
 
 fn is_mention_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.')
