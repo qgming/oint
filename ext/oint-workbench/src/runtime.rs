@@ -464,6 +464,8 @@ impl Client {
             wake: wake.clone(),
             native_tools: Vec::new(),
             process_stops: process_stops.clone(),
+            dirty_sequences: HashMap::new(),
+            dirty_revision: 0,
         };
         // Client::open is called on a blocking worker, never from the UI thread.
         let initial_catalog = actor.refresh_catalog()?;
@@ -708,6 +710,8 @@ struct Actor {
     wake: Arc<ActorWake>,
     native_tools: Vec<native_tools::PendingTool>,
     process_stops: Arc<Mutex<Vec<ProcessStop>>>,
+    dirty_sequences: HashMap<String, Vec<DirtySequenceView>>,
+    dirty_revision: u32,
 }
 
 #[derive(Clone, Default)]
@@ -773,6 +777,25 @@ impl Actor {
 
     fn catalog_changed(&self) {
         self.publish_change(false, true);
+    }
+
+    fn record_dirty_sequences(&mut self, session: &str, sequences: &[i64]) {
+        const MAX_DIRTY_SEQUENCES: usize = 64;
+        if sequences.is_empty() {
+            return;
+        }
+        self.dirty_revision = self.dirty_revision.wrapping_add(1).max(1);
+        let revision = self.dirty_revision;
+        let list = self.dirty_sequences.entry(session.to_owned()).or_default();
+        for &sequence in sequences {
+            if let Some(pos) = list.iter().position(|entry| entry.sequence == sequence) {
+                list.remove(pos);
+            }
+            list.push(DirtySequenceView { sequence, revision });
+            if list.len() > MAX_DIRTY_SEQUENCES {
+                list.remove(0);
+            }
+        }
     }
 
     fn session_changed(&self, session: &str) {
@@ -1820,6 +1843,11 @@ impl Actor {
             last_status: self.last.get(session).cloned(),
             error: self.failures.get(session).cloned(),
             collaboration_state,
+            dirty_sequences: self
+                .dirty_sequences
+                .get(session)
+                .cloned()
+                .unwrap_or_default(),
         })
     }
 

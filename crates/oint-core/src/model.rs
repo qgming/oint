@@ -236,10 +236,13 @@ pub struct Message {
     pub turn_finished_at: Option<i64>,
     pub turn_status: String,
     pub backend: String,
+    pub tool_call_id: String,
     pub tool_name: String,
     pub tool_status: String,
     pub tool_input: String,
     pub tool_input_bytes: i64,
+    pub tool_completed_at: Option<i64>,
+    pub tool_meta: String,
     pub content_version: i64,
     pub attachments: Vec<MessageAttachment>,
 }

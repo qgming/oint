@@ -109,6 +109,8 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: vec![],
         process_stops: Default::default(),
+        dirty_sequences: HashMap::new(),
+        dirty_revision: 0,
     };
     Case {
         actor,

@@ -20,6 +20,8 @@
     },
     "status": {
       "planning": { "en": "Planning", "zh-CN": "规划中" },
+      "awaiting_confirmation": { "en": "Awaiting confirmation", "zh-CN": "待确认启动" },
+      "active": { "en": "Active", "zh-CN": "进行中" },
       "running": { "en": "Running", "zh-CN": "执行中" },
       "paused": { "en": "Paused", "zh-CN": "已暂停" },
       "merging": { "en": "Merging", "zh-CN": "合并中" },

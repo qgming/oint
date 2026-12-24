@@ -89,3 +89,67 @@ fn codex_explicit_completed_summary_is_preserved_and_unrelated_raw_text_is_ignor
         Some("Retained context from Codex.")
     );
 }
+
+#[test]
+fn codex_raw_compaction_type_item_and_post_turn_compaction_preserve_summary_and_meta() {
+    let mut native = protocol();
+    let _ = native
+        .ingest(json!({
+            "method":"item/started","params":{"threadId":"root","item":{"type":"contextCompaction","id":"compact-3"}}
+        }))
+        .unwrap();
+    let summary_output = native
+        .ingest(json!({
+            "method":"rawResponseItem/completed","params":{"threadId":"root","item":{
+                "type":"compaction","summary":"## Compaction\nRetained non-assistant summary."
+            }}
+        }))
+        .unwrap();
+    let summary_events = compaction(summary_output);
+    assert_eq!(summary_events.len(), 1);
+    assert_eq!(
+        summary_events[0].2.as_deref(),
+        Some("## Compaction\nRetained non-assistant summary.")
+    );
+
+    let completed = native
+        .ingest(json!({
+            "method":"item/completed","params":{"threadId":"root","item":{"type":"contextCompaction","id":"compact-3"}}
+        }))
+        .unwrap();
+    let completed_meta = completed.events.iter().find_map(|event| match event {
+        NativeEvent::ToolUpdate {
+            name,
+            status,
+            output,
+            meta,
+            ..
+        } if name.as_deref() == Some("context_compaction") => {
+            Some((status.clone(), output.clone(), meta.clone()))
+        }
+        _ => None,
+    });
+    let (status, output, meta) = completed_meta.expect("compaction completion");
+    assert_eq!(status, "completed");
+    assert_eq!(output, None);
+    let meta: serde_json::Value = serde_json::from_str(meta.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["kind"], "compaction");
+    assert_eq!(meta["hasSummary"], true);
+
+    // Finish turn, then receive a post-turn compaction completion
+    let _ = native
+        .ingest(json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}}))
+        .unwrap();
+    let post_turn = compaction(
+        native
+            .ingest(json!({
+                "method":"item/completed","params":{"threadId":"root","item":{
+                    "type":"contextCompaction","id":"compact-post","summary":"Post-turn summary."
+                }}
+            }))
+            .unwrap(),
+    );
+    assert_eq!(post_turn.len(), 1);
+    assert_eq!(post_turn[0].1, "completed");
+    assert_eq!(post_turn[0].2.as_deref(), Some("Post-turn summary."));
+}

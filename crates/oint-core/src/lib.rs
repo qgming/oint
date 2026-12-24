@@ -858,10 +858,13 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         turn_finished_at: row.get(9)?,
         backend: row.get(10)?,
         turn_status: row.get(11)?,
+        tool_call_id: row.get(17)?,
         tool_name: row.get(12)?,
         tool_status: row.get(13)?,
         tool_input: truncate_utf8_bytes(&row.get::<_, String>(14)?, MAX_PREVIEW_BYTES),
         tool_input_bytes: row.get(15)?,
+        tool_completed_at: row.get(18)?,
+        tool_meta: truncate_utf8_bytes(&row.get::<_, String>(19)?, MAX_PREVIEW_BYTES),
         content_version: row.get(16)?,
         attachments: Vec::new(),
     })

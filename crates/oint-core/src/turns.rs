@@ -36,7 +36,8 @@ impl Workbench {
                     COALESCE(messages.turn_id, ''), turns.started_at, turns.finished_at,
                     COALESCE(turns.backend, ''), COALESCE(turns.status, ''), COALESCE(tools.name, ''),
                     COALESCE(tools.status, ''), COALESCE(substr(tools.input, 1, ?3), ''),
-                    COALESCE(length(CAST(tools.input AS BLOB)), 0), COALESCE(tools.version, 0)
+                    COALESCE(length(CAST(tools.input AS BLOB)), 0), COALESCE(tools.version, 0),
+                    COALESCE(tools.call_id, ''), tools.completed_at, COALESCE(tools.meta_json, '')
              FROM messages
              LEFT JOIN turns ON turns.id = messages.turn_id
              LEFT JOIN message_tools tools ON tools.message_id = messages.id
@@ -98,7 +99,8 @@ impl Workbench {
                     COALESCE(messages.turn_id, ''), turns.started_at, turns.finished_at,
                     COALESCE(turns.backend, ''), COALESCE(turns.status, ''), COALESCE(tools.name, ''),
                     COALESCE(tools.status, ''), COALESCE(substr(tools.input, 1, ?3), ''),
-                    COALESCE(length(CAST(tools.input AS BLOB)), 0), COALESCE(tools.version, 0)
+                    COALESCE(length(CAST(tools.input AS BLOB)), 0), COALESCE(tools.version, 0),
+                    COALESCE(tools.call_id, ''), tools.completed_at, COALESCE(tools.meta_json, '')
              FROM messages
              LEFT JOIN turns ON turns.id = messages.turn_id
              LEFT JOIN message_tools tools ON tools.message_id = messages.id

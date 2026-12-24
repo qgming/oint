@@ -3,7 +3,7 @@ import { reconcileCollaborationState } from "../collaboration/types";
 import { sameRecord } from "../records";
 import { t } from "../i18n";
 
-export type MessageWindow = SessionPage & { atLatest: boolean };
+export type MessageWindow = SessionPage & { atLatest: boolean; seenDirtyRevisions?: Record<number, number> };
 
 function orderedMessages(messages: Message[]): Message[] {
   return messages.every((message, position) => position === 0 || message.sequence > messages[position - 1].sequence) ? messages
@@ -91,9 +91,12 @@ export async function refreshCachedActivity(
 ): Promise<SessionPage> {
   if (!current || current.runtimeId !== latest.runtimeId || current.sessionId !== latest.sessionId) return latest;
   const known = new Set(latest.items.map((item) => item.sequence));
-  const targets = current.items.filter((item) => item.turnId && !known.has(item.sequence) && (
-    (item.turnId !== latest.activeTurnId && ["running", "awaitingApproval"].includes(item.turnStatus)) ||
-    (includeRunning && item.turnId === latest.activeTurnId && item.role === "tool" && ["running", "queued", "pending", "dispatching", "input-available"].includes(item.toolStatus))
+  const dirtyRevisions = new Map((latest.dirtySequences ?? []).map((entry) => [entry.sequence, entry.revision]));
+  const seenDirty = current.seenDirtyRevisions ?? {};
+  const targets = current.items.filter((item) => !known.has(item.sequence) && (
+    (item.turnId && item.turnId !== latest.activeTurnId && ["running", "awaitingApproval"].includes(item.turnStatus)) ||
+    (includeRunning && item.turnId && item.turnId === latest.activeTurnId && item.role === "tool" && ["running", "queued", "pending", "dispatching", "input-available"].includes(item.toolStatus)) ||
+    ((dirtyRevisions.get(item.sequence) ?? 0) > (seenDirty[item.sequence] ?? 0))
   )).map((item) => item.sequence).sort((left, right) => right - left);
   if (targets.length === 0) return latest;
   const items = new Map(latest.items.map((item) => [item.sequence, item]));
@@ -117,9 +120,33 @@ export async function refreshCachedActivity(
   return { ...latest, items: [...items.values()].sort((left, right) => left.sequence - right.sequence), nextBefore };
 }
 
+function mergeSeenDirtyRevisions(
+  latest: SessionPage,
+  current?: MessageWindow | null,
+): Record<number, number> | undefined {
+  const dirty = latest.dirtySequences;
+  if (!dirty || dirty.length === 0) return undefined;
+  const fresh = !current || current.runtimeId !== latest.runtimeId || current.sessionId !== latest.sessionId;
+  const incoming = fresh ? null : new Set(latest.items.map((item) => item.sequence));
+  const previous = fresh ? {} : (current.seenDirtyRevisions ?? {});
+  const next: Record<number, number> = {};
+  let hasAny = false;
+  for (const entry of dirty) {
+    if (fresh || incoming!.has(entry.sequence)) {
+      next[entry.sequence] = Math.max(previous[entry.sequence] ?? 0, entry.revision);
+      hasAny = true;
+    } else if (previous[entry.sequence] != null) {
+      next[entry.sequence] = previous[entry.sequence]!;
+      hasAny = true;
+    }
+  }
+  return hasAny ? next : undefined;
+}
+
 export function latestWindow(latest: SessionPage, current?: MessageWindow | null): MessageWindow {
+  const seenDirtyRevisions = mergeSeenDirtyRevisions(latest, current);
   if (!current || current.runtimeId !== latest.runtimeId || current.sessionId !== latest.sessionId) {
-    return { ...latest, atLatest: true };
+    return { ...latest, atLatest: true, ...(seenDirtyRevisions ? { seenDirtyRevisions } : {}) };
   }
   const extendsHistory = latest.items[0] != null && (current.items[0] == null || latest.items[0].sequence < current.items[0].sequence);
   return {
@@ -128,6 +155,7 @@ export function latestWindow(latest: SessionPage, current?: MessageWindow | null
     items: mergeMessages(current.items, latest.items),
     nextBefore: extendsHistory ? latest.nextBefore : current.nextBefore,
     atLatest: current.atLatest,
+    ...(seenDirtyRevisions ? { seenDirtyRevisions } : {}),
   };
 }
 

@@ -17,8 +17,9 @@ const STATUS_KEYS: Record<string, TranslationKey> = {
   pending: "kanban.status.pending",
   queued: "kanban.status.queued",
   awaiting_approval: "kanban.status.awaiting_approval",
-  awaiting_confirmation: "kanban.status.awaiting_gate",
+  awaiting_confirmation: "kanban.status.awaiting_confirmation",
   awaiting_gate: "kanban.status.awaiting_gate",
+  active: "kanban.status.active",
   merge_conflict: "kanban.status.merge_conflict",
   cancelled: "kanban.status.cancelled",
 };

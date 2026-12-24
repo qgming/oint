@@ -156,6 +156,7 @@ pub enum NativeEvent {
         output: Option<String>,
         status: String,
         append_output: bool,
+        meta: Option<String>,
     },
     HostToolRequested {
         request_id: String,
@@ -270,10 +271,6 @@ struct Active {
     raw_collab_inputs: HashMap<String, Value>,
     collab_items: HashMap<String, Value>,
     collab_statuses: HashMap<String, String>,
-    compaction_id: Option<String>,
-    compaction_completed_id: Option<String>,
-    compaction_statuses: HashMap<String, String>,
-    compaction_outputs: HashSet<String>,
     reasoning: reasoning::ReasoningState,
     claude_blocks: claude::ClaudeBlocks,
 }
@@ -306,6 +303,7 @@ pub struct Protocol {
     commands: Option<crate::commands::CommandCatalog>,
     pending_commands: Option<(String, crate::commands::CommandCatalog)>,
     children: HashMap<String, children::Child>,
+    compaction: oint_subagent::CompactionTracker,
 }
 impl Protocol {
     pub fn new(backend: Backend, options: ProtocolOptions) -> Self {
@@ -330,6 +328,7 @@ impl Protocol {
             commands: None,
             pending_commands: None,
             children: HashMap::new(),
+            compaction: oint_subagent::CompactionTracker::new(),
         }
     }
     pub fn backend(&self) -> Backend {
@@ -796,6 +795,7 @@ impl Protocol {
             out.outbound.push(json!({"id":wire_id,"result":{"contentItems":[{"type":"inputText","text":"调用会话的轮次已结束，工具结果不再投递。"}],"success":false}}));
         }
         self.active = None;
+        self.compaction.clear_awaiting_summary();
         out.events
             .push(NativeEvent::TurnCompleted { status, detail });
         Ok(())
@@ -854,6 +854,7 @@ impl Protocol {
         if !text.is_empty()
             && let Some(active) = self.active.as_mut()
         {
+            self.compaction.clear_awaiting_summary();
             active.has_text = true;
             out.events.push(NativeEvent::TextDelta {
                 text: text.into(),
@@ -883,46 +884,53 @@ impl Protocol {
         }
     }
 
-    fn compaction(
+    /// Emits a `ToolUpdate` even when `self.active` is `None` (post-turn compaction
+    /// summaries or late background subagent notifications) as long as a session exists.
+    fn tool_session_scoped(&mut self, event: NativeEvent, out: &mut ProtocolOutput) {
+        if (self.active.is_some() || self.started || self.session_id.is_some())
+            && matches!(&event, NativeEvent::ToolUpdate { call_id, .. } if !call_id.is_empty())
+        {
+            out.events.push(event);
+        }
+    }
+
+    fn emit_compaction(
+        &mut self,
+        emission: Option<oint_subagent::CompactionEmission>,
+        out: &mut ProtocolOutput,
+    ) {
+        if let Some(emission) = emission {
+            self.tool_session_scoped(
+                NativeEvent::ToolUpdate {
+                    call_id: emission.call_id,
+                    name: Some("context_compaction".into()),
+                    input: None,
+                    output: emission.output,
+                    status: emission.status,
+                    append_output: emission.append_output,
+                    meta: emission.meta_json,
+                },
+                out,
+            );
+        }
+    }
+
+    fn compaction_with_meta(
         &mut self,
         id: &str,
         status: Option<&str>,
         summary: Option<String>,
         append_output: bool,
+        meta: oint_subagent::CompactionMeta,
         out: &mut ProtocolOutput,
     ) {
-        let Some(active) = self.active.as_mut() else {
-            return;
-        };
-        if !active.compaction_statuses.contains_key(id)
-            && active.compaction_statuses.len() >= MAX_PENDING
-        {
+        if self.start_pending {
             return;
         }
-        let previous = active.compaction_statuses.get(id).map(String::as_str);
-        let status = match status {
-            Some("in_progress" | "pending" | "running" | "started") => "running",
-            Some("failed" | "error") => "error",
-            Some("cancelled" | "canceled") => "cancelled",
-            Some(status) => status,
-            None => previous.unwrap_or("running"),
-        };
-        let status = previous
-            .filter(|status| matches!(*status, "completed" | "error" | "cancelled"))
-            .unwrap_or(status)
-            .to_owned();
-        active.compaction_statuses.insert(id.into(), status.clone());
-        self.tool(
-            NativeEvent::ToolUpdate {
-                call_id: format!("context-compaction:{id}"),
-                name: Some("context_compaction".into()),
-                input: None,
-                output: summary,
-                status,
-                append_output,
-            },
-            out,
-        );
+        let emission = self
+            .compaction
+            .emit(id, status, summary, append_output, meta);
+        self.emit_compaction(emission, out);
     }
 }
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

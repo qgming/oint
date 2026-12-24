@@ -10,6 +10,8 @@ pub(crate) fn create_schema(connection: &Connection) -> Result<()> {
             input TEXT NOT NULL,
             status TEXT NOT NULL,
             version INTEGER NOT NULL DEFAULT 0,
+            completed_at INTEGER,
+            meta_json TEXT NOT NULL DEFAULT '',
             UNIQUE(turn_id, call_id)
         );
         CREATE TABLE IF NOT EXISTS message_sources (
@@ -17,6 +19,14 @@ pub(crate) fn create_schema(connection: &Connection) -> Result<()> {
             source_id TEXT NOT NULL
         );",
     )?;
+    if !schema::table_has_column(connection, "message_tools", "completed_at")? {
+        connection.execute_batch("ALTER TABLE message_tools ADD COLUMN completed_at INTEGER;")?;
+    }
+    if !schema::table_has_column(connection, "message_tools", "meta_json")? {
+        connection.execute_batch(
+            "ALTER TABLE message_tools ADD COLUMN meta_json TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
     Ok(())
 }
 
@@ -27,6 +37,7 @@ pub struct ToolUpdate<'a> {
     pub output: Option<&'a str>,
     pub status: Option<&'a str>,
     pub append_output: bool,
+    pub meta: Option<&'a str>,
 }
 
 pub enum TimelineEvent<'a> {
@@ -71,11 +82,47 @@ impl Workbench {
         self.apply_timeline_events(turn_id, &[TimelineEvent::Tool(update)])
     }
 
+    /// Updates or appends a tool record on a turn even after the turn has settled
+    /// (for post-turn context compaction summaries and late background subagent notifications).
+    /// Returns the affected message sequence number.
+    pub fn update_tool_post_turn(&self, turn_id: &str, update: ToolUpdate<'_>) -> Result<i64> {
+        validate_text(update.call_id, "tool call id", MAX_PREVIEW_BYTES)?;
+        validate_text_bytes(
+            update.input.unwrap_or_default(),
+            "tool input",
+            MAX_INPUT_BYTES,
+        )?;
+        validate_text_bytes(
+            update.meta.unwrap_or_default(),
+            "tool meta",
+            MAX_PREVIEW_BYTES,
+        )?;
+        let mut sequence = 0;
+        self.record_event_with_mode(turn_id, true, |transaction, turn| {
+            let (_id, seq, _existed) =
+                apply_tool_tx(transaction, turn_id, &turn.session_id, &update)?;
+            sequence = seq;
+            Ok(())
+        })?;
+        Ok(sequence)
+    }
+
     /// Persists a batch of timeline events for a single turn inside one SQLite
     /// transaction, coalescing adjacent same-role text/reasoning deltas.
     pub fn apply_timeline_events(&self, turn_id: &str, events: &[TimelineEvent<'_>]) -> Result<()> {
+        self.apply_timeline_events_tracking(turn_id, events)
+            .map(|_| ())
+    }
+
+    /// Like `apply_timeline_events`, returning the sequence numbers of any pre-existing
+    /// messages that were mutated in place (e.g. tool output/status/meta backfills).
+    pub fn apply_timeline_events_tracking(
+        &self,
+        turn_id: &str,
+        events: &[TimelineEvent<'_>],
+    ) -> Result<Vec<i64>> {
         if events.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         // Validate every event up front before opening a write transaction.
         let mut has_effective_event = false;
@@ -110,14 +157,20 @@ impl Workbench {
                         "tool input",
                         MAX_INPUT_BYTES,
                     )?;
+                    validate_text_bytes(
+                        update.meta.unwrap_or_default(),
+                        "tool meta",
+                        MAX_PREVIEW_BYTES,
+                    )?;
                     has_effective_event = true;
                 }
             }
         }
         if !has_effective_event {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        self.record_event(turn_id, |transaction, turn| {
+        let mut dirty_sequences = Vec::new();
+        self.record_event_with_mode(turn_id, false, |transaction, turn| {
             let mut active_msg = turn.assistant_message_id.clone();
             let mut i = 0;
             while i < events.len() {
@@ -208,14 +261,19 @@ impl Workbench {
                         i += 1;
                     }
                     TimelineEvent::Tool(update) => {
-                        let id = apply_tool_tx(transaction, turn_id, &turn.session_id, update)?;
+                        let (id, seq, existed) =
+                            apply_tool_tx(transaction, turn_id, &turn.session_id, update)?;
+                        if existed && !dirty_sequences.contains(&seq) {
+                            dirty_sequences.push(seq);
+                        }
                         active_msg = Some(id);
                         i += 1;
                     }
                 }
             }
             Ok(())
-        })
+        })?;
+        Ok(dirty_sequences)
     }
 
     pub fn read_tool_input(&self, message_id: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
@@ -233,9 +291,10 @@ impl Workbench {
             .ok_or_else(|| Error::NotFound(format!("tool {message_id}")))
     }
 
-    fn record_event(
+    fn record_event_with_mode(
         &self,
         turn_id: &str,
+        allow_terminal: bool,
         write: impl FnOnce(&Transaction<'_>, &TurnState) -> Result<()>,
     ) -> Result<()> {
         validate_id(turn_id, "turn id")?;
@@ -243,7 +302,7 @@ impl Workbench {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let turn = load_turn_state(&transaction, turn_id)?
             .ok_or_else(|| Error::NotFound(format!("turn {turn_id}")))?;
-        if turn.status.is_terminal() {
+        if !allow_terminal && turn.status.is_terminal() {
             return Err(Error::InvalidState(format!(
                 "turn {turn_id} is {}, not active",
                 turn.status.as_str()
@@ -257,6 +316,29 @@ impl Workbench {
         transaction.commit()?;
         Ok(())
     }
+}
+
+fn is_terminal_tool_status(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "completed"
+            | "complete"
+            | "success"
+            | "succeeded"
+            | "done"
+            | "error"
+            | "failed"
+            | "errored"
+            | "failure"
+            | "denied"
+            | "output-denied"
+            | "rejected"
+            | "cancelled"
+            | "canceled"
+            | "interrupted"
+            | "stopped"
+            | "killed"
+    )
 }
 
 fn append_block_tx(
@@ -302,18 +384,53 @@ fn apply_tool_tx(
     turn_id: &str,
     session_id: &str,
     update: &ToolUpdate<'_>,
-) -> Result<String> {
+) -> Result<(String, i64, bool)> {
     let name = update.name.map(|value| truncate_utf8_bytes(value, 1024));
-    let existing: Option<String> = transaction
-        .prepare_cached("SELECT message_id FROM message_tools WHERE turn_id = ?1 AND call_id = ?2")?
-        .query_row(params![turn_id, update.call_id], |row| row.get(0))
+    let incoming_meta = update.meta.filter(|value| !value.trim().is_empty());
+    let stamp_completed = update.status.is_some_and(is_terminal_tool_status);
+    let now = now_millis();
+    let existing: Option<(String, i64)> = transaction
+        .prepare_cached(
+            "SELECT mt.message_id, m.sequence
+             FROM message_tools mt
+             JOIN messages m ON m.id = mt.message_id
+             WHERE mt.turn_id = ?1 AND mt.call_id = ?2",
+        )?
+        .query_row(params![turn_id, update.call_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .optional()?;
-    let id = if let Some(id) = existing {
+    let (id, sequence, existed) = if let Some((id, sequence)) = existing {
+        let merged_meta: Option<String> = if let Some(meta) = incoming_meta {
+            let current_meta: String = transaction
+                .prepare_cached("SELECT meta_json FROM message_tools WHERE message_id = ?1")?
+                .query_row([&id], |row| row.get(0))?;
+            if current_meta.is_empty() {
+                Some(truncate_utf8_bytes(meta, MAX_PREVIEW_BYTES))
+            } else {
+                let patched: String = transaction
+                    .prepare_cached(
+                        "SELECT CASE WHEN json_valid(?1) AND json_valid(?2)
+                         THEN json_patch(?1, ?2) ELSE ?2 END",
+                    )?
+                    .query_row(params![current_meta, meta], |row| row.get(0))?;
+                Some(truncate_utf8_bytes(&patched, MAX_PREVIEW_BYTES))
+            }
+        } else {
+            None
+        };
         transaction
             .prepare_cached(
                 "UPDATE message_tools SET name = COALESCE(?2, name), input = COALESCE(?3, input),
                     status = CASE WHEN status != 'running' AND ?4 = 'running' THEN status ELSE COALESCE(?4, status) END,
-                    version = version + CASE WHEN ?5 OR (?3 IS NOT NULL AND ?3 != input) THEN 1 ELSE 0 END
+                    completed_at = CASE WHEN ?6 THEN ?7 ELSE completed_at END,
+                    meta_json = COALESCE(?8, meta_json),
+                    version = version + CASE
+                        WHEN ?5
+                          OR (?3 IS NOT NULL AND ?3 != input)
+                          OR (?4 IS NOT NULL AND ?4 != status AND NOT (status != 'running' AND ?4 = 'running'))
+                          OR (?8 IS NOT NULL AND ?8 != meta_json)
+                        THEN 1 ELSE 0 END
                  WHERE message_id = ?1",
             )?
             .execute(params![
@@ -321,15 +438,26 @@ fn apply_tool_tx(
                 name,
                 update.input,
                 update.status,
-                update.output.is_some() && !update.append_output
+                update.output.is_some(),
+                stamp_completed,
+                now,
+                merged_meta,
             ])?;
-        id
+        (id, sequence, true)
     } else {
         let id = begin_block(transaction, turn_id, session_id, "tool")?;
+        let sequence: i64 = transaction
+            .prepare_cached("SELECT sequence FROM messages WHERE id = ?1")?
+            .query_row([&id], |row| row.get(0))?;
+        let initial_status = update.status.unwrap_or("running");
+        let completed_at = is_terminal_tool_status(initial_status).then_some(now);
+        let initial_meta = incoming_meta
+            .map(|value| truncate_utf8_bytes(value, MAX_PREVIEW_BYTES))
+            .unwrap_or_default();
         transaction
             .prepare_cached(
-                "INSERT INTO message_tools (message_id, turn_id, call_id, name, input, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO message_tools (message_id, turn_id, call_id, name, input, status, completed_at, meta_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?
             .execute(params![
                 id,
@@ -337,14 +465,16 @@ fn apply_tool_tx(
                 update.call_id,
                 name.unwrap_or_default(),
                 update.input.unwrap_or_default(),
-                update.status.unwrap_or("running")
+                initial_status,
+                completed_at,
+                initial_meta,
             ])?;
-        id
+        (id, sequence, false)
     };
     if let Some(output) = update.output {
         write_content(transaction, &id, output, update.append_output)?;
     }
-    Ok(id)
+    Ok((id, sequence, existed))
 }
 
 fn begin_block(

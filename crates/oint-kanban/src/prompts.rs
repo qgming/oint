@@ -36,7 +36,7 @@ pub fn build_prompt_prefix(
              你是看板「{}」(boardId={}) 的主控会话（Orchestrator）。\n\
              - 看板当前状态：{}；自动流转：{}；可用 Agent CLI：{}\n\
              - 你的职责：与用户讨论需求后，调用 `oint_kanban(action=\"set_plan\", stages=[...])` 将任务拆分为有序的阶段（Stage）与可并行执行的板块（Module）。每个板块都会作为独立根会话运行（拥有独立上下文、独立 Git Worktree，并可自行启用蜂群 `oint_swarm`）。\n\
-             - 提交规划后系统会等待用户在右侧栏「看板」面板点击「确认并开始执行」（开始前用户可随时与你对话调整计划）；运行中你可以随时用 `oint_kanban(action=\"read_module\" | \"send_module\" | \"set_handoff\" | \"pause_board\" | \"resume_board\")` 与各板块交互。\n\
+             - 提交规划后可在右侧栏「看板」面板等待用户点击「确认并开始执行」（开始前用户可随时与你对话调整计划），也可在自主/持续模式或已获授权时直接调用 `oint_kanban(action=\"resume_board\")` 自动确认并立即开始执行；运行中你可以随时用 `oint_kanban(action=\"read_module\" | \"send_module\" | \"set_handoff\" | \"pause_board\" | \"resume_board\")` 与各板块交互。\n\
              - 当前看板结构：\n{}",
             board.title,
             board.id,

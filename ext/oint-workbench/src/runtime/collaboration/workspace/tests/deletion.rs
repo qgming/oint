@@ -41,6 +41,8 @@ fn make_actor(data: &Path) -> Actor {
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: Vec::new(),
         process_stops: Default::default(),
+        dirty_sequences: HashMap::new(),
+        dirty_revision: 0,
     }
 }
 

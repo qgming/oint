@@ -202,6 +202,7 @@ impl Protocol {
                         output: Some(delta.into()),
                         status: "running".into(),
                         append_output: true,
+                        meta: None,
                     },
                     &mut out,
                 );
@@ -215,29 +216,23 @@ impl Protocol {
                         return Ok(out);
                     };
                     let started = method == "item/started";
-                    let summary = codex_compaction_summary(item);
-                    if started && let Some(active) = self.active.as_mut() {
-                        let terminal = active.compaction_statuses.get(id).is_some_and(|status| {
-                            matches!(status.as_str(), "completed" | "error" | "cancelled")
-                        });
-                        if !terminal {
-                            active.compaction_id = Some(id.to_owned());
-                            active.compaction_outputs.remove(id);
-                        }
+                    let summary = oint_subagent::codex_compaction_summary(item);
+                    if started {
+                        self.compaction.begin(id);
                     }
-                    self.compaction(
+                    let meta = oint_subagent::CompactionMeta {
+                        compaction_id: Some(id.to_owned()),
+                        backend: Some("codex".into()),
+                        ..Default::default()
+                    };
+                    self.compaction_with_meta(
                         id,
                         Some(if !started { "completed" } else { "running" }),
                         summary,
                         false,
+                        meta,
                         &mut out,
                     );
-                    if !started && let Some(active) = self.active.as_mut() {
-                        if active.compaction_id.as_deref() == Some(id) {
-                            active.compaction_id = None;
-                        }
-                        active.compaction_completed_id = Some(id.to_owned());
-                    }
                     return Ok(out);
                 }
                 if item_type == "reasoning" && method == "item/completed" {
@@ -319,6 +314,9 @@ impl Protocol {
                             active.collab_statuses.insert(id.into(), status.into());
                         }
                     }
+                    let meta = collab
+                        .then(|| oint_subagent::codex_collab_meta(id, &merged_item))
+                        .flatten();
                     self.tool(
                         NativeEvent::ToolUpdate {
                             call_id: id.into(),
@@ -327,6 +325,7 @@ impl Protocol {
                             output,
                             status: status.into(),
                             append_output: false,
+                            meta,
                         },
                         &mut out,
                     );
@@ -461,6 +460,7 @@ impl Protocol {
         }
         let input = tool_input(&merged);
         let output = tool_output(&merged, None);
+        let meta = oint_subagent::codex_collab_meta(call_id, &merged);
         self.tool(
             NativeEvent::ToolUpdate {
                 call_id: call_id.into(),
@@ -469,6 +469,7 @@ impl Protocol {
                 output,
                 status,
                 append_output: false,
+                meta,
             },
             out,
         );
@@ -478,74 +479,18 @@ impl Protocol {
         let Some(item) = params.get("item") else {
             return;
         };
-        let Some(summary) = codex_raw_compaction_summary(item) else {
+        let Some(summary) = oint_subagent::codex_raw_compaction_summary(item) else {
             return;
         };
-        let Some(active) = self.active.as_mut() else {
-            return;
-        };
-        let Some(id) = active.compaction_id.clone() else {
-            return;
-        };
-        let append = !active.compaction_outputs.insert(id.clone());
-        self.compaction(&id, None, Some(summary), append, out);
-    }
-}
-
-fn codex_compaction_summary(item: &Value) -> Option<String> {
-    for key in [
-        "summary",
-        "compactSummary",
-        "compact_summary",
-        "output_text",
-        "outputText",
-        "output",
-        "text",
-        "content",
-    ] {
-        if let Some(value) = item.get(key) {
-            if let Some(text) = value.as_str().filter(|text| !text.is_empty()) {
-                return Some(text.to_owned());
-            }
-            if let Some(text) = codex_text_blocks(value) {
-                return Some(text);
-            }
-        }
-    }
-    None
-}
-
-fn codex_raw_compaction_summary(item: &Value) -> Option<String> {
-    let kind = string(item, "type").unwrap_or_default();
-    let role = string(item, "role").unwrap_or_default();
-    if !matches!(
-        kind,
-        "assistant_message" | "assistantMessage" | "message" | "output_text"
-    ) || !role.is_empty() && role != "assistant"
-    {
-        return None;
-    }
-    codex_compaction_summary(item)
-}
-
-fn codex_text_blocks(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) if !text.is_empty() => Some(text.clone()),
-        Value::Array(values) => {
-            let texts: Vec<_> = values.iter().filter_map(codex_text_blocks).collect();
-            (!texts.is_empty()).then(|| texts.join("\n"))
-        }
-        Value::Object(fields) => {
-            if let Some(text) = fields
-                .get("text")
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-            {
-                return Some(text.to_owned());
-            }
-            fields.get("content").and_then(codex_text_blocks)
-        }
-        _ => None,
+        let kind = string(item, "type").unwrap_or_default();
+        let explicit = matches!(
+            kind,
+            "compaction" | "context_compaction" | "contextCompaction" | "summary"
+        );
+        let emission = self
+            .compaction
+            .record_raw_summary(summary, explicit, Some("codex"));
+        self.emit_compaction(emission, out);
     }
 }
 

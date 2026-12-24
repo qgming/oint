@@ -403,7 +403,9 @@ impl Protocol {
             .unwrap_or_default();
         let task_id = string(value, "task_id").unwrap_or_default();
         let known = self.children.iter().find_map(|(id, child)| {
-            (id == task_id || !parent.is_empty() && child.info.parent_tool_id == parent)
+            (id == task_id
+                || !task_id.is_empty() && child.claude_agent_id == task_id
+                || !parent.is_empty() && child.info.parent_tool_id == parent)
                 .then(|| id.clone())
         });
         let agent = matches!(string(task, "task_type"), Some("local_agent" | "subagent"))
@@ -423,11 +425,20 @@ impl Protocol {
                 ""
             }),
         );
-        let report = if subtype == "task_notification" && status.as_deref() == Some("completed") {
-            string(task, "summary").unwrap_or_default()
+        let report = if subtype == "task_notification" {
+            string(task, "summary")
+                .or_else(|| string(task, "result"))
+                .or_else(|| string(task, "output"))
+                .unwrap_or_default()
         } else {
             ""
         };
+        let child_report =
+            if subtype == "task_notification" && status.as_deref() == Some("completed") {
+                report
+            } else {
+                ""
+            };
         self.child(
             &id,
             ChildUpdate {
@@ -441,12 +452,12 @@ impl Protocol {
                     && string(task, "prompt").is_some_and(|text| !text.is_empty()),
                 parent_tool_id: parent.into(),
                 parent_id: string(task, "parent_task_id").unwrap_or_default().into(),
-                status,
-                events: if report.is_empty() {
+                status: status.clone(),
+                events: if child_report.is_empty() {
                     Vec::new()
                 } else {
                     vec![NativeEvent::TextDelta {
-                        text: report.into(),
+                        text: child_report.into(),
                         source_id: Some(format!("{task_id}:notification")),
                     }]
                 },
@@ -454,6 +465,95 @@ impl Protocol {
             },
             out,
         );
+        // If this `task_notification` belongs to a parent `Agent` / `Task` tool call
+        // (i.e. `parent_tool_id` is non-empty), update that parent timeline tool row
+        // from `running` to its terminal status and attach the completion summary.
+        // Standalone `task_started` / `task_notification` items without a parent tool
+        // emit only `ChildSessionUpdate` so observed background shells never fabricate
+        // parent timeline rows.
+        if subtype == "task_notification" {
+            let parent_tool_id = if !parent.is_empty() {
+                parent.to_owned()
+            } else {
+                self.children
+                    .get(&id)
+                    .map(|child| child.info.parent_tool_id.clone())
+                    .unwrap_or_default()
+            };
+            if !parent_tool_id.is_empty() {
+                let agent_name: Option<String> = self
+                    .children
+                    .get(&id)
+                    .map(|child| child.info.title.as_str())
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| string(task, "agent_name"))
+                    .or_else(|| string(task, "description"))
+                    .and_then(oint_subagent::non_empty);
+                let tool_status = match status.as_deref() {
+                    Some("completed") => "completed",
+                    Some("cancelled" | "interrupted") => "cancelled",
+                    Some("failed" | "error") => "error",
+                    _ => "completed",
+                };
+                let meta = oint_subagent::ToolMeta::Agent(oint_subagent::AgentActivityMeta {
+                    source: Some(oint_subagent::AgentSource::NativeClaude),
+                    child_session_id: oint_subagent::non_empty(&id),
+                    agent_name: agent_name.clone(),
+                    call_id: oint_subagent::non_empty(&parent_tool_id),
+                    backend: Some("claude".into()),
+                    result_preview: oint_subagent::bounded_preview(report, 2048),
+                    is_async: Some(true),
+                    ..Default::default()
+                })
+                .to_json();
+                self.tool_session_scoped(
+                    NativeEvent::ToolUpdate {
+                        call_id: parent_tool_id.clone(),
+                        name: None,
+                        input: None,
+                        output: (!report.is_empty()).then(|| report.to_owned()),
+                        status: tool_status.into(),
+                        append_output: false,
+                        meta,
+                    },
+                    out,
+                );
+                if !report.is_empty() {
+                    let received_call_id = format!("{parent_tool_id}:received");
+                    let received_meta =
+                        oint_subagent::ToolMeta::Agent(oint_subagent::AgentActivityMeta {
+                            action: Some(oint_subagent::AgentAction::Received),
+                            source: Some(oint_subagent::AgentSource::NativeClaude),
+                            child_session_id: oint_subagent::non_empty(&id),
+                            agent_name: agent_name.clone(),
+                            call_id: Some(received_call_id.clone()),
+                            backend: Some("claude".into()),
+                            result_preview: oint_subagent::bounded_preview(report, 2048),
+                            is_async: Some(true),
+                            ..Default::default()
+                        })
+                        .to_json();
+                    let received_input = serde_json::json!({
+                        "childSessionId": id,
+                        "agentName": agent_name.as_deref().unwrap_or_default(),
+                        "parentToolId": parent_tool_id,
+                    })
+                    .to_string();
+                    self.tool_session_scoped(
+                        NativeEvent::ToolUpdate {
+                            call_id: received_call_id,
+                            name: Some("subagent_result".into()),
+                            input: Some(received_input),
+                            output: Some(report.to_owned()),
+                            status: tool_status.into(),
+                            append_output: false,
+                            meta: received_meta,
+                        },
+                        out,
+                    );
+                }
+            }
+        }
         true
     }
 }

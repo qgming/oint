@@ -1200,6 +1200,7 @@ dependencies = [
 name = "oint-cli"
 version = "0.1.0"
 dependencies = [
+ "oint-subagent",
  "serde",
  "serde_json",
  "url",
@@ -1213,7 +1214,8 @@ version = "0.1.0"
 dependencies = [
  "oint-cli",
  "oint-core",
- "oint-git",
+ "oint-subagent",
+ "oint-swarm",
  "serde",
  "serde_json",
 ]
@@ -1279,6 +1281,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oint-subagent"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "oint-swarm"
+version = "0.1.0"
+dependencies = [
+ "oint-core",
+ "oint-git",
+ "oint-subagent",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oint-workbench"
 version = "0.1.0"
 dependencies = [
@@ -1292,6 +1313,8 @@ dependencies = [
  "oint-index",
  "oint-kanban",
  "oint-search",
+ "oint-subagent",
+ "oint-swarm",
  "reqwest",
  "serde",
  "serde_json",

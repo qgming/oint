@@ -22,8 +22,12 @@ pub(super) fn action(
                 _ => return Err("freshContext 必须是布尔值".into()),
             };
             let send_mode = optional(input, "sendMode", 32)?;
-            if send_mode == "steer" { return Err("当前 NSH CLI 连接不支持实时引导，请使用 auto 或 queue 在下一轮接收".into()); }
-            if !matches!(send_mode.as_str(), "" | "auto" | "queue" | "restart") { return Err("sendMode 无效".into()); }
+            if !matches!(send_mode.as_str(), "" | "auto" | "queue" | "steer" | "restart") { return Err("sendMode 无效".into()); }
+            let delivery = if send_mode == "steer" {
+                Some(oint_subagent::resolve_send_mode(oint_subagent::SendMode::Steer, false))
+            } else {
+                None
+            };
             let task = text(input, "task", 48 * 1024)?;
             let context = optional(input, "context", 8 * 1024)?;
             let expected = optional(input, "expectedResult", 4 * 1024)?;
@@ -80,7 +84,7 @@ pub(super) fn action(
             let item = Delegation { task_id:uid(), parent:caller.into(), child_session_id:child, request_id:request,
                 task, status:"queued".into(), result:String::new(), turn:String::new(), created_at:now(), finished_at:None,
                 notify:input["mode"] != "wait", prompt, fingerprint, fresh_context, restart:send_mode == "restart" };
-            let result = reply(&item);
+            let result = reply_with_delivery(&item, delivery);
             group.tasks.push(item);
             commit(actor, group, member.as_ref())?;
             Ok(result)
@@ -116,8 +120,36 @@ pub(super) fn action(
 }
 
 pub(super) fn reply(task: &Delegation) -> String {
-    json!({"taskId":task.task_id,"childSessionId":task.child_session_id,"status":task.status,"result":task.result,
-        "turnId":task.turn,"task":task.task,"createdAt":task.created_at,"finishedAt":task.finished_at}).to_string()
+    reply_with_delivery(task, None)
+}
+
+fn reply_with_delivery(
+    task: &Delegation,
+    delivery: Option<oint_subagent::DeliveryResolution>,
+) -> String {
+    let mut payload = json!({
+        "taskId": task.task_id,
+        "childSessionId": task.child_session_id,
+        "status": task.status,
+        "result": task.result,
+        "turnId": task.turn,
+        "task": task.task,
+        "createdAt": task.created_at,
+        "finishedAt": task.finished_at
+    });
+    if let Some(resolution) = delivery
+        && let Some(object) = payload.as_object_mut()
+    {
+        object.insert("deliveryMode".into(), json!(resolution.effective));
+        if let Some(from) = resolution.degraded_from {
+            object.insert("degradedFrom".into(), json!(from));
+            object.insert(
+                "note".into(),
+                json!("当前 CLI 连接不支持运行中实时引导，已自动降级为 queue（下一轮接收）"),
+            );
+        }
+    }
+    payload.to_string()
 }
 
 pub(super) fn make_agent(

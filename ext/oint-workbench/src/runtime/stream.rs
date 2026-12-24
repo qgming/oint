@@ -9,8 +9,15 @@ pub(super) fn is_stream(event: &NativeEvent) -> bool {
             output,
             status,
             append_output,
+            meta,
             ..
-        } => *append_output && input.is_none() && output.is_some() && status == "running",
+        } => {
+            *append_output
+                && input.is_none()
+                && output.is_some()
+                && meta.is_none()
+                && status == "running"
+        }
         _ => false,
     }
 }
@@ -44,6 +51,7 @@ fn merge(previous: &mut NativeEvent, next: &NativeEvent) -> bool {
                 output: Some(previous_output),
                 status: previous_status,
                 append_output: true,
+                meta: previous_meta,
             },
             NativeEvent::ToolUpdate {
                 call_id,
@@ -52,11 +60,14 @@ fn merge(previous: &mut NativeEvent, next: &NativeEvent) -> bool {
                 output: Some(output),
                 status,
                 append_output: true,
+                meta,
             },
         ) if previous_call.as_str() == call_id.as_str()
             && previous_name.as_ref() == name.as_ref()
             && previous_input.is_none()
             && input.is_none()
+            && previous_meta.is_none()
+            && meta.is_none()
             && previous_status.as_str() == status.as_str()
             && status == "running"
             && previous_output.len() + output.len() <= MAX_DELTA_BYTES =>
@@ -105,6 +116,7 @@ mod tests {
             output: Some(output.into()),
             status: "running".into(),
             append_output: true,
+            meta: None,
         }
     }
 

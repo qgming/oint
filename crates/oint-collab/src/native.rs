@@ -216,6 +216,7 @@ impl NativeAgent {
                     output,
                     status,
                     append_output,
+                    ..
                 } => store
                     .update_native_tool(
                         &self.owner,

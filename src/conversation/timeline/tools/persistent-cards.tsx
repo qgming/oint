@@ -1,9 +1,9 @@
 import { Scroll, Text, View } from "nsh";
-import { Icon } from "../../design/icons";
-import { t } from "../../i18n";
-import { CopyButton } from "./code-block";
-import { MarkdownView } from "./markdown-view";
-import type { ToolCheckpoint, ToolClock, ToolSleep } from "./tool-presentation";
+import { Icon } from "../../../design/icons";
+import { t } from "../../../i18n";
+import { CopyButton } from "../code-block";
+import { MarkdownView } from "../markdown-view";
+import type { ToolCheckpoint, ToolClock, ToolCompactionMeta, ToolSleep, ToolStatus } from "../tool-presentation";
 
 function formatShortDuration(seconds?: number): string {
   if (seconds === undefined || !Number.isFinite(seconds)) return "—";
@@ -313,17 +313,71 @@ export function CheckpointCard(props: { id: string; checkpoint: ToolCheckpoint; 
   );
 }
 
-export function CompactionCard(props: { id: string; text: string }) {
+function formatCompactTokens(tokens?: number): string {
+  if (tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return "";
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
+  return String(tokens);
+}
+
+export function CompactionCard(props: {
+  id: string;
+  text: string;
+  status?: ToolStatus;
+  loading?: boolean;
+  meta?: ToolCompactionMeta;
+}) {
+  const triggerLabel = () => {
+    const trigger = props.meta?.trigger?.toLowerCase();
+    if (!trigger) return "";
+    if (trigger === "auto") return t("timeline.detail.compactionTriggerAuto");
+    if (trigger === "manual") return t("timeline.detail.compactionTriggerManual");
+    return props.meta!.trigger!;
+  };
+  const tokenBadge = () => {
+    const before = formatCompactTokens(props.meta?.tokensBefore);
+    const after = formatCompactTokens(props.meta?.tokensAfter);
+    if (before && after) return `${before} → ${after}`;
+    if (before) return before;
+    if (after) return after;
+    return "";
+  };
+  const trimmed = () => props.text.trim();
+  const pending = () => Boolean(props.loading || props.status === "running" || props.status === "pending");
+
   return (
     <View testID={`tool-compaction-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="brain" size={14} class="text-muted-foreground" />
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{t("timeline.detail.compactionSummary")}</Text>
-        <CopyButton value={props.text} class="-my-1 -mr-1" />
+        {!!triggerLabel() && (
+          <Text class="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-3.5 font-medium text-muted-foreground">
+            {triggerLabel()}
+          </Text>
+        )}
+        {!!tokenBadge() && (
+          <Text class="shrink-0 rounded-full bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] leading-3.5 tabular-nums text-muted-foreground">
+            {tokenBadge()}
+          </Text>
+        )}
+        {!!trimmed() && <CopyButton value={props.text} class="-my-1 -mr-1" />}
       </View>
-      <Scroll class="max-h-72" contentClass="px-2.5 py-2">
-        <MarkdownView markdown={props.text} muted />
-      </Scroll>
+      {trimmed() ? (
+        <Scroll class="max-h-72" contentClass="px-2.5 py-2">
+          <MarkdownView markdown={props.text} muted />
+        </Scroll>
+      ) : (
+        <View class="min-w-0 flex-row items-center gap-2 px-2.5 py-2">
+          {pending() && <Icon name="loader" size={13} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
+          <Text class={`min-w-0 flex-1 text-xs leading-5 ${props.status === "error" ? "text-destructive" : "text-muted-foreground"}`}>
+            {pending()
+              ? t("timeline.detail.compactionLoading")
+              : props.status === "error"
+                ? t("timeline.detail.compactionFailed")
+                : t("timeline.detail.compactionNoSummary")}
+          </Text>
+        </View>
+      )}
     </View>
   );
 }

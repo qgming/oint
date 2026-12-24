@@ -217,6 +217,7 @@ fn native_tools_retain_inputs_outputs_errors_without_truncating_long_history() {
             output,
             status: status.into(),
             append_output: false,
+            meta: None,
         };
     agent.update(&ChildUpdate {
         events: vec![
@@ -1193,6 +1194,7 @@ fn native_tool_call_ids_are_scoped_to_the_current_instruction() {
                         output: Some(output.into()),
                         status: "running".into(),
                         append_output: false,
+                        meta: None,
                     }],
                     ..ChildUpdate::default()
                 },
@@ -1213,6 +1215,7 @@ fn native_tool_call_ids_are_scoped_to_the_current_instruction() {
                         output: Some("完成".into()),
                         status: "completed".into(),
                         append_output: true,
+                        meta: None,
                     }],
                     ..ChildUpdate::default()
                 },
@@ -1264,6 +1267,7 @@ fn native_missing_initial_instruction_does_not_reorder_a_real_followup() {
         output: Some(output.into()),
         status: "completed".into(),
         append_output: false,
+        meta: None,
     };
     groups
         .record_native(
@@ -1342,6 +1346,7 @@ fn native_late_initial_instruction_preserves_running_tools_and_early_reports() {
         output: Some(output.into()),
         status: status.into(),
         append_output,
+        meta: None,
     };
     groups
         .record_native(

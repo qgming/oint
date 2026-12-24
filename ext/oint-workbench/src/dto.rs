@@ -194,6 +194,9 @@ pub struct MessageView {
     pub tool_status: String,
     pub tool_input: String,
     pub tool_input_bytes: i64,
+    pub tool_call_id: String,
+    pub tool_completed_at: Option<i64>,
+    pub tool_meta: String,
     pub content_version: i64,
     pub text: String,
     pub text_bytes: u64,
@@ -216,6 +219,9 @@ impl From<oint_core::Message> for MessageView {
             tool_status: value.tool_status,
             tool_input: value.tool_input,
             tool_input_bytes: value.tool_input_bytes,
+            tool_call_id: value.tool_call_id,
+            tool_completed_at: value.tool_completed_at,
+            tool_meta: value.tool_meta,
             content_version: value.content_version,
             text: value.text,
             text_bytes: value.text_bytes,
@@ -374,6 +380,12 @@ pub struct CollaborationMembershipView {
 }
 
 #[derive(Clone, Debug, JsObject)]
+pub struct DirtySequenceView {
+    pub sequence: i64,
+    pub revision: u32,
+}
+
+#[derive(Clone, Debug, JsObject)]
 pub struct SessionPage {
     pub runtime_id: String,
     pub sequence: u32,
@@ -385,6 +397,7 @@ pub struct SessionPage {
     pub last_status: Option<String>,
     pub error: Option<String>,
     pub collaboration_state: Option<crate::collaboration_dto::CollaborationStateView>,
+    pub dirty_sequences: Vec<DirtySequenceView>,
 }
 
 #[derive(Clone, Debug, JsObject)]

@@ -86,6 +86,8 @@ impl Case {
             commands: None,
             cwd: root.to_string_lossy().into_owned(),
             turn: None,
+            last_turn: None,
+            collab_tool_calls: HashMap::new(),
             approvals: HashMap::new(),
             deadline: None,
             pending: None,

@@ -48,6 +48,7 @@ fn bench_streaming_writes() {
                     output: Some("hi\n"),
                     status: Some("completed"),
                     append_output: false,
+                    meta: None,
                 },
             )
             .unwrap();
@@ -83,6 +84,7 @@ fn bench_streaming_writes() {
                     output: Some("hi\n"),
                     status: Some("completed"),
                     append_output: false,
+                    meta: None,
                 }));
             }
         }
@@ -138,6 +140,7 @@ fn bench_session_lookup_and_reads() {
                 output: Some("fn main() {}\n"),
                 status: Some("completed"),
                 append_output: false,
+                meta: None,
             },
         )
         .unwrap();

@@ -239,30 +239,43 @@ impl Protocol {
                 if string(&value, "subtype") == Some("status")
                     && string(&value, "status") == Some("compacting")
                 {
-                    let id = self
-                        .active
-                        .as_ref()
-                        .and_then(|active| active.compaction_id.clone())
-                        .unwrap_or_else(|| self.id());
-                    if let Some(active) = self.active.as_mut() {
-                        if active.compaction_id.is_none() {
-                            active.compaction_completed_id = None;
-                        }
-                        active.compaction_id = Some(id.clone());
+                    if self.active.is_none() {
+                        return Ok(out);
                     }
-                    self.compaction(&id, Some("running"), None, false, &mut out);
+                    let id = self
+                        .compaction
+                        .active_id()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| self.id());
+                    self.compaction.begin(&id);
+                    let meta = oint_subagent::CompactionMeta {
+                        compaction_id: Some(id.clone()),
+                        trigger: Some("auto".into()),
+                        backend: Some("claude".into()),
+                        ..Default::default()
+                    };
+                    self.compaction_with_meta(&id, Some("running"), None, false, meta, &mut out);
                 }
                 if string(&value, "subtype") == Some("compact_boundary") {
                     let id = self
-                        .active
-                        .as_mut()
-                        .and_then(|active| active.compaction_id.take())
+                        .compaction
+                        .take_boundary_id()
                         .or_else(|| string(&value, "uuid").map(str::to_owned))
                         .unwrap_or_else(|| self.id());
-                    if let Some(active) = self.active.as_mut() {
-                        active.compaction_completed_id = Some(id.clone());
-                    }
-                    self.compaction(&id, Some("completed"), None, false, &mut out);
+                    let compact_meta = value.get("compact_metadata").unwrap_or(&Value::Null);
+                    let meta = oint_subagent::CompactionMeta {
+                        compaction_id: Some(id.clone()),
+                        trigger: string(compact_meta, "trigger")
+                            .or_else(|| string(&value, "trigger"))
+                            .map(str::to_owned),
+                        tokens_before: compact_meta
+                            .get("pre_tokens")
+                            .or_else(|| compact_meta.get("preTokens"))
+                            .and_then(Value::as_u64),
+                        backend: Some("claude".into()),
+                        ..Default::default()
+                    };
+                    self.compaction_with_meta(&id, Some("completed"), None, false, meta, &mut out);
                 }
                 if matches!(string(&value, "subtype"), Some("init" | "commands_changed"))
                     && string(&value, "session_id").is_none_or(|session| {
@@ -354,6 +367,7 @@ impl Protocol {
                                     output: None,
                                     status: "running".into(),
                                     append_output: true,
+                                    meta: None,
                                 },
                                 &mut out,
                             );
@@ -386,17 +400,20 @@ impl Protocol {
                                 );
                                 active.tool_inputs.insert(key, String::new());
                             }
+                            let call_id = string(block, "id").unwrap_or_default();
+                            let name = string(block, "name").map(str::to_owned);
+                            let input_val = block.get("input").filter(|v| !v.is_null());
+                            let meta =
+                                self.claude_tool_use_meta(call_id, name.as_deref(), input_val);
                             self.tool(
                                 NativeEvent::ToolUpdate {
-                                    call_id: string(block, "id").unwrap_or_default().into(),
-                                    name: string(block, "name").map(str::to_owned),
-                                    input: block
-                                        .get("input")
-                                        .filter(|v| !v.is_null())
-                                        .map(|v| v.to_string()),
+                                    call_id: call_id.into(),
+                                    name,
+                                    input: input_val.map(|v| v.to_string()),
                                     output: None,
                                     status: "running".into(),
                                     append_output: false,
+                                    meta,
                                 },
                                 &mut out,
                             );
@@ -440,14 +457,20 @@ impl Protocol {
                             }
                         }
                         if string(block, "type") == Some("tool_use") {
+                            let call_id = string(block, "id").unwrap_or_default();
+                            let name = string(block, "name").map(str::to_owned);
+                            let input_val = block.get("input");
+                            let meta =
+                                self.claude_tool_use_meta(call_id, name.as_deref(), input_val);
                             self.tool(
                                 NativeEvent::ToolUpdate {
-                                    call_id: string(block, "id").unwrap_or_default().into(),
-                                    name: string(block, "name").map(str::to_owned),
-                                    input: block.get("input").map(Value::to_string),
+                                    call_id: call_id.into(),
+                                    name,
+                                    input: input_val.map(Value::to_string),
                                     output: None,
                                     status: "running".into(),
                                     append_output: false,
+                                    meta,
                                 },
                                 &mut out,
                             );
@@ -475,46 +498,88 @@ impl Protocol {
                     };
                     if let Some(summary) = summary {
                         let id = self
-                            .active
-                            .as_ref()
-                            .and_then(|active| {
-                                active
-                                    .compaction_id
-                                    .clone()
-                                    .or_else(|| active.compaction_completed_id.clone())
-                            })
+                            .compaction
+                            .latest_id()
+                            .map(str::to_owned)
                             .or_else(|| string(&value, "uuid").map(str::to_owned))
                             .unwrap_or_else(|| self.id());
-                        if let Some(active) = self.active.as_mut() {
-                            if active.compaction_completed_id.is_none() {
-                                active.compaction_id = Some(id.clone());
-                            }
-                            active.compaction_completed_id = Some(id.clone());
-                        }
-                        self.compaction(&id, Some("completed"), Some(summary), false, &mut out);
+                        let meta = oint_subagent::CompactionMeta {
+                            compaction_id: Some(id.clone()),
+                            backend: Some("claude".into()),
+                            ..Default::default()
+                        };
+                        self.compaction_with_meta(
+                            &id,
+                            Some("completed"),
+                            Some(summary),
+                            false,
+                            meta,
+                            &mut out,
+                        );
                     }
                     return Ok(out);
                 }
+                let top_level_result = value.get("tool_use_result");
                 if let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) {
                     for block in blocks {
                         if string(block, "type") == Some("tool_result") {
+                            let call_id = string(block, "tool_use_id").unwrap_or_default();
+                            let is_error =
+                                block.get("is_error").and_then(Value::as_bool) == Some(true);
+                            let analysis = oint_subagent::analyze_claude_tool_result(
+                                block,
+                                top_level_result,
+                                is_error,
+                            );
+                            let is_child_tool = self
+                                .children
+                                .values()
+                                .any(|child| child.info.parent_tool_id == call_id);
+                            if let Some(agent_id) = &analysis.agent_id {
+                                for child in self.children.values_mut() {
+                                    if child.info.parent_tool_id == call_id
+                                        && child.claude_agent_id.is_empty()
+                                    {
+                                        child.claude_agent_id = agent_id.clone();
+                                    }
+                                }
+                            }
+                            let meta = (is_child_tool
+                                || analysis.agent_id.is_some()
+                                || analysis.is_async_launched)
+                                .then(|| {
+                                    oint_subagent::ToolMeta::Agent(
+                                        oint_subagent::AgentActivityMeta {
+                                            source: Some(oint_subagent::AgentSource::NativeClaude),
+                                            child_session_id: analysis.agent_id.clone(),
+                                            call_id: oint_subagent::non_empty(call_id),
+                                            backend: Some("claude".into()),
+                                            result_preview: analysis
+                                                .output_text
+                                                .as_deref()
+                                                .filter(|_| !analysis.is_async_launched)
+                                                .and_then(|s| {
+                                                    oint_subagent::bounded_preview(s, 2048)
+                                                }),
+                                            is_async: analysis.is_async_launched.then_some(true),
+                                            ..Default::default()
+                                        },
+                                    )
+                                    .to_json()
+                                })
+                                .flatten();
                             self.tool(
                                 NativeEvent::ToolUpdate {
-                                    call_id: string(block, "tool_use_id")
-                                        .unwrap_or_default()
-                                        .into(),
+                                    call_id: call_id.into(),
                                     name: None,
                                     input: None,
-                                    output: block.get("content").map(Value::to_string),
-                                    status: if block.get("is_error").and_then(Value::as_bool)
-                                        == Some(true)
-                                    {
-                                        "error"
-                                    } else {
-                                        "completed"
-                                    }
-                                    .into(),
+                                    output: block
+                                        .get("content")
+                                        .map(Value::to_string)
+                                        .or_else(|| analysis.output_text.clone()),
+                                    status: analysis.status,
                                     append_output: false,
+                                    meta,
                                 },
                                 &mut out,
                             );
@@ -556,6 +621,39 @@ impl Protocol {
             _ => out.events.push(NativeEvent::Unknown { value }),
         }
         Ok(out)
+    }
+
+    fn claude_tool_use_meta(
+        &self,
+        call_id: &str,
+        name: Option<&str>,
+        input: Option<&Value>,
+    ) -> Option<String> {
+        let args = input?;
+        match name? {
+            "Agent" | "Task"
+                if args.get("subagent_type").and_then(Value::as_str) != Some("main-session") =>
+            {
+                let is_async = args.get("run_in_background").and_then(Value::as_bool) == Some(true);
+                oint_subagent::claude_agent_dispatch_meta(call_id, args, None, is_async)
+            }
+            "SendMessage" => {
+                let recipient = string(args, "recipient").unwrap_or_default();
+                let resolved = (!recipient.is_empty())
+                    .then(|| {
+                        self.children.iter().find_map(|(id, child)| {
+                            (id == recipient
+                                || child.info.title == recipient
+                                || child.claude_agent_id == recipient
+                                || child.protocol.session_id() == Some(recipient))
+                            .then_some(id.as_str())
+                        })
+                    })
+                    .flatten();
+                oint_subagent::claude_send_message_meta(call_id, args, resolved)
+            }
+            _ => None,
+        }
     }
 }
 

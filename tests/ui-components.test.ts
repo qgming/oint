@@ -61,6 +61,39 @@ test("completed context compaction folds into the turn process and exposes its s
   expect(app.accessibility("id:trace-step-compaction-card")?.expanded).toBe(false);
 });
 
+test("completed compaction shows metadata and non-blank empty state, and auto-loads truncated summaries on expand", async () => {
+  const workbench = fakeWorkbench();
+  const fullSummary = "## 大型压缩摘要\n前半段预览…\n\n完整尾部约束：保留所有不变量。";
+  const fullBytes = new TextEncoder().encode(fullSummary);
+  const modules = {
+    ...workbench.modules,
+    "oint-workbench": {
+      ...workbench.modules["oint-workbench"],
+      "Workbench.messageText": (id: string, offset: number) => {
+        if (id !== "compaction-card") return "";
+        return new TextDecoder().decode(fullBytes.slice(offset, offset + 64 * 1024));
+      },
+    },
+  };
+  const app = await open("./fixtures/compaction-card.tsx", { width: 1_000, height: 720, platform: "windows", localeSettings: { languages: ["zh-CN"] }, modules });
+  await app.waitFor("id:trace-step-compaction-card");
+
+  // Empty summary still renders CompactionCard with trigger/token badges and clear empty-state copy
+  await app.press("id:complete-compaction-empty");
+  await app.waitFor("id:process-compaction-turn");
+  await app.press("id:process-compaction-turn");
+  await app.waitFor("id:trace-step-compaction-card");
+  await app.press("id:trace-step-compaction-card");
+  await app.waitFor("id:tool-compaction-compaction-card");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("当前后端未返回文字摘要")));
+  expect(app.texts()).toContain("自动");
+  expect(app.texts()).toContain("128k → 32k");
+
+  // Truncated >16KiB summary inside FinalProcess (streaming=false) auto-loads complete body when expanded
+  await app.press("id:complete-compaction-truncated");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("完整尾部约束：保留所有不变量。")));
+});
+
 test("native workbench resize and double click defaults persist through the workspace controller", async () => {
   const { app, model } = await openApp();
   await app.wait(220);

@@ -587,7 +587,104 @@ impl Actor {
         let _ = self.complete_context_handoff(session);
         Ok(())
     }
+}
 
+fn canonical_managed_tool_name(name: &str) -> Option<&'static str> {
+    let trimmed = name.trim();
+    let tail = trimmed.rsplit([':', '/', '.']).next().unwrap_or(trimmed);
+    let tail = tail.rsplit("__").next().unwrap_or(tail);
+    match tail.to_ascii_lowercase().as_str() {
+        "oint_delegate" => Some("oint_delegate"),
+        "oint_swarm" => Some("oint_swarm"),
+        "oint_board_post" => Some("oint_board_post"),
+        "oint_board_read" => Some("oint_board_read"),
+        _ => None,
+    }
+}
+
+fn parse_tool_json_payload(raw: Option<&str>) -> Value {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Value::Null;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+        return Value::Null;
+    };
+    if let Some(inner) = parsed
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("text"))
+        .and_then(Value::as_str)
+        && let Ok(unwrapped) = serde_json::from_str::<Value>(inner.trim())
+    {
+        return unwrapped;
+    }
+    parsed
+}
+
+fn synthesize_managed_tool_meta(
+    connection: &mut Connection,
+    call_id: &str,
+    name: Option<&str>,
+    input: Option<&str>,
+    output: Option<&str>,
+    status: &str,
+) -> Option<String> {
+    let is_terminal = matches!(
+        status,
+        "completed" | "error" | "failed" | "cancelled" | "interrupted"
+    );
+    let canonical = name.and_then(canonical_managed_tool_name).or_else(|| {
+        connection
+            .collab_tool_calls
+            .get(call_id)
+            .map(|(tool, _)| tool.as_str())
+            .and_then(canonical_managed_tool_name)
+    })?;
+    let parsed_input = parse_tool_json_payload(input);
+    let effective_input = if !parsed_input.is_null() {
+        if !is_terminal {
+            if connection.collab_tool_calls.len() >= 64
+                && !connection.collab_tool_calls.contains_key(call_id)
+                && let Some(evict) = connection.collab_tool_calls.keys().next().cloned()
+            {
+                connection.collab_tool_calls.remove(&evict);
+            }
+            connection.collab_tool_calls.insert(
+                call_id.to_owned(),
+                (canonical.to_owned(), parsed_input.clone()),
+            );
+        } else {
+            connection.collab_tool_calls.remove(call_id);
+        }
+        parsed_input
+    } else if is_terminal {
+        connection
+            .collab_tool_calls
+            .remove(call_id)
+            .map(|(_, saved)| saved)
+            .unwrap_or(Value::Null)
+    } else {
+        connection
+            .collab_tool_calls
+            .get(call_id)
+            .map(|(_, saved)| saved.clone())
+            .unwrap_or(Value::Null)
+    };
+    let parsed_output = parse_tool_json_payload(output);
+    if effective_input.is_null() && parsed_output.is_null() {
+        return None;
+    }
+    match canonical {
+        "oint_delegate" => oint_subagent::delegate_meta(call_id, &effective_input, &parsed_output),
+        "oint_swarm" => oint_swarm::swarm_tool_meta(call_id, &effective_input, &parsed_output),
+        "oint_board_post" => oint_swarm::board_post_meta(call_id, &effective_input, &parsed_output),
+        "oint_board_read" => oint_swarm::board_read_meta(call_id, &effective_input, &parsed_output),
+        _ => None,
+    }
+}
+
+impl Actor {
     pub(super) fn events(&mut self, session: &str, events: Vec<NativeEvent>) -> Result<(), String> {
         let events = super::stream::coalesce(events);
         let (events, host_tools) = super::native_tools::take_host_tools(events);
@@ -595,6 +692,7 @@ impl Actor {
         let mut content_changed = false;
         let mut structural_changed = false;
         let mut catalog_changed = false;
+        let mut mutated_sequences: Vec<i64> = Vec::new();
 
         enum OwnedTimelineEvent {
             Text {
@@ -614,56 +712,103 @@ impl Actor {
                 output: Option<String>,
                 status: String,
                 append_output: bool,
+                meta: Option<String>,
             },
         }
 
         let flush_timeline = |store: &Workbench,
                               turn: Option<&str>,
+                              last_turn: Option<&str>,
                               batch: &mut Vec<OwnedTimelineEvent>,
-                              content_changed: &mut bool|
+                              content_changed: &mut bool,
+                              mutated: &mut Vec<i64>|
          -> Result<(), String> {
             if batch.is_empty() {
                 return Ok(());
             }
-            let turn = turn.ok_or("CLI 事件缺少对应轮次")?;
-            let borrowed: Vec<oint_core::TimelineEvent<'_>> = batch
+            if let Some(turn) = turn {
+                let borrowed: Vec<oint_core::TimelineEvent<'_>> = batch
+                    .iter()
+                    .map(|item| match item {
+                        OwnedTimelineEvent::Text { delta, source_id } => {
+                            oint_core::TimelineEvent::Text {
+                                delta,
+                                source_id: source_id.as_deref(),
+                            }
+                        }
+                        OwnedTimelineEvent::Reasoning { delta } => {
+                            oint_core::TimelineEvent::Reasoning { delta }
+                        }
+                        OwnedTimelineEvent::Error { detail } => {
+                            oint_core::TimelineEvent::Error { detail }
+                        }
+                        OwnedTimelineEvent::Tool {
+                            call_id,
+                            name,
+                            input,
+                            output,
+                            status,
+                            append_output,
+                            meta,
+                        } => oint_core::TimelineEvent::Tool(oint_core::ToolUpdate {
+                            call_id,
+                            name: name.as_deref(),
+                            input: input.as_deref(),
+                            output: output.as_deref(),
+                            status: Some(status.as_str()),
+                            append_output: *append_output,
+                            meta: meta.as_deref(),
+                        }),
+                    })
+                    .collect();
+                let updated = store
+                    .apply_timeline_events_tracking(turn, &borrowed)
+                    .map_err(|error| error.to_string())?;
+                mutated.extend(updated);
+                batch.clear();
+                *content_changed = true;
+                return Ok(());
+            }
+            if batch
                 .iter()
-                .map(|item| match item {
-                    OwnedTimelineEvent::Text { delta, source_id } => {
-                        oint_core::TimelineEvent::Text {
-                            delta,
-                            source_id: source_id.as_deref(),
+                .all(|item| matches!(item, OwnedTimelineEvent::Tool { .. }))
+            {
+                if let Some(last_turn) = last_turn {
+                    for item in batch.drain(..) {
+                        if let OwnedTimelineEvent::Tool {
+                            call_id,
+                            name,
+                            input,
+                            output,
+                            status,
+                            append_output,
+                            meta,
+                        } = item
+                        {
+                            let seq = store
+                                .update_tool_post_turn(
+                                    last_turn,
+                                    oint_core::ToolUpdate {
+                                        call_id: &call_id,
+                                        name: name.as_deref(),
+                                        input: input.as_deref(),
+                                        output: output.as_deref(),
+                                        status: Some(status.as_str()),
+                                        append_output,
+                                        meta: meta.as_deref(),
+                                    },
+                                )
+                                .map_err(|error| error.to_string())?;
+                            mutated.push(seq);
+                            *content_changed = true;
                         }
                     }
-                    OwnedTimelineEvent::Reasoning { delta } => {
-                        oint_core::TimelineEvent::Reasoning { delta }
-                    }
-                    OwnedTimelineEvent::Error { detail } => {
-                        oint_core::TimelineEvent::Error { detail }
-                    }
-                    OwnedTimelineEvent::Tool {
-                        call_id,
-                        name,
-                        input,
-                        output,
-                        status,
-                        append_output,
-                    } => oint_core::TimelineEvent::Tool(oint_core::ToolUpdate {
-                        call_id,
-                        name: name.as_deref(),
-                        input: input.as_deref(),
-                        output: output.as_deref(),
-                        status: Some(status.as_str()),
-                        append_output: *append_output,
-                    }),
-                })
-                .collect();
-            store
-                .apply_timeline_events(turn, &borrowed)
-                .map_err(|error| error.to_string())?;
-            batch.clear();
-            *content_changed = true;
-            Ok(())
+                } else {
+                    batch.clear();
+                }
+                return Ok(());
+            }
+            Err("CLI 事件缺少对应轮次".into())
         };
 
         let mut timeline_batch: Vec<OwnedTimelineEvent> = Vec::new();
@@ -698,12 +843,23 @@ impl Actor {
                     output,
                     status,
                     append_output,
+                    mut meta,
                 } => {
                     if name.as_deref() == Some("context_compaction")
                         && status == "completed"
                         && let Some(state) = &mut connection.persistent
                     {
                         state.mark_compacted();
+                    }
+                    if meta.is_none() {
+                        meta = synthesize_managed_tool_meta(
+                            connection,
+                            &call_id,
+                            name.as_deref(),
+                            input.as_deref(),
+                            output.as_deref(),
+                            &status,
+                        );
                     }
                     timeline_batch.push(OwnedTimelineEvent::Tool {
                         call_id,
@@ -712,6 +868,7 @@ impl Actor {
                         output,
                         status,
                         append_output,
+                        meta,
                     });
                     continue;
                 }
@@ -719,8 +876,10 @@ impl Actor {
                     flush_timeline(
                         &self.store,
                         connection.turn.as_deref(),
+                        connection.last_turn.as_deref(),
                         &mut timeline_batch,
                         &mut content_changed,
+                        &mut mutated_sequences,
                     )?;
                     let turn = connection.turn.as_deref().ok_or("CLI 事件缺少对应轮次");
                     match other {
@@ -813,9 +972,12 @@ impl Actor {
                                     }),
                                 );
                             }
-                            connection.turn = None;
+                            if let Some(finished) = connection.turn.take() {
+                                connection.last_turn = Some(finished);
+                            }
                             connection.deadline = None;
                             connection.approvals.clear();
+                            connection.collab_tool_calls.clear();
                             connection.revoke_bridge_approvals();
                             self.last.insert(session.into(), terminal.as_str().into());
                         }
@@ -828,9 +990,12 @@ impl Actor {
         flush_timeline(
             &self.store,
             connection.turn.as_deref(),
+            connection.last_turn.as_deref(),
             &mut timeline_batch,
             &mut content_changed,
+            &mut mutated_sequences,
         )?;
+        self.record_dirty_sequences(session, &mutated_sequences);
         if structural_changed {
             self.session_changed(session);
         } else if content_changed {
@@ -862,7 +1027,12 @@ impl Actor {
                 error.push_str(&format!("。进程回收失败 {reason}"));
             }
             connection.approvals.clear();
-            connection.turn.take()
+            connection.collab_tool_calls.clear();
+            let taken = connection.turn.take();
+            if let Some(ref finished) = taken {
+                connection.last_turn = Some(finished.clone());
+            }
+            taken
         } else {
             None
         };

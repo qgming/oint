@@ -1,6 +1,6 @@
 use super::KanbanStore;
 use crate::runtime::{Actor, ChangeStamp, collaboration::GroupStore};
-use oint_core::Workbench;
+use oint_core::{TimelineEvent, ToolUpdate, TurnStatus, Workbench};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
@@ -45,6 +45,8 @@ fn make_actor(data: &Path) -> Actor {
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: Vec::new(),
         process_stops: Default::default(),
+        dirty_sequences: HashMap::new(),
+        dirty_revision: 0,
     }
 }
 
@@ -237,6 +239,66 @@ fn kanban_board_lifecycle_set_plan_and_independent_module_sessions() {
         .clone();
     assert_eq!(attached.status, "awaiting_confirmation");
     let attached_mod_session = attached.stages[0].modules[0].session_id.clone();
+    let attached_mod_id = attached.stages[0].modules[0].id.clone();
+
+    // 6b. read_module bounds huge raw tool output so payloads never explode to 100KB+
+    let huge_tool_output = "x".repeat(40_000);
+    let mod_turn = actor
+        .store
+        .start_turn(&attached_mod_session, "cmd-mod-1", "实现模块")
+        .unwrap();
+    actor
+        .store
+        .apply_timeline_events(
+            &mod_turn.id,
+            &[
+                TimelineEvent::Tool(ToolUpdate {
+                    call_id: "call-read-1",
+                    name: Some("read_file"),
+                    input: Some(r#"{"path":"src/lib.rs"}"#),
+                    output: Some(&huge_tool_output),
+                    status: Some("completed"),
+                    append_output: false,
+                    meta: None,
+                }),
+                TimelineEvent::Text {
+                    delta: "模块核心实现已完成，已通过全部本地单测。",
+                    source_id: None,
+                },
+            ],
+        )
+        .unwrap();
+    actor
+        .store
+        .finish_turn(&mod_turn.id, TurnStatus::Completed)
+        .unwrap();
+    let read_out = actor
+        .handle_kanban_tool(
+            &main_session.id,
+            json!({
+                "action": "read_module",
+                "moduleId": attached_mod_id,
+                "limit": 10
+            }),
+        )
+        .unwrap();
+    assert!(
+        read_out.len() < 8_000,
+        "read_module output should be bounded, got {} bytes",
+        read_out.len()
+    );
+    let read_parsed: serde_json::Value = serde_json::from_str(&read_out).unwrap();
+    let recent = read_parsed["recentMessages"].as_array().unwrap();
+    assert_eq!(recent.len(), 3);
+    assert_eq!(recent[0]["role"], "user");
+    assert_eq!(recent[1]["role"], "tool");
+    assert_eq!(recent[1]["toolName"], "read_file");
+    assert_eq!(recent[1]["truncated"], true);
+    assert_eq!(recent[2]["role"], "assistant");
+    assert_eq!(
+        recent[2]["preview"],
+        "模块核心实现已完成，已通过全部本地单测。"
+    );
 
     // 7. Deleting the normal session cascades cleanup of its attached board and module sessions
     assert!(actor.delete_session(&main_session.id).unwrap());

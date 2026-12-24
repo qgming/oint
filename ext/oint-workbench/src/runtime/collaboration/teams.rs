@@ -692,6 +692,7 @@ pub(super) fn board_post(
     } else {
         match requested_kind.as_str() {
             "" | "post" => "post",
+            "status" => "status",
             "brief" => "brief",
             "task" => "task",
             "verdict" => "verdict",

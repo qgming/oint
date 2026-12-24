@@ -65,25 +65,64 @@ impl Protocol {
             // joined the same lifecycle. Both versions carry the full result
             // on the matching end event.
             "compaction_start" | "auto_compaction_start" => {
-                let id = self
-                    .active
-                    .as_ref()
-                    .and_then(|active| active.compaction_id.clone())
-                    .unwrap_or_else(|| self.id());
-                if let Some(active) = self.active.as_mut() {
-                    active.compaction_id = Some(id.clone());
+                if self.active.is_none() {
+                    return Ok(out);
                 }
-                self.compaction(&id, Some("running"), None, false, &mut out);
+                let typ = string(&value, "type").unwrap_or_default();
+                let id = self
+                    .compaction
+                    .active_id()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| self.id());
+                self.compaction.begin(&id);
+                let meta = oint_subagent::CompactionMeta {
+                    compaction_id: Some(id.clone()),
+                    trigger: Some(
+                        if typ.starts_with("auto_") {
+                            "auto"
+                        } else {
+                            "manual"
+                        }
+                        .into(),
+                    ),
+                    backend: Some("pi".into()),
+                    ..Default::default()
+                };
+                self.compaction_with_meta(&id, Some("running"), None, false, meta, &mut out);
             }
             "compaction_end" | "auto_compaction_end" => {
-                let id = self
-                    .active
-                    .as_mut()
-                    .and_then(|active| active.compaction_id.take())
-                    .unwrap_or_else(|| self.id());
+                let typ = string(&value, "type").unwrap_or_default();
+                let id = match self.compaction.active_id().map(str::to_owned) {
+                    Some(active) => self.compaction.take_active_or(active),
+                    None if self.active.is_some() => self.id(),
+                    None => return Ok(out),
+                };
                 let aborted = value.get("aborted").and_then(Value::as_bool) == Some(true);
                 let result = value.get("result").filter(|result| result.is_object());
-                self.compaction(
+                let meta = oint_subagent::CompactionMeta {
+                    compaction_id: Some(id.clone()),
+                    trigger: Some(
+                        if typ.starts_with("auto_") {
+                            "auto"
+                        } else {
+                            "manual"
+                        }
+                        .into(),
+                    ),
+                    tokens_before: result.and_then(|r| {
+                        r.get("tokensBefore")
+                            .or_else(|| r.get("tokens_before"))
+                            .and_then(Value::as_u64)
+                    }),
+                    tokens_after: result.and_then(|r| {
+                        r.get("tokensAfter")
+                            .or_else(|| r.get("tokens_after"))
+                            .and_then(Value::as_u64)
+                    }),
+                    backend: Some("pi".into()),
+                    ..Default::default()
+                };
+                self.compaction_with_meta(
                     &id,
                     Some(if aborted {
                         "cancelled"
@@ -97,6 +136,7 @@ impl Protocol {
                         .or_else(|| string(&value, "errorMessage"))
                         .map(str::to_owned),
                     false,
+                    meta,
                     &mut out,
                 );
             }
@@ -178,6 +218,7 @@ impl Protocol {
                             }
                             .into(),
                         append_output: false,
+                        meta: None,
                     },
                     &mut out,
                 );

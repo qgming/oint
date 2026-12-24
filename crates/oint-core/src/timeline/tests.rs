@@ -150,3 +150,87 @@ fn existing_workbenches_initialize_source_storage_and_delete_it_with_history() {
         .unwrap();
     assert_eq!(sources, 0);
 }
+
+#[test]
+fn post_turn_tool_update_merges_meta_json_and_tracks_dirty_sequences() {
+    let (_directory, workbench, session) = setup();
+    let turn = workbench
+        .start_turn(&session.id, "compaction", "Summarize")
+        .unwrap();
+    let initial_meta =
+        r#"{"kind":"compaction","trigger":"auto","tokensBefore":128000,"hasSummary":false}"#;
+    let initial_dirty = workbench
+        .apply_timeline_events_tracking(
+            &turn.id,
+            &[TimelineEvent::Tool(ToolUpdate {
+                call_id: "compact-1",
+                name: Some("context_compaction"),
+                status: Some("running"),
+                input: Some("{}"),
+                output: None,
+                append_output: false,
+                meta: Some(initial_meta),
+            })],
+        )
+        .unwrap();
+    assert!(
+        initial_dirty.is_empty(),
+        "new tool insert should not be flagged as pre-existing dirty"
+    );
+
+    let update_dirty = workbench
+        .apply_timeline_events_tracking(
+            &turn.id,
+            &[TimelineEvent::Tool(ToolUpdate {
+                call_id: "compact-1",
+                name: Some("context_compaction"),
+                status: Some("running"),
+                input: None,
+                output: Some("Draft "),
+                append_output: true,
+                meta: None,
+            })],
+        )
+        .unwrap();
+    assert_eq!(update_dirty.len(), 1);
+    let tool_seq = update_dirty[0];
+
+    workbench
+        .finish_turn(&turn.id, TurnStatus::Completed)
+        .unwrap();
+
+    let post_seq = workbench
+        .update_tool_post_turn(
+            &turn.id,
+            ToolUpdate {
+                call_id: "compact-1",
+                name: Some("context_compaction"),
+                status: Some("completed"),
+                input: None,
+                output: Some("## Retained context\nFinal summary."),
+                append_output: false,
+                meta: Some(r#"{"tokensAfter":32000,"hasSummary":true}"#),
+            },
+        )
+        .unwrap();
+    assert_eq!(post_seq, tool_seq);
+
+    let messages = workbench
+        .read_messages(&session.id, None, 10)
+        .unwrap()
+        .items;
+    let tool = messages
+        .iter()
+        .find(|item| item.tool_call_id == "compact-1")
+        .expect("compaction tool row");
+    assert_eq!(tool.sequence, tool_seq);
+    assert_eq!(tool.tool_status, "completed");
+    assert_eq!(tool.text, "## Retained context\nFinal summary.");
+    assert!(tool.tool_completed_at.is_some());
+    let meta: serde_json::Value = serde_json::from_str(&tool.tool_meta).unwrap();
+    assert_eq!(meta["kind"], "compaction");
+    assert_eq!(meta["trigger"], "auto");
+    assert_eq!(meta["tokensBefore"], 128000);
+    assert_eq!(meta["tokensAfter"], 32000);
+    assert_eq!(meta["hasSummary"], true);
+}

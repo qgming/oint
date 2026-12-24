@@ -296,43 +296,28 @@ impl Protocol {
             let Some(id) = string(update, "compactionId").filter(|id| !id.is_empty()) else {
                 return;
             };
-            let summary = match update.get("summary") {
-                Some(Value::Array(parts)) => {
-                    let texts: Vec<_> = parts
-                        .iter()
-                        .filter(|part| string(part, "type") == Some("text"))
-                        .filter_map(|part| string(part, "text"))
-                        .collect();
-                    Some(texts.join(""))
-                }
-                Some(Value::Null) => Some(String::new()),
-                _ => None,
-            };
-            self.compaction(
-                id,
-                if update.get("status") == Some(&Value::Null) {
-                    Some("running")
-                } else {
-                    string(update, "status")
-                },
-                summary.or_else(|| string(update, "error").map(str::to_owned)),
-                false,
-                out,
-            );
+            if self.start_pending {
+                return;
+            }
+            let emission =
+                self.compaction
+                    .record_acp_update(id, update, Some(self.backend.as_str()));
+            self.emit_compaction(emission, out);
         } else if kind == "compaction_summary_chunk" {
             let Some(id) = string(update, "compactionId").filter(|id| !id.is_empty()) else {
                 return;
             };
+            if self.start_pending {
+                return;
+            }
             let content = update.get("content").unwrap_or(&Value::Null);
-            self.compaction(
-                id,
-                None,
-                (string(content, "type") == Some("text"))
-                    .then(|| string(content, "text").map(str::to_owned))
-                    .flatten(),
-                true,
-                out,
-            );
+            let text = (string(content, "type") == Some("text"))
+                .then(|| string(content, "text").map(str::to_owned))
+                .flatten();
+            let emission = self
+                .compaction
+                .record_acp_chunk(id, text, Some(self.backend.as_str()));
+            self.emit_compaction(emission, out);
         } else if let Some(catalog) = crate::commands::acp(update) {
             self.commands_changed(catalog, out);
         } else if kind == "agent_message_chunk" {
@@ -412,6 +397,23 @@ impl Protocol {
                 (Some(output), None) | (None, Some(output)) => Some(output.to_string()),
                 (None, None) => None,
             };
+            let args_val = input
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .unwrap_or(Value::Null);
+            let result_val = output
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .unwrap_or(Value::Null);
+            let meta = name.as_deref().and_then(|tool_name| {
+                oint_subagent::acp_subagent_meta(
+                    self.backend.as_str(),
+                    id,
+                    tool_name,
+                    &args_val,
+                    &result_val,
+                )
+            });
             self.tool(
                 NativeEvent::ToolUpdate {
                     call_id: id.into(),
@@ -420,6 +422,7 @@ impl Protocol {
                     output,
                     status: status.into(),
                     append_output: false,
+                    meta,
                 },
                 out,
             );

@@ -25,9 +25,57 @@ interface MessageIndexes {
   nativeTaskIds: Set<string>;
   nativeRequestIds: Set<string>;
   nativeChildTasks: Map<string, Set<string>>;
+  nativeInFlightTasks: Set<string>;
 }
 
-const INTERNAL_MESSAGE = /^\[Oint (?:子智能体结果|子代理结果|团队消息|team messages|蜂群|Swarm)/;
+const INTERNAL_MESSAGE = /(?:^|\n)\[Oint (?:子智能体结果|子代理结果|团队消息|team messages|蜂群|Swarm)/;
+const SWARM_WAKE_MESSAGE = /(?:^|\n)\[Oint (?:蜂群唤醒 \/ swarm wake|蜂群成员入职 \/ swarm member onboarding)\]/;
+
+function parseSwarmWakeMessage(message: Message): ConversationMessage {
+  const onboarding = message.text.includes("[Oint 蜂群成员入职 / swarm member onboarding]");
+  const boardSplit = message.text.split(/---\s*蜂群共享看板增量\s*---/);
+  const boardSection = (boardSplit[1] ?? "").trim();
+  const posts: { seq?: number; channel: string; kind: string; author: string; mentioned: boolean; text: string }[] = [];
+  if (boardSection) {
+    const blocks = boardSection.split(/\n(?=#\d+\s+\[#)/);
+    for (const block of blocks) {
+      const lines = block.trim().split("\n");
+      const header = lines[0] ?? "";
+      const match = /^#(\d+)\s+\[#([^\]]+)\](?:\[([^\]]+)\])?\s+([^:\n]+?):(?:\s*(\[MENTIONED\]))?\s*$/.exec(header);
+      if (match) {
+        posts.push({
+          seq: Number(match[1]),
+          channel: match[2]!.trim(),
+          kind: (match[3] ?? "update").trim(),
+          author: match[4]!.trim(),
+          mentioned: Boolean(match[5]),
+          text: lines.slice(1).join("\n").trim(),
+        });
+      }
+    }
+  }
+  const latestPost = posts.at(-1);
+  const title = latestPost
+    ? `${t("timeline.tool.swarmWake")} · #${latestPost.channel} @${latestPost.author}`
+    : t("timeline.tool.swarmWake");
+  const body = boardSection || message.text.replace(/<persistent_clock[^>]*\/>\s*/g, "").trim();
+  const input = JSON.stringify({
+    kind: onboarding ? "onboarding" : "wake",
+    posts,
+  });
+  return {
+    ...message,
+    role: "tool",
+    toolName: "oint_swarm.wake",
+    toolStatus: "completed",
+    toolInput: input,
+    toolInputBytes: utf8Bytes(input),
+    text: body,
+    textBytes: utf8Bytes(body),
+    collaborationTitle: title,
+    collaborationKind: "received",
+  };
+}
 
 function indexMessages(messages: Message[], includeDelegations: boolean): MessageIndexes {
   const turns = new Set<string>();
@@ -36,6 +84,7 @@ function indexMessages(messages: Message[], includeDelegations: boolean): Messag
   const nativeTaskIds = new Set<string>();
   const nativeRequestIds = new Set<string>();
   const nativeChildTasks = new Map<string, Set<string>>();
+  const nativeInFlightTasks = new Set<string>();
 
   for (const message of messages) {
     turns.add(message.turnId);
@@ -48,16 +97,20 @@ function indexMessages(messages: Message[], includeDelegations: boolean): Messag
     }
     if (!includeDelegations || message.role !== "tool") continue;
     const agent = presentTool(message).agent;
-    if (!agent) continue;
+    if (!agent || agent.action !== "dispatch") continue;
 
-    nativeTaskIds.add(agent.taskId);
+    if (agent.taskId) nativeTaskIds.add(agent.taskId);
     if (agent.requestId) nativeRequestIds.add(agent.requestId);
-    let childTasks = nativeChildTasks.get(agent.childSessionId);
-    if (!childTasks) { childTasks = new Set(); nativeChildTasks.set(agent.childSessionId, childTasks); }
-    childTasks.add(agent.task);
+    if (agent.childSessionId) {
+      let childTasks = nativeChildTasks.get(agent.childSessionId);
+      if (!childTasks) { childTasks = new Set(); nativeChildTasks.set(agent.childSessionId, childTasks); }
+      childTasks.add(agent.task);
+    } else if (!agent.taskId && agent.task.trim()) {
+      nativeInFlightTasks.add(agent.task.trim());
+    }
   }
 
-  return { turns, internalTurns, turnRanges: [...turnRanges].sort((first, second) => second[1].startedAt - first[1].startedAt), nativeTaskIds, nativeRequestIds, nativeChildTasks };
+  return { turns, internalTurns, turnRanges: [...turnRanges].sort((first, second) => second[1].startedAt - first[1].startedAt), nativeTaskIds, nativeRequestIds, nativeChildTasks, nativeInFlightTasks };
 }
 
 function taskTurnId(task: CollaborationTask, indexes: MessageIndexes): string {
@@ -76,9 +129,11 @@ function taskTurnId(task: CollaborationTask, indexes: MessageIndexes): string {
 }
 
 function hasNativeDelegation(task: CollaborationTask, indexes: MessageIndexes): boolean {
-  const childTasks = indexes.nativeChildTasks.get(task.childSessionId);
-  return indexes.nativeTaskIds.has(task.taskId) || !!task.requestId && indexes.nativeRequestIds.has(task.requestId)
-    || !!childTasks && (childTasks.has("") || childTasks.has(task.task));
+  const childTasks = task.childSessionId ? indexes.nativeChildTasks.get(task.childSessionId) : undefined;
+  return (!!task.taskId && indexes.nativeTaskIds.has(task.taskId))
+    || (!!task.requestId && indexes.nativeRequestIds.has(task.requestId))
+    || (!!childTasks && (childTasks.has("") || (!!task.task && childTasks.has(task.task))))
+    || (!!task.task.trim() && indexes.nativeInFlightTasks.has(task.task.trim()));
 }
 
 function collaborationMessages(state: CollaborationState | null, sessionId: string, messages: Message[], sequence: number, indexes: MessageIndexes): ConversationMessage[] {
@@ -94,7 +149,8 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
     .map((letter) => {
       const input = JSON.stringify({ task: letter.kind === "receipt" ? "子智能体任务完成" : "蜂群消息", childSessionId: letter.from });
       const marker = letter.kind === "receipt" ? "[Oint 子智能体结果 / internal completion]" : "[Oint 蜂群 / Swarm]";
-      const body = letter.text.startsWith(marker) ? letter.text.split("\n").slice(letter.kind === "receipt" ? 3 : 2).join("\n") : letter.text;
+      const markerAt = letter.text.indexOf(marker);
+      const body = markerAt >= 0 ? letter.text.slice(markerAt).split("\n").slice(letter.kind === "receipt" ? 3 : 2).join("\n") : letter.text;
       const text = body.slice(0, 24_000);
       const agent = agents.get(letter.from);
       const internal = letter.kind !== "receipt" && letter.delivered && letter.turn !== "dispatching" && indexes.turns.has(letter.turn);
@@ -143,8 +199,12 @@ export function conversationRows(messages: Message[], activeTurnId?: string | nu
     if (letter.kind !== "receipt" && indexes.turns.has(letter.turn)) internalTurns.add(letter.turn);
     if (letter.kind === "receipt" && indexes.internalTurns.has(letter.turn)) standaloneReceiptTurns.add(letter.turn);
   }
-  const visibleMessages = standaloneReceiptTurns.size || internalTurns.size
+  const filtered = standaloneReceiptTurns.size || internalTurns.size
     ? messages.filter((message) => !standaloneReceiptTurns.has(message.turnId) && !(message.role === "user" && message.turnId && internalTurns.has(message.turnId))) : messages;
+  const hasSwarmWake = filtered.some((message) => message.role === "user" && SWARM_WAKE_MESSAGE.test(message.text));
+  const visibleMessages: ConversationMessage[] = hasSwarmWake
+    ? filtered.map((message) => (message.role === "user" && SWARM_WAKE_MESSAGE.test(message.text) ? parseSwarmWakeMessage(message) : message))
+    : filtered;
   const combined = collaborationRows.length ? [...visibleMessages, ...collaborationRows] : visibleMessages;
   const compare = (left: Message, right: Message) => left.createdAt - right.createdAt || left.sequence - right.sequence;
   const timeline: ConversationMessage[] = combined.every((message, index) => index === 0 || compare(combined[index - 1]!, message) <= 0)

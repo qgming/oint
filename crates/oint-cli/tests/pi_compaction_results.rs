@@ -32,6 +32,7 @@ fn tool(output: ProtocolOutput) -> (String, String, Option<String>, bool) {
             output,
             status,
             append_output,
+            ..
         } => {
             assert_eq!(name.as_deref(), Some("context_compaction"));
             assert_eq!(input, None);

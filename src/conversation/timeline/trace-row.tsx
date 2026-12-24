@@ -10,6 +10,8 @@ import { CopyButton } from "./code-block";
 import { MarkdownView } from "./markdown-view";
 import { ToolDetails } from "./tool-details";
 import { presentTool } from "./tool-presentation";
+import { SubagentStepBody } from "./tools/subagent-cards";
+import { BoardReadCard, SwarmSpawnBody } from "./tools/swarm-cards";
 import { agentDisplayName } from "../../collaboration/agent-name";
 import { readNativeToolContent } from "../../collaboration/native/tool-content";
 import { nativeSelection } from "../../collaboration/native/types";
@@ -187,22 +189,35 @@ function ToolStep(props: {
   };
 
   const expanded = rowExpansion(`trace-step-${props.message.id}`);
-  const isCollaboration = () => Boolean(props.message.collaborationKind || details().kind === "agent");
+  const isCollaboration = () => Boolean(
+    props.message.collaborationKind
+    || (details().kind === "agent" && !details().delegateList)
+  );
 
   const kind = () => props.message.collaborationKind;
+  const backendLabel = (id: string) => {
+    const names: Record<string, string> = { claude: "Claude", codex: "Codex", pi: "Pi", antigravity: "Antigravity", opencode: "OpenCode" };
+    return names[id.toLowerCase()] ?? id;
+  };
   const targetName = () => {
     const selectedName = selected()?.name || selectedNative()?.name || "";
     const nativeName = details().agent?.name || details().agent?.childSessionId || props.message.collaborationAgentId || "";
-    return agentDisplayName(selectedName || nativeName) || t("timeline.agent.fallback");
+    return agentDisplayName(selectedName || nativeName) || (details().agent?.backend ? backendLabel(details().agent!.backend!) : "") || t("timeline.agent.fallback");
   };
   const collaborationTitle = () => {
     if (props.message.collaborationTitle) return props.message.collaborationTitle;
     if (kind() === "received" || details().agent?.action === "received") return t("timeline.agent.received", { name: targetName() });
     if (kind() === "message" || details().agent?.action === "sent") return t("timeline.agent.sent", { name: targetName() });
-    if (kind() === "delegation" || details().kind === "agent") return t("timeline.agent.dispatch", { name: targetName() });
+    if (kind() === "delegation" || details().agent?.action === "dispatch") return t("timeline.agent.dispatch", { name: targetName() });
+    const swarmAction = details().agent?.swarmAction;
+    if (swarmAction) {
+      const target = details().agent?.name ? ` · @${details().agent!.name}` : "";
+      return `${t("timeline.agent.swarmControl", { action: swarmAction })}${target}`;
+    }
+    if (details().kind === "agent") return t("timeline.agent.dispatch", { name: targetName() });
     return targetName();
   };
-  const backend = () => selected()?.backend || selectedNative()?.backend || (details().kind === "agent" ? props.message.backend : "");
+  const backend = () => selected()?.backend || selectedNative()?.backend || details().agent?.backend || (details().kind === "agent" ? props.message.backend : "");
   const collaborationOpen = () => expanded() ?? false;
   const parentPending = () => !props.message.collaborationKind && (input.remaining() || output.remaining());
   const parentLoading = () => !props.message.collaborationKind && (input.reading() || output.reading());
@@ -310,16 +325,34 @@ function ToolStep(props: {
     if (agent?.action === "dispatch") return agent.task || delegation()?.task || nativeContent() || outputText;
     if (agent?.action === "received") return agent.result || nativeContent() || agent.content || delegation()?.result || outputText;
     if (agent?.action === "sent") return agent.content || agent.task || nativeContent() || outputText;
-    return delegation()?.task || agent?.task || outputText;
+    return agent?.result || agent?.content || delegation()?.task || agent?.task || outputText;
+  };
+  const replyText = () => {
+    if (kind() === "received" || kind() === "message") return props.message.text;
+    const agent = details().agent;
+    if (!agent) return "";
+    if (agent.action === "dispatch") return agent.result || delegation()?.result || "";
+    if (agent.action === "received") return agent.result || nativeContent() || agent.content || delegation()?.result || (parentPending() ? "" : details().outputText);
+    return "";
+  };
+  const stepAction = (): "dispatch" | "sent" | "received" | "other" => {
+    if (kind() === "received") return "received";
+    if (kind() === "message") return "sent";
+    if (kind() === "delegation") return "dispatch";
+    return details().agent?.action ?? "dispatch";
   };
   const missingBodyText = () => details().agent?.action === "sent"
     ? t("timeline.agent.noSentBody")
     : details().agent?.action === "dispatch"
       ? t("timeline.agent.noTaskPrompt")
-      : t("timeline.agent.noReplyBody");
-  const icon = () => backend()
-    ? <AgentIcon backend={backend()} size={16} />
-    : <Icon name={kind() === "received" || kind() === "message" ? "messageSquare" : "inspectorAgents"} size={16} />;
+      : details().agent?.action === "other"
+        ? t("timeline.agent.noToolDetail")
+        : t("timeline.agent.noReplyBody");
+  const icon = () => details().board?.mode === "wake"
+    ? <Icon name="bell" size={16} />
+    : backend()
+      ? <AgentIcon backend={backend()} size={16} />
+      : <Icon name={kind() === "received" || details().agent?.action === "received" ? "mail" : kind() === "message" || details().agent?.action === "sent" ? "send" : "inspectorAgents"} size={16} />;
 
   const title = () => {
     const info = details();
@@ -329,6 +362,9 @@ function ToolStep(props: {
     }
     if (info.kind === "plan") return t("timeline.agent.plan");
     if (info.kind === "web" && !info.title) return t("timeline.agent.webSearch");
+    if ((info.kind === "capabilities" || info.kind === "swarm" || info.kind === "kanban" || info.delegateList) && info.displayLabel) {
+      return info.title && info.title !== info.displayLabel ? `${info.displayLabel} · ${info.title}` : info.displayLabel;
+    }
     return info.title || props.message.toolName || t("timeline.agent.toolCall");
   };
 
@@ -361,11 +397,22 @@ function ToolStep(props: {
         onInspect={inspectId() && props.onInspectAgent ? () => props.onInspectAgent?.(inspectId()!) : undefined}
       >
         <View testID={kind() === "message" || kind() === "received" ? `collaboration-message-${props.message.id}` : undefined} class="min-w-0 gap-2">
-          <If when={!!bodyText()}><MarkdownView markdown={bodyText()} muted /></If>
+          {details().agent?.degradedFrom === "steer" && (
+            <Text class="text-[11px] text-muted-foreground">{t("timeline.agent.deliveryDegraded")}</Text>
+          )}
+          {details().board?.mode === "wake" && details().board!.posts.length > 0 ? (
+            <BoardReadCard id={props.message.id} board={details().board!} />
+          ) : details().swarm && stepAction() === "dispatch" ? (
+            <SwarmSpawnBody swarm={details().swarm!} brief={bodyText()} streaming={props.streaming} onInspectAgent={props.onInspectAgent} />
+          ) : (
+            <If when={!!bodyText() || !!replyText()}>
+              <SubagentStepBody action={stepAction()} taskText={bodyText()} replyText={replyText()} agent={details().agent} streaming={props.streaming} />
+            </If>
+          )}
           {(parentLoading() || nativeLoading()) && !bodyText() && <Text class="text-xs text-muted-foreground">{details().agent?.action === "dispatch" ? t("timeline.agent.readingTask") : t("timeline.agent.readingMessage")}</Text>}
           {!!parentError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{parentError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} disabled={parentLoading()} onPress={() => { if (input.remaining()) void input.loadMore(); if (output.remaining()) void output.loadMore(); }}>{t("timeline.agent.retryToolBody")}</Button></View>}
           {!!nativeError() && <View class="gap-1"><Text role="alert" class="text-xs text-destructive">{nativeError()}</Text><Button class={QUIET_BUTTON + " self-start text-primary"} onPress={() => nativeRetry.update((value) => value + 1)}>{t("timeline.agent.retryAgent")}</Button></View>}
-          {!bodyText() && !parentPending() && !parentError() && !nativeLoading() && !nativeError() && details().agent?.action !== "other" && <Text class="text-xs text-muted-foreground">{missingBodyText()}</Text>}
+          {!bodyText() && !parentPending() && !parentError() && !nativeLoading() && !nativeError() && <Text class="text-xs text-muted-foreground">{missingBodyText()}</Text>}
         </View>
       </SubagentTrace>
     </If>
@@ -402,6 +449,7 @@ function ToolStep(props: {
       <ToolDetails
         message={props.message}
         streaming={props.streaming}
+        open={open()}
         projectId={props.projectId}
         projectPath={props.projectPath}
         collaboration={props.collaboration}
@@ -487,8 +535,12 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
       groups.push({ kind: "output", message: step });
       continue;
     }
-    const isStandalone = (item: ConversationMessage) =>
-      Boolean(item.collaborationKind) || ["image", "agent", "compaction"].includes(presentTool(item).kind);
+    const isStandalone = (item: ConversationMessage) => {
+      if (item.collaborationKind) return true;
+      const info = presentTool(item);
+      if (info.delegateList) return false;
+      return ["image", "agent", "message", "compaction", "swarm"].includes(info.kind);
+    };
     if (isStandalone(step)) {
       groups.push({ kind: "single", message: step });
       continue;

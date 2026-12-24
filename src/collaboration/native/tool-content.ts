@@ -15,7 +15,8 @@ export interface NativeToolMessage {
   textTruncated: boolean;
 }
 
-type ToolEvent = Pick<Message, "id" | "createdAt" | "toolInput" | "text">;
+type ToolEvent = Pick<Message, "id" | "createdAt" | "toolInput" | "text">
+  & Partial<Pick<Message, "toolCallId" | "toolCompletedAt" | "toolMeta">>;
 
 export interface NativeToolContentSource {
   page(owner: string, backend: string, agent: string, before?: number): Promise<{ items: readonly NativeToolMessage[]; nextBefore?: number | null }>;
@@ -35,8 +36,10 @@ function record(text: string): Record<string, unknown> | undefined {
 
 function eventSources(message: ToolEvent) {
   const explicit = new Set<string>();
-  for (const value of [record(message.toolInput), record(message.text)]) {
-    for (const key of ["id", "callId", "call_id", "toolCallId", "requestId", "request_id"]) {
+  if (typeof message.toolCallId === "string" && message.toolCallId) explicit.add(message.toolCallId);
+  const meta = message.toolMeta ? record(message.toolMeta) : undefined;
+  for (const value of [meta, record(message.toolInput), record(message.text)]) {
+    for (const key of ["id", "callId", "call_id", "toolCallId", "requestId", "request_id", "taskId", "task_id"]) {
       const source = value?.[key];
       if (typeof source === "string" && source) explicit.add(source);
     }
@@ -84,11 +87,17 @@ function isInitialDispatch(toolMessage: ToolEvent, action: NativeToolAction): bo
 function eventTime(toolMessage: ToolEvent, action: NativeToolAction): number | undefined {
   let completed = false;
   let completionTime: number | undefined;
-  if (action === "received") for (const value of [record(toolMessage.text), record(toolMessage.toolInput)]) {
-    if (value?.type === "subAgentActivity" && value.kind === "completed") completed = true;
-    const completedAt = value?.completedAtMs;
-    if (typeof completedAt === "number" && Number.isSafeInteger(completedAt) && completedAt > 0) {
-      completionTime = Math.max(completionTime ?? completedAt, completedAt);
+  if (action === "received") {
+    const persistedCompleted = toolMessage.toolCompletedAt;
+    if (typeof persistedCompleted === "number" && Number.isSafeInteger(persistedCompleted) && persistedCompleted > 0) {
+      completionTime = persistedCompleted;
+    }
+    for (const value of [record(toolMessage.text), record(toolMessage.toolInput)]) {
+      if (value?.type === "subAgentActivity" && value.kind === "completed") completed = true;
+      const completedAt = value?.completedAtMs;
+      if (typeof completedAt === "number" && Number.isSafeInteger(completedAt) && completedAt > 0) {
+        completionTime = Math.max(completionTime ?? completedAt, completedAt);
+      }
     }
   }
   return completionTime ?? (completed ? undefined : toolMessage.createdAt);

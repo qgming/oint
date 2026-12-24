@@ -20,9 +20,9 @@ pub struct ChildUpdate {
 }
 
 pub(super) struct Child {
-    protocol: Box<Protocol>,
-    info: ChildUpdate,
-    claude_agent_id: String,
+    pub(super) protocol: Box<Protocol>,
+    pub(super) info: ChildUpdate,
+    pub(super) claude_agent_id: String,
     parent_instruction_sources: HashSet<String>,
     pending_instruction_echo: Option<String>,
     instruction_echo_ids: HashSet<String>,

@@ -246,3 +246,42 @@ test("targeted activity rejects changed sources and invalid page cursors", async
   }
   expect(errors).toEqual(["会话记录来源已变化，请重新加载。", "缓存消息分页未覆盖目标位置。", "缓存消息分页未覆盖目标位置。"]);
 });
+
+test("dirtySequences refreshes an already-completed off-page compaction row once per revision", async () => {
+  const items = Array.from({ length: 100 }, (_, index) => ({ ...message(index + 1, "row"), turnStatus: "completed" }));
+  items[4] = {
+    ...items[4]!, role: "tool", toolName: "context_compaction", toolStatus: "completed",
+    turnStatus: "completed", text: "", textBytes: 0,
+  };
+  const current: MessageWindow = { ...page(items, null), activeTurnId: null, atLatest: true };
+  const latest: SessionPage = {
+    ...page(items.slice(60), 61),
+    sequence: 12,
+    activeTurnId: null,
+    lastStatus: "completed",
+    dirtySequences: [{ sequence: 5, revision: 1 }],
+  };
+  const cursors: number[] = [];
+  const refreshed = await refreshCachedActivity(latest, current, async (before) => {
+    cursors.push(before);
+    const rows = items
+      .filter((item) => item.sequence < before)
+      .slice(-40)
+      .map((item) => item.sequence === 5 ? { ...item, text: "## Post-turn summary\nRetained.", textBytes: 29 } : item);
+    return { ...page(rows, null), sequence: 12, activeTurnId: null, lastStatus: "completed" };
+  }, false);
+  expect(cursors).toEqual([6]);
+  const merged = latestWindow(refreshed, current);
+  expect(merged.items[4]).toMatchObject({ text: "## Post-turn summary\nRetained." });
+  expect(merged.seenDirtyRevisions).toEqual({ 5: 1 });
+
+  // Second poll with the same revision skips redundant refetch
+  const secondCursors: number[] = [];
+  const unchanged = await refreshCachedActivity(latest, merged, async (before) => {
+    secondCursors.push(before);
+    return page([], null);
+  }, false);
+  expect(secondCursors).toEqual([]);
+  expect(unchanged).toBe(latest);
+});
+

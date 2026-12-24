@@ -119,6 +119,101 @@ fn claude_unrelated_tool_result_does_not_create_a_child() {
 }
 
 #[test]
+fn claude_async_background_agent_stays_running_and_completes_on_task_notification() {
+    let mut native = protocol(Backend::Claude);
+    let _ = start_claude(&mut native, "Agent");
+
+    let launched = native
+        .ingest(json!({
+            "type": "user",
+            "tool_use_result": {
+                "isAsync": true,
+                "status": "async_launched",
+                "agentId": "agent-bg-42",
+                "description": "Parser review"
+            },
+            "message": {
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "dispatch",
+                    "content": "Async agent launched successfully. agentId: agent-bg-42"
+                }]
+            }
+        }))
+        .unwrap();
+
+    let parent_running = launched.events.iter().find_map(|event| match event {
+        NativeEvent::ToolUpdate {
+            call_id,
+            status,
+            meta,
+            ..
+        } if call_id == "dispatch" => Some((status.clone(), meta.clone())),
+        _ => None,
+    });
+    let (status, meta) = parent_running.expect("parent Agent ToolUpdate");
+    assert_eq!(status, "running");
+    let meta: serde_json::Value = serde_json::from_str(meta.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["kind"], "agent");
+    assert_eq!(meta["childSessionId"], "agent-bg-42");
+    assert_eq!(meta["isAsync"], true);
+
+    let notified = native
+        .ingest(json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "agent-bg-42",
+            "tool_use_id": "dispatch",
+            "status": "completed",
+            "summary": "Background parser review finished."
+        }))
+        .unwrap();
+
+    let parent_done = notified.events.iter().find_map(|event| match event {
+        NativeEvent::ToolUpdate {
+            call_id,
+            status,
+            output,
+            ..
+        } if call_id == "dispatch" => Some((status.clone(), output.clone())),
+        _ => None,
+    });
+    let (done_status, done_output) = parent_done.expect("parent ToolUpdate on task_notification");
+    assert_eq!(done_status, "completed");
+    assert_eq!(
+        done_output.as_deref(),
+        Some("Background parser review finished.")
+    );
+    let received_row = notified.events.iter().find_map(|event| match event {
+        NativeEvent::ToolUpdate {
+            call_id,
+            name,
+            status,
+            output,
+            meta,
+            ..
+        } if call_id == "dispatch:received" => {
+            Some((name.clone(), status.clone(), output.clone(), meta.clone()))
+        }
+        _ => None,
+    });
+    let (rec_name, rec_status, rec_output, rec_meta) =
+        received_row.expect("independent received ToolUpdate on task_notification");
+    assert_eq!(rec_name.as_deref(), Some("subagent_result"));
+    assert_eq!(rec_status, "completed");
+    assert_eq!(
+        rec_output.as_deref(),
+        Some("Background parser review finished.")
+    );
+    let rec_meta: serde_json::Value = serde_json::from_str(rec_meta.as_deref().unwrap()).unwrap();
+    assert_eq!(rec_meta["action"], "received");
+    assert_eq!(rec_meta["backend"], "claude");
+    assert_eq!(rec_meta["isAsync"], true);
+    let child_done = child(notified.events, "dispatch");
+    assert_eq!(child_done.status.as_deref(), Some("completed"));
+}
+
+#[test]
 fn acp_child_tool_completion_preserves_input_metadata_and_body() {
     for backend in [Backend::OpenCode, Backend::Antigravity] {
         for (name, agent_field) in [

@@ -3,6 +3,7 @@ import { setLocale } from "nsh/i18n";
 import type { Message } from "../src/workbench";
 import { conversationRows, createConversationRows } from "../src/conversation/conversation-rows";
 import { conversationRunStatus } from "../src/conversation/timeline/run-status";
+import { presentTool } from "../src/conversation/timeline/tool-presentation";
 import type { CollaborationState } from "../src/collaboration/types";
 
 setLocale("zh-CN");
@@ -463,3 +464,85 @@ test("reuses synthetic collaboration rows until their task or letter actually ch
   expect(completed[2]).toBe(next[2]);
   expect(completed[3]).toBe(next[3]);
 });
+
+test("non-dispatch agent tools with empty task never suppress synthetic delegation dispatches", () => {
+  const collaboration: CollaborationState = {
+    root: "root",
+    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "running", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
+    tasks: [{
+      taskId: "task-1", parent: "root", childSessionId: "child", requestId: "req-1",
+      task: "Audit parser", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,
+      notify: false, prompt: "Audit parser", fingerprint: "", freshContext: false, restart: false,
+    }],
+    mailbox: [], posts: [], nextSeq: 0, board: [], receipts: [],
+  };
+  const statusCheck = message("status-tool", "tool", {
+    createdAt: 250, toolName: "oint_delegate", toolStatus: "completed",
+    toolInput: JSON.stringify({ action: "status", taskId: "task-1" }),
+    text: JSON.stringify({ childSessionId: "child", taskId: "task-1", status: "running" }),
+  });
+  const rows = conversationRows([message("user", "user", { createdAt: 100 }), statusCheck], "turn-1", collaboration, "root");
+  expect(rows[1]?.process.map((item) => item.id)).toContain("delegation-task-1");
+  expect(rows[1]?.process.map((item) => item.id)).toContain("status-tool");
+});
+
+test("hides internal receipt prefixed with persistent_clock and converts swarm wakeups into received tool rows", () => {
+  const collaboration: CollaborationState = {
+    root: "root",
+    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: true, stopped: false, cwd: "C:/repo", status: "completed", role: "qa", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
+    tasks: [], posts: [], nextSeq: 2, board: [], receipts: [],
+    mailbox: [{
+      id: "receipt-clock", from: "child", to: "root",
+      text: "<persistent_clock utc=\"2026-12-24T00:00:00Z\"/>\n\n[Oint 子代理结果 / internal completion]\n已完成审查",
+      kind: "receipt", createdAt: 300, delivered: true, turn: "turn-receipt", error: "",
+    }],
+  };
+  const rows = conversationRows([
+    message("clock-receipt-user", "user", {
+      turnId: "turn-receipt", createdAt: 300,
+      text: "<persistent_clock utc=\"2026-12-24T00:00:00Z\"/>\n\n[Oint 子代理结果 / internal completion]\n已完成审查",
+    }),
+    message("receipt-answer", "assistant", { turnId: "turn-receipt", createdAt: 350, text: "已收到审查结果。" }),
+    message("swarm-wake-user", "user", {
+      turnId: "turn-wake", createdAt: 400,
+      text: "<persistent_clock utc=\"2026-12-24T00:01:00Z\"/>\n\n[Oint 蜂群唤醒 / swarm wake]\n你的角色是 lead。\n\n--- 蜂群共享看板增量 ---\n#4 [#review][update] reviewer: [MENTIONED]\n发现一个竞态条件",
+    }),
+    message("wake-answer", "assistant", { turnId: "turn-wake", createdAt: 450, text: "收到，马上修复。" }),
+  ], null, collaboration, "root");
+
+  expect(rows.some((row) => row.message.id === "clock-receipt-user" || row.message.id === "swarm-wake-user")).toBe(false);
+  const wakeRow = rows.find((row) => row.message.id === "wake-answer");
+  expect(wakeRow).toBeDefined();
+  const wakeTool = wakeRow?.process.find((item) => item.id === "swarm-wake-user");
+  expect(wakeTool).toMatchObject({
+    role: "tool",
+    toolName: "oint_swarm.wake",
+    collaborationKind: "received",
+  });
+  const wakePresentation = presentTool(wakeTool!);
+  expect(wakePresentation.board).toMatchObject({ mode: "wake" });
+  expect(wakePresentation.board?.posts).toHaveLength(1);
+  expect(wakePresentation.board?.posts[0]).toMatchObject({ seq: 4, channel: "review", author: "reviewer", mentioned: true, text: "发现一个竞态条件" });
+});
+
+test("in-flight oint_delegate suppresses duplicate synthetic delegation before taskId arrives", () => {
+  const collaboration: CollaborationState = {
+    root: "root",
+    agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "running", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
+    tasks: [{
+      taskId: "task-inflight", parent: "root", childSessionId: "child", requestId: "req-1",
+      task: "Inspect streaming lock", status: "running", result: "", turn: "child-turn", createdAt: 200, finishedAt: null,
+      notify: false, prompt: "Inspect streaming lock", fingerprint: "", freshContext: false, restart: false,
+    }],
+    mailbox: [], posts: [], nextSeq: 0, board: [], receipts: [],
+  };
+  const streamingDispatch = message("native-inflight", "tool", {
+    createdAt: 190, toolName: "oint_delegate", toolStatus: "running",
+    toolInput: JSON.stringify({ action: "delegate", backend: "codex", task: "Inspect streaming lock" }),
+    text: "",
+  });
+  const rows = conversationRows([message("user", "user", { createdAt: 100 }), streamingDispatch], "turn-1", collaboration, "root");
+  expect(rows[1]?.process.map((item) => item.id)).toEqual(["native-inflight"]);
+});
+
+

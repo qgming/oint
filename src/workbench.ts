@@ -7,6 +7,7 @@ import {
   type BackendView as NativeBackendView,
   type ChangeStamp as NativeChangeStamp,
   type CollaborationMembershipView,
+  type DirtySequenceView,
   type DirectoryPage,
   type FileEntryView,
   type FilePreview,
@@ -51,10 +52,19 @@ export type Backend = NativeBackendView;
 export type Project = ProjectView;
 export type Session = SessionView;
 export type Attachment = AttachmentView;
-export type Message = Omit<MessageView, "attachments"> & { attachments?: MessageView["attachments"] };
+export type DirtySequence = DirtySequenceView;
+export type Message = Omit<MessageView, "attachments" | "toolCallId" | "toolCompletedAt" | "toolMeta"> & {
+  attachments?: MessageView["attachments"];
+  toolCallId?: string;
+  toolCompletedAt?: number | null;
+  toolMeta?: string;
+};
 export type Approval = ApprovalView;
 export type Overview = OverviewView;
-export type SessionPage = Omit<NativeSessionPage, "items"> & { items: Message[] };
+export type SessionPage = Omit<NativeSessionPage, "items" | "dirtySequences"> & {
+  items: Message[];
+  dirtySequences?: DirtySequenceView[];
+};
 export type ChangeStamp = NativeChangeStamp;
 export type Preferences = PreferenceView[];
 export type PersistentCheckpoint = PersistentCheckpointView;

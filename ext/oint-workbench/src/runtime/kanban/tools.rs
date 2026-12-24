@@ -367,7 +367,7 @@ impl Actor {
             "status": board.status,
             "stageCount": stage_count,
             "moduleCount": module_count,
-            "note": "规划已写入看板并展示在中间泳道区。请简要向用户说明阶段与板块安排，等待用户在看板顶部点击「确认并开始执行」。"
+            "note": "规划已写入看板并展示在中间泳道区。可等待用户在看板顶部点击「确认并开始执行」；如处于自主/持续模式或允许自动启动，可直接调用 oint_kanban(action=\"resume_board\") 立即确认并开始执行。"
         }))
     }
 
@@ -421,21 +421,36 @@ impl Actor {
             .find_module(&module_id)
             .ok_or_else(|| format!("找不到板块 {module_id}"))?;
         let module = &board.stages[si].modules[mi];
-        let recent_messages: Vec<Value> = self
-            .store
-            .read_messages(&module.session_id, None, 10)
-            .map(|page| {
-                page.items
-                    .into_iter()
-                    .map(|msg| {
-                        json!({
-                            "role": msg.role,
-                            "preview": msg.text,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut remaining_budget: usize = 12_000;
+        let mut recent_messages: Vec<Value> = Vec::new();
+        if let Ok(page) = self.store.read_messages(&module.session_id, None, 16) {
+            for msg in page.items.into_iter().rev() {
+                if remaining_budget == 0 {
+                    break;
+                }
+                let is_tool = msg.role == "tool";
+                let per_msg_limit = if is_tool { 240 } else { 2_000 }.min(remaining_budget);
+                let raw_chars = msg.text.trim().chars().count();
+                let preview = super::engine::summarize_text(&msg.text, per_msg_limit);
+                let truncated = raw_chars > per_msg_limit;
+                remaining_budget = remaining_budget.saturating_sub(preview.chars().count());
+                let mut entry = json!({
+                    "role": msg.role,
+                    "preview": preview,
+                });
+                if is_tool && !msg.tool_name.is_empty() {
+                    entry["toolName"] = json!(msg.tool_name);
+                }
+                if is_tool && !msg.tool_status.is_empty() {
+                    entry["toolStatus"] = json!(msg.tool_status);
+                }
+                if truncated {
+                    entry["truncated"] = json!(true);
+                }
+                recent_messages.push(entry);
+            }
+            recent_messages.reverse();
+        }
         Ok(json!({
             "moduleId": module.id,
             "sessionId": module.session_id,

@@ -257,3 +257,26 @@ test("native chronology fallback keeps searching older pages after hydrating col
   expect(transcript.requests).toHaveLength(2);
   expect(transcript.reads).toHaveLength(1);
 });
+
+test("native tool selection leverages persisted toolCallId, toolMeta, and toolCompletedAt", () => {
+  const matching = message("matching", "assistant", 4, 240, "精确来源回复。", "claude-call-9:result");
+  const earlier = message("earlier", "assistant", 2, 120, "旧回复。");
+  const byCallId = { ...event(100), toolCallId: "claude-call-9" };
+  expect(selectNativeToolMessage([earlier, matching], "received", byCallId)).toBe(matching);
+
+  const byMeta = {
+    ...event(100),
+    toolMeta: JSON.stringify({ kind: "agent", action: "received", callId: "claude-call-9", childSessionId: "child" }),
+  };
+  expect(selectNativeToolMessage([earlier, matching], "received", byMeta)).toBe(matching);
+
+  // Persisted toolCompletedAt supplies the completion boundary for delayed responses
+  const delayedReply = message("delayed", "assistant", 5, 220, "后台异步完成的真实正文。");
+  const future = message("future", "assistant", 6, 350, "后续任务正文。");
+  const completedEvent = {
+    ...event(100, "activity", { type: "subAgentActivity", kind: "completed" }),
+    toolCompletedAt: 260,
+  };
+  expect(selectNativeToolMessage([earlier, delayedReply, future], "received", completedEvent)).toBe(delayedReply);
+});
+

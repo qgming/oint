@@ -2,6 +2,7 @@ import { expect, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
 import type { Message } from "../src/workbench";
 import { presentTool, relativeProjectPath, safeUrl } from "../src/conversation/timeline/tool-presentation";
+import { kanbanActionLabel, localizeStatus } from "../src/conversation/timeline/tools/shared";
 
 setLocale("zh-CN");
 
@@ -347,6 +348,149 @@ test("native completion body fields take precedence over a separate summary", ()
   expect(summary.agent).toMatchObject({ result: "", content: "Brief completion summary." });
 });
 
+test("presents delegate capabilities, list, streaming target backend, swarm, board, and kanban structurally", () => {
+  const caps = presentTool(tool("oint_delegate", { action: "capabilities" }, {
+    defaultPermission: "ask",
+    sendModes: ["steer", "queue"],
+    workspaces: ["shared", "worktree"],
+    backends: [
+      { id: "claude", label: "Claude Code", enabled: true, available: true, status: "ready", defaultModel: "claude-sonnet-4-6", liveSteering: true, models: ["claude-sonnet-4-6", "claude-opus-4-6"] },
+      { id: "codex", label: "Codex", enabled: true, available: false, status: "unavailable", error: "Missing API key" },
+    ],
+  }));
+  expect(caps).toMatchObject({
+    kind: "capabilities",
+    icon: "cpu",
+    capabilities: { defaultPermission: "ask", sendModes: ["steer", "queue"], workspaces: ["shared", "worktree"] },
+  });
+  expect(caps.capabilities?.backends).toHaveLength(2);
+  expect(caps.capabilities?.backends[0]).toMatchObject({ id: "claude", modelCount: 2, liveSteering: true });
+  expect(caps.capabilities?.backends[1]).toMatchObject({ id: "codex", available: false, error: "Missing API key" });
+
+  const list = presentTool(tool("oint_delegate", { action: "list" }, {
+    tasks: [
+      { taskId: "task-1", childSessionId: "child-1", name: "reviewer", backend: "codex", status: "completed", task: "Audit parser" },
+    ],
+  }));
+  expect(list).toMatchObject({ kind: "agent", icon: "listChecks" });
+  expect(list.delegateList?.tasks).toHaveLength(1);
+  expect(list.delegateList?.tasks[0]).toMatchObject({ taskId: "task-1", status: "completed", task: "Audit parser" });
+
+  const streamingDispatch = presentTool(tool("oint_delegate", {
+    action: "delegate", backend: "codex", name: "auditor", mode: "wait", task: "Check concurrency",
+  }, "", { backend: "claude", toolStatus: "running" }));
+  expect(streamingDispatch).toMatchObject({
+    kind: "agent",
+    agent: { action: "dispatch", backend: "codex", name: "auditor", mode: "wait", task: "Check concurrency" },
+  });
+
+  const swarmStatus = presentTool(tool("oint_swarm", { action: "status" }, {
+    swarm: { id: "s1", name: "Core Swarm", status: "active" },
+    members: [{ id: "m1", name: "reviewer", role: "qa", backend: "codex", status: "running", unreadCount: 2 }],
+    tasks: [{ id: "t1", title: "Review parser", status: "in_progress", assignee: "reviewer" }],
+    board: { nextSeq: 5 },
+  }));
+  expect(swarmStatus).toMatchObject({ kind: "swarm", icon: "radar", swarm: { action: "status", goal: "Core Swarm", latestSeq: 5 } });
+  expect(swarmStatus.swarm?.members).toHaveLength(1);
+  expect(swarmStatus.swarm?.tasks).toHaveLength(1);
+
+  expect(presentTool(tool("oint_swarm", { action: "task_list" }, { tasks: [{ id: "t1", title: "Audit", status: "open" }] })).icon).toBe("listChecks");
+  expect(presentTool(tool("oint_swarm", { action: "pause" }, { status: "paused" })).icon).toBe("pause");
+  expect(presentTool(tool("oint_swarm", { action: "close" }, { status: "closed" })).icon).toBe("power");
+
+  const boardPost = presentTool(tool("oint_board_post", { channel: "review", text: "@reviewer Looks good" }, { seq: 4, channel: "review", mentions: ["reviewer"] }));
+  expect(boardPost).toMatchObject({ kind: "message", icon: "megaphone", displayLabel: "发布公告板", board: { mode: "post", channel: "review", seq: 4, mentions: ["reviewer"] } });
+
+  const boardRead = presentTool(tool("oint_board_read", { channel: "review", sinceSeq: 1 }, {
+    posts: [{ seq: 2, channel: "review", authorName: "reviewer", text: "Checked.", mentions: ["lead"] }],
+    hasMore: false,
+  }));
+  expect(boardRead).toMatchObject({ kind: "message", icon: "inbox", displayLabel: "读取公告板", board: { mode: "read", channel: "review", hasMore: false } });
+  expect(boardRead.board?.posts).toHaveLength(1);
+
+  const kanban = presentTool(tool("oint_kanban", { action: "read" }, {
+    title: "Sprint Board",
+    stages: [{ id: "s1", title: "In Progress", modules: [{ id: "i1", title: "Refactor UI", status: "in_progress" }] }],
+  }));
+  expect(kanban).toMatchObject({ kind: "kanban", icon: "kanban", kanban: { action: "read", title: "Sprint Board" } });
+  expect(kanban.kanban?.stages).toHaveLength(1);
+  expect(kanban.kanban?.stages[0]?.modules).toHaveLength(1);
+});
+
+test("localizes kanban actions, set_plan, resume_board, and read_module statuses in zh-CN and en", () => {
+  try {
+    setLocale("zh-CN");
+    const planZh = presentTool(tool("oint_kanban", {
+      action: "set_plan",
+      title: "发布 1.2.7",
+      stages: [{ title: "阶段一", modules: [{ title: "核对文档", cli: "codex" }] }],
+    }, {
+      ok: true,
+      boardId: "b1",
+      status: "awaiting_confirmation",
+      stageCount: 1,
+      moduleCount: 1,
+      note: "规划已保存。",
+    }));
+    expect(planZh).toMatchObject({
+      kind: "kanban",
+      title: "提交规划 · 发布 1.2.7",
+      kanban: {
+        action: "set_plan",
+        status: "awaiting_confirmation",
+        stageCount: 1,
+        moduleCount: 1,
+        summary: "规划已保存。",
+      },
+    });
+    expect(planZh.kanban?.stages[0]?.modules[0]).toMatchObject({ title: "核对文档", backend: "codex" });
+    expect(kanbanActionLabel("set_plan")).toBe("提交规划");
+    expect(localizeStatus("awaiting_confirmation")).toBe("待确认启动");
+    expect(localizeStatus("merge_conflict")).toBe("合并冲突");
+
+    const resumed = presentTool(tool("oint_kanban", { action: "resume_board" }, { ok: true, status: "running" }));
+    expect(resumed).toMatchObject({
+      kind: "kanban",
+      title: "确认并启动",
+      kanban: { action: "resume_board", status: "running" },
+    });
+
+    const readMod = presentTool(tool("oint_kanban", { action: "read_module", moduleId: "m1" }, {
+      moduleId: "m1",
+      title: "审计接口",
+      cli: "pi",
+      status: "completed",
+      summary: "已通过全部检查。",
+      diff: { filesChanged: 2, insertions: 15, deletions: 4 },
+      conflictFiles: ["src/app.ts"],
+    }));
+    expect(readMod.kanban).toMatchObject({
+      action: "read_module",
+      title: "审计接口",
+      backend: "pi",
+      status: "completed",
+      diff: { filesChanged: 2, insertions: 15, deletions: 4 },
+      conflictFiles: ["src/app.ts"],
+    });
+
+    setLocale("en");
+    const planEn = presentTool(tool("oint_kanban", { action: "set_plan", title: "Release 1.2.7" }, {
+      ok: true,
+      status: "awaiting_confirmation",
+      stageCount: 2,
+      moduleCount: 4,
+    }));
+    expect(planEn.title).toBe("Set plan · Release 1.2.7");
+    expect(kanbanActionLabel("resume_board")).toBe("Start / resume board");
+    expect(localizeStatus("awaiting_confirmation")).toBe("Awaiting confirmation");
+    expect(localizeStatus("merge_conflict")).toBe("Merge conflict");
+    expect(localizeStatus("completed")).toBe("Completed");
+  } finally {
+    setLocale("zh-CN");
+  }
+});
+
+
 test("Codex collaboration spawn calls display the prompt and skip empty receiver identifiers", () => {
   const input = { type: "collabAgentToolCall", tool: "functions.spawn_agent", receiverThreadIds: ["", "child"], prompt: "Review the timeline data path." };
   const result = presentTool(tool("collabAgentToolCall", input, { ...input, agentsStates: { child: { status: "running", message: "" } } }));
@@ -518,3 +662,87 @@ test("presents persistent-mode built-in tools across bare and MCP names", () => 
     ],
   });
 });
+
+test("presentTool consumes structured ToolMeta for compaction, swarm controls, board fallback, and delivery degradation", () => {
+  const compaction = presentTool(tool("context_compaction", "{}", "## Retained\nAll invariants.", {
+    toolMeta: JSON.stringify({
+      kind: "compaction",
+      compactionId: "cmp-1",
+      trigger: "auto",
+      tokensBefore: 120_000,
+      tokensAfter: 28_000,
+      hasSummary: true,
+      backend: "codex",
+    }),
+  }));
+  expect(compaction).toMatchObject({
+    kind: "compaction",
+    outputText: "## Retained\nAll invariants.",
+    compaction: {
+      compactionId: "cmp-1",
+      trigger: "auto",
+      tokensBefore: 120_000,
+      tokensAfter: 28_000,
+      hasSummary: true,
+      backend: "codex",
+    },
+  });
+
+  const swarmStatus = presentTool(tool("oint_swarm", { action: "status" }, { ok: true, status: "active", summary: "3 members running" }, {
+    toolMeta: JSON.stringify({
+      kind: "agent",
+      action: "status",
+      source: "managed_swarm",
+      swarmAction: "status",
+      resultPreview: "3 members running",
+    }),
+  }));
+  expect(swarmStatus).toMatchObject({
+    kind: "swarm",
+    icon: "radar",
+    outputText: "3 members running",
+    swarm: {
+      action: "status",
+      status: "active",
+      text: "3 members running",
+    },
+  });
+
+  const truncatedBoardPost = presentTool(tool("oint_board_post", '{"channel":', "", {
+    textTruncated: true,
+    toolMeta: JSON.stringify({
+      kind: "agent",
+      action: "sent",
+      source: "managed_swarm",
+      channel: "architecture",
+      messagePreview: "Completed bottom-up crate split",
+    }),
+  }));
+  expect(truncatedBoardPost).toMatchObject({
+    kind: "message",
+    title: "#architecture · Completed bottom-up crate split",
+    outputText: "Completed bottom-up crate split",
+  });
+
+  const degradedSend = presentTool(tool("oint_delegate", { action: "send", taskId: "task-1", message: "Switch strategy" }, {
+    taskId: "task-1", childSessionId: "child-1", deliveryMode: "queue", degradedFrom: "steer",
+  }, {
+    toolMeta: JSON.stringify({
+      kind: "agent",
+      action: "sent",
+      source: "managed_delegate",
+      childSessionId: "child-1",
+      taskId: "task-1",
+      deliveryMode: "queue",
+      degradedFrom: "steer",
+      messagePreview: "Switch strategy",
+    }),
+  }));
+  expect(degradedSend.agent).toMatchObject({
+    action: "sent",
+    deliveryMode: "queue",
+    degradedFrom: "steer",
+    childSessionId: "child-1",
+  });
+});
+

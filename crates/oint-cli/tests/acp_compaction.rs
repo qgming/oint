@@ -118,6 +118,80 @@ fn acp_negotiates_compaction_and_retains_the_actual_completed_result() {
 }
 
 #[test]
+fn acp_terminal_null_summary_preserves_streamed_chunks_and_accepts_post_turn_updates() {
+    let (mut native, _initialize, prompt_id) = session(Backend::OpenCode);
+    let started = update(
+        &mut native,
+        json!({
+            "sessionUpdate":"compaction_update",
+            "compactionId":"compact-null",
+            "status":"in_progress"
+        }),
+    );
+    assert_eq!(started.1, "running");
+    let chunk = update(
+        &mut native,
+        json!({
+            "sessionUpdate":"compaction_summary_chunk",
+            "compactionId":"compact-null",
+            "content":{"type":"text","text":"Streamed summary body."}
+        }),
+    );
+    assert!(chunk.3);
+    let terminal = native
+        .ingest(json!({
+            "method":"session/update",
+            "params":{"sessionId":"root","update":{
+                "sessionUpdate":"compaction_update",
+                "compactionId":"compact-null",
+                "status":"completed",
+                "summary":null
+            }}
+        }))
+        .unwrap();
+    let (status, output, meta) = terminal
+        .events
+        .iter()
+        .find_map(|event| match event {
+            NativeEvent::ToolUpdate {
+                name,
+                status,
+                output,
+                meta,
+                ..
+            } if name.as_deref() == Some("context_compaction") => {
+                Some((status.clone(), output.clone(), meta.clone()))
+            }
+            _ => None,
+        })
+        .expect("terminal compaction event");
+    assert_eq!(status, "completed");
+    assert_eq!(
+        output, None,
+        "null terminal summary must not wipe streamed chunks"
+    );
+    let meta: serde_json::Value = serde_json::from_str(meta.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["kind"], "compaction");
+    assert_eq!(meta["hasSummary"], true);
+
+    // Finish turn, then receive a post-turn compaction update
+    let _ = native
+        .ingest(json!({"id":prompt_id,"result":{"stopReason":"end_turn"}}))
+        .unwrap();
+    let post_turn = update(
+        &mut native,
+        json!({
+            "sessionUpdate":"compaction_update",
+            "compactionId":"compact-after-turn",
+            "status":"completed",
+            "summary":[{"type":"text","text":"Post-turn ACP summary."}]
+        }),
+    );
+    assert_eq!(post_turn.1, "completed");
+    assert_eq!(post_turn.2.as_deref(), Some("Post-turn ACP summary."));
+}
+
+#[test]
 fn acp_completed_summary_can_arrive_without_a_start_notification() {
     for backend in [Backend::OpenCode, Backend::Antigravity] {
         let (mut native, _, _) = session(backend);

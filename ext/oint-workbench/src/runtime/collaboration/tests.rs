@@ -249,6 +249,25 @@ fn swarm_batch_spawn_board_post_read_and_coordinator_toggle() {
     assert_eq!(posted["woken"], json!(["coordinator"]));
     assert_eq!(posted["post"]["fyi"], json!(["fix-2"]));
 
+    // Status kind is accepted and preserved to match tool schema ["post", "verdict", "status"]
+    let status_post: Value = serde_json::from_str(
+        &case
+            .actor
+            .collaboration_action(
+                &first_id,
+                "oint_board_post",
+                json!({
+                    "text": "模块 A 进度 100%",
+                    "channel": "general",
+                    "kind": "status"
+                }),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status_post["post"]["kind"], "status");
+    assert_eq!(status_post["post"]["seq"], 3);
+
     // Human-in-the-loop post wakes @fix group (both fix-1 and fix-2)
     let user_post: Value = serde_json::from_str(
         &case
@@ -276,8 +295,8 @@ fn swarm_batch_spawn_board_post_read_and_coordinator_toggle() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(read["posts"].as_array().unwrap().len(), 3);
-    assert_eq!(read["readSeq"], 3);
+    assert_eq!(read["posts"].as_array().unwrap().len(), 4);
+    assert_eq!(read["readSeq"], 4);
 
     // Subsequent read without sinceSeq returns empty delta
     let read_again: Value = serde_json::from_str(

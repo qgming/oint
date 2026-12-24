@@ -477,7 +477,7 @@ impl Actor {
                         let output_excerpt = turn_id
                             .as_deref()
                             .and_then(|tid| self.store.turn_output(tid).ok())
-                            .map(|text| summarize_text(&text, 600))
+                            .map(|text| summarize_text(&text, 2_400))
                             .unwrap_or_default();
                         let diff_summary = board.stages[si].modules[mi]
                             .worktree
@@ -909,11 +909,11 @@ impl Actor {
                 let brief = if m.summary.trim().is_empty() {
                     "已完成".to_owned()
                 } else {
-                    summarize_text(&m.summary, 280)
+                    summarize_text(&m.summary, 2_400)
                 };
                 lines.push(format!("- [{}] {}：{}", m.cli, m.title, brief) + &diff_note);
             }
-            board.stages[stage_index].handoff_brief = lines.join("\n");
+            board.stages[stage_index].handoff_brief = summarize_text(&lines.join("\n"), 28_000);
         }
 
         // Step C: Pause at gate if stage.pause_gate OR !board.auto_flow
@@ -970,7 +970,7 @@ impl Actor {
     }
 }
 
-fn summarize_text(text: &str, max_chars: usize) -> String {
+pub(super) fn summarize_text(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() <= max_chars {
         return trimmed.to_owned();

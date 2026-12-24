@@ -17,7 +17,7 @@ function toolActivity(tool: ToolPresentation, name: string): RunStatus {
   const labels: Partial<Record<ToolPresentation["kind"], string>> = {
     edit: t("timeline.activity.editing", { target }), write: t("timeline.activity.writing", { target }), delete: t("timeline.activity.deleting", { target }), read: t("timeline.activity.reading", { target }),
     search: t("timeline.activity.searching"), web: t("timeline.activity.searching"), fetch: t("timeline.activity.fetching"), terminal: t("timeline.activity.terminal"),
-    agent: t("timeline.activity.agent"), plan: t("timeline.activity.plan"), message: t("timeline.activity.message"),
+    agent: t("timeline.activity.agent"), capabilities: t("timeline.activity.capabilities"), swarm: t("timeline.activity.swarm"), kanban: t("timeline.activity.kanban"), plan: t("timeline.activity.plan"), message: t("timeline.activity.message"),
     compaction: t("timeline.activity.compaction"),
     clock: t("timeline.activity.clock"),
     sleep: t("timeline.activity.sleep"),

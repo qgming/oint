@@ -146,6 +146,8 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         user_home: crate::runtime::user_home_directory().unwrap(),
         native_tools: Vec::new(),
         process_stops: Arc::new(Mutex::new(Vec::new())),
+        dirty_sequences: HashMap::new(),
+        dirty_revision: 0,
     }
 }
 
