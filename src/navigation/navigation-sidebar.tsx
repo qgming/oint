@@ -1,5 +1,5 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { Button, Collapsible, Input, TitleBar } from "nsh/base";
+import { Button, Collapsible, TitleBar } from "nsh/base";
 import { AgentIcon, Icon, ProjectIcon } from "../design/icons";
 import { COLLAPSIBLE_SPRING } from "../design/motion";
 import { groupSortedHistory, isActive, sessionStatus, visibleSessions } from "./navigation";
@@ -33,12 +33,10 @@ export interface NavigationSidebarProps extends SessionActions {
   sessionNotices?: SessionNotices;
   updateHint?: { version: string; status?: "idle" | "current" | "available" | "checking" | "downloading" | "installing" | "readyOnQuit" | "error" };
   onUpdatePress?(): void;
-  searchQuery?: string;
   searchOpen?: boolean;
   expandedProjectIds?: ReadonlySet<string>;
   settingsOpen?: boolean;
   archivedView?: boolean;
-  onSearchQueryChange?(query: string): void;
   onSearchOpenChange?(open: boolean): void;
   onExpandedProjectsChange?(projectIds: ReadonlySet<string>): void;
   /** A project heading selects the project and toggles its session group. */
@@ -57,18 +55,13 @@ export interface NavigationSidebarProps extends SessionActions {
 }
 
 export function NavigationSidebar(props: NavigationSidebarProps) {
-  const localQuery = signal("");
-  const localSearchOpen = signal(false);
   const localExpanded = signal<ReadonlySet<string>>(new Set());
   const localProjectsOpen = signal(true);
   const localCollapsedHistory = signal<ReadonlySet<string>>(new Set());
   const today = signal(new Date().setHours(0, 0, 0, 0));
-  const searchOpen = () => props.searchOpen ?? localSearchOpen();
-  const query = () => props.searchQuery ?? localQuery();
-  const effectiveQuery = () => searchOpen() ? query() : "";
-  const normalizedQuery = computed(() => effectiveQuery().trim().toLocaleLowerCase());
+  const searchOpen = () => props.searchOpen ?? false;
   const expandedIds = () => props.expandedProjectIds ?? localExpanded();
-  const sessions = computed(() => visibleSessions(props.sessions, effectiveQuery(), props.archivedView ?? false, props.projects, props.hiddenSessionIds));
+  const sessions = computed(() => visibleSessions(props.sessions, "", props.archivedView ?? false, props.projects, props.hiddenSessionIds));
   const byProject = computed(() => {
     const index = new Map<string, Session[]>();
     for (const session of sessions()) {
@@ -78,14 +71,12 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
     }
     return index;
   });
-  const projects = computed(() => props.projects.filter((project) => !normalizedQuery()
-    || project.name.toLocaleLowerCase().includes(normalizedQuery())
-    || byProject().has(project.id)));
+  const projects = () => props.projects;
   const projectNames = computed(() => new Map(props.projects.map((project) => [project.id, project.name])));
   const history = computed(() => groupSortedHistory(sessions(), today()));
   const activeProjects = computed(() => new Set(props.sessions.filter((session) => isActive(session.status)).map((session) => session.projectId)));
-  const projectsOpen = () => !!normalizedQuery() || localProjectsOpen();
-  const historyOpen = (id: string) => !!normalizedQuery() || !localCollapsedHistory().has(id);
+  const projectsOpen = () => localProjectsOpen();
+  const historyOpen = (id: string) => !localCollapsedHistory().has(id);
 
   // Keep history headings correct over midnight, including local DST changes.
   effect(() => {
@@ -103,20 +94,11 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
     return () => clearTimeout(timer);
   });
 
-  const changeQuery = (value: string) => {
-    localQuery.set(value);
-    props.onSearchQueryChange?.(value);
-  };
-  const toggleSearch = () => {
-    const open = !searchOpen();
-    localSearchOpen.set(open);
-    props.onSearchOpenChange?.(open);
-    if (!open) changeQuery("");
+  const openSearch = () => {
+    props.onSearchOpenChange?.(!searchOpen());
   };
   const toggleProject = (projectId: string) => {
     props.onSelectProject?.(projectId);
-    // Search temporarily expands matches, without overwriting saved expansion.
-    if (normalizedQuery()) return;
     const next = new Set(expandedIds());
     if (next.has(projectId)) next.delete(projectId);
     else next.add(projectId);
@@ -124,10 +106,9 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
     props.onExpandedProjectsChange?.(next);
   };
   const toggleProjects = () => {
-    if (!normalizedQuery()) localProjectsOpen.set(!localProjectsOpen());
+    localProjectsOpen.set(!localProjectsOpen());
   };
   const toggleHistory = (id: string) => {
-    if (normalizedQuery()) return;
     const next = new Set(localCollapsedHistory());
     if (next.has(id)) next.delete(id);
     else next.add(id);
@@ -140,21 +121,9 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
     <View testID={visible() ? "navigation-sidebar" : undefined} role="navigation" accessibilityLabel={t("navigation.projectsLabel")} class="min-h-0 min-w-0 flex-1 bg-sidebar text-sidebar-foreground">
       <TitleBar class="relative h-11 shrink-0"><View class="min-w-0 flex-1 flex-row items-center gap-0.5 px-2 pl-10">
         <Text role="header" accessibilityLevel={1} class="min-w-0 flex-1 px-1 text-sm font-medium line-clamp-1">Oint</Text>
-        <IconButton testID={visible() ? "navigation-search-toggle" : ""} label={t("navigation.searchSessions")} icon="search" expanded={searchOpen()} onPress={toggleSearch} />
+        <IconButton testID={visible() ? "navigation-search-toggle" : ""} label={t("navigation.searchSessions")} icon="search" expanded={searchOpen()} onPress={openSearch} />
         <IconButton testID={visible() ? "navigation-add-project" : ""} label={t("navigation.addProject")} icon="folderPlus" onPress={props.onAddProject} />
       </View><View class="absolute left-2 top-2"><IconButton testID={visible() ? "navigation-collapse" : ""} label={t("navigation.collapseSidebar")} icon="panelLeftClose" onPress={props.onCollapse} /></View></TitleBar>
-
-      {searchOpen() && (
-        <View testID="navigation-search-surface" class="mx-2 mb-1 h-8 shrink-0 flex-row items-center gap-1 rounded-lg border border-border bg-background px-2 focus-within:border-ring/60">
-          <Icon name="search" size={14} class="text-muted-foreground" />
-          <Input testID="navigation-search-input" autoFocus autoCorrect={false} autoCapitalize="none" class="h-full min-w-0 flex-1 bg-transparent px-1 text-xs text-foreground placeholder:text-muted-foreground" accessibilityLabel={t("navigation.searchPlaceholder")} placeholder={t("navigation.searchPlaceholder")} value={query()} onChange={({ value }) => changeQuery(value)} />
-          {query().length > 0 && (
-            <Button class={`${ICON_BUTTON} h-6 w-6`} accessibilityLabel={t("navigation.clearSearch")} tooltip={<Hint text={t("navigation.clearSearch")} />} onPress={() => changeQuery("")}>
-              <Icon name="close" size={12} />
-            </Button>
-          )}
-        </View>
-      )}
 
       <Scroll testID="navigation-scroll" class="min-h-0 flex-1" contentClass="px-2 pt-0 pb-6">
         <Button testID="navigation-new-session" class="mb-1 h-[30px] w-full flex-row items-center gap-2 rounded-[10px] bg-transparent pl-2 pr-1 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel={t("navigation.newSession")} onPress={() => props.onNewSession("")}>
@@ -164,7 +133,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
           <Collapsible open={projectsOpen()} reveal revealSpring={COLLAPSIBLE_SPRING} class="w-full" content={<View testID="navigation-projects-content" class="gap-0.5">
           <Each of={projects()} key={(project) => project.id}>
             {(project) => {
-              const expanded = () => !!normalizedQuery() || expandedIds().has(project().id);
+              const expanded = () => expandedIds().has(project().id);
               const projectSessions = () => byProject().get(project().id) ?? [];
               return (
                 <Collapsible
@@ -177,7 +146,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                       <Each of={projectSessions()} key={(session) => session.id}>
                         {(session) => <NavigationSessionRow session={session()} selected={props.selectedSessionId === session().id} notice={props.sessionNotices?.[session().id]} location="project" onSelectSession={props.onSelectSession} onAcknowledgeSession={props.onAcknowledgeSession} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
                       </Each>
-                      {projectSessions().length === 0 && <Text class={`${EMPTY_TEXT} ml-7 mt-1 mb-2`}>{normalizedQuery() ? t("navigation.noMatchingSessions") : t("navigation.noSessions")}</Text>}
+                      {projectSessions().length === 0 && <Text class={`${EMPTY_TEXT} ml-7 mt-1 mb-2`}>{t("navigation.noSessions")}</Text>}
                     </View>
                   }
                 >
@@ -229,7 +198,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
               </Collapsible>
             )}
           </Each>
-          {history().length === 0 && <Text testID="navigation-history-empty" class={`${EMPTY_TEXT} mx-1.5 mt-1 mb-2`}>{normalizedQuery() ? t("navigation.noMatchingSessions") : t("navigation.noSessions")}</Text>}
+          {history().length === 0 && <Text testID="navigation-history-empty" class={`${EMPTY_TEXT} mx-1.5 mt-1 mb-2`}>{t("navigation.noSessions")}</Text>}
         </View>
       </Scroll>
 

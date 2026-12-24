@@ -118,8 +118,10 @@ test("focused inputs and their containers use subtle borders in every theme and 
       await app.type("id:message-input", "draft");
       expect(app.viewStyle("id:composer-input-surface")?.borderColors).toEqual(focusBorders);
       await app.press("id:navigation-search-toggle");
-      expect(app.viewStyle("id:navigation-search-surface")?.borderColors).toEqual(focusBorders);
-      await app.press("id:navigation-search-toggle");
+      await app.waitFor("id:session-search-surface");
+      expect(app.viewStyle("id:session-search-surface")?.borderColors).toEqual(focusBorders);
+      await app.press("id:session-search-backdrop");
+      await app.waitUntil(() => !app.shows("id:session-search-surface"));
       await app.press("id:navigation-project-menu-project-1");
       await app.press("id:project-edit");
       expect(app.viewStyle("id:project-edit-name")?.borderColors).toEqual(focusBorders);
@@ -134,6 +136,9 @@ test("Markdown switches without I/O and refreshes in place in the active inspect
   expect(app.enabled("id:inspector-choose-team")).toBe(true);
   model.files.set("project-1:README.md", "# First title");
   await app.press("id:inspector-choose-files");
+  await app.waitFor("id:inspector-files-open-explorer");
+  await app.press("id:inspector-files-open-explorer");
+  expect(model.openedFolders).toEqual(["project-1"]);
   await app.press("id:inspector-file-README.md");
   await app.waitFor("text:# First title");
   await app.press("id:file-rendered");
@@ -204,4 +209,56 @@ test("inspector code index surface renders single-page overview without tabs or 
   expect(app.shows("id:code-index-stat-files")).toBe(true);
   expect(app.shows("id:code-index-stat-symbols")).toBe(true);
   expect(app.texts().some((line) => line.includes("已接入"))).toBe(false);
+});
+
+test("global session search modal opens centered near the top, reveals matches only after typing, and opens the chosen session", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  // Create a second session and give both distinct titles via workspace refresh.
+  await app.press("id:navigation-new-session-project-1");
+  await app.waitUntil(() => model.overview.sessions.length === 2);
+  const firstSession = model.overview.sessions[0]!;
+  const secondSession = model.overview.sessions[1]!;
+  model.overview = {
+    ...model.overview,
+    sessions: model.overview.sessions.map((session) =>
+      session.id === firstSession.id
+        ? { ...session, title: "修复搜索弹窗样式" }
+        : session.id === secondSession.id
+          ? { ...session, title: "排查代码索引性能" }
+          : session),
+  };
+  changed("workspace");
+  await app.waitUntil(() => app.texts().includes("修复搜索弹窗样式") && app.texts().includes("排查代码索引性能"));
+
+  await app.press("id:navigation-search-toggle");
+  await app.waitFor("id:session-search-surface");
+
+  // Modal is horizontally centered and positioned in the upper portion of the viewport.
+  const modalBox = app.layout("id:session-search-surface")!;
+  expect(modalBox.width).toBeGreaterThan(300);
+  expect(modalBox.y).toBeGreaterThanOrEqual(40);
+  expect(modalBox.y).toBeLessThan(260);
+
+  // Before typing, only the input is visible — no results list or empty notice.
+  expect(app.shows("id:session-search-input")).toBe(true);
+  expect(app.shows("id:session-search-results-container")).toBe(false);
+  expect(app.shows("id:session-search-empty")).toBe(false);
+
+  // Typing a non-matching query shows the empty state.
+  await app.type("id:session-search-input", "不存在的关键词xyz");
+  await app.waitFor("id:session-search-empty");
+  expect(app.shows("id:session-search-results")).toBe(false);
+
+  // Clearing hides results again; typing a matching query reveals the matching session.
+  await app.press("id:session-search-clear");
+  await app.waitUntil(() => !app.shows("id:session-search-results-container"));
+  await app.type("id:session-search-input", "搜索弹窗");
+  await app.waitFor(`id:session-search-item-${firstSession.id}`);
+  expect(app.shows(`id:session-search-item-${secondSession.id}`)).toBe(false);
+
+  // Clicking the matching session switches to it and closes the modal.
+  await app.press(`id:session-search-item-${firstSession.id}`);
+  await app.waitUntil(() => !app.shows("id:session-search-surface"));
+  expect(model.preferences.get("selectedSession")).toBe(firstSession.id);
 });

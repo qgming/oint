@@ -152,7 +152,6 @@ test("collaboration UI: isolated session status selects the same child again aft
   await app.waitFor("id:cancel-turn");
   await app.press("id:session-status");
   await app.waitFor("id:session-status-agent-isolated-child");
-  expect(app.texts()).toContain("执行中");
   expect(app.accessibility("id:session-status-agent-isolated-child")?.label).toBe("verifier · Pi · 等待审批");
   await app.press("id:session-status-agent-isolated-child");
   await app.waitFor("id:agent-messages");
@@ -182,7 +181,6 @@ test("collaboration UI: isolated session status exposes errors without fabricati
   await app.press("id:session-status");
   await app.waitFor("id:session-status-git-error");
   await app.waitFor("id:session-status-group-error");
-  expect(app.texts()).toContain("就绪");
   expect(app.texts().some((content) => content.includes("隔离测试：无法读取 Git 状态"))).toBe(true);
   expect(app.texts().some((content) => content.includes("隔离测试：无法读取协作状态"))).toBe(true);
   expect(app.shows("id:session-status-all-agents")).toBe(false);

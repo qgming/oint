@@ -1,9 +1,10 @@
-import { Scroll, Text, View, type Signal } from "nsh";
+import { cleanup, effect, Scroll, Text, View, type Signal, type ViewRef } from "nsh";
 import { Button, Tab, Tabs, TitleBar } from "nsh/base";
 import { AgentIcon, Icon, type IconName } from "../design/icons";
 import { FOCUS, IconButton } from "../design/controls";
 import { Hint } from "../design/hint";
 import { StatusDot } from "../design/status-dot";
+import { createTabOverflow, createTabReveal, TabOverflowMenu } from "../design/tab-overflow-menu";
 import type { AgentCatalog, Session } from "../workbench";
 import { SessionStatus, type SessionStatusProps } from "./status/session-status";
 import { truncateTabTitle } from "./tabs";
@@ -20,18 +21,43 @@ export interface ResolvedWorkspaceTab {
   active: boolean;
 }
 
-function WorkspaceTabItem(props: {
+function WorkspaceTabIcon(props: {
   tab: ResolvedWorkspaceTab;
-  onSelect(): void;
-  onClose(): void;
+  dotBorderClass: string;
+  statusTestID?: string;
 }) {
-  const displayTitle = () => truncateTabTitle(props.tab.title);
-  const closeLabel = () => t("workspace.tabs.close", { title: props.tab.title });
   const isBusy = () => ["running", "awaitingApproval", "waiting-approval", "queued", "waiting-child", "stopping"].includes(props.tab.status ?? "");
   const showDot = () => Boolean(props.tab.showStatusDot || isBusy());
   return (
+    <View class="relative h-4 w-4 shrink-0 items-center justify-center">
+      {props.tab.backend
+        ? <AgentIcon backend={props.tab.backend} size={14} />
+        : <Icon name={props.tab.icon ?? "messageSquare"} size={14} />}
+      {showDot() && (
+        <View class={`absolute -right-0.5 -bottom-0.5 rounded-full border ${props.dotBorderClass}`}>
+          <StatusDot testID={props.statusTestID} status={props.tab.status || "idle"} size={6} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+function WorkspaceTabItem(props: {
+  tab: ResolvedWorkspaceTab;
+  onRef(node: ViewRef): void;
+  onLayoutWidth(width: number): void;
+  onCleanup(): void;
+  onSelect(): void;
+  onClose(): void;
+}) {
+  cleanup(props.onCleanup);
+  const displayTitle = () => truncateTabTitle(props.tab.title);
+  const closeLabel = () => t("workspace.tabs.close", { title: props.tab.title });
+  return (
     <View
+      ref={props.onRef}
       testID={`workspace-tab-item-${props.tab.id}`}
+      onLayout={({ bounds }) => props.onLayoutWidth(bounds.size.width)}
       class={`group h-7 max-w-[180px] min-w-0 shrink-0 flex-row items-center rounded-[7px] pr-1 transition-colors ${props.tab.active ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"}`}
     >
       <Tab
@@ -42,16 +68,11 @@ function WorkspaceTabItem(props: {
         class={`h-7 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-l-[7px] pl-2 pr-1 text-xs ${FOCUS}`}
         onPress={props.onSelect}
       >
-        <View class="relative h-4 w-4 shrink-0 items-center justify-center">
-          {props.tab.backend
-            ? <AgentIcon backend={props.tab.backend} size={14} />
-            : <Icon name={props.tab.icon ?? "messageSquare"} size={14} />}
-          {showDot() && (
-            <View class="absolute -right-0.5 -bottom-0.5 rounded-full border border-background">
-              <StatusDot testID={`workspace-tab-status-${props.tab.id}`} status={props.tab.status || "idle"} size={6} />
-            </View>
-          )}
-        </View>
+        <WorkspaceTabIcon
+          tab={props.tab}
+          dotBorderClass="border-background"
+          statusTestID={`workspace-tab-status-${props.tab.id}`}
+        />
         <Text class="min-w-0 flex-1 truncate text-center text-xs font-medium">{displayTitle()}</Text>
       </Tab>
       <Button
@@ -79,16 +100,43 @@ export function WorkbenchHeader(props: {
   statusOpen: Signal<boolean>;
   statusActions?: Omit<SessionStatusProps, "session" | "status" | "open">;
 }) {
+  const overflow = createTabOverflow({ buttonFootprint: 34 });
+  const tabReveal = createTabReveal();
+
+  effect(() => {
+    if (props.tabs.length === 0) overflow.clearContent();
+  });
+
+  effect(() => {
+    const active = props.tabs.find((tab) => tab.active)?.id;
+    tabReveal.revealActive(active);
+  });
+
   return (
     <TitleBar class="relative h-11 min-w-0 shrink-0">
       <View class={`min-w-0 flex-1 flex-row items-center gap-1.5 pr-2 ${props.sidebarOpen ? "pl-2" : "pl-10"}`}>
         <If when={props.tabs.length > 0} else={<View class="min-w-0 flex-1" />}>
-          <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-1 pr-2">
-            <Tabs testID="workspace-tabs" orientation="horizontal" accessibilityLabel={t("workspace.tabs.label")} class="flex-row items-center gap-1">
+          <Scroll
+            horizontal
+            scrollbar={false}
+            class="min-w-0 flex-1"
+            contentClass="flex-row items-center gap-1 pr-2"
+            onLayout={({ bounds }) => overflow.onViewportLayout(bounds.size.width)}
+          >
+            <Tabs
+              testID="workspace-tabs"
+              orientation="horizontal"
+              accessibilityLabel={t("workspace.tabs.label")}
+              class="flex-row items-center gap-1"
+              onLayout={({ bounds }) => overflow.onContentLayout(bounds.size.width)}
+            >
               <Each of={props.tabs} key={(tab) => tab.id}>
                 {(tab) => (
                   <WorkspaceTabItem
                     tab={tab()}
+                    onRef={(node) => tabReveal.register(tab().id, node)}
+                    onLayoutWidth={(width) => tabReveal.onTabLayout(tab().id, width)}
+                    onCleanup={() => tabReveal.unregister(tab().id)}
                     onSelect={() => props.onSelectTab(tab().id)}
                     onClose={() => props.onCloseTab(tab().id)}
                   />
@@ -96,6 +144,18 @@ export function WorkbenchHeader(props: {
               </Each>
             </Tabs>
           </Scroll>
+        </If>
+        <If when={props.tabs.length > 0 && overflow.overflowing()}>
+          <TabOverflowMenu
+            testID="workspace-tabs-overflow"
+            itemTestID={(id) => `workspace-tab-overflow-item-${id}`}
+            label={t("workspace.tabs.allTabs")}
+            items={props.tabs}
+            renderIcon={(tab) => <WorkspaceTabIcon tab={tab} dotBorderClass="border-popover" />}
+            onSelect={(id) => {
+              tabReveal.select(id, () => props.onSelectTab(id), "center");
+            }}
+          />
         </If>
         <If when={!!props.session}>
           <If when={!!props.session?.archived}>

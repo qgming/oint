@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
 import { applyLanguage } from "../src/i18n";
+import { computeTabOverflow } from "../src/design/tab-overflow-menu";
 import { INSPECTOR_SURFACES } from "../src/inspector/inspector-panel";
 import { parseTabs, serializeTabs, truncateTabTitle } from "../src/workspace/tabs";
 import { createProjectAndSession, openApp } from "./workbench";
@@ -282,4 +283,116 @@ test("subagent tabs: CLI managed subagent has interactive bottom composer while 
   expect(expandedCliMsgLayout!.x).toBe(expandedMainLayout!.x);
   expect(expandedCliComposerLayout!.width).toBe(expandedMainComposerLayout!.width);
   expect(expandedCliComposerLayout!.x).toBe(expandedMainComposerLayout!.x);
+});
+
+test("tabs: computeTabOverflow applies button-footprint hysteresis without oscillation", () => {
+  // Fits comfortably without button.
+  expect(computeTabOverflow(false, 300, 260, 34, false)).toBe(false);
+  expect(computeTabOverflow(false, 300, 300, 34, false)).toBe(false);
+  // Exceeds available width -> turns on overflow.
+  expect(computeTabOverflow(false, 300, 305, 34, false)).toBe(true);
+  // Before viewport shrinks to account for button, stays overflowing.
+  expect(computeTabOverflow(true, 300, 305, 34, false)).toBe(true);
+  // After viewport shrinks by 34px (to 266), stays overflowing.
+  expect(computeTabOverflow(true, 266, 305, 34, true)).toBe(true);
+  // Once content fits back inside the un-shrunken 300px, hides cleanly.
+  expect(computeTabOverflow(true, 266, 298, 34, true)).toBe(false);
+  // After hiding and expanding back to 300px, stays hidden (no bounce).
+  expect(computeTabOverflow(false, 300, 298, 34, false)).toBe(false);
+});
+
+test("tabs: overflowing workspace tabs show a dropdown to the left of session status and activate & reveal the chosen tab", async () => {
+  const { app } = await openApp();
+  await createProjectAndSession(app);
+  await app.waitFor("id:workspace-tab-session:session-2");
+
+  // With only one session tab open, overflow trigger is hidden.
+  expect(app.shows("id:workspace-tabs-overflow")).toBe(false);
+
+  // Open enough sessions to overflow the workspace header tab strip.
+  for (let i = 0; i < 8; i += 1) {
+    await app.press("id:navigation-new-session-project-1");
+  }
+  await app.waitFor("id:workspace-tab-session:session-10");
+  await app.waitFor("id:workspace-tabs-overflow");
+
+  // Overflow trigger sits to the left of the session status icon.
+  const overflowLayout = app.layout("id:workspace-tabs-overflow")!;
+  const statusLayout = app.layout("id:session-status")!;
+  expect(overflowLayout.width).toBeGreaterThan(0);
+  expect(overflowLayout.clipped).toBe(false);
+  expect(overflowLayout.x + overflowLayout.width).toBeLessThanOrEqual(statusLayout.x);
+
+  // Open the dropdown and verify all tabs are listed with the active tab checked.
+  await app.press("id:workspace-tabs-overflow");
+  await app.waitFor("id:workspace-tab-overflow-item-session:session-2");
+  await app.waitFor("id:workspace-tab-overflow-item-session:session-10");
+  expect(app.accessibility("id:workspace-tab-overflow-item-session:session-10")?.checked).toBe("true");
+  expect(app.accessibility("id:workspace-tab-overflow-item-session:session-2")?.checked).toBe("false");
+
+  // Clicking the first tab activates it and reveals it inside the visible tab bar.
+  await app.press("id:workspace-tab-overflow-item-session:session-2");
+  await app.waitUntil(() => !app.shows("id:workspace-tab-overflow-item-session:session-2"));
+  await app.waitUntil(() => app.accessibility("id:workspace-tab-session:session-2")?.selected === true);
+  await app.waitUntil(() => {
+    const firstTab = app.layout("id:workspace-tab-item-session:session-2");
+    return Boolean(firstTab && firstTab.width > 0 && !firstTab.clipped);
+  });
+
+  // Closing excess tabs removes the overflow button once the remaining tabs fit.
+  for (let id = 10; id >= 4; id -= 1) {
+    await app.press(`id:workspace-tab-close-session:session-${id}`);
+  }
+  await app.waitUntil(() => !app.shows("id:workspace-tabs-overflow"));
+});
+
+test("inspector: overflowing right-sidebar tabs show a dropdown to the left of the collapse button and activate & reveal the chosen tab", async () => {
+  const { app } = await openApp();
+  await createProjectAndSession(app);
+  await app.waitFor("id:inspector-choose-files");
+
+  // No overflow trigger before tabs fill the inspector header.
+  expect(app.shows("id:inspector-tabs-overflow")).toBe(false);
+
+  // Open surfaces and a terminal until the right-sidebar tab strip overflows.
+  await app.press("id:inspector-choose-files");
+  for (const surface of ["git", "index", "kanban", "agents", "team"]) {
+    await app.press("id:inspector-add-surface");
+    await app.press(`id:inspector-add-${surface}`);
+  }
+  await app.press("id:inspector-add-surface");
+  await app.press("id:inspector-add-terminal");
+  await app.waitFor("id:inspector-tabs-overflow");
+
+  // Overflow trigger sits to the left of the collapse sidebar icon and to the right of "+".
+  const addLayout = app.layout("id:inspector-add-surface")!;
+  const overflowLayout = app.layout("id:inspector-tabs-overflow")!;
+  const collapseLayout = app.layout("id:toggle-inspector")!;
+  expect(overflowLayout.width).toBeGreaterThan(0);
+  expect(overflowLayout.clipped).toBe(false);
+  expect(addLayout.x + addLayout.width).toBeLessThanOrEqual(overflowLayout.x);
+  expect(overflowLayout.x + overflowLayout.width).toBeLessThanOrEqual(collapseLayout.x);
+
+  // Open the dropdown and verify all surfaces are listed with the active one checked.
+  await app.press("id:inspector-tabs-overflow");
+  await app.waitFor("id:inspector-tab-overflow-item-files");
+  await app.waitFor("id:inspector-tab-overflow-item-terminal-t-1");
+  expect(app.accessibility("id:inspector-tab-overflow-item-terminal-t-1")?.checked).toBe("true");
+  expect(app.accessibility("id:inspector-tab-overflow-item-files")?.checked).toBe("false");
+
+  // Clicking the first tab ("files") activates it and reveals it in the visible inspector tab bar.
+  await app.press("id:inspector-tab-overflow-item-files");
+  await app.waitUntil(() => !app.shows("id:inspector-tab-overflow-item-files"));
+  await app.waitUntil(() => app.accessibility("id:inspector-tab-files")?.selected === true);
+  await app.waitUntil(() => {
+    const firstTab = app.layout("id:inspector-tab-files");
+    return Boolean(firstTab && firstTab.width > 0 && !firstTab.clipped);
+  });
+
+  // Closing excess surfaces hides the overflow button once remaining tabs fit.
+  await app.press("id:inspector-close-terminal-t-1");
+  for (const surface of ["team", "agents", "kanban", "index", "git"]) {
+    await app.press(`id:inspector-close-${surface}`);
+  }
+  await app.waitUntil(() => !app.shows("id:inspector-tabs-overflow"));
 });

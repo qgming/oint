@@ -1,6 +1,6 @@
-import { cleanup, computed, effect, signal, untracked } from "nsh";
+import { cleanup, computed, effect, signal } from "nsh";
 import {
-  gitCommit, gitOverview, gitPatch, gitStage, gitStageAll,
+  gitCommit, gitInitRepository, gitOverview, gitPatch, gitStage, gitStageAll,
   type GitOverview,
 } from "../../workbench";
 import { changeRows, type ChangeRow } from "./changes";
@@ -11,6 +11,7 @@ export function createGitView(project: () => string, grouped: () => boolean) {
   const patch = signal("");
   const error = signal("");
   const busy = signal(false);
+  const initializing = signal(false);
   const commitMessage = signal("");
   const amend = signal(false);
   const rows = computed(() => changeRows(summary()?.files ?? [], grouped()));
@@ -75,6 +76,21 @@ export function createGitView(project: () => string, grouped: () => boolean) {
       amend.set(false);
     });
   }
+  async function initRepository() {
+    const id = project();
+    if (!id || busy() || initializing()) return;
+    initializing.set(true);
+    error.set("");
+    try {
+      await gitInitRepository(id, false);
+      const next = await gitOverview(id);
+      summary.set(next);
+    } catch (reason) {
+      error.set(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      initializing.set(false);
+    }
+  }
   function applyOverview(next: GitOverview) {
     summary.set(next);
     error.set("");
@@ -85,11 +101,11 @@ export function createGitView(project: () => string, grouped: () => boolean) {
       else back();
     }
   }
-  let previous = "";
+  let previousProject = "";
   effect(() => {
-    const key = project() + (grouped() ? "/git" : "/diff");
-    if (key === previous) return;
-    previous = key;
+    const id = project();
+    if (id === previousProject) return;
+    previousProject = id;
     queueMicrotask(() => {
       back();
       summary.set(null);
@@ -99,7 +115,7 @@ export function createGitView(project: () => string, grouped: () => boolean) {
     });
   });
   return {
-    summary, rows, selected, patch, error, busy, commitMessage, amend,
-    back, preview, refresh, stage, stageAll, commit, applyOverview, setError: error.set,
+    summary, rows, selected, patch, error, busy, initializing, commitMessage, amend,
+    back, preview, refresh, stage, stageAll, commit, initRepository, applyOverview, setError: error.set,
   };
 }

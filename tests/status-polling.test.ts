@@ -34,9 +34,10 @@ test("session status stays open and refreshes the latest session snapshot", asyn
       : session),
   };
   changed("workspace", "session-2");
-  await app.waitUntil(() => app.texts().includes("运行中的最新会话快照") && app.texts().includes("执行中"));
+  await app.waitUntil(() => app.texts().includes("运行中的最新会话快照"));
 
   expect(app.shows("id:session-status-panel")).toBe(true);
+  expect(app.shows("id:session-status-workspace")).toBe(false);
   expect(model.collaborationReads).toHaveLength(initialCollaborationReads);
   expect(model.gitRequests).toBe(initialGitRequests);
 });
@@ -59,7 +60,7 @@ test("session status preserves snapshots when a later poll fails", async () => {
   expect(app.shows("id:session-status-agent-visible-child")).toBe(true);
 });
 
-test("session status formats real Git branch upstream counts and combined changes", async () => {
+test("session status formats real Git branch upstream counts and combined changes in one row", async () => {
   const { app } = await openApp((model) => {
     Object.assign(model.git, { branch: "feature/native", upstream: "origin/feature/native", ahead: 2, behind: 3, files: [{ path: "src/main.rs", oldPath: "", index: "M", worktree: "M", conflicted: false, combined: { added: 12, removed: 4, binary: false } }] });
   });
@@ -67,8 +68,11 @@ test("session status formats real Git branch upstream counts and combined change
   await app.press("id:session-status");
   await app.waitFor("id:session-status-branch");
   expect(app.texts()).toContain("feature/native");
-  expect(app.texts()).toContain("origin/feature/native ↑2 ↓3");
-  expect(app.accessibility("id:session-status-diff")?.label).toBe("差异: +12 −4");
+  expect(app.texts()).toContain("↑2 ↓3");
+  expect(app.shows("id:session-status-diff")).toBe(true);
+  expect(app.texts()).toContain("+12");
+  expect(app.texts()).toContain("−4");
+  expect(app.accessibility("id:session-status-branch")?.label).toBe("feature/native (+12 −4)");
 });
 
 test("session status displays only the final segment of qualified agent names", () => {
@@ -163,6 +167,7 @@ test("session status hides Git branch, diff, and missing-repo error when project
   await app.press("id:session-status");
   await app.waitFor("id:session-status-panel");
   await app.waitUntil(() => model.gitRequests > 0);
+  await app.waitFor("id:session-status-empty");
   expect(app.shows("id:session-status-branch")).toBe(false);
   expect(app.shows("id:session-status-diff")).toBe(false);
   expect(app.shows("id:session-status-git-error")).toBe(false);

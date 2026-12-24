@@ -20,6 +20,7 @@
     "newSession": { "en": "New conversation", "zh-CN": "新会话" },
     "tabs": {
       "label": { "en": "Workspace tabs", "zh-CN": "工作区标签页" },
+      "allTabs": { "en": "All tabs", "zh-CN": "所有标签页" },
       "close": { "en": "Close tab: %{title}", "zh-CN": "关闭标签页：%{title}" },
       "agentDetail": { "en": "Subagent", "zh-CN": "子智能体" }
     },
@@ -33,6 +34,8 @@
     },
     "status": {
       "title": { "en": "Conversation status", "zh-CN": "会话状态" },
+      "empty": { "en": "No active status or changes", "zh-CN": "当前会话暂无活跃状态或变更" },
+      "branchWithDiff": { "en": "%{branch} (+%{added} −%{removed})", "zh-CN": "%{branch} (+%{added} −%{removed})" },
       "explorer": { "en": "File explorer", "zh-CN": "文件资源管理器" },
       "detachedHead": { "en": "Detached HEAD", "zh-CN": "分离的 HEAD" },
       "runningCount": { "en": "%{count} running", "zh-CN": "%{count} 个运行中" },

@@ -42,7 +42,6 @@ export function createWorkspace() {
   const settingsOpen = signal(false);
   const selectedSession = signal(EMPTY);
   const selectedProject = signal(EMPTY);
-  const search = signal(EMPTY);
   const searchOpen = signal(false);
   const draft = signal(EMPTY);
   const drafts = signal<Record<string, string>>({});
@@ -1033,7 +1032,7 @@ export function createWorkspace() {
     tabs, activeTabId, activeTab, selectTab, closeTab,
     openPendingSessionTab, openKanbanBoardTab, openAgentDetailTab, openNativeAgentTab,
     inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
-    sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, search, searchOpen, archivedView,
+    sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, searchOpen, archivedView,
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, confirmDeleteBoard, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,

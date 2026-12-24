@@ -253,11 +253,26 @@ export function FilesSurface(props: SurfaceProps) {
         <Icon name="refresh" size={15} />
       </Button>
     </View>}
-    {!!directoryPath() && !activeFilePath() && <View class="shrink-0 flex-row items-center gap-1 border-b border-border px-2 py-1">
-      <Button testID="inspector-files-parent" class={ICON_BUTTON} accessibilityLabel={t().parent} tooltip={<Hint text={t().parent} />} disabled={p.fileBusy() || imageBusy()} onPress={goParent}>
-        <Icon name="chevronLeft" size={16} />
+    {!activeFilePath() && p.project() && <View class="min-h-10 min-w-0 shrink-0 flex-row items-center gap-1 border-b border-border px-2">
+      {!!directoryPath() && (
+        <Button testID="inspector-files-parent" class={ICON_BUTTON} accessibilityLabel={t().parent} tooltip={<Hint text={t().parent} />} disabled={p.fileBusy() || imageBusy()} onPress={goParent}>
+          <Icon name="chevronLeft" size={16} />
+        </Button>
+      )}
+      <Button
+        testID="inspector-files-open-explorer"
+        class="min-h-7 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md px-1.5 text-left text-foreground hover:bg-accent focus-visible:bg-accent"
+        accessibilityLabel={`${translate("inspector.files.openInExplorer")}: ${p.project()!.path}`}
+        tooltip={<Hint text={`${translate("inspector.files.openInExplorer")} · ${p.project()!.path}`} />}
+        onPress={() => {
+          const project = p.project();
+          if (project) p.onOpenInExplorer?.(project.id);
+        }}
+      >
+        <Icon name="folderOpen" size={14} class="shrink-0 text-muted-foreground" />
+        <Text class="min-w-0 flex-1 truncate text-xs font-medium">{directoryPath() || p.project()!.name}</Text>
+        <Icon name="external" size={12} class="shrink-0 text-muted-foreground" />
       </Button>
-      <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">{directoryPath()}</Text>
     </View>}
     {!p.project() ? (
       <InspectorEmptyState icon="inspectorFiles" message={t().noProject} />

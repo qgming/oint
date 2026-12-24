@@ -2,14 +2,13 @@ import { computed, effect, linkedSignal, Scroll, Text, View, type Signal } from 
 import { Button, Popover } from "nsh/base";
 import { collaborationCopy, collaborationStatus } from "../../collaboration/copy";
 import { currentLanguage, t } from "../../i18n";
-import { backendLabel } from "../../configuration";
-import { AgentIcon, Icon } from "../../design/icons";
+import { Icon } from "../../design/icons";
 import { ICON_BUTTON } from "../../design/controls";
 import type { KanbanBoard, PersistentStatus, Project, Session, SessionTodoItem } from "../../workbench";
 import { kanbanStatusMeta } from "../../kanban/kanban-status";
 import { createStatusView } from "./controller";
 import { statusActive, statusAgents } from "./agents";
-import { StatusAgentRow, StatusDiffRow, StatusDot, StatusRow } from "./rows";
+import { StatusAgentRow, StatusGitRow, StatusRow } from "./rows";
 import { Hint } from "../../design/hint";
 
 function formatCompactDuration(seconds: number): string {
@@ -146,8 +145,6 @@ export interface SessionStatusProps {
   open: Signal<boolean>;
   project?: Project;
   kanbanBoard?: KanbanBoard;
-  onOpenWorkspace(): void;
-  onOpenDiff(): void;
   onOpenGit(): void;
   onOpenKanban?(): void;
   onOpenAgents(agentId?: string): void;
@@ -168,14 +165,19 @@ export function SessionStatus(props: SessionStatusProps) {
     return () => clearInterval(timer);
   });
   const hasGit = computed(() => view.git() != null);
-  const branch = () => view.git()?.detached ? "HEAD" : view.git()?.branch ?? "";
+  const branch = () => view.git()?.detached ? "HEAD" : view.git()?.branch || "HEAD";
   const sync = () => [view.git()?.ahead ? "↑" + view.git()!.ahead : "", view.git()?.behind ? "↓" + view.git()!.behind : ""].filter(Boolean).join(" ");
-  const gitDetail = () => [view.git()?.upstream ?? "", sync()].filter(Boolean).join(" ");
+  const hasDiffChanges = computed(() => (view.git()?.files.length ?? 0) > 0 || view.changes().added > 0 || view.changes().removed > 0);
+  const gitTooltip = () => [
+    view.git()?.detached ? t("workspace.status.detachedHead") : "",
+    branch(),
+    [view.git()?.upstream ?? "", sync()].filter(Boolean).join(" "),
+    hasDiffChanges() ? `+${view.changes().added} −${view.changes().removed}` : "",
+  ].filter(Boolean).join(" · ");
   const visibleGitError = computed(() => {
     const error = view.gitError();
     return error && !isMissingGitRepoError(error) ? error : "";
   });
-  const status = () => props.session.status;
   const isPersistentMode = computed(() => props.session.sessionMode === "persistent");
   const persistentState = computed<PersistentStatus | null>(() => {
     if (!isPersistentMode()) return null;
@@ -212,20 +214,47 @@ export function SessionStatus(props: SessionStatusProps) {
     return (view.persistent()?.todos ?? []).filter((item) => item.content.trim().length > 0);
   });
   const todoCompletedCount = computed(() => todoItems().filter((item) => item.status === "completed").length);
+  const hasAnyContent = computed(() =>
+    (!!props.kanbanBoard && !!props.onOpenKanban)
+    || !!group()?.swarm
+    || hasGit()
+    || !!visibleGitError()
+    || !!view.groupError()
+    || persistentState() != null
+    || todoItems().length > 0
+    || agents().length > 0,
+  );
   const click = (action: () => void) => { open.set(false); action(); };
   return <Popover open={open()} onOpenChange={({ open: value, reason }) => {
     if (!value && reason === "focus") return;
     open.set(value);
   }} placement="bottom" align="end" offset={12} margin={12}
     popupClass="w-[292px] rounded-xl border border-border bg-sidebar p-1.5 text-foreground shadow-xl"
-    trigger={<Button testID="session-status" class={ICON_BUTTON} accessibilityLabel={t("workspace.status.title")} tooltip={<Hint text={t("workspace.status.title")} />}><Icon name="squareMenu" size={16} /></Button>}>
+    trigger={
+      <Button
+        testID="session-status"
+        expanded={open()}
+        class={`${ICON_BUTTON} ${open() ? "bg-accent text-foreground" : ""}`}
+        accessibilityLabel={t("workspace.status.title")}
+        tooltip={<Hint text={t("workspace.status.title")} />}
+      >
+        <Icon name="squareMenu" size={16} />
+      </Button>
+    }>
     <Scroll testID="session-status-panel" accessibilityLabel={t("workspace.status.title")} class="max-h-[520px] min-w-0" contentClass="gap-0.5">
-      <View class="min-h-[30px] min-w-0 flex-row items-center gap-2 px-1.5 py-1"><AgentIcon backend={props.session.backend} size={16} /><Text class="min-w-0 flex-1 text-xs">{backendLabel(props.session.backend)}</Text><StatusDot status={status()} /><Text testID="session-status-label" class="text-[11px] text-muted-foreground">{collaborationStatus(status(), text)}</Text></View>
       <If when={!!props.kanbanBoard && !!props.onOpenKanban}><StatusRow testID="session-status-kanban" icon="kanban" label={props.kanbanBoard!.title || t("navigation.kanban")} value={kanbanStatusMeta(props.kanbanBoard!.status).label} onPress={() => click(props.onOpenKanban!)} /></If>
       <If when={!!group()?.swarm}><StatusRow testID="session-status-team" icon="usersRound" label={text.team} status={group()!.swarm!.status} value={collaborationStatus(group()!.swarm!.status, text)} onPress={() => click(props.onOpenTeam)} /></If>
-      <StatusRow testID="session-status-workspace" icon="folderOpen" label={t("workspace.status.explorer")} onPress={() => click(props.onOpenWorkspace)} />
-      <If when={hasGit() && !!branch()}><StatusRow testID="session-status-branch" icon="gitBranch" label={branch()} value={gitDetail()} tooltip={[view.git()?.detached ? t("workspace.status.detachedHead") : "", branch(), gitDetail()].filter(Boolean).join(" · ")} onPress={() => click(props.onOpenGit)} /></If>
-      <If when={hasGit()}><StatusDiffRow loaded={true} added={view.changes().added} removed={view.changes().removed} onPress={() => click(props.onOpenDiff)} /></If>
+      <If when={hasGit()}>
+        <StatusGitRow
+          branch={branch()}
+          sync={sync()}
+          added={view.changes().added}
+          removed={view.changes().removed}
+          hasChanges={hasDiffChanges()}
+          tooltip={gitTooltip()}
+          onPress={() => click(props.onOpenGit)}
+        />
+      </If>
       <If when={!!visibleGitError()}><Text testID="session-status-git-error" class="px-1.5 py-1 text-[11px] leading-4 text-muted-foreground">{visibleGitError()}</Text></If>
       <If when={!!view.groupError()}><Text testID="session-status-group-error" class="px-1.5 py-1 text-[11px] leading-4 text-destructive">{view.groupError()}</Text></If>
       <If when={persistentState() != null}><View testID="session-status-persistent-section" class="mt-1">
@@ -246,6 +275,9 @@ export function SessionStatus(props: SessionStatusProps) {
         <View class="mb-1 min-h-6 flex-row items-center px-1.5"><Text class="min-w-0 flex-1 text-[11px] text-muted-foreground">{text.agents} · {running() ? t("workspace.status.runningCount", { count: running() }) : t("workspace.status.totalCount", { count: agents().length })}</Text><Button testID="session-status-all-agents" class="h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent" accessibilityLabel={t("workspace.status.showAllAgents")} onPress={() => click(() => props.onOpenAgents())}><Icon name="more" size={14} /></Button></View>
         <Scroll class="max-h-56"><Each of={agents()} key={(agent) => agent.selection}>{(agent) => <StatusAgentRow agent={agent()} now={now()} onPress={() => click(() => agent().member ? props.onOpenTeam() : props.onOpenAgents(agent().selection))} />}</Each></Scroll>
       </View></If>
+      <If when={view.loaded() && !hasAnyContent()}>
+        <Text testID="session-status-empty" class="px-2 py-2.5 text-center text-[11px] text-muted-foreground">{t("workspace.status.empty")}</Text>
+      </If>
     </Scroll>
   </Popover>;
 }

@@ -29,9 +29,37 @@ export function StatusAgentRow(props: { agent: StatusAgent; now: number; onPress
   </Button>;
 }
 
-export function StatusDiffRow(props: { loaded: boolean; added: number; removed: number; onPress(): void }) {
-  return <Button testID="session-status-diff" class={STATUS_ROW} accessibilityLabel={props.loaded ? t("workspace.status.diffValue", { added: props.added, removed: props.removed }) : t("workspace.status.diff")} onPress={props.onPress}>
-    <Icon name="fileDiff" size={16} class="text-muted-foreground" /><Text class="min-w-0 flex-1">{t("workspace.status.diff")}</Text>
-    {props.loaded ? <View class="flex-row gap-1.5"><Text class="text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400">+{props.added}</Text><Text class="text-[11px] tabular-nums text-destructive">−{props.removed}</Text></View> : <Text class="text-[11px] text-muted-foreground">—</Text>}
-  </Button>;
+export function StatusGitRow(props: {
+  branch: string;
+  sync?: string;
+  added: number;
+  removed: number;
+  hasChanges: boolean;
+  tooltip?: string;
+  onPress(): void;
+}) {
+  const accessibilityLabel = () => props.hasChanges
+    ? t("workspace.status.branchWithDiff", { branch: props.branch, added: props.added, removed: props.removed })
+    : props.branch;
+  return (
+    <Button
+      testID="session-status-branch"
+      class={STATUS_ROW}
+      accessibilityLabel={accessibilityLabel()}
+      tooltip={<Hint text={props.tooltip} />}
+      onPress={props.onPress}
+    >
+      <Icon name="gitBranch" size={16} class="text-muted-foreground" />
+      <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+        <Text class="min-w-0 shrink line-clamp-1 text-xs">{props.branch}</Text>
+        {!!props.sync && <Text class="shrink-0 text-[11px] tabular-nums text-muted-foreground">{props.sync}</Text>}
+      </View>
+      {props.hasChanges && (
+        <View testID="session-status-diff" class="shrink-0 flex-row items-center gap-1.5">
+          <Text class="text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400">+{props.added}</Text>
+          <Text class="text-[11px] tabular-nums text-destructive">−{props.removed}</Text>
+        </View>
+      )}
+    </Button>
+  );
 }

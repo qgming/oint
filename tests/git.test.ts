@@ -4,7 +4,7 @@ import { createProjectAndSession, openApp } from "./workbench";
 const changed = { path: "src/a.ts", oldPath: "", index: "M", worktree: "M", conflicted: false,
   changes: { added: 2, removed: 1, binary: false }, staged: { added: 4, removed: 0, binary: false } };
 
-test("Git and Diff load on demand and keep index, working tree and combined previews separate", async () => {
+test("Unified Git surface loads on demand and toggles between grouped and flat diff without refetching", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
   expect(model.gitRequests).toBe(0);
@@ -13,6 +13,7 @@ test("Git and Diff load on demand and keep index, working tree and combined prev
   await app.waitFor("id:git-file-staged-src/a.ts");
   expect(model.gitRequests).toBe(1);
   expect(model.patches).toHaveLength(0);
+  expect(app.shows("id:git-totals")).toBe(true);
   await app.press("id:git-file-staged-src/a.ts");
   await app.waitFor("id:git-patch");
   await app.waitFor("id:git-prev-hunk");
@@ -25,13 +26,27 @@ test("Git and Diff load on demand and keep index, working tree and combined prev
   expect(app.shows("id:git-next-hunk")).toBe(false);
   await app.press("id:git-file-changes-src/a.ts");
   await app.waitFor("id:git-patch");
-  await app.press("id:inspector-add-surface");
-  await app.press("id:inspector-add-diff");
+  await app.press("id:git-back");
+  await app.press("id:git-view-mode");
+  await app.waitFor("id:git-file-combined-src/a.ts");
+  expect(model.gitRequests).toBe(1);
+  expect(app.shows("id:git-commit-message")).toBe(false);
   await app.press("id:git-file-combined-src/a.ts");
   await app.waitFor("id:git-patch");
   await app.press("id:git-refresh");
   await app.waitUntil(() => model.patches.length === 4);
   expect(model.patches).toEqual(["staged", "changes", "combined", "combined"]);
+});
+
+test("Git offers one-click repository initialization when the project is not a Git repository", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  model.gitError = "无法打开 Git 仓库，请检查项目目录和访问权限。";
+  await app.press("id:inspector-choose-git");
+  await app.waitFor("id:git-init-repo");
+  await app.press("id:git-init-repo");
+  await app.waitUntil(() => !app.shows("id:git-init-repo"));
+  await app.waitFor("id:git-branch-trigger");
 });
 
 test("Git reloads after error and stages only the explicitly selected path", async () => {

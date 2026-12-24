@@ -62,6 +62,7 @@ export function fakeWorkbench() {
     kanbanBoards: [] as KanbanBoard[],
     patches: [] as string[],
     stages: [] as [string, string, boolean][],
+    openedFolders: [] as string[],
     files: new Map<string, string>(),
     preferences: savedPreferences,
     searchCredentials: new Map<string, string>(),
@@ -408,7 +409,10 @@ export function fakeWorkbench() {
       "Workbench.terminalWrite": () => true,
       "Workbench.terminalResize": () => true,
       "Workbench.terminalClose": () => true,
-      "Workbench.openProjectFolder": async () => true,
+      "Workbench.openProjectFolder": async (projectId: string) => {
+        model.openedFolders.push(projectId);
+        return true;
+      },
       "Workbench.messages": async (sessionId: string, before?: number) => getPage(sessionId, before),
       "Workbench.nativeTranscriptPage": async (owner: string, backend: string, agent: string, before?: number) => {
         model.nativeTranscriptRequests.push({ owner, backend, agent, before });
@@ -491,6 +495,7 @@ export function fakeWorkbench() {
         const project = model.overview.projects.find((item) => item.id === projectId);
         const probe: GitRepoProbe = { isGitRepo: true, unborn: false, gitRoot: project?.path ?? "", branch: "main", headCommit: "init0001", subprojectPrefix: "" };
         model.gitProbes.set(projectId, probe);
+        model.gitError = "";
         changed();
         return probe;
       },

@@ -131,7 +131,7 @@ for (const width of [860, 1180, 1600]) {
     await app.press("id:toggle-inspector");
     checkInspector();
     if (!app.shows("id:inspector-header")) await app.press("id:toggle-inspector");
-    for (const surface of ["files", "diff", "git", "agents", "team"]) {
+    for (const surface of ["files", "git", "index", "agents", "team"]) {
       await app.press("id:inspector-add-surface");
       await app.press(`id:inspector-add-${surface}`);
       checkInspector();

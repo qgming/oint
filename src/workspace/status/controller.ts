@@ -10,8 +10,11 @@ export function createStatusView(open: () => boolean, session: () => Session) {
   const persistent = signal<PersistentStatus | null>(null);
   const gitError = signal("");
   const groupError = signal("");
+  const loaded = signal(false);
   const sessionId = computed(() => open() ? session().id : "");
   const projectId = computed(() => open() ? session().projectId : "");
+  let lastSessionId = "";
+  let lastProjectId = "";
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => { generation++; if (timer) clearTimeout(timer); });
@@ -20,6 +23,10 @@ export function createStatusView(open: () => boolean, session: () => Session) {
     if (!visible) return;
     const currentSessionId = sessionId();
     const currentProjectId = projectId();
+    const sessionChanged = currentSessionId !== lastSessionId;
+    const projectChanged = currentProjectId !== lastProjectId;
+    lastSessionId = currentSessionId;
+    lastProjectId = currentProjectId;
     const token = ++generation;
     let active = true;
     async function refresh() {
@@ -45,11 +52,18 @@ export function createStatusView(open: () => boolean, session: () => Session) {
         ),
       ]);
       if (!active || token !== generation) return;
+      loaded.set(true);
       timer = setTimeout(() => { timer = undefined; void refresh(); }, STATUS_POLL_MS);
     }
     queueMicrotask(() => {
       if (!active || token !== generation) return;
-      batch(() => { git.set(null); group.set(null); persistent.set(null); gitError.set(""); groupError.set(""); });
+      if (sessionChanged || projectChanged) {
+        batch(() => {
+          if (projectChanged) { git.set(null); gitError.set(""); }
+          if (sessionChanged) { group.set(null); persistent.set(null); groupError.set(""); }
+          loaded.set(false);
+        });
+      }
       void refresh();
     });
     return () => { active = false; generation++; if (timer) clearTimeout(timer); timer = undefined; };
@@ -58,5 +72,5 @@ export function createStatusView(open: () => boolean, session: () => Session) {
     const stats = (git()?.files ?? []).map((file) => file.combined ?? file.staged ?? file.changes).filter((item) => item != null);
     return { added: stats.reduce((sum, item) => sum + item.added, 0), removed: stats.reduce((sum, item) => sum + item.removed, 0) };
   };
-  return { git, group, persistent, gitError, groupError, changes };
+  return { git, group, persistent, gitError, groupError, loaded, changes };
 }

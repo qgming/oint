@@ -9,6 +9,7 @@ import { createConversationRows, type ConversationRow } from "./src/conversation
 import { InspectorPanel } from "./src/inspector/inspector-panel";
 import { currentLanguage, t } from "./src/i18n";
 import { ConfirmationDialog, ProjectEditDialog, SessionRenameDialog } from "./src/navigation/edit-dialogs";
+import { SessionSearchModal } from "./src/navigation/session-search-modal";
 import { SettingsDialog } from "./src/settings/settings-dialog";
 import { AnimatedWorkbenchPanels } from "./src/design/animated-panels";
 import { FOCUS, QUIET_BUTTON } from "./src/design/controls";
@@ -45,7 +46,7 @@ function App() {
     tabs, activeTabId, activeTab, selectTab, closeTab,
     openKanbanBoardTab, openAgentDetailTab, openNativeAgentTab,
     inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
-    sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, search, searchOpen, archivedView,
+    sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, searchOpen, archivedView,
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, confirmDeleteBoard, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
@@ -90,7 +91,7 @@ function App() {
   };
   effect(() => { selectedSession(); resetMessageScroll(); });
 
-  const modalOpen = () => settingsOpen() || confirmation() || editTarget();
+  const modalOpen = () => settingsOpen() || searchOpen() || confirmation() || editTarget();
   // Ctrl+B / Cmd+B toggles the left navigation sidebar; Ctrl+Shift+B / Cmd+Shift+B toggles the right inspector.
   keymap.bind("mod+b", () => {
     if (modalOpen()) return;
@@ -113,9 +114,12 @@ function App() {
     void addProjectFromPicker();
   }, { when: "notEditing" });
   keymap.bind("mod+shift+f", () => {
-    if (modalOpen()) return;
-    setSidebarOpen(true);
-    searchOpen.set(true);
+    if (settingsOpen() || confirmation() || editTarget()) return;
+    searchOpen.set(!searchOpen());
+  }, { when: "notEditing" });
+  keymap.bind("mod+k", () => {
+    if (settingsOpen() || confirmation() || editTarget()) return;
+    searchOpen.set(!searchOpen());
   }, { when: "notEditing" });
   keymap.bind("mod+,", () => {
     if (confirmation() || editTarget()) return;
@@ -286,7 +290,6 @@ function App() {
             sessions={sessions()}
             selectedProjectId={currentProjectId()}
             selectedSessionId={selectedSession()}
-            searchQuery={search()}
             searchOpen={searchOpen()}
             expandedProjectIds={expanded()}
             settingsOpen={settingsOpen()}
@@ -295,7 +298,6 @@ function App() {
             updateHint={updateHint()}
             onUpdatePress={() => { if (appUpdater.status() === "readyOnQuit") settingsOpen.set(true); else if (appUpdater.update()) void appUpdater.download(); }}
             onAcknowledgeSession={acknowledgeSession}
-            onSearchQueryChange={(value) => search.set(value)}
             onSearchOpenChange={(value) => searchOpen.set(value)}
             onExpandedProjectsChange={(value) => saveExpanded(new Set(value))}
             onSelectProject={(id) => { selectedProject.set(id); selectFileProject(id); }}
@@ -348,6 +350,7 @@ function App() {
             fileError={fileError}
             onOpenDirectory={openFiles}
             onOpenFile={selectFile}
+            onOpenInExplorer={(projectId) => { void openProjectFolderInShell(projectId); }}
             onClearPreview={() => preview.set(null)}
             onOpenAgentTab={openAgentDetailTab}
             onOpenNativeAgentTab={openNativeAgentTab}
@@ -374,8 +377,6 @@ function App() {
             showSidebar={() => setSidebarOpen(true)}
             showInspector={() => setInspectorOpen(true)}
             statusActions={{ project: currentProject(), kanbanBoard: sessionKanbanBoard(),
-              onOpenWorkspace: () => { if (currentProject()) void openProjectFolderInShell(currentProject()!.id); },
-              onOpenDiff: () => { if (currentProject()) selectFileProject(currentProject()!.id); showSurface("diff"); },
               onOpenGit: () => { if (currentProject()) selectFileProject(currentProject()!.id); showSurface("git"); },
               onOpenKanban: () => showSurface("kanban"),
               onOpenAgents: inspectAgent, onOpenTeam: () => showSurface("team") }} />
@@ -384,7 +385,7 @@ function App() {
             <EmptyWorkspaceScreen
               onNewSession={() => { void newSession(currentProjectId()); }}
               onAddProject={() => { void addProjectFromPicker(); }}
-              onSearchSessions={() => { setSidebarOpen(true); searchOpen.set(true); }}
+              onSearchSessions={() => { searchOpen.set(true); }}
               onToggleSidebar={() => setSidebarOpen(!sidebarOpen())}
               onToggleInspector={() => setInspectorOpen(!inspectorOpen())}
               onOpenSettings={() => settingsOpen.set(true)}
@@ -540,6 +541,17 @@ function App() {
         onOpenSession={(id) => { settingsOpen.set(false); chooseSession(id); }}
         version={appInfo().version ?? undefined}
         updater={appUpdater}
+      />
+      <SessionSearchModal
+        open={searchOpen}
+        sessions={sessions}
+        projects={projects}
+        selectedSessionId={selectedSession}
+        sessionNotices={sessionNotices}
+        hiddenSessionIds={moduleSessionIds}
+        onSelectSession={chooseSession}
+        onAcknowledgeSession={acknowledgeSession}
+        onClose={() => searchOpen.set(false)}
       />
       <ConfirmationDialog confirmation={confirmation} onConfirm={remove} onClose={() => confirmation.set(null)} />
     </View>
