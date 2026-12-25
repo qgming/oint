@@ -445,7 +445,8 @@ test("FinalProcess renders clean duration trigger without a left vertical border
     msg("r1", 2, "reasoning", "先阅读文档并修改代码。"),
     msg("t1", 3, "tool", "README content", { toolName: "read_file", toolStatus: "completed", toolInput: readInput, toolInputBytes: readInput.length }),
     msg("t2", 4, "tool", "ok", { toolName: "edit_file", toolStatus: "completed", toolInput: editInput, toolInputBytes: editInput.length }),
-    msg("a1", 5, "assistant", "样式已按旧版复刻完成。"),
+    msg("blank", 5, "assistant", " "),
+    msg("a1", 6, "assistant", "样式已按旧版复刻完成。"),
   ]);
   await app.press("id:navigation-project-session-session-2");
   await app.waitFor("id:process-turn-1");

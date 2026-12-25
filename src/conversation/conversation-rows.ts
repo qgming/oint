@@ -31,6 +31,10 @@ interface MessageIndexes {
 const INTERNAL_MESSAGE = /(?:^|\n)\[Oint (?:子智能体结果|子代理结果|团队消息|team messages|蜂群|Swarm)/;
 const SWARM_WAKE_MESSAGE = /(?:^|\n)\[Oint (?:蜂群唤醒 \/ swarm wake|蜂群成员入职 \/ swarm member onboarding)\]/;
 
+function isBlankAssistant(message: Message): boolean {
+  return message.role === "assistant" && !message.textTruncated && message.text.trim() === "";
+}
+
 function parseSwarmWakeMessage(message: Message): ConversationMessage {
   const onboarding = message.text.includes("[Oint 蜂群成员入职 / swarm member onboarding]");
   const boardSplit = message.text.split(/---\s*蜂群共享看板增量\s*---/);
@@ -199,8 +203,9 @@ export function conversationRows(messages: Message[], activeTurnId?: string | nu
     if (letter.kind !== "receipt" && indexes.turns.has(letter.turn)) internalTurns.add(letter.turn);
     if (letter.kind === "receipt" && indexes.internalTurns.has(letter.turn)) standaloneReceiptTurns.add(letter.turn);
   }
-  const filtered = standaloneReceiptTurns.size || internalTurns.size
-    ? messages.filter((message) => !standaloneReceiptTurns.has(message.turnId) && !(message.role === "user" && message.turnId && internalTurns.has(message.turnId))) : messages;
+  const filtered = (standaloneReceiptTurns.size || internalTurns.size
+    ? messages.filter((message) => !standaloneReceiptTurns.has(message.turnId) && !(message.role === "user" && message.turnId && internalTurns.has(message.turnId)))
+    : messages).filter((message) => !isBlankAssistant(message));
   const hasSwarmWake = filtered.some((message) => message.role === "user" && SWARM_WAKE_MESSAGE.test(message.text));
   const visibleMessages: ConversationMessage[] = hasSwarmWake
     ? filtered.map((message) => (message.role === "user" && SWARM_WAKE_MESSAGE.test(message.text) ? parseSwarmWakeMessage(message) : message))

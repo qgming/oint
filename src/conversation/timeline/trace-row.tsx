@@ -521,14 +521,15 @@ type TimelineGroup =
 
 function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
   const groups: TimelineGroup[] = [];
-  for (let index = 0; index < steps.length; index++) {
-    const step = steps[index]!;
+  const visibleSteps = steps.filter((step) => !(step.role === "assistant" && !step.textTruncated && step.text.trim() === ""));
+  for (let index = 0; index < visibleSteps.length; index++) {
+    const step = visibleSteps[index]!;
     if (step.role === "reasoning") {
       const reasoning: ConversationMessage[] = [step];
-      while (steps[index + 1]?.role === "reasoning") {
-        reasoning.push(steps[++index]!);
+      while (visibleSteps[index + 1]?.role === "reasoning") {
+        reasoning.push(visibleSteps[++index]!);
       }
-      groups.push({ kind: "reasoning", messages: reasoning, isLast: index === steps.length - 1 });
+      groups.push({ kind: "reasoning", messages: reasoning, isLast: index === visibleSteps.length - 1 });
       continue;
     }
     if (step.role === "assistant" || step.role === "error") {
@@ -547,13 +548,13 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
     }
     const tools: ConversationMessage[] = [step];
     while (
-      steps[index + 1] &&
-      steps[index + 1]!.role !== "reasoning" &&
-      steps[index + 1]!.role !== "assistant" &&
-      steps[index + 1]!.role !== "error" &&
-      !isStandalone(steps[index + 1]!)
+      visibleSteps[index + 1] &&
+      visibleSteps[index + 1]!.role !== "reasoning" &&
+      visibleSteps[index + 1]!.role !== "assistant" &&
+      visibleSteps[index + 1]!.role !== "error" &&
+      !isStandalone(visibleSteps[index + 1]!)
     ) {
-      tools.push(steps[++index]!);
+      tools.push(visibleSteps[++index]!);
     }
     if (tools.length > 1) groups.push({ kind: "tools", messages: tools });
     else groups.push({ kind: "single", message: step });

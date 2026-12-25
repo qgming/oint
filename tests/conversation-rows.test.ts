@@ -101,6 +101,18 @@ test("groups turn activity under the final response without duplicating answer t
   expect(rows[1].process.map((entry) => entry.id)).toEqual(["reason", "read"]);
 });
 
+test("ignores complete whitespace assistant blocks between tools", () => {
+  const rows = conversationRows([
+    message("user", "user"),
+    message("read", "tool"),
+    message("blank", "assistant", { text: " ", textBytes: 1 }),
+    message("edit", "tool"),
+    message("answer", "assistant"),
+  ]);
+  expect(rows).toHaveLength(2);
+  expect(rows[1]!.process.map((entry) => entry.id)).toEqual(["read", "edit"]);
+});
+
 test("keeps a streaming tool turn together and adds an activity row before the first assistant token", () => {
   const rows = conversationRows([
     message("user", "user", { turnStatus: "running", turnFinishedAt: null }),
