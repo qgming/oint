@@ -6,9 +6,19 @@ const request = require("./bridge.cjs")(configuration);
 const tools = JSON.parse(readFileSync(new URL("./tools.json", import.meta.url), "utf8"));
 
 export default function install(pi) {
-  const exempt = new Set(tools.map(tool => tool.name));
+  const published = new Set(tools.map(tool => tool.name));
+  const available = new Set(configuration.availableTools || []);
+  const isGateway = name => name === "oint_tools"
+    || name === "mcp__oint__oint_tools"
+    || name === "oint__oint_tools";
   if (configuration.restricted) pi.on("tool_call", async (event, context) => {
-    if (exempt.has(event.toolName)) return;
+    if (isGateway(event.toolName)) {
+      const input = event.input;
+      if (!published.has("oint_tools") || !["list", "describe", "call"].includes(input?.op)
+        || (input.op === "call" && !available.has(input.tool))) {
+        return { block: true, reason: "Oint 工具不可用或请求格式无效。" };
+      }
+    } else if (published.has(event.toolName)) return;
     try {
       const result = await request("/permission", {
         requestId: require("node:crypto").randomUUID(),

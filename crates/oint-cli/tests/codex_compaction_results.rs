@@ -1,4 +1,4 @@
-use oint_cli::{Backend, NativeEvent, Protocol, ProtocolOptions};
+use oint_cli::{Backend, NativeEvent, Protocol, ProtocolOptions, TurnStatus, bridge::BridgeConfig};
 use serde_json::json;
 
 fn protocol() -> Protocol {
@@ -6,6 +6,28 @@ fn protocol() -> Protocol {
         Backend::Codex,
         ProtocolOptions {
             native_cli_version: Some("1.0".into()),
+            ..ProtocolOptions::default()
+        },
+    );
+    let init = native.initialize().unwrap().outbound.remove(0);
+    native.ingest(json!({"id":init["id"],"result":{}})).unwrap();
+    let start = native.start("D:/project").unwrap();
+    native
+        .ingest(json!({"id":start.outbound[0]["id"],"result":{"thread":{"id":"root"}}}))
+        .unwrap();
+    native.prompt("Continue the task.").unwrap();
+    native
+}
+
+fn protocol_with_bridge() -> Protocol {
+    let mut native = Protocol::new(
+        Backend::Codex,
+        ProtocolOptions {
+            native_cli_version: Some("1.0".into()),
+            bridge: Some(BridgeConfig {
+                endpoint: "http://127.0.0.1:1".into(),
+                token: "test-token".into(),
+            }),
             ..ProtocolOptions::default()
         },
     );
@@ -152,4 +174,237 @@ fn codex_raw_compaction_type_item_and_post_turn_compaction_preserve_summary_and_
     assert_eq!(post_turn.len(), 1);
     assert_eq!(post_turn[0].1, "completed");
     assert_eq!(post_turn[0].2.as_deref(), Some("Post-turn summary."));
+}
+
+#[test]
+fn codex_incomplete_turn_surfaces_structured_output_limit_reason() {
+    let mut native = protocol();
+    let output = native
+        .ingest(json!({
+            "method": "turn/completed",
+            "params": {
+                "turn": {
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"}
+                }
+            }
+        }))
+        .unwrap();
+
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::TurnCompleted {
+            status: TurnStatus::Interrupted,
+            detail: Some(detail),
+        } if detail.contains("max_output_tokens")
+    )));
+}
+
+#[test]
+fn codex_output_limit_failed_turn_is_interrupted_and_preserves_failure_reason() {
+    let turn = json!({
+        "status": "failed",
+        "error": {"message": "Incomplete response returned"},
+        "incompleteDetails": {"reason": "max_output_tokens"}
+    });
+
+    let mut native = protocol();
+    let output = native
+        .ingest(json!({
+            "method": "turn/completed",
+            "params": {"turn": turn}
+        }))
+        .unwrap();
+
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::TurnCompleted {
+            status: TurnStatus::Interrupted,
+            detail: Some(detail),
+        } if detail.contains("Incomplete response returned") && detail.contains("max_output_tokens")
+    )));
+}
+
+#[test]
+fn codex_other_failed_turns_remain_errors() {
+    let mut native = protocol();
+    let output = native
+        .ingest(json!({
+            "method": "turn/completed",
+            "params": {
+                "turn": {
+                    "status": "failed",
+                    "error": {"message": "Provider unavailable", "reason": "rate_limit"}
+                }
+            }
+        }))
+        .unwrap();
+
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::TurnCompleted {
+            status: TurnStatus::Error,
+            detail: Some(detail),
+        } if detail.contains("Provider unavailable")
+    )));
+}
+
+#[test]
+fn codex_completed_turn_with_incomplete_reason_is_not_reported_as_completed() {
+    let mut native = protocol();
+    let output = native
+        .ingest(json!({
+            "method": "turn/completed",
+            "params": {
+                "turn": {
+                    "status": "completed",
+                    "error": {"incomplete_details": {"reason": "max_output_tokens"}}
+                }
+            }
+        }))
+        .unwrap();
+
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::TurnCompleted {
+            status: TurnStatus::Interrupted,
+            detail: Some(detail),
+        } if detail.contains("max_output_tokens")
+    )));
+}
+
+#[test]
+fn codex_output_limit_reason_survives_top_level_and_null_metadata() {
+    for turn in [
+        json!({
+            "status": "completed",
+            "reason": "max_output_tokens"
+        }),
+        json!({
+            "status": "completed",
+            "incomplete_details": null,
+            "error": {"incompleteDetails": {"reason": "max_output_tokens"}}
+        }),
+        json!({
+            "status": "completed",
+            "incomplete_details": {},
+            "incompleteDetails": {"reason": "max_output_tokens"}
+        }),
+        json!({
+            "status": "completed",
+            "error": {"message": "Incomplete response returned, reason: max_output_tokens"}
+        }),
+    ] {
+        let mut native = protocol();
+        let output = native
+            .ingest(json!({
+                "method": "turn/completed",
+                "params": {"turn": turn}
+            }))
+            .unwrap();
+
+        assert!(
+            output.events.iter().any(|event| matches!(
+                event,
+                NativeEvent::TurnCompleted {
+                    status: TurnStatus::Interrupted,
+                    detail: Some(detail),
+                } if detail.contains("max_output_tokens")
+            )),
+            "{turn}"
+        );
+    }
+}
+
+#[test]
+fn codex_completed_turn_with_message_only_output_limit_reason_is_interrupted() {
+    let mut native = protocol();
+    let output = native
+        .ingest(json!({
+            "method": "turn/completed",
+            "params": {
+                "turn": {
+                    "status": "completed",
+                    "error": {"message": "Incomplete response returned, reason: max_output_tokens"}
+                }
+            }
+        }))
+        .unwrap();
+
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::TurnCompleted {
+            status: TurnStatus::Interrupted,
+            detail: Some(detail),
+        } if detail.contains("max_output_tokens")
+    )));
+}
+
+#[test]
+fn codex_output_limit_keeps_partial_text_and_accepts_a_host_augmented_continuation() {
+    let mut native = protocol_with_bridge();
+    let partial = native
+        .ingest(json!({
+            "method": "item/agentMessage/delta",
+            "params": {"itemId": "partial", "delta": "Completed the first step."}
+        }))
+        .unwrap();
+    assert!(partial.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::TextDelta { text, .. } if text == "Completed the first step."
+    )));
+    let finished = native
+        .ingest(json!({
+            "method": "turn/completed",
+            "params": {"turn": {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"}
+            }}
+        }))
+        .unwrap();
+    assert!(finished.outbound.is_empty());
+
+    let continuation = native
+        .prompt("Continue from the completed first step.")
+        .unwrap();
+    assert_eq!(continuation.outbound[0]["method"], "turn/start");
+    assert_eq!(continuation.outbound[0]["params"]["threadId"], "root");
+    assert_eq!(
+        continuation.outbound[0]["params"]["input"][0]["text"],
+        "Continue from the completed first step."
+    );
+}
+
+#[test]
+fn codex_dynamic_oint_tools_request_is_forwarded_to_the_host() {
+    let mut native = protocol_with_bridge();
+    let turn_id = native.turn_id().map(str::to_owned);
+    let output = native
+        .ingest(json!({
+            "id": "dynamic-call-1",
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "root",
+                "turnId": turn_id,
+                "tool": "oint_tools",
+                "arguments": {
+                    "op": "call",
+                    "tool": "oint_code_index",
+                    "input": {"action": "explore", "query": "runtime"}
+                }
+            }
+        }))
+        .unwrap();
+
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::HostToolRequested {
+            name,
+            input,
+            ..
+        } if name == "oint_tools"
+            && input["op"] == "call"
+            && input["tool"] == "oint_code_index"
+            && input["input"]["action"] == "explore"
+    )));
 }

@@ -146,6 +146,71 @@ pub(super) fn terminal(status: &str) -> bool {
     !matches!(status, "queued" | "dispatching" | "running" | "waiting")
 }
 
+pub(super) fn include_failure_detail(result: String, failure: Option<&str>) -> String {
+    let failure = failure.map(str::trim).filter(|failure| !failure.is_empty());
+    match (result.trim().is_empty(), failure) {
+        (true, Some(failure)) => failure.to_owned(),
+        (false, Some(failure)) if !result.contains(failure) => {
+            format!("{result}\n\n[执行状态] {failure}")
+        }
+        _ => result,
+    }
+}
+
+pub(super) fn recover_delegated_results(
+    store: &oint_core::Workbench,
+    group: &mut Group,
+    notify: bool,
+) -> Result<bool, String> {
+    let mut changed = false;
+    for task in &mut group.tasks {
+        changed |= recover_delegated_task(store, task, notify)?;
+    }
+    Ok(changed)
+}
+
+fn recover_delegated_task(
+    store: &oint_core::Workbench,
+    task: &mut Delegation,
+    notify: bool,
+) -> Result<bool, String> {
+    if !matches!(
+        task.status.as_str(),
+        "running" | "waiting" | "queued" | "dispatching"
+    ) || task.turn.is_empty()
+        || task.turn == "dispatching"
+    {
+        return Ok(false);
+    }
+    let Some(turn_status) = store
+        .turn_status(&task.turn)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(false);
+    };
+    if !turn_status.is_terminal() {
+        return Ok(false);
+    }
+
+    let status = match turn_status {
+        oint_core::TurnStatus::Completed => "completed",
+        oint_core::TurnStatus::Failed => "failed",
+        oint_core::TurnStatus::Cancelled => "cancelled",
+        oint_core::TurnStatus::Interrupted => "interrupted",
+        oint_core::TurnStatus::Running | oint_core::TurnStatus::AwaitingApproval => {
+            return Ok(false);
+        }
+    };
+    let result = store
+        .turn_output(&task.turn)
+        .map_err(|error| error.to_string())?;
+    task.status = status.into();
+    task.result = include_failure_detail(result, None);
+    task.finished_at = Some(now());
+    task.notify &= notify;
+    Ok(true)
+}
+
 pub(super) fn stop(actor: &mut Actor, sessions: &[String]) -> Result<(), String> {
     let mut errors = Vec::new();
     for session in sessions {
@@ -190,22 +255,16 @@ impl Actor {
         teams::activate_coordinator(self, session_id, title)
     }
 
-    pub(crate) fn swarm_prompt_prefix(&self, session_id: &str) -> Option<String> {
+    pub(in crate::runtime) fn swarm_prompt_prefix(
+        &self,
+        session_id: &str,
+        access: &crate::runtime::toolbox::Access,
+    ) -> Option<String> {
         let root = self.groups.root_of(session_id);
         let group = self.groups.get(&root)?;
-        let enabled_backends: Vec<String> = self
-            .catalog
-            .as_ref()
-            .map(|catalog| {
-                catalog
-                    .backends
-                    .iter()
-                    .filter(|backend| backend.enabled && backend.available)
-                    .map(|backend| backend.id.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        teams::swarm_prompt_prefix(group, session_id, &enabled_backends)
+        let enabled_backends =
+            crate::runtime::connection::enabled_collaboration_backends(self.catalog.as_ref());
+        teams::swarm_prompt_prefix(group, session_id, &enabled_backends, access)
     }
 
     pub(crate) fn cleanup_collaboration_workspaces(&self, roots: &[String]) -> Result<(), String> {
@@ -512,6 +571,18 @@ impl Actor {
 
         // 2. Delegation task lifecycle (oint_delegate)
         for index in 0..group.tasks.len() {
+            if !matches!(group.tasks[index].status.as_str(), "running" | "waiting") {
+                continue;
+            }
+            let child = group.tasks[index].child_session_id.clone();
+            if is_running(self, &child) {
+                continue;
+            }
+            if recover_delegated_task(&self.store, &mut group.tasks[index], true)? {
+                dirty = true;
+            }
+        }
+        for index in 0..group.tasks.len() {
             let child = group.tasks[index].child_session_id.clone();
             if matches!(group.tasks[index].status.as_str(), "running" | "waiting")
                 && !is_running(self, &child)
@@ -523,19 +594,18 @@ impl Actor {
                     .unwrap_or_else(|| "interrupted".into());
                 let task = &mut group.tasks[index];
                 task.status = status;
-                task.result = self
+                let result = self
                     .store
                     .turn_output(&task.turn)
                     .map_err(|error| error.to_string())?;
-                if task.result.is_empty() {
-                    task.result = self.failures.get(&child).cloned().unwrap_or_default();
-                }
+                task.result =
+                    include_failure_detail(result, self.failures.get(&child).map(String::as_str));
                 task.finished_at = Some(now());
                 dirty = true;
             }
             if terminal(&group.tasks[index].status) && group.tasks[index].notify {
                 let task = &group.tasks[index];
-                let result: String = task.result.chars().take(24_000).collect();
+                let result = task.result.clone();
                 let notification = format!(
                     "[Oint 子智能体结果 / internal completion]\n这不是用户消息。使用结果继续原任务，不要重复已经给出的答案或复述回执。\n任务 {} · {}\n{}\n{}",
                     task.task_id, task.status, task.task, result

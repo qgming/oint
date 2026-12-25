@@ -6,7 +6,7 @@ pub fn build_prompt_prefix(
     enabled_clis: &[String],
 ) -> Option<String> {
     let cli_list = if enabled_clis.is_empty() {
-        "claude, codex, pi, antigravity, opencode".to_owned()
+        "尚未确认；请先检查可用 CLI".to_owned()
     } else {
         enabled_clis.join(", ")
     };
@@ -35,8 +35,8 @@ pub fn build_prompt_prefix(
             "[Oint 看板主控协议]\n\
              你是看板「{}」(boardId={}) 的主控会话（Orchestrator）。\n\
              - 看板当前状态：{}；自动流转：{}；可用 Agent CLI：{}\n\
-             - 你的职责：与用户讨论需求后，调用 `oint_kanban(action=\"set_plan\", stages=[...])` 将任务拆分为有序的阶段（Stage）与可并行执行的板块（Module）。每个板块都会作为独立根会话运行（拥有独立上下文、独立 Git Worktree，并可自行启用蜂群 `oint_swarm`）。\n\
-             - 提交规划后可在右侧栏「看板」面板等待用户点击「确认并开始执行」（开始前用户可随时与你对话调整计划），也可在自主/持续模式或已获授权时直接调用 `oint_kanban(action=\"resume_board\")` 自动确认并立即开始执行；运行中你可以随时用 `oint_kanban(action=\"read_module\" | \"send_module\" | \"set_handoff\" | \"pause_board\" | \"resume_board\")` 与各板块交互。\n\
+             - 与用户讨论需求后，用 oint_tools {{\"op\":\"describe\",\"tool\":\"oint_kanban\",\"action\":\"set_plan\"}} 查看参数。将任务拆为有序阶段和并行板块，每个板块拥有独立会话。用 op=call、tool=oint_kanban，在 input 里传 action=set_plan 和 stages。\n\
+             - 提交后等待用户点击「确认并开始执行」；允许自动启动时可用 oint_tools {{\"op\":\"call\",\"tool\":\"oint_kanban\",\"input\":{{\"action\":\"resume_board\"}}}}。运行中用同一入口执行 read_module、send_module、set_handoff、pause_board 或 resume_board。\n\
              - 当前看板结构：\n{}",
             board.title,
             board.id,
@@ -59,9 +59,9 @@ pub fn build_prompt_prefix(
     Some(format!(
         "[Oint 看板板块执行上下文]\n\
          你正在执行看板「{}」的第 {} 阶段「{}」中的板块「{}」(moduleId={})。\n\
-         - 你拥有完全独立的会话上下文与隔离工作区（{}），如有需要可自由调用 `oint_swarm`（蜂群模式）或 `oint_delegate`。\n\
+         - 本板块使用独立会话上下文，工作区：{}。如需协作，先用 oint_tools 的 list 查看可用能力。\n\
          - 前置阶段交接简报：\n{}\n\
-         - 完成或遇到阻塞问题时，请调用 `oint_kanban(action=\"report_progress\", summary=\"...\", escalate=false|true)` 汇报简洁结果（包含改动文件与验证依据）。",
+         - 用 oint_tools {{\"op\":\"call\",\"tool\":\"oint_kanban\",\"input\":{{\"action\":\"report_progress\",\"summary\":\"改动文件与验证依据\",\"escalate\":false}}}} 汇报结果；遇到阻塞需要主控介入时设 escalate=true。",
         board.title,
         si + 1,
         stage.title,

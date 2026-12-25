@@ -9,13 +9,13 @@
 mod model;
 
 pub use model::{
-    AgentSettings, Approval, ApprovalState, BackendId, BackendSettings, ExecutionMode, LaunchMode,
-    MAX_ATTACHMENT_BYTES, MAX_BLOB_BYTES, MAX_DELTA_BYTES, MAX_INPUT_BYTES,
-    MAX_MESSAGE_ATTACHMENT_BYTES, MAX_MESSAGE_ATTACHMENTS, MAX_PAGE_ITEMS, MAX_PENDING_APPROVALS,
-    MAX_PREVIEW_BYTES, MAX_READ_BYTES, Message, MessageAttachment, MessagePage,
-    NativeTranscriptImportMessage, NativeTranscriptMessage, NativeTranscriptPage, Overview,
-    PermissionMode, PersistentCheckpoint, Project, Session, SessionMode, SessionStatus,
-    SessionTodoItem, SessionTodoList, Turn, TurnConfiguration, TurnStatus,
+    AgentSettings, Approval, ApprovalState, BackendId, BackendSettings, CheckpointUpdate,
+    ExecutionMode, LaunchMode, MAX_ATTACHMENT_BYTES, MAX_BLOB_BYTES, MAX_DELTA_BYTES,
+    MAX_INPUT_BYTES, MAX_MESSAGE_ATTACHMENT_BYTES, MAX_MESSAGE_ATTACHMENTS, MAX_PAGE_ITEMS,
+    MAX_PENDING_APPROVALS, MAX_PREVIEW_BYTES, MAX_READ_BYTES, Message, MessageAttachment,
+    MessagePage, NativeTranscriptImportMessage, NativeTranscriptMessage, NativeTranscriptPage,
+    Overview, PermissionMode, PersistentCheckpoint, Project, Session, SessionMode, SessionProgress,
+    SessionStatus, SessionTodoItem, SessionTodoList, Turn, TurnConfiguration, TurnStatus,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};

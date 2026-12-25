@@ -1888,6 +1888,7 @@ fn persistent_status_reports_session_mode_and_saved_checkpoint() {
                 { "content": "Publish 1.2.3", "status": "pending" }
             ]
         }),
+        false,
     )
     .expect("save session todos");
     assert!(todo_saved.contains("\"revision\":1"));
@@ -1907,6 +1908,7 @@ fn persistent_status_reports_session_mode_and_saved_checkpoint() {
         &case.actor.store,
         &session,
         &serde_json::json!({ "action": "clear" }),
+        false,
     )
     .expect("clear session todos");
     let cleared_status = handle(&mut case.actor, |reply| Command::PersistentStatus {
@@ -1959,6 +1961,126 @@ fn persistent_status_reports_session_mode_and_saved_checkpoint() {
     assert!(checkpoint.updated_at_utc.ends_with('Z'));
 
     case.actor.shutdown().expect("shutdown actor");
+}
+
+#[test]
+fn completed_native_plan_events_update_and_clear_shared_progress() {
+    let mut case = setup();
+    case.actor
+        .store
+        .save_progress(
+            &case.session_id,
+            Some(&[oint_core::SessionTodoItem {
+                id: "existing-item".into(),
+                content: "Existing task".into(),
+                status: "pending".into(),
+            }]),
+            None,
+            None,
+        )
+        .unwrap();
+    case.actor
+        .submit_text(
+            &case.session_id,
+            "native-plan",
+            "Work",
+            connection::Dispatch {
+                slow: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let update = |call: &str, name: Option<&str>, input: Option<&str>, status: &str| {
+        oint_cli::NativeEvent::ToolUpdate {
+            call_id: call.into(),
+            name: name.map(str::to_owned),
+            input: input.map(str::to_owned),
+            output: None,
+            status: status.into(),
+            append_output: false,
+            meta: None,
+        }
+    };
+    let input = r#"{"plan":[{"step":"Existing task","status":"completed"},{"step":"Next task","status":"in_progress"}]}"#;
+    case.actor
+        .events(
+            &case.session_id,
+            vec![update(
+                "native-update",
+                Some("update_plan"),
+                Some(input),
+                "running",
+            )],
+        )
+        .unwrap();
+    assert_eq!(
+        case.actor
+            .store
+            .load_progress(&case.session_id)
+            .unwrap()
+            .todos
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    case.actor
+        .events(
+            &case.session_id,
+            vec![update("native-update", None, None, "completed")],
+        )
+        .unwrap();
+    let saved = case.actor.store.load_progress(&case.session_id).unwrap();
+    let items = saved.todos.unwrap().items;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].id, "existing-item");
+    assert_eq!(items[0].status, "completed");
+    assert_eq!(items[1].status, "in_progress");
+    assert!(saved.checkpoint.is_none());
+
+    case.actor
+        .events(
+            &case.session_id,
+            vec![
+                update(
+                    "failed-clear",
+                    Some("TodoWrite"),
+                    Some(r#"{"todos":[]}"#),
+                    "running",
+                ),
+                update("failed-clear", None, None, "error"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        case.actor
+            .store
+            .load_progress(&case.session_id)
+            .unwrap()
+            .todos
+            .unwrap()
+            .items
+            .len(),
+        2
+    );
+    case.actor
+        .events(
+            &case.session_id,
+            vec![
+                update(
+                    "clear",
+                    Some("TodoWrite"),
+                    Some(r#"{"todos":[]}"#),
+                    "running",
+                ),
+                update("clear", None, None, "completed"),
+            ],
+        )
+        .unwrap();
+    let cleared = case.actor.store.load_progress(&case.session_id).unwrap();
+    assert!(cleared.todos.unwrap().items.is_empty());
+    assert!(cleared.checkpoint.is_none());
+    case.actor.shutdown().unwrap();
 }
 
 #[test]

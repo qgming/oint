@@ -20,6 +20,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 mod http;
 mod mcp;
 pub mod tools;
+pub(crate) use mcp::install_filtered_mcp;
 pub use mcp::{
     install_mcp, install_mcp_with_options, install_mcp_with_persistent, node_executable,
 };

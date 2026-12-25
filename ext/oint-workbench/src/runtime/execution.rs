@@ -5,13 +5,10 @@ const MAX_ATTACHMENT_TEXT_BYTES: usize = oint_core::MAX_MESSAGE_ATTACHMENT_BYTES
 const MAX_TOOL_JSON_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TOOL_JSON_WRAPPERS: usize = 6;
 
-fn combine_prefixes(a: Option<String>, b: Option<String>) -> Option<String> {
-    match (a, b) {
-        (Some(first), Some(second)) => Some(format!("{first}\n\n{second}")),
-        (Some(first), None) => Some(first),
-        (None, Some(second)) => Some(second),
-        (None, None) => None,
-    }
+struct TurnPrompt<'a> {
+    text: &'a str,
+    progress: Option<oint_core::SessionProgress>,
+    prefix: Option<String>,
 }
 
 fn parse_swarm_slash_command(text: &str) -> Option<&str> {
@@ -199,6 +196,60 @@ impl Actor {
         }
     }
 
+    fn turn_prompt<'a>(
+        &mut self,
+        session: &str,
+        text: &'a str,
+        before_turn: Option<&str>,
+    ) -> Result<TurnPrompt<'a>, String> {
+        let connection = self.connections.get_mut(session).ok_or("会话连接不存在")?;
+        connection.recover_output_limit_context(&self.store, session, before_turn)?;
+        let access = connection.access.clone();
+        let progress = access
+            .automatic()
+            .then(|| self.store.load_progress(session))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let task = parse_swarm_slash_command(text);
+        let text = if let Some(task) = task {
+            if !access.enabled("oint_swarm") || self.groups.root_of(session) != session {
+                return Err("当前会话不能启动蜂群，请检查工具开关和协调者权限。".into());
+            }
+            self.activate_swarm_coordinator(session, swarm_title_from_task(task).as_deref())?;
+            if task.is_empty() {
+                "已通过 /swarm 启用蜂群协调。请确认就绪，等待具体任务。"
+            } else {
+                task
+            }
+        } else {
+            text
+        };
+        let index = access
+            .enabled("oint_code_index")
+            .then(|| self.code_index.prompt_prefix(&self.store, session))
+            .flatten();
+        let kanban = access
+            .enabled("oint_kanban")
+            .then(|| self.kanban_prompt_prefix(session))
+            .flatten();
+        let swarm = self.swarm_prompt_prefix(session, &access);
+        let recommendation = if task.is_none() {
+            access.recommend(text, index.is_some())
+        } else {
+            None
+        };
+        let prefix = [kanban, swarm, index, recommendation]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Ok(TurnPrompt {
+            text,
+            progress,
+            prefix: (!prefix.is_empty()).then_some(prefix),
+        })
+    }
+
     fn submit_prepared_attachments(
         &mut self,
         session: &str,
@@ -208,42 +259,31 @@ impl Actor {
         prompt_attachments: &[oint_cli::PromptAttachment],
         configuration: &oint_core::TurnConfiguration,
     ) -> Result<TurnView, String> {
-        let checkpoint = if configuration.session_mode == oint_core::SessionMode::Persistent {
-            self.store.load_checkpoint(session).ok().flatten()
-        } else {
-            None
-        };
-        let prompt_text = if let Some(task) = parse_swarm_slash_command(text) {
-            let title = swarm_title_from_task(task);
-            let _ = self.activate_swarm_coordinator(session, title.as_deref());
-            if task.is_empty() {
-                "已通过 /swarm 进入蜂群协调者模式。请确认你已就绪，并准备拆分任务、拉起多 CLI 蜂群成员协作。".to_owned()
-            } else {
-                task.to_owned()
-            }
-        } else {
-            text.to_owned()
-        };
-        let code_index_prefix = self
+        let preferences = self
             .store
             .get_preferences()
-            .ok()
-            .and_then(|prefs| self.code_index.prompt_prefix(&self.store, session, &prefs));
-        let swarm_prefix = combine_prefixes(
-            combine_prefixes(
-                self.kanban_prompt_prefix(session),
-                self.swarm_prompt_prefix(session),
-            ),
-            code_index_prefix,
-        );
+            .map_err(|error| error.to_string())?;
+        let access = self.tool_access(
+            session,
+            configuration.session_mode == oint_core::SessionMode::Persistent,
+            &preferences,
+        )?;
+        if self
+            .connections
+            .get(session)
+            .is_none_or(|connection| connection.access != access)
+        {
+            return Err("工具配置在附件校验期间已变化，请重试。".into());
+        }
+        let prompt = self.turn_prompt(session, text, None)?;
         self.connections
             .get(session)
             .ok_or("附件准备连接不存在")?
             .validate_prompt(
-                &prompt_text,
+                prompt.text,
                 prompt_attachments,
-                checkpoint.as_ref(),
-                swarm_prefix.as_deref(),
+                prompt.progress.as_ref(),
+                prompt.prefix.as_deref(),
             )?;
         let turn = self
             .store
@@ -267,10 +307,10 @@ impl Actor {
             .ok_or("附件准备连接不存在")?
             .begin(
                 &turn.id,
-                &prompt_text,
+                prompt.text,
                 prompt_attachments,
-                checkpoint.as_ref(),
-                swarm_prefix.as_deref(),
+                prompt.progress.as_ref(),
+                prompt.prefix.as_deref(),
                 Default::default(),
             );
         if let Err(error) = sent {
@@ -319,46 +359,21 @@ impl Actor {
         self.last.remove(session);
         let id = turn.id.clone();
         self.failures.remove(session);
-        let checkpoint = if turn.configuration.session_mode == oint_core::SessionMode::Persistent {
-            self.store.load_checkpoint(session).ok().flatten()
-        } else {
-            None
-        };
-        let prompt_text = if let Some(task) = parse_swarm_slash_command(text) {
-            let title = swarm_title_from_task(task);
-            let _ = self.activate_swarm_coordinator(session, title.as_deref());
-            if task.is_empty() {
-                "已通过 /swarm 进入蜂群协调者模式。请确认你已就绪，并准备拆分任务、拉起多 CLI 蜂群成员协作。".to_owned()
-            } else {
-                task.to_owned()
-            }
-        } else {
-            text.to_owned()
-        };
-        let code_index_prefix = self
-            .store
-            .get_preferences()
-            .ok()
-            .and_then(|prefs| self.code_index.prompt_prefix(&self.store, session, &prefs));
-        let swarm_prefix = combine_prefixes(
-            combine_prefixes(
-                self.kanban_prompt_prefix(session),
-                self.swarm_prompt_prefix(session),
-            ),
-            code_index_prefix,
-        );
-        let sent = self
-            .connection(session, &turn.configuration)
-            .and_then(|connection| {
-                connection.begin(
+        let sent = (|| {
+            self.connection(session, &turn.configuration)?;
+            let prompt = self.turn_prompt(session, text, Some(&id))?;
+            self.connections
+                .get_mut(session)
+                .ok_or("会话连接不存在")?
+                .begin(
                     &id,
-                    &prompt_text,
+                    prompt.text,
                     &[],
-                    checkpoint.as_ref(),
-                    swarm_prefix.as_deref(),
+                    prompt.progress.as_ref(),
+                    prompt.prefix.as_deref(),
                     options,
                 )
-            });
+        })();
         if let Err(error) = sent {
             if let Some(connection) = self.connections.get_mut(session) {
                 connection.broken = true;
@@ -424,11 +439,41 @@ impl Actor {
             .ok_or("审批已失效或已回答")?;
         let (decision, allow) = request.resolve(answer)?;
         let request_id = request.request_id.clone();
+        let pending_host = connection.pending_host_tools.get(approval).cloned();
         // A successful persistent one-shot decision is required before external send.
         self.store
             .answer_approval(approval, turn, allow)
             .map_err(|e| e.to_string())?;
         connection.approvals.remove(approval);
+        connection.pending_host_tools.remove(approval);
+        if let Some((native_request, name, input)) = pending_host {
+            if !allow {
+                self.complete_native_tool(
+                    session,
+                    &native_request,
+                    super::native_tools::ToolReply::Native,
+                    Err("原生工具调用被用户拒绝。".into()),
+                );
+                self.session_changed(session);
+                return Ok(true);
+            }
+            let still_active = self.connections.get(session).is_some_and(|connection| {
+                connection.turn.as_deref() == Some(turn) && connection.accepting_requests()
+            });
+            if !still_active {
+                self.complete_native_tool(
+                    session,
+                    &native_request,
+                    super::native_tools::ToolReply::Native,
+                    Err("原生工具审批已过期，调用没有执行。".into()),
+                );
+                self.session_changed(session);
+                return Ok(true);
+            }
+            self.native_tool_approved(session, native_request, name, input);
+            self.session_changed(session);
+            return Ok(true);
+        }
         let result = connection.approve(&request_id, decision);
         self.session_changed(session);
         if let Err(error) = result {
@@ -680,13 +725,40 @@ fn synthesize_managed_tool_meta(
         status,
         "completed" | "error" | "failed" | "cancelled" | "interrupted"
     );
-    let canonical = name.and_then(canonical_managed_tool_name).or_else(|| {
+    let direct = name.and_then(canonical_managed_tool_name);
+    let gateway = name.is_some_and(|name| {
+        name.trim()
+            .rsplit([':', '/', '.'])
+            .next()
+            .unwrap_or_default()
+            .rsplit("__")
+            .next()
+            .is_some_and(|tail| tail.eq_ignore_ascii_case("oint_tools"))
+    });
+    if direct.is_none() && !gateway && !calls.contains_key(call_id) {
+        return None;
+    }
+    let mut parsed_input = parse_tool_json_payload(input);
+    let wrapped = if gateway && parsed_input["op"] == "call" {
+        let target = parsed_input["tool"]
+            .as_str()
+            .and_then(canonical_managed_tool_name)?;
+        parsed_input = parsed_input["input"].take();
+        Some(target)
+    } else {
+        if gateway && !parsed_input.is_null() {
+            if parsed_input.get("op").is_some() {
+                return None;
+            }
+            parsed_input = Value::Null;
+        }
+        None
+    };
+    let canonical = wrapped.or(direct).or_else(|| {
         calls
             .get(call_id)
-            .map(|(tool, _)| tool.as_str())
-            .and_then(canonical_managed_tool_name)
+            .and_then(|(tool, _)| canonical_managed_tool_name(tool))
     })?;
-    let parsed_input = parse_tool_json_payload(input);
     let effective_input = if !parsed_input.is_null() {
         if !is_terminal {
             if calls.len() >= 64
@@ -894,11 +966,54 @@ impl Actor {
                     append_output,
                     mut meta,
                 } => {
-                    if name.as_deref() == Some("context_compaction")
-                        && status == "completed"
-                        && let Some(state) = &mut connection.persistent
-                    {
-                        state.mark_compacted();
+                    let plan_tool =
+                        super::persistent::is_native_plan_tool(name.as_deref().unwrap_or_default())
+                            || connection.native_plan_inputs.contains_key(&call_id);
+                    if status == "running" && plan_tool {
+                        if let Some(tool_name) = name.as_deref() {
+                            let stored = connection
+                                .native_plan_inputs
+                                .entry(call_id.clone())
+                                .or_insert_with(|| (tool_name.to_owned(), String::new()));
+                            if let Some(tool_input) = input.as_ref() {
+                                stored.1.clone_from(tool_input);
+                            }
+                        } else if let Some(tool_input) = input.as_ref()
+                            && let Some(stored) = connection.native_plan_inputs.get_mut(&call_id)
+                        {
+                            stored.1.clone_from(tool_input);
+                        }
+                    } else if status == "completed" && plan_tool {
+                        let stored = connection.native_plan_inputs.remove(&call_id);
+                        let tool_name = name
+                            .as_deref()
+                            .or_else(|| stored.as_ref().map(|entry| entry.0.as_str()));
+                        let tool_input = input
+                            .as_deref()
+                            .or_else(|| stored.as_ref().map(|entry| entry.1.as_str()));
+                        if let (Some(tool_name), Some(tool_input)) = (tool_name, tool_input) {
+                            let automatic_checkpoint = connection.configuration.session_mode
+                                == oint_core::SessionMode::Persistent
+                                && connection.access.automatic();
+                            let synced = super::persistent::sync_native_plan(
+                                &self.store,
+                                session,
+                                tool_name,
+                                tool_input,
+                                output.as_deref(),
+                                automatic_checkpoint,
+                            )
+                            .map_err(|error| format!("同步原生任务清单失败：{error}"))?;
+                            structural_changed |= synced;
+                        }
+                    } else if status != "running" && plan_tool {
+                        connection.native_plan_inputs.remove(&call_id);
+                    }
+                    if name.as_deref() == Some("context_compaction") && status == "completed" {
+                        connection.needs_instructions = true;
+                        if let Some(state) = &mut connection.persistent {
+                            state.mark_compacted();
+                        }
                     }
                     if meta.is_none() {
                         meta = synthesize_managed_tool_meta(
@@ -1025,8 +1140,10 @@ impl Actor {
                                 connection.last_turn = Some(finished);
                             }
                             connection.deadline = None;
+                            connection.pending_host_tools.clear();
                             connection.approvals.clear();
                             connection.collab_tool_calls.clear();
+                            connection.native_plan_inputs.clear();
                             connection.revoke_bridge_approvals();
                             self.last.insert(session.into(), terminal.as_str().into());
                         }
@@ -1076,7 +1193,9 @@ impl Actor {
                 error.push_str(&format!("。进程回收失败 {reason}"));
             }
             connection.approvals.clear();
+            connection.pending_host_tools.clear();
             connection.collab_tool_calls.clear();
+            connection.native_plan_inputs.clear();
             let taken = connection.turn.take();
             if let Some(ref finished) = taken {
                 connection.last_turn = Some(finished.clone());

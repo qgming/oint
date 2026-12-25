@@ -1,12 +1,14 @@
 import { mount, Scroll, signal, View } from "nsh";
 import { Button } from "nsh/base";
-import type { CollaborationState } from "../../src/collaboration/types";
+import type { CollaborationState, TeamLetter } from "../../src/collaboration/types";
 import type { ConversationMessage, ConversationRow } from "../../src/conversation/conversation-rows";
 import { TraceRow } from "../../src/conversation/timeline/trace-row";
 import type { Message } from "../../src/workbench";
 import { longToolMessage } from "./long-tool-data";
 
-type TraceRowSample = "collaboration" | "classification" | "process" | "recycled" | "native";
+type TraceRowSample = "collaboration" | "classification" | "process" | "recycled" | "native" | "output-limit";
+
+const outputLimitError = "Incomplete response returned, reason: max_output_tokens";
 
 function message(id: string, sequence: number, role: string, text: string, overrides: Partial<Message> = {}): Message {
   return {
@@ -27,10 +29,10 @@ function collaboration(name = "pending reviewer", backend = "pi", status = "runn
   };
 }
 
-function delegation(id = "reactive-delegation"): ConversationMessage {
-  const input = JSON.stringify({ task: "Inspect reactive trace details.", childSessionId: "trace-worker" });
+function delegation(id = "reactive-delegation", task = "Inspect reactive trace details.", toolStatus = "running", result = ""): ConversationMessage {
+  const input = JSON.stringify({ task, childSessionId: "trace-worker" });
   return {
-    ...message(id, 1, "tool", "", { toolName: "spawn_agent", toolStatus: "running", toolInput: input, toolInputBytes: input.length }),
+    ...message(id, 1, "tool", result, { toolName: "spawn_agent", toolStatus, toolInput: input, toolInputBytes: input.length }),
     collaborationKind: "delegation", collaborationAgentId: "trace-worker",
   };
 }
@@ -41,6 +43,27 @@ function nativeCollaboration(id = "native-reviewer", updatedAt = 2_000): Collabo
       id, owner: "trace-session", backend: "codex", model: "", parentId: "", parentToolId: "native-tool-event", name: id,
       instruction: "", status: "running", startedAt: 1_000, updatedAt, truncated: false,
     }],
+  };
+}
+
+const outputLimitTasks: CollaborationState["tasks"] = ["completed", "failed"].map((status) => ({
+  taskId: status + "-receipt", parent: "trace-session", childSessionId: "trace-worker", requestId: status, turn: status,
+  status, task: outputLimitError, result: status + " receipt result.\n\n[执行状态] " + outputLimitError,
+  createdAt: 1_000, finishedAt: 2_000, notify: false, prompt: "", fingerprint: "", freshContext: false, restart: false,
+}));
+
+const outputLimitMailbox: TeamLetter[] = outputLimitTasks.map((task) => ({
+  id: task.taskId, from: task.childSessionId, to: task.parent, kind: "receipt", createdAt: 3_000, delivered: true, turn: "receipt-turn", error: "",
+  text: "[Oint 子智能体结果 / internal completion]\n这不是用户消息。\n任务 " + task.taskId + " · " + task.status + "\n" + task.task + "\n" + task.result,
+}));
+
+function receipt(letter: TeamLetter): ConversationMessage {
+  const input = JSON.stringify({ task: "子智能体任务完成", childSessionId: letter.from });
+  return {
+    ...message("collaboration-" + letter.id, 1, "tool", letter.text.split("\n").slice(3).join("\n"), {
+      toolName: "oint_delegate.received", toolStatus: "completed", toolInput: input, toolInputBytes: new TextEncoder().encode(input).length,
+    }),
+    collaborationKind: "received", collaborationAgentId: letter.from,
   };
 }
 
@@ -62,6 +85,11 @@ function completedRow(turn: string): ConversationRow {
 function sampleRow(sample: TraceRowSample): ConversationRow {
   if (sample === "recycled") return completedRow("recycled-first");
   const process: ConversationMessage[] = sample === "collaboration" ? [delegation()]
+    : sample === "output-limit" ? [
+      delegation("successful-dispatch", `Investigate: ${outputLimitError}`, "completed", `Reviewed the reported failure.\n\n[执行状态] ${outputLimitError}`),
+      delegation("limited-dispatch"),
+      ...outputLimitMailbox.map(receipt),
+    ]
     : sample === "classification" ? [message("classified-tool", 1, "tool", "Initial tool result.", { toolName: "lookup_metadata", toolStatus: "completed" })]
     : sample === "native" ? [nativeTool()]
     : [{ ...longToolMessage("native"), toolStatus: "error" }];
@@ -94,6 +122,16 @@ mount(() => {
       });
       return;
     }
+    if (sample() === "output-limit") {
+      const result = `Partial verification retained.\n\n[执行状态] ${outputLimitError}`;
+      row.update((current) => {
+        const process = current.process.map((step) => step.id === "limited-dispatch"
+          ? { ...step, toolStatus: "failed", text: result, textBytes: new TextEncoder().encode(result).length }
+          : step);
+        return { ...current, process, timeline: process };
+      });
+      return;
+    }
     if (sample() === "classification") {
       row.update((current) => {
         const process = [delegation("classified-tool")];
@@ -109,7 +147,7 @@ mount(() => {
   };
   return <View class="h-full w-full gap-3 bg-background p-4">
     <View class="flex-row gap-2">
-      {(["collaboration", "classification", "process", "recycled", "native"] as TraceRowSample[]).map((choice) => <Button testID={`trace-select-${choice}`} onPress={() => { sample.set(choice); state.set(choice === "native" ? nativeCollaboration() : collaboration()); row.set(sampleRow(choice)); }}>{choice}</Button>)}
+      {(["collaboration", "classification", "process", "recycled", "native", "output-limit"] as TraceRowSample[]).map((choice) => <Button testID={`trace-select-${choice}`} onPress={() => { sample.set(choice); state.set(choice === "native" ? nativeCollaboration() : choice === "output-limit" ? { ...collaboration(), tasks: outputLimitTasks, mailbox: outputLimitMailbox } : collaboration()); row.set(sampleRow(choice)); }}>{choice}</Button>)}
       <Button testID="trace-advance" onPress={advance}>Advance</Button>
       {sample() === "native" && <Button testID="trace-native-switch" onPress={() => { state.set(nativeCollaboration("second-native-reviewer")); replaceNativeTool(nativeTool("second-native-reviewer")); }}>Switch</Button>}
       {sample() === "native" && <Button testID="trace-native-inline" onPress={() => replaceNativeTool(nativeTool(state().nativeAgents![0]!.id, { prompt: "Inline event task takes priority." }))}>Inline task</Button>}

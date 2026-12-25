@@ -88,6 +88,7 @@ impl Case {
             turn: None,
             last_turn: None,
             collab_tool_calls: HashMap::new(),
+            native_plan_inputs: HashMap::new(),
             approvals: HashMap::new(),
             deadline: None,
             pending: None,
@@ -98,6 +99,7 @@ impl Case {
             last_used: Instant::now(),
             bridge: Some(bridge),
             bridge_approvals: HashMap::new(),
+            pending_host_tools: HashMap::new(),
             permission_gate,
             pi_startup,
             startup_notice: None,
@@ -105,6 +107,8 @@ impl Case {
             native_defaults_identity: None,
             persistent: None,
             enabled_backends: Vec::new(),
+            access: Default::default(),
+            needs_instructions: true,
         };
         connection
             .begin(
@@ -261,6 +265,148 @@ impl Drop for Case {
         }
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+fn codex_output_limit_recovery_reaches_the_next_native_prompt_once() {
+    let script = r#"
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  appendFileSync("inputs.jsonl", line + "\n");
+  if (frame.method === "turn/start") {
+    process.stdout.write(JSON.stringify({ id: frame.id, result: { turn: { id: "recovery-turn" } } }) + "\n");
+    process.stdout.write(JSON.stringify({ method: "turn/completed", params: { turn: { id: "recovery-turn", status: "completed" } } }) + "\n");
+    return;
+  }
+  const data = frame.type === "get_state" ? { sessionId: "native" }
+    : frame.type === "get_commands" ? { commands: [] } : { disposition: "handled" };
+  process.stdout.write(JSON.stringify({ type: "response", id: frame.id, command: frame.type, success: true, data }) + "\n");
+});
+"#;
+    let mut case = Case::open(BackendId::Pi, "", PermissionMode::AutoEdit, script);
+    case.initialize();
+    let token = case.connection.bridge.as_ref().unwrap().config().token;
+    case.connection.permission_ready("pi", &token).unwrap();
+    while !case
+        .receive()
+        .iter()
+        .any(|event| matches!(event, NativeEvent::TurnCompleted { .. }))
+    {}
+    let store = Workbench::open(case.root.join("recovery-store")).unwrap();
+    let session = store.create_session("", "codex", "Recovery").unwrap();
+    let first = store
+        .start_turn(&session.id, "limit", "Original request")
+        .unwrap();
+    store
+        .append_text(&first.id, "LAST-SAVED-PARTIAL-REPLY")
+        .unwrap();
+    store
+        .append_error(
+            &first.id,
+            "Incomplete response returned, reason: max_output_tokens",
+        )
+        .unwrap();
+    store
+        .finish_turn(&first.id, oint_core::TurnStatus::Failed)
+        .unwrap();
+
+    // Keep the isolated JSON transport and install the real Codex protocol.
+    let mut protocol = Protocol::new(
+        oint_cli::Backend::Codex,
+        ProtocolOptions {
+            native_cli_version: Some("1.0".into()),
+            ..ProtocolOptions::default()
+        },
+    );
+    let init = protocol.initialize().unwrap().outbound.remove(0);
+    protocol
+        .ingest(json!({"id":init["id"],"result":{}}))
+        .unwrap();
+    let start = protocol.start(case.root.to_str().unwrap()).unwrap();
+    protocol
+        .ingest(json!({"id":start.outbound[0]["id"],"result":{"thread":{"id":"root"}}}))
+        .unwrap();
+    let Driver::Native {
+        protocol: current, ..
+    } = &mut case.connection.driver
+    else {
+        panic!("expected native driver")
+    };
+    **current = protocol;
+    case.connection.configuration.backend = BackendId::Codex;
+    case.connection.permission_gate = None;
+    case.connection.context_history = None;
+    case.connection.needs_instructions = false;
+
+    let next = store
+        .start_turn(&session.id, "resume", "Continue current work")
+        .unwrap();
+    case.connection
+        .recover_output_limit_context(&store, &session.id, Some(&next.id))
+        .unwrap();
+    case.connection
+        .begin(
+            &next.id,
+            "Continue current work",
+            &[],
+            None,
+            None,
+            Dispatch::default(),
+        )
+        .unwrap();
+    while !case
+        .receive()
+        .iter()
+        .any(|event| matches!(event, NativeEvent::TurnCompleted { .. }))
+    {}
+    assert!(case.connection.context_history.is_none());
+    case.connection
+        .begin(
+            "following",
+            "Follow-up question",
+            &[],
+            None,
+            None,
+            Dispatch::default(),
+        )
+        .unwrap();
+    while !case
+        .receive()
+        .iter()
+        .any(|event| matches!(event, NativeEvent::TurnCompleted { .. }))
+    {}
+
+    let prompts: Vec<_> = case
+        .recorded("inputs.jsonl")
+        .into_iter()
+        .filter(|frame| frame["method"] == "turn/start")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    let recovered = prompts[0]["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(recovered.contains("LAST-SAVED-PARTIAL-REPLY"));
+    assert!(recovered.contains("max_output_tokens"));
+    assert!(recovered.contains("[assistant,"));
+    assert!(recovered.ends_with("Continue current work"));
+    assert_eq!(
+        prompts[1]["params"]["input"][0]["text"],
+        "Follow-up question"
+    );
+
+    let handoff = oint_core::NativeContextHistory {
+        messages: vec![oint_core::NativeContextMessage {
+            role: "assistant".into(),
+            text: "Existing handoff".into(),
+            truncated: false,
+        }],
+        truncated: false,
+    };
+    case.connection.context_history = Some(handoff.clone());
+    case.connection
+        .recover_output_limit_context(&store, &session.id, Some(&next.id))
+        .unwrap();
+    assert_eq!(case.connection.context_history.as_ref(), Some(&handoff));
 }
 
 #[test]

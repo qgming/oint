@@ -1,5 +1,5 @@
 import { batch, cleanup, computed, effect, signal } from "nsh";
-import { collaborationState, gitOverview, persistentStatus, type GitOverview, type PersistentStatus, type Session } from "../../workbench";
+import { collaborationState, gitOverview, persistentStatus, resolveProgress, type GitOverview, type PersistentStatus, type Session } from "../../workbench";
 import { reconcileCollaborationState, type CollaborationState } from "../../collaboration/types";
 
 const STATUS_POLL_MS = 2_500;
@@ -8,6 +8,8 @@ export function createStatusView(open: () => boolean, session: () => Session) {
   const git = signal<GitOverview | null>(null);
   const group = signal<CollaborationState | null>(null);
   const persistent = signal<PersistentStatus | null>(null);
+  const resolving = signal(false);
+  const resolutionError = signal("");
   const gitError = signal("");
   const groupError = signal("");
   const loaded = signal(false);
@@ -16,6 +18,23 @@ export function createStatusView(open: () => boolean, session: () => Session) {
   let lastSessionId = "";
   let lastProjectId = "";
   let generation = 0;
+  let progressVersion = 0;
+  async function selectProgress(source: "todos" | "checkpoint") {
+    if (!open() || resolving() || !persistent()?.checkpointConflict || sessionId() !== lastSessionId) return;
+    const token = generation;
+    resolving.set(true);
+    resolutionError.set("");
+    try {
+      const resolved = await resolveProgress(sessionId(), source);
+      if (token !== generation) return;
+      progressVersion++;
+      persistent.set(resolved);
+    } catch (error) {
+      if (token === generation) resolutionError.set(String(error));
+    } finally {
+      if (token === generation) resolving.set(false);
+    }
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => { generation++; if (timer) clearTimeout(timer); });
   effect(() => {
@@ -31,6 +50,7 @@ export function createStatusView(open: () => boolean, session: () => Session) {
     let active = true;
     async function refresh() {
       if (!active || token !== generation) return;
+      const version = progressVersion;
       await Promise.all([
         gitOverview(currentProjectId).then(
           (value) => { if (active && token === generation) batch(() => { git.set(value); gitError.set(""); }); },
@@ -47,7 +67,7 @@ export function createStatusView(open: () => boolean, session: () => Session) {
           (error) => { if (active && token === generation) groupError.set(String(error)); },
         ),
         persistentStatus(currentSessionId).then(
-          (value) => { if (active && token === generation) persistent.set(value); },
+          (value) => { if (active && token === generation && version === progressVersion) persistent.set(value); },
           () => {},
         ),
       ]);
@@ -57,6 +77,8 @@ export function createStatusView(open: () => boolean, session: () => Session) {
     }
     queueMicrotask(() => {
       if (!active || token !== generation) return;
+      resolving.set(false);
+      resolutionError.set("");
       if (sessionChanged || projectChanged) {
         batch(() => {
           if (projectChanged) { git.set(null); gitError.set(""); }
@@ -72,5 +94,5 @@ export function createStatusView(open: () => boolean, session: () => Session) {
     const stats = (git()?.files ?? []).map((file) => file.combined ?? file.staged ?? file.changes).filter((item) => item != null);
     return { added: stats.reduce((sum, item) => sum + item.added, 0), removed: stats.reduce((sum, item) => sum + item.removed, 0) };
   };
-  return { git, group, persistent, gitError, groupError, loaded, changes };
+  return { git, group, persistent, resolving, resolutionError, selectProgress, gitError, groupError, loaded, changes };
 }

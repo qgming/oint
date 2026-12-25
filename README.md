@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 1.2.8" src="https://img.shields.io/badge/version-1.2.8-171717?style=flat-square" />
+  <img alt="Version 1.2.9" src="https://img.shields.io/badge/version-1.2.9-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -59,6 +59,26 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 内置网络搜索与网页读取由 Oint 的 `oint-search` 包实现。默认启用 Bing、百度、搜狗、360 搜索四个免费来源；设置中还可配置 AnySearch、Tavily 等需自行提供 Key 的来源，API 来源默认关闭，并且必须先配置 Key 再手动启用。Key 存入 Windows 凭据管理器，不进入普通偏好设置；具体费用、免费额度、限流和服务条款由上游决定。可在 **设置 → 内置工具 → 网络搜索 → 设置** 中管理来源、选择语言及 5–20 秒超时。搜索返回最多 10 条标题、摘要、链接及来源。
 
 **网页内容读取**：`oint_fetch` 使用内置的纯 Rust 版 [Webxtract](https://github.com/taehnkim/webxtract) 提取 HTML 正文，无需 Node.js。默认返回 Markdown，可用 `format: "text"` 获取纯文本，或用 `frontmatter: true` 为 Markdown 添加 YAML 元数据。原始纯文本与 Markdown 响应直接读取。仅允许公网 HTTP(S)，最多跟随 5 次重定向，每次都重新校验地址，拒绝本地、内网、保留 IP 和带凭据的 URL。响应上限为 5 MiB，超时和正文长度可在设置中调整。读取时不使用 HTTP 代理；代理网络用户需要 VPN TUN/全局模式。
+
+### 会话模式与内置工具
+
+Oint 只有**默认**和**持续**两种会话模式。两者共享 `oint_tools`，按需查看工具参数，不在启动时发送所有详细定义。持续模式额外提供 `oint_clock`（时间与剩余预算）和 `oint_sleep`（可中断等待）。关闭的能力不会列入新连接的工具清单；如果所有公共能力均不可用，公共入口也不发布。
+
+`oint_tools` 支持六组能力：`code`（项目索引）、`web`（搜索与网页读取）、`delegate`（委派）、`swarm`（蜂群与共享消息板）、`kanban`（项目看板）和 `progress`（会话待办）。例如，以下每行都是一次独立调用的参数：
+
+```jsonl
+{"op":"list"}
+{"op":"describe","group":"swarm"}
+{"op":"describe","tool":"oint_code_index","action":"explore"}
+{"op":"call","tool":"oint_code_index","input":{"action":"explore","query":"session lifecycle"}}
+{"op":"call","tool":"oint_todo","input":{"action":"write","items":[{"id":"inspect","content":"检查实现","status":"in_progress"}]}}
+```
+
+已知参数时可直接 `call`，无参数时也要传 `"input":{}`。工具建议只提供线索，不自动发起网络请求或启动协作。实际调用仍受当前设置、工作区、会话角色和原有审批策略约束。未绑定项目的会话不提供项目索引和看板；隔离工作区不复用主项目索引。
+
+两种模式共用同一份 `oint_todo`。`write` 用 `items` 替换清单（最多 128 项，建议保留原有 ID），`read` 读取进度，`clear` 只清待办。持续模式开启待办和自动检查点时，写入会同步保存恢复快照；可同次传入 `checkpoint` 的 `goal`、`status`、`notes`，也可只更新这些字段。`clear_checkpoint` 只清恢复信息，不删除待办。上下文压缩或重连后按当前清单恢复，不从过期快照还原旧任务。
+
+若升级时旧检查点和待办不一致，先在会话状态面板选择保留哪份清单，再更新进度。只有 Oint 尚无进度记录时，面板才回退到 CLI 原生待办；主动清空后不会重新显示旧计划。
 
 ## 快速开始
 

@@ -226,22 +226,33 @@ impl Protocol {
             "message_end" if string(&value["message"], "role") == Some("assistant") => {
                 let message = &value["message"];
                 let source = self.pi_message_source(message, false);
+                let failure = match string(message, "stopReason") {
+                    Some("error") => Some(
+                        string(message, "errorMessage")
+                            .unwrap_or("Pi 模型请求失败")
+                            .into(),
+                    ),
+                    Some(stop @ ("length" | "max_tokens" | "max_output_tokens" | "incomplete")) => {
+                        Some(format!(
+                            "Incomplete response returned, reason: max_output_tokens (Pi stopReason: {stop}){}",
+                            string(message, "errorMessage")
+                                .map(|detail| format!(". {detail}"))
+                                .unwrap_or_default()
+                        ))
+                    }
+                    _ => string(message, "errorMessage").map(str::to_owned),
+                };
+                if failure.is_some()
+                    && let Some(active) = self.active.as_mut()
+                {
+                    active.failure = failure.clone();
+                }
                 if source.as_ref().is_some_and(|source| {
                     self.active
                         .as_ref()
                         .is_some_and(|active| active.streamed_blocks.contains(source))
                 }) {
                     return Ok(out);
-                }
-                if let Some(active) = self.active.as_mut() {
-                    active.failure = match string(message, "stopReason") {
-                        Some("error") => Some(
-                            string(message, "errorMessage")
-                                .unwrap_or("Pi 模型请求失败")
-                                .into(),
-                        ),
-                        _ => string(message, "errorMessage").map(str::to_owned),
-                    };
                 }
                 if let Some(blocks) = message["content"].as_array() {
                     let streamed_text = self.active.as_ref().is_some_and(|active| active.has_text);
@@ -266,6 +277,7 @@ impl Protocol {
                     }
                 }
                 if let Some(active) = self.active.as_mut() {
+                    active.failure = failure;
                     if let Some(source) = source {
                         active.streamed_blocks.insert(source);
                     }
@@ -286,6 +298,10 @@ impl Protocol {
                         .is_some_and(|active| active.cancel_requested)
                 {
                     TurnStatus::Cancelled
+                } else if failure.as_deref().is_some_and(|detail| {
+                    detail.starts_with("Incomplete response returned, reason: max_output_tokens")
+                }) {
+                    TurnStatus::Interrupted
                 } else if failure.is_some() {
                     TurnStatus::Error
                 } else {

@@ -1,3 +1,4 @@
+use super::dispatch::include_failure_detail;
 use super::state::{Agent, Delegation, Group, Letter, Swarm, extract_mentions};
 use serde_json::{Value, json};
 
@@ -113,6 +114,144 @@ fn restart_settles_every_unfinished_task_without_replay() {
 }
 
 #[test]
+fn delegated_partial_output_keeps_the_recovery_reason() {
+    let result = include_failure_detail(
+        "The child completed the first part.".into(),
+        Some("Incomplete response returned, reason: max_output_tokens"),
+    );
+
+    assert!(result.starts_with("The child completed the first part."));
+    assert!(result.contains("max_output_tokens"));
+}
+
+#[test]
+fn delegated_failure_reason_is_not_duplicated_when_already_in_output() {
+    let result = include_failure_detail(
+        "Incomplete response returned, reason: max_output_tokens".into(),
+        Some("Incomplete response returned, reason: max_output_tokens"),
+    );
+
+    assert_eq!(
+        result,
+        "Incomplete response returned, reason: max_output_tokens"
+    );
+}
+
+#[test]
+fn restore_recovers_terminal_child_turn_result_before_marking_tasks_interrupted() {
+    let case = support::setup();
+    let project = case.actor.store.overview().unwrap().projects[0].id.clone();
+    let child = case
+        .actor
+        .store
+        .create_session(&project, "fixture", "Delegated child")
+        .unwrap();
+    let turn = case
+        .actor
+        .store
+        .start_turn(&child.id, "child-completed-turn", "Work")
+        .unwrap();
+    let text = format!("{}PERSISTED-TAIL", "r".repeat(20 * 1024));
+    case.actor.store.append_text(&turn.id, &text).unwrap();
+    case.actor
+        .store
+        .finish_turn(&turn.id, oint_core::TurnStatus::Completed)
+        .unwrap();
+
+    let mut delegated = task("running");
+    delegated.parent = case.root.clone();
+    delegated.child_session_id = child.id;
+    delegated.turn = turn.id;
+    let group = Group {
+        root: case.root.clone(),
+        agents: vec![agent(&delegated.child_session_id, &case.root, false)],
+        tasks: vec![delegated],
+        ..Group::default()
+    };
+    let state = serde_json::to_string(&group).unwrap();
+    case.actor
+        .store
+        .save_collaboration(&case.root, &state, None)
+        .unwrap();
+
+    let recovered = super::GroupStore::load(&case.actor.store).unwrap();
+    let task = &recovered.get(&case.root).unwrap().tasks[0];
+    assert_eq!(task.status, "completed");
+    assert!(task.result.ends_with("PERSISTED-TAIL"));
+    assert!(task.result.len() > oint_core::MAX_PREVIEW_BYTES);
+    assert!(!task.notify);
+
+    let reopened = super::GroupStore::load(&case.actor.store).unwrap();
+    let persisted_task = &reopened.get(&case.root).unwrap().tasks[0];
+    assert_eq!(persisted_task.status, "completed");
+    assert_eq!(persisted_task.result, task.result);
+    assert!(!persisted_task.notify);
+}
+
+#[test]
+fn completed_delegation_pump_preserves_wait_mode_without_an_extra_receipt() {
+    for mode in ["wait", "async"] {
+        let mut case = support::setup();
+        let delegated: Value = serde_json::from_str(
+            &case
+                .actor
+                .collaboration_action(
+                    &case.root,
+                    "oint_delegate",
+                    json!({"action":"delegate", "backend":"codex", "task":"Review output", "mode":mode}),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let child = delegated["childSessionId"].as_str().unwrap();
+        let turn = case
+            .actor
+            .store
+            .start_turn(child, "completed-child", "Review output")
+            .unwrap();
+        case.actor
+            .store
+            .append_text(&turn.id, "Saved review result.")
+            .unwrap();
+        case.actor
+            .store
+            .finish_turn(&turn.id, oint_core::TurnStatus::Completed)
+            .unwrap();
+        let mut group = case.actor.groups.snapshot(&case.root).unwrap();
+        let project = case.actor.store.overview().unwrap().projects[0].id.clone();
+        let parent = case
+            .actor
+            .store
+            .create_session(&project, "fixture", "Paused caller")
+            .unwrap();
+        let mut caller = agent(&parent.id, &case.root, false);
+        caller.stopped = true;
+        group.agents[0].parent.clone_from(&parent.id);
+        group.agents.push(caller);
+        group.tasks[0].parent = parent.id;
+        group.tasks[0].turn = turn.id;
+        group.tasks[0].status = "running".into();
+        case.actor
+            .groups
+            .commit(&case.actor.store, group, None)
+            .unwrap();
+        // The stopped caller leaves receipts queued without launching a CLI.
+        case.actor.groups.next_tick = std::time::Instant::now();
+        case.actor.pump_collaboration();
+
+        let group = case.actor.groups.get(&case.root).unwrap();
+        assert_eq!(group.tasks[0].status, "completed");
+        assert_eq!(group.tasks[0].result, "Saved review result.");
+        assert!(!group.tasks[0].notify);
+        assert_eq!(group.mailbox.len(), usize::from(mode == "async"));
+        if mode == "async" {
+            assert_eq!(group.mailbox[0].kind, "receipt");
+            assert!(group.mailbox[0].text.contains("Saved review result."));
+        }
+    }
+}
+
+#[test]
 fn restart_preserves_confirmed_mail_and_blocks_uncertain_delivery() {
     let mut group = Group {
         root: "lead".into(),
@@ -199,7 +338,11 @@ fn swarm_batch_spawn_board_post_read_and_coordinator_toggle() {
     )
     .unwrap();
     assert_eq!(toggled["coordinatorMode"], true);
-    assert!(case.actor.swarm_prompt_prefix(&case.root).is_some());
+    assert!(
+        case.actor
+            .swarm_prompt_prefix(&case.root, &Default::default())
+            .is_some()
+    );
 
     let spawned: Value = serde_json::from_str(
         &case
@@ -459,7 +602,10 @@ fn collaboration_only_exposes_and_dispatches_enabled_available_clis() {
     case.actor
         .activate_swarm_coordinator(&case.root, Some("Enabled CLI Guard"))
         .unwrap();
-    let prefix = case.actor.swarm_prompt_prefix(&case.root).unwrap();
+    let prefix = case
+        .actor
+        .swarm_prompt_prefix(&case.root, &Default::default())
+        .unwrap();
     assert!(prefix.contains("claude"));
     assert!(prefix.contains("codex"));
     assert!(!prefix.contains("opencode"));

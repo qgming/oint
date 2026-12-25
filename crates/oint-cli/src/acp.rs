@@ -247,15 +247,18 @@ impl Protocol {
                 }
                 Request::Turn => {
                     if let Some(stop) = string(&result, "stopReason") {
-                        self.settle(
-                            match stop {
-                                "cancelled" => TurnStatus::Cancelled,
-                                "end_turn" => TurnStatus::Completed,
-                                _ => TurnStatus::Error,
-                            },
-                            Some(stop.to_owned()),
-                            &mut out,
-                        )?;
+                        let (status, detail) = match stop {
+                            "cancelled" => (TurnStatus::Cancelled, Some(stop.to_owned())),
+                            "end_turn" => (TurnStatus::Completed, Some(stop.to_owned())),
+                            "length" | "max_tokens" | "max_output_tokens" | "incomplete" => (
+                                TurnStatus::Interrupted,
+                                Some(format!(
+                                    "Incomplete response returned, reason: max_output_tokens (ACP stopReason: {stop})"
+                                )),
+                            ),
+                            _ => (TurnStatus::Error, Some(stop.to_owned())),
+                        };
+                        self.settle(status, detail, &mut out)?;
                     } else {
                         return Err(ProtocolError::Malformed("ACP prompt missing stopReason"));
                     }

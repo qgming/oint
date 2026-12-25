@@ -144,16 +144,16 @@
         "capability3": { "en": "Wakes immediately when the user stops or cancels the turn", "zh-CN": "用户停止或取消任务时立即唤醒中断" }
       },
       "checkpoint": {
-        "label": { "en": "Progress checkpoint", "zh-CN": "进度检查点" },
-        "summary": { "en": "Persists structured goal, done/remaining steps, blockers, and verification notes in SQLite so progress survives context compaction and restarts.", "zh-CN": "将目标、已完成/待办步骤、阻塞项与验证记录持久化到 SQLite，使进度在上下文压缩或重启后可无缝恢复。" },
-        "capability1": { "en": "Available automatically when Persistent Mode is enabled", "zh-CN": "开启持续模式后自动提供给所有 CLI" },
-        "capability2": { "en": "Supports read, save, and clear actions per session", "zh-CN": "按会话支持读取、保存与清除结构化检查点" },
-        "capability3": { "en": "Automatically re-injected after context compaction", "zh-CN": "上下文压缩完成后自动重新注入恢复状态" }
+        "label": { "en": "Automatic checkpoints", "zh-CN": "自动检查点" },
+        "summary": { "en": "In persistent mode, Oint saves a recovery checkpoint when the session to-do list changes.", "zh-CN": "在持续模式下，会话待办清单更新时，Oint 自动保存用于恢复进度的检查点。" },
+        "capability1": { "en": "Uses the same to-do list as regular sessions", "zh-CN": "与普通模式共用一份待办清单" },
+        "capability2": { "en": "Keeps recovery notes and status alongside the list", "zh-CN": "在清单之外保留恢复备注和任务状态" },
+        "capability3": { "en": "Turning this off does not delete the session to-do list", "zh-CN": "关闭自动检查点不会删除会话待办清单" }
       },
       "todo": {
         "label": { "en": "Session to-do list", "zh-CN": "会话待办清单" },
-        "summary": { "en": "Lets the Agent maintain a persistent per-session to-do list in regular modes and syncs progress to the Conversation Status panel.", "zh-CN": "在普通模式下为 Agent 提供按会话持久化的待办清单，并同步展示在会话状态面板中。" },
-        "capability1": { "en": "Available to all CLIs in regular (non-persistent) modes", "zh-CN": "在普通模式下自动提供给所有 CLI（持续模式改用进度检查点）" },
+        "summary": { "en": "The agent maintains one to-do list per session. View progress in Conversation Status in both regular and persistent modes.", "zh-CN": "Agent 为每个会话维护一份待办清单。在普通模式和持续模式下，都可从会话状态面板查看进度。" },
+        "capability1": { "en": "Keeps tasks and their status when switching modes", "zh-CN": "切换模式时保留待办事项及其状态" },
         "capability2": { "en": "Tracks pending, in-progress, and completed task items", "zh-CN": "支持待处理、进行中、已完成三种待办状态" },
         "capability3": { "en": "Persists to SQLite and displays in the Conversation Status popover", "zh-CN": "持久化存储在本地数据库，并实时显示在会话状态面板中" }
       },

@@ -946,13 +946,17 @@ pub(crate) fn activate_coordinator(
     commit(actor, group, None)
 }
 
-pub(crate) fn swarm_prompt_prefix(
+pub(super) fn swarm_prompt_prefix(
     group: &Group,
     session_id: &str,
     enabled_backends: &[String],
+    access: &crate::runtime::toolbox::Access,
 ) -> Option<String> {
     let swarm = group.swarm.as_ref()?;
-    if swarm.status == "closed" {
+    let manage = access.enabled("oint_swarm");
+    let read = access.enabled("oint_board_read");
+    let post = access.enabled("oint_board_post");
+    if swarm.status == "closed" || !(manage || read || post) {
         return None;
     }
     let active_members: Vec<&Agent> = group
@@ -969,23 +973,22 @@ pub(crate) fn swarm_prompt_prefix(
         if !swarm.name.is_empty() {
             lines.push(format!("当前蜂群：{}（{}）", swarm.name, swarm.status));
         }
-        if !enabled_backends.is_empty() {
-            lines.push(format!(
-                "当前已启用可派遣 CLI：{}（仅可派遣已启用的 CLI，未安装或未启用的 CLI 不可使用）。",
-                enabled_backends.join(", ")
-            ));
+        lines.push(r#"通过 oint_tools {"op":"describe","group":"swarm"} 查看可用操作，调用时使用 op=call、tool 和 input。"#.into());
+        if manage {
+            if !enabled_backends.is_empty() {
+                lines.push(format!(
+                    "可派遣 CLI（仅限这些）：{}。",
+                    enabled_backends.join(", ")
+                ));
+            }
+            if swarm.coordinator_mode {
+                lines.push(r#"你是协调者。需要并行协作时，按文件边界拆分独立任务，用 oint_tools {"op":"call","tool":"oint_swarm","input":{"action":"spawn","name":"worker","brief":"..."}} 拉起成员。沿用 CLI 默认模型。"#.into());
+            } else {
+                lines.push("可用 oint_swarm 管理活跃成员。".into());
+            }
         }
-        if swarm.coordinator_mode {
-            lines.push(
-                "协调者模式已开启（原生多 CLI 蜂群）：你是蜂群协调者，负责将复杂任务拆分为清晰且文件边界互斥的子工作面，用 oint_swarm(action=\"spawn\") 命名蜂群（title）并拉起成员（支持 names[] 或 name+count 编号成员池如 fix-1..fix-4 并自动生成 @group；所有成员严格沿用所选 CLI 的默认模型，无需指定或切换模型）。".to_owned(),
-            );
-            lines.push(
-                "协作规范：2-4 名 worker 可搭配 1 名独立 role=\"verifier\" 验收；通过 oint_board_post(@成员/@分组/@all) 派发与唤醒（fyi @成员 仅知会不唤醒），oint_board_read 增量读取看板。待命成员休眠且零 token 开销，波次结束后无需关闭蜂群——需要下一波任务时可直接 @唤醒待命成员、shutdown 退役不再需要的成员，或继续 spawn 新成员。".to_owned(),
-            );
-        } else {
-            lines.push(
-                "当前会话存在活跃蜂群：可通过 oint_board_post(@成员/@分组/@all) 唤醒待命成员、oint_board_read 查看共享看板、oint_swarm 管理或增派成员（待命成员零开销，可直接在当前会话继续多波协作）。".to_owned(),
-            );
+        if post {
+            lines.push("用 oint_board_post 通过 @成员、@分组、@all 派发任务或唤醒待命成员；fyi @成员 仅知会。".into());
         }
         if !active_members.is_empty() {
             let roster = active_members
@@ -1020,7 +1023,7 @@ pub(crate) fn swarm_prompt_prefix(
             .iter()
             .filter(|p| p.seq > swarm.coordinator_read_seq)
             .count();
-        if unread > 0 {
+        if read && unread > 0 {
             lines.push(format!(
                 "共享看板有 {unread} 条未读消息（最新 #{}，已读到 #{}），可调用 oint_board_read 读取。",
                 group.next_seq, swarm.coordinator_read_seq
@@ -1038,11 +1041,11 @@ pub(crate) fn swarm_prompt_prefix(
         .iter()
         .filter(|p| p.seq > agent.last_read_seq)
         .count();
-    if unread == 0 {
+    if !read || unread == 0 {
         return None;
     }
     Some(format!(
-        "<swarm_board>共享看板有 {unread} 条新动态（最新 #{}，你已读到 #{}）。可调用 oint_board_read 查看，发言请用 oint_board_post。</swarm_board>",
+        "<swarm_board>共享看板有 {unread} 条新动态（最新 #{}，已读到 #{}）。用 oint_tools 调用 oint_board_read 查看。</swarm_board>",
         group.next_seq, agent.last_read_seq
     ))
 }

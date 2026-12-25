@@ -89,7 +89,7 @@ test("native structured shell output can retry a failed automatic read and load 
   expect(reads[0]!.offset).toBe(reads[1]!.offset);
 });
 
-async function openTraceRow(sample: "collaboration" | "classification" | "process" | "recycled") {
+async function openTraceRow(sample: "collaboration" | "classification" | "process" | "recycled" | "output-limit") {
   const workbench = fakeWorkbench();
   const reads: number[] = [];
   let failures = 1;
@@ -126,6 +126,36 @@ test("collaboration trace updates status and agent metadata without losing expli
   expect(app.accessibility(step)?.label).toBe("派遣@verified reviewer");
   expect(app.accessibility(step)?.expanded).toBe(true);
   expect(app.shows("label:查看执行: verified reviewer")).toBe(true);
+});
+
+test("max_output_tokens ignores successful dispatch quotes and appears when an expanded dispatch fails", async () => {
+  const { app } = await openTraceRow("output-limit");
+  const succeeded = "id:trace-step-successful-dispatch";
+  const limited = "id:trace-step-limited-dispatch";
+  await app.press(succeeded);
+  await app.waitFor("text:Reviewed the reported failure.");
+  expect(app.accessibility(succeeded)?.description).toBe("已完成");
+  expect(app.shows("id:output-limit-hint")).toBe(false);
+
+  await app.press(limited);
+  await app.waitFor("text:Inspect reactive trace details.");
+  expect(app.accessibility(limited)?.expanded).toBe(true);
+  await app.press("id:trace-advance");
+  await app.waitFor("id:output-limit-hint");
+  expect(app.accessibility(limited)?.expanded).toBe(true);
+  expect(app.accessibility(limited)?.description).toBe("处理未完成");
+  expect(app.texts()).toContain("Partial verification retained.");
+});
+
+test("max_output_tokens uses the receipt's task result instead of the delivery status or another task's result", async () => {
+  const { app } = await openTraceRow("output-limit");
+  await app.press("id:trace-step-collaboration-completed-receipt");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("completed receipt result.")));
+  expect(app.shows("id:output-limit-hint")).toBe(false);
+
+  await app.press("id:trace-step-collaboration-failed-receipt");
+  await app.waitFor("id:output-limit-hint");
+  expect(app.texts().some((text) => text.includes("failed receipt result."))).toBe(true);
 });
 
 test("tool trace changes presentation when collaboration metadata arrives for the same message", async () => {
@@ -554,6 +584,69 @@ test("finished turns fold intermediate output without requiring timestamps or a 
   expect(app.texts()).toContain("没有时间戳的最终回复。");
 });
 
+test("max_output_tokens shows a localized continuation hint without replacing the response or sending another turn", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  const detail = "Response incomplete: max_output_tokens";
+  model.messages.set("session-2", [
+    msg("prompt", 1, "user", "请执行任务。", { turnStatus: "failed" }),
+    msg("partial", 2, "assistant", "已完成第一步。", { turnStatus: "failed" }),
+    msg("limit", 3, "error", detail, { turnStatus: "failed" }),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:output-limit-hint");
+  expect(app.texts()).toContain("模型已达到单次输出上限。请发送“继续”，从已完成处接着做，不要重复执行。");
+  expect(app.texts()).toContain(detail);
+  await app.press("id:process-turn-1");
+  await app.waitFor("text:已完成第一步。");
+  expect(app.texts()).toContain(detail);
+  expect(model.startRequests).toHaveLength(0);
+});
+
+test("max_output_tokens only flags the exact error marker, including errors in expanded process steps", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  model.messages.set("session-2", [
+    msg("prompt", 1, "user", "解释 max_output_tokens"),
+    msg("limit", 2, "error", "Incomplete (max_output_tokens)"),
+    msg("reply", 3, "assistant", "The setting is max_output_tokens."),
+    msg("other", 4, "error", "Invalid max_output_tokens_config", { turnId: "second", turnStatus: "failed" }),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:message-other");
+  expect(app.shows("id:output-limit-hint")).toBe(false);
+  await app.press("id:process-turn-1");
+  await app.waitFor("id:output-limit-hint");
+  expect(app.texts()).toContain("Incomplete (max_output_tokens)");
+  expect(model.startRequests).toHaveLength(0);
+});
+
+test("max_output_tokens shows the failed child result after a successful Codex wait call", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  const detail = "Incomplete response returned, reason: max_output_tokens";
+  const waitMessage = (id: string, sequence: number, status: string, result: string) => {
+    const input = JSON.stringify({ type: "collabAgentToolCall", tool: "wait", receiverThreadIds: [id] });
+    const output = JSON.stringify({ type: "collabAgentToolCall", tool: "wait", status: "completed", agentsStates: { [id]: { status, message: result } } });
+    return msg(id, sequence, "tool", output, { backend: "codex", toolName: "wait", toolStatus: "completed", toolInput: input, toolInputBytes: new TextEncoder().encode(input).length });
+  };
+  model.messages.set("session-2", [
+    msg("prompt", 1, "user", "Read both review results."),
+    waitMessage("completed-wait", 2, "completed", "Successful review quoting " + detail),
+    waitMessage("limited-wait", 3, "failed", "Partial review retained.\n" + detail),
+    msg("reply", 4, "assistant", "Read the saved review results."),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.press("id:process-turn-1");
+  await app.press("id:trace-step-completed-wait");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Successful review quoting")));
+  expect(app.shows("id:output-limit-hint")).toBe(false);
+  await app.press("id:trace-step-limited-wait");
+  await app.waitFor("id:output-limit-hint");
+  expect(app.texts().some((text) => text.includes("Partial review retained."))).toBe(true);
+  expect(model.startRequests).toHaveLength(0);
+});
+
 test("failed turns fold process steps and keep the final destructive error banner visible", async () => {
   const cmdInput = JSON.stringify({ command: "cargo check" });
   const { app, model, changed } = await openApp();
@@ -692,6 +785,34 @@ test("model picker immediately renders prewarmed CLI models, truncates long name
   expect(app.shows("id:session-model")).toBe(true);
   expect(app.shows("id:session-permission")).toBe(true);
   await app.press("id:model-dismiss");
+});
+
+test("gateway discovery collapses separately from the real task card", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  const gateway = (id: string, sequence: number, input: unknown) => {
+    const toolInput = JSON.stringify(input);
+    return msg(id, sequence, "tool", "{}", {
+      toolName: "mcp__oint__oint_tools", toolStatus: "completed", toolInput, toolInputBytes: new TextEncoder().encode(toolInput).length,
+    });
+  };
+  model.messages.set("session-2", [
+    msg("user-plan", 1, "user", "记录工作进度"),
+    gateway("catalog", 2, { op: "list" }),
+    gateway("schema", 3, { op: "describe", group: "progress" }),
+    gateway("write-plan", 4, { op: "call", tool: "oint_todo", input: { items: [{ id: "task", content: "验证清单", status: "in_progress" }] } }),
+    msg("assistant-plan", 5, "assistant", "已记录"),
+  ]);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:process-turn-1");
+  await app.press("id:process-turn-1");
+  await app.waitFor("id:tool-group-catalog");
+  expect(app.shows("id:trace-step-schema")).toBe(false);
+  await app.press("id:trace-step-write-plan");
+  await app.waitFor("id:tool-plan-write-plan");
+  await app.press("id:tool-group-catalog");
+  await app.waitFor("id:trace-step-schema");
+  expect(app.texts()).toContain("oint_tools · describe · progress");
 });
 
 test("persistent clock, sleep, and checkpoint tools expand into structured cards instead of raw JSON", async () => {

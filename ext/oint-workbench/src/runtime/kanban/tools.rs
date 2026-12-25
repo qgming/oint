@@ -31,7 +31,7 @@ impl Actor {
                     "title": created.title,
                     "status": created.status,
                     "gitReady": !created.baseline_branch.is_empty(),
-                    "message": "已为当前会话创建看板，接下来可调用 oint_kanban(action=\"set_plan\", stages=[...]) 提交阶段与板块规划。"
+                    "message": "看板已创建。通过 oint_tools 调用 oint_kanban，在 input 中传 action=set_plan 和 stages 提交规划。"
                 });
                 return serde_json::to_string(&response).map_err(|error| error.to_string());
             }
@@ -39,12 +39,12 @@ impl Actor {
         } else if action == "get_board" {
             let response = json!({
                 "hasBoard": false,
-                "message": "当前会话尚未创建看板；可直接调用 oint_kanban(action=\"create_board\") 或 oint_kanban(action=\"set_plan\", title=..., stages=[...]) 为当前会话创建并规划看板。"
+                "message": "当前会话尚未创建看板。通过 oint_tools 调用 oint_kanban，在 input 中传 action=create_board 或 action=set_plan。"
             });
             return serde_json::to_string(&response).map_err(|error| error.to_string());
         } else {
             return Err(
-                "当前会话尚未创建看板；请先调用 oint_kanban(action=\"create_board\" | \"set_plan\") 为当前会话创建看板".into(),
+                "当前会话尚未创建看板；请用 oint_tools 调用 oint_kanban，先执行 create_board 或 set_plan".into(),
             );
         };
 
@@ -367,7 +367,7 @@ impl Actor {
             "status": board.status,
             "stageCount": stage_count,
             "moduleCount": module_count,
-            "note": "规划已写入看板并展示在中间泳道区。可等待用户在看板顶部点击「确认并开始执行」；如处于自主/持续模式或允许自动启动，可直接调用 oint_kanban(action=\"resume_board\") 立即确认并开始执行。"
+            "note": r#"规划已写入看板。等待用户点击「确认并开始执行」；允许自动启动时，可用 oint_tools {"op":"call","tool":"oint_kanban","input":{"action":"resume_board"}} 立即开始执行。"#
         }))
     }
 
@@ -513,7 +513,7 @@ impl Actor {
                 mod_id,
             );
             board.queue_orchestrator_note(format!(
-                "[板块升级求助] 板块「{mod_title}」遇到阻塞问题并暂停了自动流转：\n{summary}\n请判断后回复该板块（`oint_kanban(action=\"send_module\")`）或向用户确认。"
+                "[板块升级求助] 板块「{mod_title}」遇到阻塞问题并暂停了自动流转：\n{summary}\n请判断后回复该板块（通过 oint_tools 调用 oint_kanban，input.action=send_module）或向用户确认。"
             ));
         } else {
             board.push_event(

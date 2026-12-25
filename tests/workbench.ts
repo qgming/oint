@@ -4,6 +4,30 @@ import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
 import { UI_PREFERENCE_PREFIX } from "../src/preferences";
 
+export function fixtureProgress(overrides: Partial<PersistentStatus> = {}): PersistentStatus {
+  return {
+    sessionMode: "default",
+    active: false,
+    sessionElapsedSeconds: 0,
+    turnElapsedSeconds: 0,
+    budgetSeconds: 24 * 60 * 60,
+    budgetRemainingSeconds: 24 * 60 * 60,
+    budgetDeadlineUtc: "",
+    compactionCount: 0,
+    sleeping: false,
+    sleepRequestedSeconds: 0,
+    sleepRemainingSeconds: 0,
+    sleepReason: "",
+    checkpointEnabled: false,
+    checkpointConflict: false,
+    checkpointStale: false,
+    todosRecorded: false,
+    checkpoint: null,
+    todos: [],
+    ...overrides,
+  };
+}
+
 export function fakeWorkbench() {
   const listeners = new Set<(stamp: ChangeStamp) => void>();
   let sequence = 1;
@@ -54,6 +78,8 @@ export function fakeWorkbench() {
     collaborationError: "",
     persistentStatuses: new Map<string, PersistentStatus>(),
     persistentReads: [] as string[],
+    progressResolutions: [] as { sessionId: string; source: string }[],
+    progressResolutionError: "",
     approvals: new Map<string, SessionPage["approvals"]>(),
     turns: new Map<string, { activeTurnId: string | null; lastStatus: string | null }>(),
     fileReads: 0,
@@ -469,22 +495,20 @@ export function fakeWorkbench() {
         const existing = model.persistentStatuses.get(sessionId);
         if (existing) return existing;
         const session = model.overview.sessions.find((item) => item.id === sessionId);
-        return {
-          sessionMode: session?.sessionMode ?? "default",
-          active: false,
-          sessionElapsedSeconds: 0,
-          turnElapsedSeconds: 0,
-          budgetSeconds: 24 * 60 * 60,
-          budgetRemainingSeconds: 24 * 60 * 60,
-          budgetDeadlineUtc: "",
-          compactionCount: 0,
-          sleeping: false,
-          sleepRequestedSeconds: 0,
-          sleepRemainingSeconds: 0,
-          sleepReason: "",
-          checkpoint: null,
-          todos: [],
-        };
+        return fixtureProgress({ sessionMode: session?.sessionMode ?? "default", checkpointEnabled: session?.sessionMode === "persistent" });
+      },
+      "Workbench.resolveProgress": async (sessionId: string, source: string): Promise<PersistentStatus> => {
+        model.progressResolutions.push({ sessionId, source });
+        if (model.progressResolutionError) throw new Error(model.progressResolutionError);
+        const state = model.persistentStatuses.get(sessionId);
+        if (!state?.checkpointConflict || !state.checkpoint || !["todos", "checkpoint"].includes(source)) throw new Error("Invalid progress resolution");
+        const todos = source === "todos" ? state.todos : [
+          ...state.checkpoint.completed.map((content, index) => ({ id: "done-" + index, content, status: "completed" })),
+          ...state.checkpoint.nextSteps.map((content, index) => ({ id: "next-" + index, content, status: "pending" })),
+        ];
+        const resolved = { ...state, checkpointConflict: false, checkpointStale: false, todosRecorded: true, todos };
+        model.persistentStatuses.set(sessionId, resolved);
+        return resolved;
       },
       "Workbench.collaborationAction": async (sessionId: string, tool: string, raw: string) => {
         model.collaborationRequests.push({ sessionId, tool, input: JSON.parse(raw) });

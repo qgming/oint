@@ -113,6 +113,18 @@ test("ignores complete whitespace assistant blocks between tools", () => {
   expect(rows[1]!.process.map((entry) => entry.id)).toEqual(["read", "edit"]);
 });
 
+test("rebuilds cached rows when a whitespace assistant arrives incrementally", () => {
+  const build = createConversationRows();
+  const user = message("user", "user", { turnStatus: "running", turnFinishedAt: null });
+  const read = message("read", "tool", { toolName: "read_file", turnStatus: "running", turnFinishedAt: null });
+  const blank = message("blank", "assistant", { text: " ", textBytes: 1, turnStatus: "running", turnFinishedAt: null });
+  const initial = [user, read];
+  build(initial, "turn-1");
+  const rows = build([...initial, blank], "turn-1");
+  expect(rows[1]!.process.map((entry) => entry.id)).toEqual(["read"]);
+  expect(rows[1]!.message.id).toBe("activity-turn-1");
+});
+
 test("keeps a streaming tool turn together and adds an activity row before the first assistant token", () => {
   const rows = conversationRows([
     message("user", "user", { turnStatus: "running", turnFinishedAt: null }),
@@ -297,6 +309,18 @@ test("keeps synthetic delegation activity outside assistant turns and duration t
   expect(rows[1]?.process).toHaveLength(1);
   expect(rows[1]?.process[0]).toMatchObject({ id: "delegation-task-1", role: "tool", toolStatus: "running", turnStartedAt: null, turnFinishedAt: null });
   expect(rows[1]?.active).toBe(false);
+});
+
+test("synthetic delegation rows preserve terminal status and complete output", () => {
+  const collaboration: CollaborationState = {
+    root: "root", agents: [{ id: "child", parent: "root", name: "reviewer", backend: "codex", model: "", member: false, stopped: false, cwd: "C:/repo", status: "failed", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
+    tasks: [{ taskId: "task-limit", parent: "root", childSessionId: "child", requestId: "request-limit", task: "Inspect output", status: "failed", result: "Partial result\n[执行状态] Incomplete response returned, reason: max_output_tokens", turn: "child-turn", createdAt: 200, finishedAt: 300, notify: false, prompt: "Inspect output", fingerprint: "", freshContext: false, restart: false }],
+    mailbox: [], swarm: null, posts: [], nextSeq: 0, board: [], receipts: [],
+  };
+  const rows = conversationRows([message("user", "user", { createdAt: 100 })], null, collaboration, "root");
+  const task = rows.at(-1)?.process[0];
+  expect(task).toMatchObject({ toolStatus: "failed", turnStatus: "failed", textTruncated: false });
+  expect(task?.text).toContain("max_output_tokens");
 });
 
 test("keeps delegation in its parent turn and displays delivered receipt as an independent tool", () => {

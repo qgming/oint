@@ -335,6 +335,22 @@ function ToolStep(props: {
     if (agent.action === "received") return agent.result || nativeContent() || agent.content || delegation()?.result || (parentPending() ? "" : details().outputText);
     return "";
   };
+  const outputLimitDetail = () => {
+    const failure = /^(?:failed|error|errored|interrupted|incomplete)$/i;
+    if (kind() === "received") {
+      const letter = props.collaboration?.mailbox.find((entry) => entry.kind === "receipt" && "collaboration-" + entry.id === props.message.id);
+      if (!letter) return "";
+      const taskId = letter.text.match(/^\[Oint 子智能体结果 \/ internal completion\]\r?\n[^\n]*\n任务 (\S+) · \w+\r?(?:\n|$)/)?.[1];
+      const task = taskId && props.collaboration?.tasks.find((entry) => entry.taskId === taskId && entry.childSessionId === letter.from && entry.parent === letter.to);
+      return task && failure.test(task.status) ? task.result : "";
+    }
+    const agent = details().agent;
+    if (kind() === "message" || !agent || !["dispatch", "received"].includes(agent.action)) return "";
+    const task = agent.taskId || agent.requestId ? delegation() : undefined;
+    if (task && !failure.test(task.status)) return "";
+    if (!task && ![agent.status, props.message.toolStatus].some((status) => failure.test(status ?? ""))) return "";
+    return task?.result || agent.result || (agent.action === "received" ? nativeContent() : "");
+  };
   const stepAction = (): "dispatch" | "sent" | "received" | "other" => {
     if (kind() === "received") return "received";
     if (kind() === "message") return "sent";
@@ -400,6 +416,7 @@ function ToolStep(props: {
           {details().agent?.degradedFrom === "steer" && (
             <Text class="text-[11px] text-muted-foreground">{t("timeline.agent.deliveryDegraded")}</Text>
           )}
+          <OutputLimitHint detail={outputLimitDetail} />
           {details().board?.mode === "wake" && details().board!.posts.length > 0 ? (
             <BoardReadCard id={props.message.id} board={details().board!} />
           ) : details().swarm && stepAction() === "dispatch" ? (
@@ -474,7 +491,7 @@ function ToolGroup(props: {
   const expanded = rowExpansion(`tool-group-${first().id}`);
   const open = () => expanded() ?? false;
   const running = () => props.streaming && props.tools.some((item) => toolStatus(item, true).status === "running");
-  const title = () => t("timeline.toolCalls", { count: props.tools.length });
+  const title = () => (presentTool(first()).discovery ? "oint_tools · " : "") + t("timeline.toolCalls", { count: props.tools.length });
 
   return (
     <TraceCollapsible
@@ -547,12 +564,14 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
       continue;
     }
     const tools: ConversationMessage[] = [step];
+    const discovery = !!presentTool(step).discovery;
     while (
       visibleSteps[index + 1] &&
       visibleSteps[index + 1]!.role !== "reasoning" &&
       visibleSteps[index + 1]!.role !== "assistant" &&
       visibleSteps[index + 1]!.role !== "error" &&
-      !isStandalone(visibleSteps[index + 1]!)
+      !isStandalone(visibleSteps[index + 1]!) &&
+      !!presentTool(visibleSteps[index + 1]!).discovery === discovery
     ) {
       tools.push(visibleSteps[++index]!);
     }
@@ -562,11 +581,24 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
   return groups;
 }
 
+function isOutputLimit(detail: string) {
+  return /^\s*max_output_tokens\s*$/i.test(detail) || detail.split(/\r?\n/).some((line) =>
+    /\bmax_output_tokens\b/i.test(line)
+    && /\b(?:incomplete|truncated|output limit)\b|\breason\s*[:=]\s*["'`]?max_output_tokens\b/i.test(line));
+}
+
+function OutputLimitHint(props: { detail: () => string }) {
+  return <If when={isOutputLimit(props.detail())}>
+    <Text testID="output-limit-hint" class="text-xs font-medium leading-5 text-foreground">{t("timeline.status.outputLimit")}</Text>
+  </If>;
+}
+
 function OutputStep(props: { message: ConversationMessage; streaming: boolean }) {
   const body = useMessageBody(() => props.message, false, () => true, true, FULL_BODY_AUTO_BYTES);
   return (
     <View class="min-w-0 gap-2">
       {props.message.role === "error" && <View class="flex-row items-center gap-1.5 text-destructive"><Icon name="circleAlert" size={14} /><Text class="text-xs font-medium text-destructive">{t("timeline.status.failed")}</Text></View>}
+      {props.message.role === "error" && <OutputLimitHint detail={() => body.text()} />}
       <If when={!!body.text()}><MarkdownView markdown={body.text()} streaming={props.streaming || body.remaining()} class={props.message.role === "error" ? "text-destructive" : undefined} /></If>
       {body.remaining() && (!!body.error() || body.exceedsAutoLimit()) && <Button class={QUIET_BUTTON + " self-start text-primary"} disabled={body.reading()} onPress={() => { void body.loadMore(); }}>{body.reading() ? t("timeline.reading") : body.error() ? t("timeline.retryBody") : t("timeline.expandMoreBody")}</Button>}
       {!!body.error() && <Text class="text-xs text-destructive">{body.error()}</Text>}
@@ -809,7 +841,10 @@ export function TraceRow(props: {
         <If when={error()} else={<If when={own() && (!!body.text() || body.remaining() || !!body.error())}>{textContent()}</If>}>
           <View class="w-full min-w-0 flex-row items-start gap-2 rounded-[5px] bg-destructive/10 px-3.5 py-3 text-destructive">
             <Icon name="circleAlert" size={14} class="mt-0.5 shrink-0 text-destructive" />
-            <View class="min-w-0 flex-1">{textContent()}</View>
+            <View class="min-w-0 flex-1 gap-1.5">
+              <OutputLimitHint detail={body.text} />
+              {textContent()}
+            </View>
           </View>
         </If>
 

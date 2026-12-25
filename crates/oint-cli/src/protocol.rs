@@ -68,7 +68,7 @@ pub struct ProtocolOptions {
     pub full_access: bool,
     /// The app-server sandbox for Codex. `None` follows the CLI's own config.
     pub permission_mode: Option<String>,
-    /// Enables Persistent Mode built-in tools (`oint_clock`, `oint_sleep`, `oint_checkpoint`)
+    /// Enables Persistent Mode built-in tools and progress checkpoints
     /// and CLI-specific persistent optimizations.
     pub persistent_mode: bool,
     /// Enables Codex native `effort: "persistent"` when no explicit reasoning effort is chosen
@@ -78,6 +78,7 @@ pub struct ProtocolOptions {
     pub system_prompt: Option<String>,
     /// Currently enabled & installed local CLIs exposed in collaboration tool schemas.
     pub enabled_backends: Vec<String>,
+    pub disabled_tools: Vec<String>,
 }
 impl Default for ProtocolOptions {
     fn default() -> Self {
@@ -98,6 +99,7 @@ impl Default for ProtocolOptions {
             native_persistent_effort: false,
             system_prompt: None,
             enabled_backends: Vec::new(),
+            disabled_tools: Vec::new(),
         }
     }
 }
@@ -265,6 +267,7 @@ struct Active {
     pi_message_id: Option<String>,
     failure: Option<String>,
     tool_blocks: HashMap<String, String>,
+    tool_names: HashMap<String, String>,
     tool_inputs: HashMap<String, String>,
     tool_outputs: HashMap<String, String>,
     finished_tools: HashSet<String>,
@@ -457,9 +460,10 @@ impl Protocol {
                 let mut params = json!({"cwd":cwd});
                 if self.options.bridge.is_some() {
                     params["dynamicTools"] = Value::Array(
-                        crate::bridge::tools::definitions_for_backends(
+                        crate::bridge::tools::published(
                             self.options.persistent_mode,
                             &self.options.enabled_backends,
+                            &self.options.disabled_tools,
                         )
                         .into_iter()
                         .map(|mut tool| {

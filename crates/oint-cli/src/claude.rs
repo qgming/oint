@@ -302,6 +302,7 @@ impl Protocol {
                                 .and_then(Value::as_str)
                                 .map(str::to_owned);
                             active.tool_blocks.clear();
+                            active.tool_names.clear();
                             active.tool_inputs.clear();
                         }
                         out.events.push(NativeEvent::TurnStarted {
@@ -342,35 +343,37 @@ impl Protocol {
                                 .and_then(Value::as_u64)
                                 .map(|i| i.to_string())
                                 .unwrap_or_default();
-                            let id = self
-                                .active
-                                .as_ref()
-                                .and_then(|active| active.tool_blocks.get(&index))
-                                .cloned()
-                                .unwrap_or_else(|| index.clone());
                             let partial = event
                                 .pointer("/delta/partial_json")
                                 .and_then(Value::as_str)
                                 .unwrap_or_default();
-                            let input = if let Some(active) = self.active.as_mut() {
+                            let update = if let Some(active) = self.active.as_mut() {
                                 let value = active.tool_inputs.entry(index.clone()).or_default();
                                 value.push_str(partial);
-                                Some(value.clone())
+                                active.tool_blocks.get(&index).map(|call_id| {
+                                    (
+                                        call_id.clone(),
+                                        active.tool_names.get(&index).cloned(),
+                                        value.clone(),
+                                    )
+                                })
                             } else {
-                                Some(partial.to_owned())
+                                None
                             };
-                            self.tool(
-                                NativeEvent::ToolUpdate {
-                                    call_id: id,
-                                    name: None,
-                                    input,
-                                    output: None,
-                                    status: "running".into(),
-                                    append_output: true,
-                                    meta: None,
-                                },
-                                &mut out,
-                            );
+                            if let Some((call_id, name, input)) = update {
+                                self.tool(
+                                    NativeEvent::ToolUpdate {
+                                        call_id,
+                                        name,
+                                        input: Some(input),
+                                        output: None,
+                                        status: "running".into(),
+                                        append_output: true,
+                                        meta: None,
+                                    },
+                                    &mut out,
+                                );
+                            }
                         } else if delta_kind == Some("text_delta") {
                             let text = delta.unwrap_or_default();
                             if let Some(active) = self.active.as_mut() {
@@ -394,22 +397,37 @@ impl Protocol {
                                 && let Some(index) = event.get("index").and_then(Value::as_u64)
                             {
                                 let key = index.to_string();
+                                if let Some(name) = string(block, "name") {
+                                    active.tool_names.insert(key.clone(), name.to_owned());
+                                }
                                 active.tool_blocks.insert(
                                     key.clone(),
                                     string(block, "id").unwrap_or_default().into(),
                                 );
-                                active.tool_inputs.insert(key, String::new());
+                                active.tool_inputs.entry(key).or_default();
                             }
                             let call_id = string(block, "id").unwrap_or_default();
                             let name = string(block, "name").map(str::to_owned);
                             let input_val = block.get("input").filter(|v| !v.is_null());
+                            let input = input_val.map(Value::to_string).or_else(|| {
+                                event
+                                    .get("index")
+                                    .and_then(Value::as_u64)
+                                    .and_then(|index| {
+                                        self.active.as_ref().and_then(|active| {
+                                            active.tool_inputs.get(&index.to_string())
+                                        })
+                                    })
+                                    .filter(|input| !input.is_empty())
+                                    .cloned()
+                            });
                             let meta =
                                 self.claude_tool_use_meta(call_id, name.as_deref(), input_val);
                             self.tool(
                                 NativeEvent::ToolUpdate {
                                     call_id: call_id.into(),
                                     name,
-                                    input: input_val.map(|v| v.to_string()),
+                                    input,
                                     output: None,
                                     status: "running".into(),
                                     append_output: false,
@@ -458,15 +476,31 @@ impl Protocol {
                         }
                         if string(block, "type") == Some("tool_use") {
                             let call_id = string(block, "id").unwrap_or_default();
-                            let name = string(block, "name").map(str::to_owned);
-                            let input_val = block.get("input");
+                            let index_key = index.to_string();
+                            let cached = self.active.as_ref().map(|active| {
+                                (
+                                    active.tool_names.get(&index_key),
+                                    active.tool_inputs.get(&index_key),
+                                )
+                            });
+                            let name = string(block, "name").map(str::to_owned).or_else(|| {
+                                cached
+                                    .as_ref()
+                                    .and_then(|(name, _)| name.map(|name| name.to_owned()))
+                            });
+                            let input_val = block.get("input").filter(|value| !value.is_null());
+                            let input = input_val.map(Value::to_string).or_else(|| {
+                                cached.as_ref().and_then(|(_, input)| {
+                                    input.filter(|input| !input.is_empty()).cloned()
+                                })
+                            });
                             let meta =
                                 self.claude_tool_use_meta(call_id, name.as_deref(), input_val);
                             self.tool(
                                 NativeEvent::ToolUpdate {
                                     call_id: call_id.into(),
                                     name,
-                                    input: input_val.map(Value::to_string),
+                                    input,
                                     output: None,
                                     status: "running".into(),
                                     append_output: false,
@@ -842,5 +876,76 @@ mod tests {
 
         assert_eq!(collect_reasoning(&outputs), "Plan");
         assert_eq!(collect_text(&outputs), "Part APart B");
+    }
+
+    #[test]
+    fn native_plan_tool_name_and_input_survive_either_stream_event_order() {
+        let mut protocol = ready_claude();
+        protocol
+            .ingest(json!({
+                "type": "stream_event",
+                "event": {"type": "message_start", "message": {"id": "plan-message"}}
+            }))
+            .unwrap();
+
+        let name_first = [
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "name-first", "name": "TodoWrite", "input": {}}}
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"todos\":[{\"content\":\"One\",\"status\":\"completed\"}]}"}}
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": {"id": "plan-message", "content": [{"type": "tool_use", "id": "name-first", "name": "TodoWrite", "input": {"todos": [{"content": "One", "status": "completed"}]}}]}
+                }))
+                .unwrap(),
+        ];
+        assert!(name_first.iter().flat_map(|out| &out.events).any(|event| matches!(event,
+            NativeEvent::ToolUpdate { call_id, name: Some(name), input: Some(input), status, .. }
+                if call_id == "name-first" && name == "TodoWrite" && input.contains("One") && status == "running"
+        )));
+        let completed = protocol
+            .ingest(json!({
+                "type": "user",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "name-first", "content": "Saved"}]}
+            }))
+            .unwrap();
+        assert!(completed.events.iter().any(|event| matches!(event,
+            NativeEvent::ToolUpdate { call_id, status, .. }
+                if call_id == "name-first" && status == "completed"
+        )));
+
+        let input_first = [
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"todos\":[{\"content\":\"Two\",\"status\":\"in_progress\"}]}"}}
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "stream_event",
+                    "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "input-first", "name": "TodoWrite", "input": null}}
+                }))
+                .unwrap(),
+            protocol
+                .ingest(json!({
+                    "type": "assistant",
+                    "message": {"id": "plan-message", "content": [{"type": "tool_use", "id": "input-first", "name": "TodoWrite", "input": {"todos": [{"content": "Two", "status": "in_progress"}]}}]}
+                }))
+                .unwrap(),
+        ];
+        assert!(input_first.iter().flat_map(|out| &out.events).any(|event| matches!(event,
+            NativeEvent::ToolUpdate { call_id, name: Some(name), input: Some(input), status, .. }
+                if call_id == "input-first" && name == "TodoWrite" && input.contains("Two") && status == "running"
+        )));
     }
 }

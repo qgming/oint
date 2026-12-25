@@ -48,7 +48,8 @@ impl Protocol {
             || self.options.bridge.is_none()
             || !matches!(
                 name,
-                "oint_code_index"
+                "oint_tools"
+                    | "oint_code_index"
                     | "oint_delegate"
                     | "oint_swarm"
                     | "oint_board_post"

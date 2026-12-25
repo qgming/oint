@@ -468,7 +468,7 @@ impl Actor {
                             mod_id,
                         );
                         board.queue_orchestrator_note(format!(
-                            "[看板回执] 板块「{mod_title}」执行失败：{reason}。请检查原因并通过 `oint_kanban(action=\"send_module\" | \"read_module\")` 处理或提示用户重试。"
+                            "[看板回执] 板块「{mod_title}」执行失败：{reason}。请检查原因并通过 oint_tools 调用 oint_kanban（input.action=send_module 或 read_module） 处理或提示用户重试。"
                         ));
                         dirty = true;
                     }
@@ -929,7 +929,7 @@ impl Actor {
                 "",
             );
             board.queue_orchestrator_note(format!(
-                "[看板阶段门禁] 阶段「{stage_title}」已合并完成，等待复核放行。交接简报：\n{}\n你可以调用 `oint_kanban(action=\"set_handoff\", stageId=\"{}\", handoffBrief=\"...\", resume=true)` 放行下一阶段，或等待用户确认。",
+                "[看板阶段门禁] 阶段「{stage_title}」已合并完成，等待复核放行。交接简报：\n{}\n复核后可用 oint_tools {{\"op\":\"call\",\"tool\":\"oint_kanban\",\"input\":{{\"action\":\"set_handoff\",\"stageId\":\"{}\",\"handoffBrief\":\"...\",\"resume\":true}}}} 放行下一阶段，或等待用户确认。",
                 board.stages[stage_index].handoff_brief,
                 board.stages[stage_index].id
             ));

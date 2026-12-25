@@ -33,7 +33,14 @@ impl Actor {
         input: Value,
         reply: mpsc::Sender<Result<Value, String>>,
     ) {
-        self.accept_native_tool(session, request_id, name, input, ToolReply::Bridge(reply));
+        self.accept_native_tool(
+            session,
+            request_id,
+            name,
+            input,
+            ToolReply::Bridge(reply),
+            true,
+        );
     }
 
     pub(super) fn native_tool(
@@ -43,7 +50,17 @@ impl Actor {
         name: String,
         input: Value,
     ) {
-        self.accept_native_tool(session, request_id, name, input, ToolReply::Native);
+        self.accept_native_tool(session, request_id, name, input, ToolReply::Native, false);
+    }
+
+    pub(super) fn native_tool_approved(
+        &mut self,
+        session: &str,
+        request_id: String,
+        name: String,
+        input: Value,
+    ) {
+        self.accept_native_tool(session, request_id, name, input, ToolReply::Native, true);
     }
 
     fn accept_native_tool(
@@ -51,34 +68,10 @@ impl Actor {
         session: &str,
         request_id: String,
         name: String,
-        mut input: Value,
+        input: Value,
         reply: ToolReply,
+        skip_approval: bool,
     ) {
-        let tool_enabled = self
-            .store
-            .get_preferences()
-            .map(|preferences| tool_enabled(&preferences, &name));
-        match tool_enabled {
-            Ok(true) => {}
-            Ok(false) => {
-                self.complete_native_tool(
-                    session,
-                    &request_id,
-                    reply,
-                    Err(format!("Agent 自动调用工具 {name} 已在设置中关闭。")),
-                );
-                return;
-            }
-            Err(error) => {
-                self.complete_native_tool(
-                    session,
-                    &request_id,
-                    reply,
-                    Err(format!("无法读取 Agent 工具设置，已阻止自动调用：{error}")),
-                );
-                return;
-            }
-        }
         let turn = self
             .connections
             .get(session)
@@ -105,44 +98,114 @@ impl Actor {
             );
             return;
         }
+        let persistent = self.connections[session].configuration.session_mode
+            == oint_core::SessionMode::Persistent;
+        let routed = self
+            .store
+            .get_preferences()
+            .map_err(|error| format!("无法读取 Agent 工具设置，已阻止自动调用：{error}"))
+            .and_then(|preferences| {
+                let access = self.tool_access(session, persistent, &preferences)?;
+                let backends = connection::enabled_collaboration_backends(self.catalog.as_ref());
+                let route = toolbox::route(&access, &backends, name, input)?;
+                Ok((preferences, access, route))
+            });
+        let (preferences, access, name, mut input) = match routed {
+            Ok((preferences, access, toolbox::Route::Call(name, input))) => {
+                (preferences, access, name, input)
+            }
+            Ok((_, _, toolbox::Route::Discovery(payload))) => {
+                self.complete_native_tool(session, &request_id, reply, Ok(payload.to_string()));
+                return;
+            }
+            Err(error) => {
+                self.complete_native_tool(session, &request_id, reply, Err(error));
+                return;
+            }
+        };
+        if matches!(reply, ToolReply::Native) && !skip_approval {
+            let permission = self.connections[session].configuration.permission_mode;
+            let cwd = self.connections[session].cwd.clone();
+            let request = json!({"tool_name": name, "tool_input": input});
+            let automatic =
+                super::policy::automatic(permission, &cwd, "permission", &name, &request, &[]);
+            if automatic.is_none() {
+                let summary = super::approval::summary("permission", &name, &request);
+                let native_id = format!("oint-host:{turn}:{request_id}");
+                let approval = match self.store.request_approval(&turn, &native_id, &summary) {
+                    Ok(approval) => approval,
+                    Err(error) => {
+                        self.complete_native_tool(
+                            session,
+                            &request_id,
+                            reply,
+                            Err(format!("无法创建工具审批：{error}")),
+                        );
+                        return;
+                    }
+                };
+                if let Some(connection) = self.connections.get_mut(session) {
+                    connection.approvals.insert(
+                        approval.id.clone(),
+                        super::approval::PendingApproval::new(
+                            native_id,
+                            "permission",
+                            &request,
+                            vec![],
+                        ),
+                    );
+                    connection
+                        .pending_host_tools
+                        .insert(approval.id, (request_id, name, input));
+                }
+                self.session_changed(session);
+                return;
+            } else if automatic != Some(oint_cli::ApprovalDecision::Allow) {
+                self.complete_native_tool(
+                    session,
+                    &request_id,
+                    reply,
+                    Err("原生工具调用被权限策略拒绝。".into()),
+                );
+                return;
+            }
+        }
         if name == "oint_clock" {
-            let checkpoint = self.store.load_checkpoint(session).ok().flatten();
-            let state = self
-                .connections
-                .get(session)
-                .and_then(|connection| connection.persistent.as_ref());
-            let result = super::persistent::handle_clock(state, checkpoint.as_ref());
+            let checkpoint = access
+                .automatic()
+                .then(|| self.store.load_progress(session))
+                .transpose();
+            let result = checkpoint
+                .map_err(|error| error.to_string())
+                .and_then(|progress| {
+                    let checkpoint = progress
+                        .filter(|progress| !progress.conflict)
+                        .and_then(|progress| progress.effective_checkpoint());
+                    persistent::handle_clock(
+                        self.connections[session].persistent.as_ref(),
+                        checkpoint.as_ref(),
+                    )
+                });
             self.complete_native_tool(session, &request_id, reply, result);
             return;
         }
-        if name == "oint_checkpoint" {
-            let result = super::persistent::handle_checkpoint(&self.store, session, &input);
+        if matches!(name.as_str(), "oint_checkpoint" | "oint_todo") {
+            let result = if name == "oint_todo" {
+                persistent::handle_todo(&self.store, session, &input, access.automatic())
+            } else {
+                persistent::handle_checkpoint(&self.store, session, &input)
+            };
+            if result.is_ok()
+                && input["action"] != "read"
+                && input.as_object().is_some_and(|fields| !fields.is_empty())
+            {
+                self.session_changed(session);
+            }
             self.complete_native_tool(session, &request_id, reply, result);
             return;
         }
         if name == "oint_kanban" {
             let result = self.handle_kanban_tool(session, input);
-            self.complete_native_tool(session, &request_id, reply, result);
-            return;
-        }
-        if name == "oint_todo" {
-            let persistent = self
-                .connections
-                .get(session)
-                .is_some_and(|connection| connection.persistent.is_some())
-                || self
-                    .store
-                    .get_session(session)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|record| {
-                        record.session_mode == oint_core::SessionMode::Persistent
-                    });
-            let result = if persistent {
-                Err("持续模式下请使用 oint_checkpoint 记录已完成项和后续步骤，不提供 oint_todo 工具。".into())
-            } else {
-                super::persistent::handle_todo(&self.store, session, &input)
-            };
             self.complete_native_tool(session, &request_id, reply, result);
             return;
         }
@@ -204,18 +267,6 @@ impl Actor {
             return;
         }
         if name == "oint_code_index" {
-            let preferences = match self.store.get_preferences() {
-                Ok(preferences) => preferences,
-                Err(error) => {
-                    self.complete_native_tool(
-                        session,
-                        &request_id,
-                        reply,
-                        Err(format!("无法读取代码索引设置：{error}")),
-                    );
-                    return;
-                }
-            };
             let project_id = match self.store.get_session(session) {
                 Ok(Some(record)) if !record.project_id.is_empty() => record.project_id,
                 Ok(_) => {
@@ -314,18 +365,6 @@ impl Actor {
             return;
         }
         if name == "oint_search" {
-            let preferences = match self.store.get_preferences() {
-                Ok(preferences) => preferences,
-                Err(error) => {
-                    self.complete_native_tool(
-                        session,
-                        &request_id,
-                        reply,
-                        Err(format!("无法读取网络搜索设置：{error}")),
-                    );
-                    return;
-                }
-            };
             let (sender, result) = oneshot::channel();
             let input = input.clone();
             let spawned = std::thread::Builder::new()
@@ -355,18 +394,6 @@ impl Actor {
             return;
         }
         if name == "oint_fetch" {
-            let preferences = match self.store.get_preferences() {
-                Ok(preferences) => preferences,
-                Err(error) => {
-                    self.complete_native_tool(
-                        session,
-                        &request_id,
-                        reply,
-                        Err(format!("无法读取网页读取设置：{error}")),
-                    );
-                    return;
-                }
-            };
             let (sender, result) = oneshot::channel();
             let input = input.clone();
             let spawned = std::thread::Builder::new()
@@ -500,7 +527,7 @@ impl Actor {
         self.native_tools = pending;
     }
 
-    fn complete_native_tool(
+    pub(super) fn complete_native_tool(
         &mut self,
         session: &str,
         request: &str,
@@ -549,7 +576,7 @@ impl Actor {
     }
 }
 
-fn tool_enabled(preferences: &[(String, String)], tool: &str) -> bool {
+pub(super) fn tool_enabled(preferences: &[(String, String)], tool: &str) -> bool {
     preferences
         .iter()
         .find(|(key, _)| key == &format!("builtinTool.{tool}"))

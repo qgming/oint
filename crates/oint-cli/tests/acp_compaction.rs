@@ -237,3 +237,42 @@ fn acp_status_only_compaction_does_not_fabricate_a_summary() {
         assert!(!completed.3);
     }
 }
+
+#[test]
+fn acp_output_limit_stop_reasons_are_interrupted_and_do_not_leak_into_next_turn() {
+    for stop_reason in ["length", "max_tokens", "max_output_tokens", "incomplete"] {
+        let (mut native, _, prompt_id) = session(Backend::OpenCode);
+        let interrupted = native
+            .ingest(json!({
+                "id":prompt_id,
+                "result":{"stopReason":stop_reason}
+            }))
+            .unwrap();
+        assert!(
+            matches!(
+                interrupted.events.as_slice(),
+                [NativeEvent::TurnCompleted {
+                    status: TurnStatus::Interrupted,
+                    detail: Some(detail),
+                }] if detail.contains("max_output_tokens") && detail.contains(stop_reason)
+            ),
+            "unexpected result for {stop_reason}: {:?}",
+            interrupted.events
+        );
+
+        let next_prompt = native.prompt("Continue").unwrap().outbound.remove(0);
+        let completed = native
+            .ingest(json!({
+                "id":next_prompt["id"],
+                "result":{"stopReason":"end_turn"}
+            }))
+            .unwrap();
+        assert!(matches!(
+            completed.events.as_slice(),
+            [NativeEvent::TurnCompleted {
+                status: TurnStatus::Completed,
+                detail: Some(detail),
+            }] if detail == "end_turn"
+        ));
+    }
+}

@@ -331,6 +331,9 @@ export async function collaborationState(sessionId: string) {
 export function persistentStatus(sessionId: string): Promise<PersistentStatus> {
   return Workbench.persistentStatus(sessionId);
 }
+export function resolveProgress(sessionId: string, source: "todos" | "checkpoint"): Promise<PersistentStatus> {
+  return Workbench.resolveProgress(sessionId, source);
+}
 export async function collaborationAction(sessionId: string, tool: CollaborationTool, input: CollaborationInput) {
   return parseCollaborationResult(await Workbench.collaborationAction(sessionId, tool, JSON.stringify(input)));
 }

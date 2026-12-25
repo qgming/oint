@@ -310,6 +310,7 @@ impl Launcher {
                     options.restricted,
                     options.persistent_mode,
                     &options.enabled_backends,
+                    &options.disabled_tools,
                 )?;
                 args.extend(prepared.args.iter().cloned());
                 Some(prepared)
@@ -322,11 +323,12 @@ impl Launcher {
                 Backend::Claude | Backend::Antigravity | Backend::OpenCode
             )
         {
-            let server = crate::bridge::install_mcp_with_options(
+            let server = crate::bridge::install_filtered_mcp(
                 directory,
                 bridge,
                 options.persistent_mode,
                 &options.enabled_backends,
+                &options.disabled_tools,
             )?;
             if self.backend == Backend::Claude {
                 let mut environment = json!({});

@@ -1,7 +1,28 @@
 import { expect, test } from "nsh/test";
-import { createProjectAndSession, openApp } from "./workbench";
+import { createProjectAndSession, fixtureProgress, openApp } from "./workbench";
 import { statusAgentName, statusAgents, statusElapsed, type StatusAgent } from "../src/workspace/status/agents";
 import type { CollaborationState } from "../src/collaboration/types";
+import type { Message, PersistentCheckpoint } from "../src/workbench";
+
+const savedCheckpoint: PersistentCheckpoint = {
+  goal: "恢复任务",
+  completed: ["检查点中的已完成项"],
+  nextSteps: ["检查点中的下一步"],
+  status: "in_progress",
+  notes: "仅来自检查点的备注",
+  revision: 1,
+  updatedAt: 1700000000000,
+  updatedAtUtc: "2026-12-22T10:15:00Z",
+};
+
+function planEvent(toolName: string, args: unknown, sequence: number, toolStatus = "completed"): Message {
+  const toolInput = JSON.stringify(args);
+  return {
+    id: "plan-" + sequence, sequence, role: "tool", createdAt: sequence, turnId: "turn-plan", turnStartedAt: 1, turnFinishedAt: 10,
+    turnStatus: "completed", backend: toolName === "TodoWrite" ? "claude" : "codex", toolName, toolStatus,
+    toolInput, toolInputBytes: new TextEncoder().encode(toolInput).length, text: "", textBytes: 0, textTruncated: false, contentVersion: 1,
+  };
+}
 
 test("session status loads Git and collaboration only after opening the menu", async () => {
   const { app, model, changed } = await openApp();
@@ -99,7 +120,7 @@ test("session status descendants sort active native agents and use only their re
   expect(statusElapsed(row, 0)).toBe("1d 1h");
 });
 
-test("session status renders persistent mode card and unified full todo list only when persistent mode is enabled", async () => {
+test("session status preserves the same task IDs across modes and only shows checkpoint details in persistent mode", async () => {
   const { app, model, changed } = await openApp((m) => {
     m.persistentStatuses.set("session-2", {
       sessionMode: "persistent",
@@ -114,6 +135,10 @@ test("session status renders persistent mode card and unified full todo list onl
       sleepRequestedSeconds: 60,
       sleepRemainingSeconds: 25,
       sleepReason: "等待构建队列完成",
+      checkpointEnabled: true,
+      checkpointStale: false,
+      checkpointConflict: false,
+      todosRecorded: true,
       checkpoint: {
         goal: "完成端到端回归测试",
         status: "in_progress",
@@ -124,16 +149,19 @@ test("session status renders persistent mode card and unified full todo list onl
         updatedAt: 1700000000000,
         updatedAtUtc: "2026-12-22T10:15:00Z",
       },
-      todos: [],
+      todos: [
+        { id: "query", content: "实现状态查询", status: "completed" },
+        { id: "card", content: "优化卡片布局", status: "completed" },
+        { id: "check", content: "执行完整测试集并核对所有边界条件", status: "in_progress" },
+      ],
     });
   });
   await createProjectAndSession(app);
 
-  // In default mode, persistent section must NOT appear even if a stale checkpoint exists in storage.
   await app.press("id:session-status");
-  await app.waitFor("id:session-status-panel");
+  await app.waitFor("id:session-status-todo-check");
   expect(app.shows("id:session-status-persistent")).toBe(false);
-  expect(app.shows("id:session-status-todos")).toBe(false);
+  expect(app.shows("id:session-status-todos")).toBe(true);
 
   // Enable persistent mode on the session and refresh workspace state.
   model.overview = {
@@ -147,6 +175,7 @@ test("session status renders persistent mode card and unified full todo list onl
   expect(app.shows("id:session-status-persistent-badge")).toBe(true);
   expect(app.shows("id:session-status-persistent-sleep")).toBe(true);
   expect(app.shows("id:session-status-persistent-checkpoint")).toBe(true);
+  expect(app.shows("id:session-status-todo-check")).toBe(true);
   expect(app.shows("id:session-status-todos")).toBe(true);
   expect(app.texts()).toContain("持续模式");
   expect(app.texts()).toContain("待办");
@@ -155,6 +184,7 @@ test("session status renders persistent mode card and unified full todo list onl
   expect(app.texts()).toContain("等待构建队列完成");
   expect(app.texts()).toContain("完成端到端回归测试");
   expect(app.texts()).toContain("检查点 #4");
+  expect(app.texts()).toContain("已通过核心单元测试");
   expect(app.texts()).toContain("实现状态查询");
   expect(app.texts()).toContain("优化卡片布局");
   expect(app.texts()).toContain("执行完整测试集并核对所有边界条件");
@@ -173,28 +203,96 @@ test("session status hides Git branch, diff, and missing-repo error when project
   expect(app.shows("id:session-status-git-error")).toBe(false);
 });
 
+for (const source of ["todos", "checkpoint"] as const) {
+  test("session status resolves conflicting progress with " + source + " and retries a failed request", async () => {
+    const { app, model } = await openApp((fixture) => {
+      fixture.persistentStatuses.set("session-2", fixtureProgress({
+        todosRecorded: true,
+        todos: [{ id: "original", content: "会话中的待办", status: "in_progress" }],
+        checkpoint: savedCheckpoint,
+        checkpointConflict: true,
+      }));
+    });
+    await createProjectAndSession(app);
+    await app.press("id:session-status");
+    await app.waitFor("id:session-status-progress-conflict");
+    expect(app.shows("id:session-status-todo-original")).toBe(true);
+    expect(app.texts()).toContain("检查点中的下一步");
+    expect(model.progressResolutions).toHaveLength(0);
+    const choice = source === "todos" ? "id:session-status-keep-todos" : "id:session-status-use-checkpoint";
+    model.progressResolutionError = "Progress unavailable";
+    await app.press(choice);
+    await app.waitFor("id:session-status-resolution-error");
+    expect(app.shows("id:session-status-progress-conflict")).toBe(true);
+    model.progressResolutionError = "";
+    await app.press(choice);
+    await app.waitUntil(() => !app.shows("id:session-status-progress-conflict"));
+    expect(model.progressResolutions).toEqual([{ sessionId: "session-2", source }, { sessionId: "session-2", source }]);
+    expect(app.shows("id:session-status-todo-original")).toBe(source === "todos");
+    expect(app.shows("id:session-status-todo-next-0")).toBe(source === "checkpoint");
+    expect(app.shows("id:session-status-resolution-error")).toBe(false);
+  });
+}
+
+for (const backend of ["claude", "codex"]) {
+  test("session status shows only the latest successful native plan from " + backend + " until Oint records progress", async () => {
+    const { app, model } = await openApp();
+    await createProjectAndSession(app);
+    const current = backend === "claude"
+      ? planEvent("TodoWrite", { todos: [{ content: "界面原生计划", status: "completed" }] }, 2)
+      : planEvent("functions.update_plan", { plan: [{ step: "界面原生计划", status: "completed" }] }, 2);
+    model.messages.set("session-2", [
+      planEvent("update_plan", { plan: [{ step: "旧计划", status: "pending" }] }, 1),
+      current,
+      planEvent("TodoWrite", { todos: [{ content: "失败的计划", status: "pending" }] }, 3, "failed"),
+    ]);
+    await app.press("id:navigation-project-session-session-2");
+    await app.press("id:session-status");
+    await app.waitFor("id:session-status-todo-native-plan-2-0");
+    expect(app.texts()).toContain("执行计划 · " + backend);
+    expect(app.texts()).toContain("界面原生计划");
+    expect(model.persistentStatuses.has("session-2")).toBe(false);
+    model.persistentStatuses.set("session-2", fixtureProgress({ todosRecorded: true, todos: [{ id: "oint", content: "正式进度", status: "pending" }] }));
+    await app.waitFor("id:session-status-todo-oint");
+    expect(app.shows("id:session-status-todo-native-plan-2-0")).toBe(false);
+    model.persistentStatuses.set("session-2", fixtureProgress({ todosRecorded: true }));
+    await app.waitUntil(() => !app.shows("id:session-status-todos"));
+    expect(app.shows("id:session-status-panel")).toBe(true);
+  });
+}
+
+test("session status never revives a cleared list from stale or disabled checkpoint data", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  model.overview = { ...model.overview, sessions: model.overview.sessions.map((session) => ({ ...session, sessionMode: "persistent" })) };
+  const progress = fixtureProgress({ sessionMode: "persistent", todosRecorded: true, checkpointEnabled: true, checkpoint: savedCheckpoint, checkpointStale: true });
+  model.persistentStatuses.set("session-2", progress);
+  changed("workspace", "session-2");
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-checkpoint-stale");
+  expect(app.shows("id:session-status-checkpoint-stale-goal")).toBe(true);
+  expect(app.shows("id:session-status-checkpoint-stale-notes")).toBe(true);
+  expect(app.texts()).toContain(savedCheckpoint.goal);
+  expect(app.texts()).toContain(savedCheckpoint.notes);
+  expect(app.shows("id:session-status-persistent-checkpoint")).toBe(false);
+  expect(app.shows("id:session-status-todos")).toBe(false);
+  model.persistentStatuses.set("session-2", { ...progress, checkpointEnabled: false, checkpointStale: false });
+  await app.waitUntil(() => !app.shows("id:session-status-checkpoint-stale"));
+  expect(app.shows("id:session-status-persistent")).toBe(true);
+  expect(app.shows("id:session-status-persistent-checkpoint")).toBe(false);
+  expect(app.shows("id:session-status-todos")).toBe(false);
+});
+
 test("session status renders regular session todos from oint_todo in the shared todo section", async () => {
   const { app } = await openApp((m) => {
-    m.persistentStatuses.set("session-2", {
-      sessionMode: "default",
-      active: false,
-      sessionElapsedSeconds: 0,
-      turnElapsedSeconds: 0,
-      budgetSeconds: 86400,
-      budgetRemainingSeconds: 86400,
-      budgetDeadlineUtc: "",
-      compactionCount: 0,
-      sleeping: false,
-      sleepRequestedSeconds: 0,
-      sleepRemainingSeconds: 0,
-      sleepReason: "",
-      checkpoint: null,
+    m.persistentStatuses.set("session-2", fixtureProgress({
+      todosRecorded: true,
       todos: [
         { id: "t1", content: "梳理会话状态组件交互细节", status: "completed" },
         { id: "t2", content: "实现内置 oint_todo 工具并在普通模式中提供", status: "in_progress" },
         { id: "t3", content: "发布 1.2.3 版本与更新日志", status: "pending" },
       ],
-    });
+    }));
   });
   await createProjectAndSession(app);
   await app.press("id:session-status");

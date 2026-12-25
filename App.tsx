@@ -377,6 +377,7 @@ function App() {
             showSidebar={() => setSidebarOpen(true)}
             showInspector={() => setInspectorOpen(true)}
             statusActions={{ project: currentProject(), kanbanBoard: sessionKanbanBoard(),
+              progressPage: page,
               onOpenGit: () => { if (currentProject()) selectFileProject(currentProject()!.id); showSurface("git"); },
               onOpenKanban: () => showSurface("kanban"),
               onOpenAgents: inspectAgent, onOpenTeam: () => showSurface("team") }} />

@@ -1,12 +1,9 @@
 const { randomUUID } = require("node:crypto");
 const request = require("./bridge.cjs")(configuration);
 const questions = new Set(["AskUserQuestion", "request_user_input"]);
-const ointTools = new Set([
-  "oint_code_index", "oint_delegate", "oint_swarm", "oint_board_post", "oint_board_read", "oint_kanban",
-  "oint_todo", "oint_clock", "oint_sleep", "oint_checkpoint",
-  "mcp__oint__oint_code_index", "mcp__oint__oint_delegate", "mcp__oint__oint_swarm", "mcp__oint__oint_board_post", "mcp__oint__oint_board_read", "mcp__oint__oint_kanban",
-  "mcp__oint__oint_todo", "mcp__oint__oint_clock", "mcp__oint__oint_sleep", "mcp__oint__oint_checkpoint",
-]);
+const published = new Set(configuration.publishedTools || []);
+const available = new Set(configuration.availableTools || []);
+const ointTools = new Set([...published, ...Array.from(published, name => `mcp__oint__${name}`)]);
 function decision(event, allow, reason) {
   return event === "PermissionRequest" ? {
     hookSpecificOutput: {
@@ -43,8 +40,17 @@ process.stdin.on("end", async () => {
       process.stdout.write("{}");
       return;
     }
-    if (ointTools.has(payload.tool_name)) {
-      process.stdout.write(JSON.stringify(decision(event, true, "Oint 内置协作与状态工具已自动允许。")));
+    const isGateway = payload.tool_name === "oint_tools"
+      || payload.tool_name === "mcp__oint__oint_tools"
+      || payload.tool_name === "oint__oint_tools";
+    if (isGateway) {
+      const input = payload.tool_input;
+      if (!published.has("oint_tools") || !["list", "describe", "call"].includes(input.op)
+        || (input.op === "call" && !available.has(input.tool))) {
+        throw new Error("Oint tool is unavailable");
+      }
+    } else if (ointTools.has(payload.tool_name)) {
+      process.stdout.write(JSON.stringify(decision(event, true, "Oint 内置持续工具已自动允许。")));
       return;
     }
     const result = await request("/permission", {

@@ -35,6 +35,14 @@ function isBlankAssistant(message: Message): boolean {
   return message.role === "assistant" && !message.textTruncated && message.text.trim() === "";
 }
 
+function collaborationTurnStatus(status: string): string {
+  if (status === "completed" || status === "done") return "completed";
+  if (["failed", "error", "errored"].includes(status)) return "failed";
+  if (["cancelled", "canceled"].includes(status)) return "cancelled";
+  if (["interrupted", "stopped"].includes(status)) return "interrupted";
+  return ["queued", "dispatching", "running", "waiting"].includes(status) ? "running" : status;
+}
+
 function parseSwarmWakeMessage(message: Message): ConversationMessage {
   const onboarding = message.text.includes("[Oint 蜂群成员入职 / swarm member onboarding]");
   const boardSplit = message.text.split(/---\s*蜂群共享看板增量\s*---/);
@@ -155,7 +163,7 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
       const marker = letter.kind === "receipt" ? "[Oint 子智能体结果 / internal completion]" : "[Oint 蜂群 / Swarm]";
       const markerAt = letter.text.indexOf(marker);
       const body = markerAt >= 0 ? letter.text.slice(markerAt).split("\n").slice(letter.kind === "receipt" ? 3 : 2).join("\n") : letter.text;
-      const text = body.slice(0, 24_000);
+      const text = body;
       const agent = agents.get(letter.from);
       const internal = letter.kind !== "receipt" && letter.delivered && letter.turn !== "dispatching" && indexes.turns.has(letter.turn);
       return {
@@ -180,7 +188,7 @@ function collaborationMessages(state: CollaborationState | null, sessionId: stri
     return {
       id: `delegation-${task.taskId}`, sequence: sequence + 1, role: "tool", createdAt: task.createdAt,
       turnId: taskTurnId(task, indexes), turnStartedAt: null, turnFinishedAt: null,
-      backend: agent?.backend || "", turnStatus: "completed",
+      backend: agent?.backend || "", turnStatus: collaborationTurnStatus(task.status),
       toolName: "spawn_agent", toolStatus: task.status, toolInput: input, toolInputBytes: utf8Bytes(input),
       contentVersion: 0, text, textBytes: utf8Bytes(text), textTruncated: false,
       collaborationTitle: t("timeline.agent.dispatch", { name: agent?.name || task.childSessionId }), collaborationKind: "delegation",
@@ -288,7 +296,8 @@ export function createConversationRows() {
         const row = savedRows.at(-1);
         const stableTail = previous && incoming && previous.role !== "user" && previous.id === incoming.id
           && previous.role === incoming.role && previous.turnId === incoming.turnId && previous.sequence === incoming.sequence
-          && previous.createdAt === incoming.createdAt && previous.turnStartedAt === incoming.turnStartedAt && previous.turnFinishedAt === incoming.turnFinishedAt;
+          && previous.createdAt === incoming.createdAt && previous.turnStartedAt === incoming.turnStartedAt && previous.turnFinishedAt === incoming.turnFinishedAt
+          && !isBlankAssistant(incoming);
         const safeCollaboration = !!incoming && ["assistant", "error"].includes(incoming.role) || !collaboration?.tasks.length && !collaboration?.mailbox.length;
         if (stableTail && safeCollaboration && row) {
           if (row.message === previous) next = [...savedRows.slice(0, -1), { ...row, message: incoming! }];
@@ -305,7 +314,7 @@ export function createConversationRows() {
         const sameTurn = previous?.turnId && row?.key === "response-" + previous.turnId
           && appended.every((message, index) => {
             const before = index ? appended[index - 1]! : previous;
-            return message.turnId === previous.turnId && message.role !== "user"
+            return !isBlankAssistant(message) && message.turnId === previous.turnId && message.role !== "user"
               && (message.createdAt > before.createdAt || message.createdAt === before.createdAt && message.sequence >= before.sequence);
           });
         if (sameTurn && row) {

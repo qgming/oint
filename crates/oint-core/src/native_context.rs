@@ -185,7 +185,7 @@ impl Workbench {
     }
 }
 
-fn read_context_tail(
+pub(super) fn read_context_tail(
     connection: &Connection,
     id: &str,
     start: usize,

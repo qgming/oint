@@ -2,59 +2,45 @@ use serde_json::{Value, json};
 
 const ALL_COLLABORATION_BACKENDS: &[&str] = &["claude", "codex", "pi", "antigravity", "opencode"];
 
-fn collaboration_backends(enabled_backends: &[String]) -> (Vec<String>, bool) {
-    let mut selected = Vec::new();
-    for backend in enabled_backends {
-        let trimmed = backend.trim();
-        if !trimmed.is_empty() && !selected.iter().any(|existing| existing == trimmed) {
-            selected.push(trimmed.to_owned());
-        }
-    }
-    if selected.is_empty() {
-        (
-            ALL_COLLABORATION_BACKENDS
-                .iter()
-                .map(|backend| (*backend).to_owned())
-                .collect(),
-            false,
-        )
-    } else {
-        (selected, true)
-    }
-}
+mod discovery;
+pub use discovery::discover;
 
 pub fn definitions() -> Vec<Value> {
     definitions_with_backends(&[])
 }
 
 pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
-    let (backends, filtered) = collaboration_backends(enabled_backends);
-    let backend_list = backends.join(", ");
-    let delegate_desc = if filtered {
-        format!(
-            "Orchestrate enabled local agents ({backend_list}). Only use these currently enabled CLIs; never select uninstalled or disabled CLIs. action=delegate creates an independent child conversation, including nested delegation. Default mode=async returns IDs immediately; completion is durably delivered as an internal notification after the parent's current turn. Use results without quoting receipt payloads or repeating an already delivered answer. mode=wait waits at most timeoutMs (default 30000, max 45000) then returns live status without cancelling. action=send continues childSessionId. action=list/read/status/wait/cancel inspect owned descendants; capabilities reports only enabled installed providers. Use taskId for one attempt and childSessionId for the conversation. Child agents inherit the root permission policy; omit permissionMode. Coordinate disjoint files in a shared workspace; workspace=worktree uses an isolated Git worktree from HEAD. Return concise results with verification evidence. Never poll in a tight loop."
+    let mut backends = Vec::new();
+    for backend in enabled_backends {
+        let backend = backend.trim();
+        if ALL_COLLABORATION_BACKENDS.contains(&backend) && !backends.contains(&backend) {
+            backends.push(backend);
+        }
+    }
+    let (cli_schema, availability) = if backends.is_empty() {
+        (
+            json!({"type":"string","description":"Check availability before selecting a CLI."}),
+            "No enabled CLI confirmed. Check availability before starting agents.".to_string(),
         )
     } else {
-        format!(
-            "Orchestrate enabled local agents ({backend_list}). Only use CLIs that are installed and enabled in Agent CLI settings (check action=capabilities). action=delegate creates an independent child conversation, including nested delegation. Default mode=async returns IDs immediately; completion is durably delivered as an internal notification after the parent's current turn. Use results without quoting receipt payloads or repeating an already delivered answer. mode=wait waits at most timeoutMs (default 30000, max 45000) then returns live status without cancelling. action=send continues childSessionId. action=list/read/status/wait/cancel inspect owned descendants; capabilities reports only enabled installed providers. Use taskId for one attempt and childSessionId for the conversation. Child agents inherit the root permission policy; omit permissionMode. Coordinate disjoint files in a shared workspace; workspace=worktree uses an isolated Git worktree from HEAD. Return concise results with verification evidence. Never poll in a tight loop."
+        (
+            json!({"type":"string","enum":backends}),
+            format!("Use only enabled local CLIs: {}.", backends.join(", ")),
         )
     };
-    let swarm_desc = if filtered {
-        format!(
-            "Orchestrate a native cross-CLI Swarm of independent agent sessions using currently enabled CLIs ({backend_list}). Only use these enabled CLIs; never specify uninstalled or disabled CLIs. One conversation owns one persistent Swarm and shared Board across multiple waves. The calling root conversation is the coordinator. action=spawn creates one or a batch of named members (up to 10 active workers; supports title to name the swarm, names[] or name+count for numbered worker pools with auto @group, group for @group wakeups, role=worker|verifier|reviewer, workspace=shared|worktree). Spawned members always use their CLI's default model and inherit the coordinator's permission policy; never specify or switch models. The brief is posted publicly to the shared board and wakes the new members. Waiting members park at zero token cost and stay ready for follow-up waves via @mentions — you do not need to close the swarm between waves. action=shutdown permanently retires a worker (freeing its slot from the 10-worker cap). Even after close, calling spawn/resume/set_coordinator reactivates the swarm on the same board. Only the coordinator can spawn, set_coordinator, pause, resume, respawn, shutdown, or close. All members can inspect status and manage shared tasks (task_create/task_update/task_list/task_get)."
-        )
-    } else {
-        format!(
-            "Orchestrate a native cross-CLI Swarm of independent agent sessions ({backend_list}). Only use CLIs that are installed and enabled in Agent CLI settings. One conversation owns one persistent Swarm and shared Board across multiple waves. The calling root conversation is the coordinator. action=spawn creates one or a batch of named members (up to 10 active workers; supports title to name the swarm, names[] or name+count for numbered worker pools with auto @group, group for @group wakeups, role=worker|verifier|reviewer, workspace=shared|worktree). Spawned members always use their CLI's default model and inherit the coordinator's permission policy; never specify or switch models. The brief is posted publicly to the shared board and wakes the new members. Waiting members park at zero token cost and stay ready for follow-up waves via @mentions — you do not need to close the swarm between waves. action=shutdown permanently retires a worker (freeing its slot from the 10-worker cap). Even after close, calling spawn/resume/set_coordinator reactivates the swarm on the same board. Only the coordinator can spawn, set_coordinator, pause, resume, respawn, shutdown, or close. All members can inspect status and manage shared tasks (task_create/task_update/task_list/task_get)."
-        )
-    };
+    let delegate_desc = format!(
+        "Delegate independent tasks to local agents. {availability} Check action=capabilities for installed providers. action=delegate creates a child conversation, action=send continues childSessionId. Default mode=async returns IDs immediately; completion is delivered after the parent's turn. mode=wait returns live status after timeoutMs (default 30000, max 45000) without cancelling. Use taskId for one attempt and childSessionId for the conversation. Inspect owned descendants with list/read/status/wait/cancel. Children inherit root permissions. Coordinate disjoint files in shared workspaces; worktree uses an isolated Git worktree from HEAD. Never poll in a tight loop."
+    );
+    let swarm_desc = format!(
+        "Coordinate persistent Swarm members on a shared board. {availability} The root coordinator can spawn up to 10 active workers with names[] or name+count, using CLI defaults and inherited permissions. The public brief wakes them. Idle workers can be woken by @mentions across waves. Only the coordinator can spawn, set_coordinator, pause, resume, respawn, shutdown (retire a worker), or close. All members can inspect status and manage tasks."
+    );
     let kanban_module_schema = json!({
         "type":"object",
         "properties":{
             "key":{"type":"string","maxLength":64},
             "title":{"type":"string","minLength":1,"maxLength":240},
             "prompt":{"type":"string","minLength":1,"maxLength":65536},
-            "cli":{"type":"string","enum":backends},
+            "cli":cli_schema,
             "model":{"type":"string","maxLength":256},
             "workspace":{"type":"string","enum":["worktree","shared"]},
             "readonly":{"type":"boolean"},
@@ -76,7 +62,7 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
         "additionalProperties":false
     });
     let kanban_desc = format!(
-        "Project-level staged orchestration mode for any project session (complementing oint_swarm). Organizes complex work into ordered Stages -> parallel Modules, where each Module runs as an independent root session with its own CLI [{backend_list}], isolated Git worktree, automatic stage squash-merge, and full ability to spawn its own Swarm or subagents. Any project session can start Kanban directly by calling action=create_board or action=set_plan (which auto-attaches a board to the current session and enters Plan Gate so the user can review/adjust in the right-sidebar Kanban panel before starting). Orchestrator actions: create_board, get_board, set_plan, add_stage, add_module, update_module, remove_module, send_module (talk directly to a module session), read_module (inspect module output & diff), set_handoff (record stage handoff brief for the next stage and optionally resume auto-flow), pause_board, resume_board. Module actions: get_board, report_progress (send summary or escalate a blocking question to the Orchestrator)."
+        "Plan project stages and parallel modules. {availability} Each module is a separate session. Use create_board or set_plan to attach a board; set_plan enters Plan Gate for user review before starting. The orchestrator can manage stages, message and inspect modules, pause/resume the board, and set handoffs. Modules can get_board or report_progress to escalate blockers."
     );
     vec![
         json!({
@@ -160,7 +146,7 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
                 "type":"object",
                 "properties":{
                     "action":{"type":"string","enum":["delegate","send","list","read","status","wait","cancel","capabilities"]},
-                    "backend":{"type":"string","enum":backends},
+                    "backend":cli_schema,
                     "task":{"type":"string","maxLength":65536},
                     "context":{"type":"string"},
                     "files":{"type":"array","items":{"type":"string"}},
@@ -194,7 +180,7 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
                     "count":{"type":"integer","minimum":1,"maximum":10},
                     "group":{"type":"string","maxLength":64},
                     "role":{"type":"string","enum":["worker","verifier","reviewer"]},
-                    "cli":{"type":"string","enum":backends},
+                    "cli":cli_schema,
                     "workspace":{"type":"string","enum":["shared","worktree"]},
                     "brief":{"type":"string","maxLength":65536},
                     "enabled":{"type":"boolean"},
@@ -252,7 +238,7 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
                     "description":{"type":"string","maxLength":16384},
                     "stageId":{"type":"string","maxLength":128},
                     "moduleId":{"type":"string","maxLength":128},
-                    "cli":{"type":"string","enum":backends},
+                    "cli":cli_schema,
                     "model":{"type":"string","maxLength":256},
                     "prompt":{"type":"string","maxLength":65536},
                     "message":{"type":"string","maxLength":65536},
@@ -327,7 +313,7 @@ pub fn todo_definition() -> Value {
                 "action":{"type":"string","enum":["write","read","clear"]},
                 "items":{
                     "type":"array",
-                    "maxItems":64,
+                    "maxItems":128,
                     "items":{
                         "type":"object",
                         "properties":{
@@ -343,6 +329,78 @@ pub fn todo_definition() -> Value {
             "additionalProperties":false
         }
     })
+}
+
+pub fn group_for(tool: &str) -> Option<&'static str> {
+    match tool {
+        "oint_code_index" => Some("code"),
+        "oint_fetch" | "oint_search" => Some("web"),
+        "oint_delegate" => Some("delegate"),
+        "oint_swarm" | "oint_board_post" | "oint_board_read" => Some("swarm"),
+        "oint_kanban" => Some("kanban"),
+        "oint_todo" => Some("progress"),
+        _ => None,
+    }
+}
+
+pub fn catalog(persistent: bool, enabled_backends: &[String], disabled: &[String]) -> Vec<Value> {
+    let mut items = definitions_with_backends(enabled_backends);
+    let mut todo = todo_definition();
+    if persistent && !disabled.iter().any(|name| name == "oint_checkpoint") {
+        todo["description"] = json!(
+            "Manage the session task list and durable checkpoint. write accepts items, checkpoint or both; omit items to preserve the list. read inspects progress. clear removes only the list; clear_checkpoint removes only the checkpoint."
+        );
+        let fields = &mut todo["inputSchema"]["properties"];
+        fields["action"]["enum"] = json!(["read", "write", "clear", "clear_checkpoint"]);
+        fields["checkpoint"] = json!({
+            "type":"object",
+            "properties":{
+                "goal":{"type":"string","maxLength":8192},
+                "status":{"type":"string","enum":["in_progress","waiting","blocked","completed"]},
+                "notes":{"type":"string","maxLength":32768}
+            },
+            "additionalProperties":false
+        });
+    }
+    items.push(todo);
+    items.retain(|item| !disabled.iter().any(|name| item["name"] == *name));
+    items
+}
+
+pub fn published(persistent: bool, enabled_backends: &[String], disabled: &[String]) -> Vec<Value> {
+    let catalog = catalog(persistent, enabled_backends, disabled);
+    let mut tools = Vec::new();
+    if !catalog.is_empty() {
+        let names: Vec<_> = catalog
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .collect();
+        let mut groups: Vec<_> = names.iter().filter_map(|name| group_for(name)).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        tools.push(json!({
+            "name":"oint_tools",
+            "description":"Use Oint tools. list optionally filters by group. describe a tool or group, optionally by action, for input schema and example. call requires tool and input; put the tool's action inside input. Call directly if you know the arguments.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "op":{"type":"string","enum":["list","describe","call"]},
+                    "group":{"type":"string","enum":groups},
+                    "tool":{"type":"string","enum":names},
+                    "action":{"type":"string"},
+                    "input":{"type":"object","additionalProperties":true}
+                },
+                "required":["op"],
+                "additionalProperties":false
+            }
+        }));
+    }
+    if persistent {
+        tools.extend(persistent_definitions().into_iter().filter(|item| {
+            item["name"] != "oint_checkpoint" && !disabled.iter().any(|name| item["name"] == *name)
+        }));
+    }
+    tools
 }
 
 pub fn definitions_for(persistent: bool) -> Vec<Value> {

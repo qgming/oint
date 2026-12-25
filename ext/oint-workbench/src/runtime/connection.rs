@@ -63,6 +63,7 @@ pub(super) struct Connection {
     pub turn: Option<String>,
     pub last_turn: Option<String>,
     pub collab_tool_calls: HashMap<String, (String, Value)>,
+    pub native_plan_inputs: HashMap<String, (String, String)>,
     pub approvals: HashMap<String, super::approval::PendingApproval>,
     pub deadline: Option<Instant>,
     pub pending: Option<String>,
@@ -73,6 +74,7 @@ pub(super) struct Connection {
     pub last_used: Instant,
     pub bridge: Option<Bridge>,
     pub bridge_approvals: HashMap<String, Sender<Result<Value, String>>>,
+    pub pending_host_tools: HashMap<String, (String, String, Value)>,
     permission_gate: Option<PermissionGate>,
     pi_startup: Option<PiStartup>,
     pub startup_notice: Option<String>,
@@ -80,9 +82,11 @@ pub(super) struct Connection {
     pub native_defaults_identity: Option<String>,
     pub persistent: Option<super::persistent::PersistentState>,
     enabled_backends: Vec<String>,
+    pub access: toolbox::Access,
+    pub needs_instructions: bool,
 }
 
-fn enabled_collaboration_backends(catalog: Option<&AgentCatalog>) -> Vec<String> {
+pub(super) fn enabled_collaboration_backends(catalog: Option<&AgentCatalog>) -> Vec<String> {
     catalog
         .map(|catalog| {
             catalog
@@ -101,6 +105,7 @@ impl Connection {
         session: &str,
         configuration: &TurnConfiguration,
         entry: Option<Launcher>,
+        access: toolbox::Access,
     ) -> Result<Self, String> {
         let native_defaults_identity = actor
             .catalog
@@ -168,9 +173,9 @@ impl Connection {
                         actor.catalog.as_ref(),
                         &configuration.model,
                     );
-                let system_prompt = (is_persistent
-                    && super::persistent::uses_system_prompt_flag(configuration.backend))
-                .then(|| super::persistent::system_instructions(configuration.backend));
+                let system_prompt = persistent::uses_system_prompt_flag(configuration.backend)
+                    .then(|| access.instructions())
+                    .filter(|instructions| !instructions.is_empty());
                 let options = ProtocolOptions {
                     session_id: context,
                     model: configuration.model.clone(),
@@ -186,6 +191,7 @@ impl Connection {
                     native_persistent_effort,
                     system_prompt,
                     enabled_backends: enabled_backends.clone(),
+                    disabled_tools: access.disabled.clone(),
                     ..ProtocolOptions::default()
                 };
                 if !session
@@ -235,6 +241,7 @@ impl Connection {
             turn: None,
             last_turn: None,
             collab_tool_calls: HashMap::new(),
+            native_plan_inputs: HashMap::new(),
             approvals: HashMap::new(),
             deadline: None,
             pending: None,
@@ -245,6 +252,7 @@ impl Connection {
             last_used: Instant::now(),
             bridge,
             bridge_approvals: HashMap::new(),
+            pending_host_tools: HashMap::new(),
             permission_gate,
             pi_startup,
             startup_notice: None,
@@ -252,6 +260,8 @@ impl Connection {
             native_defaults_identity,
             persistent: is_persistent.then(super::persistent::PersistentState::new),
             enabled_backends,
+            access,
+            needs_instructions: true,
         })
     }
 
@@ -276,8 +286,10 @@ impl Connection {
         config: &TurnConfiguration,
         entry: Option<&Launcher>,
         enabled_backends: &[String],
+        access: &toolbox::Access,
     ) -> bool {
         !self.broken
+            && &self.access == access
             && &self.configuration == config
             && match &self.driver {
                 Driver::Native { launcher, protocol } => {
@@ -305,29 +317,64 @@ impl Connection {
         self.broken
     }
 
+    pub fn recover_output_limit_context(
+        &mut self,
+        store: &Workbench,
+        session: &str,
+        before_turn: Option<&str>,
+    ) -> Result<(), String> {
+        if self.configuration.backend == BackendId::Codex
+            && self
+                .context_history
+                .as_ref()
+                .is_none_or(|history| history.messages.is_empty())
+            && let Some(history) = store
+                .previous_codex_output_limit_context(session, before_turn)
+                .map_err(|error| error.to_string())?
+        {
+            self.context_history = Some(history);
+        }
+        Ok(())
+    }
+
+    fn compose_prompt<'a>(
+        &self,
+        text: &'a str,
+        progress: Option<&oint_core::SessionProgress>,
+        prefix: Option<&str>,
+    ) -> std::borrow::Cow<'a, str> {
+        let mut sections = Vec::new();
+        if self.needs_instructions
+            && !persistent::uses_system_prompt_flag(self.configuration.backend)
+        {
+            sections.push(self.access.instructions());
+        }
+        if let Some(state) = &self.persistent {
+            sections.push(persistent::prompt_prefix(state, progress));
+        }
+        if let Some(prefix) = prefix {
+            sections.push(prefix.to_owned());
+        }
+        sections.retain(|section| !section.is_empty());
+        let mut heading = sections.join("\n\n");
+        if heading.is_empty() || heading.len() + 2 + text.len() > oint_core::MAX_INPUT_BYTES {
+            return context::prompt(self.context_history.as_ref(), text);
+        }
+        heading.push_str("\n\n");
+        heading.push_str(text);
+        std::borrow::Cow::Owned(
+            context::prompt(self.context_history.as_ref(), &heading).into_owned(),
+        )
+    }
+
     pub fn validate_prompt(
         &self,
         text: &str,
         attachments: &[PromptAttachment],
-        checkpoint: Option<&oint_core::PersistentCheckpoint>,
-        swarm_prefix: Option<&str>,
+        progress: Option<&oint_core::SessionProgress>,
+        prefix: Option<&str>,
     ) -> Result<(), String> {
-        let text = context::prompt(self.context_history.as_ref(), text);
-        let text = match swarm_prefix {
-            Some(prefix) if !prefix.is_empty() => {
-                std::borrow::Cow::Owned(format!("{prefix}\n\n{text}"))
-            }
-            _ => text,
-        };
-        let text = match &self.persistent {
-            Some(state) => std::borrow::Cow::Owned(super::persistent::decorate_prompt(
-                self.configuration.backend,
-                state,
-                checkpoint,
-                &text,
-            )),
-            None => text,
-        };
+        let text = self.compose_prompt(text, progress, prefix);
         match &self.driver {
             Driver::Native { protocol, .. } => protocol
                 .validate_prompt(&text, attachments)
@@ -342,8 +389,8 @@ impl Connection {
         turn: &str,
         text: &str,
         attachments: &[PromptAttachment],
-        checkpoint: Option<&oint_core::PersistentCheckpoint>,
-        swarm_prefix: Option<&str>,
+        progress: Option<&oint_core::SessionProgress>,
+        prefix: Option<&str>,
         _options: Dispatch,
     ) -> Result<(), String> {
         self.cancelling = false;
@@ -354,22 +401,7 @@ impl Connection {
         }
         match &self.driver {
             Driver::Native { .. } => {
-                let text = context::prompt(self.context_history.as_ref(), text);
-                let text = match swarm_prefix {
-                    Some(prefix) if !prefix.is_empty() => {
-                        std::borrow::Cow::Owned(format!("{prefix}\n\n{text}"))
-                    }
-                    _ => text,
-                };
-                let text = match &self.persistent {
-                    Some(state) => std::borrow::Cow::Owned(super::persistent::decorate_prompt(
-                        self.configuration.backend,
-                        state,
-                        checkpoint,
-                        &text,
-                    )),
-                    None => text,
-                };
+                let text = self.compose_prompt(text, progress, prefix);
                 self.pending = Some(serde_json::to_string(&serde_json::json!({"text":text,"attachments":attachments})).map_err(|error| error.to_string())?);
                 self.deadline = Some(Instant::now() + Duration::from_secs(45));
                 self.dispatch_pending()
@@ -398,6 +430,7 @@ impl Connection {
                     self.pi_startup = None;
                     Self::send(&self.process, output, false)?;
                     self.context_dispatched = self.context_history.is_some();
+                    self.needs_instructions = false;
                     self.context_history = None;
                     if let Some(state) = &mut self.persistent {
                         state.mark_dispatched();
@@ -610,9 +643,25 @@ impl Actor {
             Some(resolve(backend)?)
         };
         let enabled_backends = enabled_collaboration_backends(self.catalog.as_ref());
+        let preferences = self
+            .store
+            .get_preferences()
+            .map_err(|error| error.to_string())?;
+        let access = self.tool_access(
+            session,
+            config.session_mode == oint_core::SessionMode::Persistent,
+            &preferences,
+        )?;
+        let mut retained_state = None;
         if let Some(previous) = self.connections.get_mut(session)
-            && !previous.matches(config, entry.as_ref(), &enabled_backends)
+            && !previous.matches(config, entry.as_ref(), &enabled_backends, &access)
         {
+            if previous.turn.is_some() {
+                return Err("会话仍在执行中，请等待当前轮次完成后重试。".into());
+            }
+            if access.persistent {
+                retained_state = previous.persistent.clone();
+            }
             if let Some(pending) = self.attachment_starts.remove(session) {
                 execution::settle_attachment_start(pending, "会话配置已变化，附件尚未发送");
             }
@@ -640,7 +689,11 @@ impl Actor {
                     .map_err(|error| format!("无法回收空闲连接。{error}"))?;
                 self.connections.remove(&key);
             }
-            let connection = Connection::open(self, session, config, entry)?;
+            let mut connection = Connection::open(self, session, config, entry, access)?;
+            if let Some(mut state) = retained_state {
+                state.needs_refresh = true;
+                connection.persistent = Some(state);
+            }
             self.connections.insert(session.into(), connection);
         }
         self.connections

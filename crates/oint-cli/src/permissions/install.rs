@@ -19,6 +19,7 @@ pub(crate) fn prepare(
     restricted: bool,
     persistent: bool,
     enabled_backends: &[String],
+    disabled: &[String],
 ) -> Result<PreparedPermission, String> {
     if !directory.is_absolute()
         || bridge.token.is_empty()
@@ -37,7 +38,19 @@ pub(crate) fn prepare(
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("无法创建原生权限目录：{error}"))?;
     write(&directory, "bridge.cjs", include_str!("bridge.cjs"))?;
-    let configuration = json!({"endpoint":bridge.endpoint,"token":bridge.token,"backend":backend.as_str(),"restricted":restricted});
+    let published_tools: Vec<String> =
+        crate::bridge::tools::published(persistent, enabled_backends, disabled)
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .map(str::to_owned)
+            .collect();
+    let available_tools: Vec<String> =
+        crate::bridge::tools::catalog(persistent, enabled_backends, disabled)
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .map(str::to_owned)
+            .collect();
+    let configuration = json!({"endpoint":bridge.endpoint,"token":bridge.token,"backend":backend.as_str(),"restricted":restricted,"publishedTools":published_tools,"availableTools":available_tools});
     let prefix = format!("const configuration = {};", configuration);
     let mut args = Vec::new();
     let mut environment = Vec::new();
@@ -67,20 +80,13 @@ pub(crate) fn prepare(
                 ("NoDefaultCurrentDirectoryInExePath".into(), "1".into()),
             ]);
             let hook = json!({"type":"command","command":command,"timeout":3600,"onFailure":"block","env":{"PATH":path,"NoDefaultCurrentDirectoryInExePath":"1"}});
+            let allowed_tools: Vec<String> = published_tools
+                .iter()
+                .map(|name| format!("mcp__oint__{name}"))
+                .collect();
             let settings = json!({
                 "permissions": {
-                    "allow": [
-                        "mcp__oint__oint_code_index",
-                        "mcp__oint__oint_delegate",
-                        "mcp__oint__oint_swarm",
-                        "mcp__oint__oint_board_post",
-                        "mcp__oint__oint_board_read",
-                        "mcp__oint__oint_kanban",
-                        "mcp__oint__oint_todo",
-                        "mcp__oint__oint_clock",
-                        "mcp__oint__oint_sleep",
-                        "mcp__oint__oint_checkpoint"
-                    ]
+                    "allow": allowed_tools
                 },
                 "hooks": {
                     "SessionStart": [{"hooks": [hook.clone()]}],
@@ -107,9 +113,10 @@ pub(crate) fn prepare(
             write(
                 &directory,
                 "tools.json",
-                serde_json::to_vec(&crate::bridge::tools::definitions_for_backends(
+                serde_json::to_vec(&crate::bridge::tools::published(
                     persistent,
                     enabled_backends,
+                    disabled,
                 ))
                 .map_err(|error| error.to_string())?,
             )?;

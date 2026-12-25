@@ -274,35 +274,16 @@ impl CodeIndexRuntime {
         self.status(store, project_id, false)
     }
 
-    pub(super) fn prompt_prefix(
-        &self,
-        store: &Workbench,
-        session_id: &str,
-        preferences: &[(String, String)],
-    ) -> Option<String> {
-        let tool_on = preferences
-            .iter()
-            .find(|(k, _)| k == "builtinTool.oint_code_index")
-            .is_none_or(|(_, v)| v != "false");
-        if !tool_on {
-            return None;
-        }
+    pub(super) fn prompt_prefix(&self, store: &Workbench, session_id: &str) -> Option<String> {
         let session = store.get_session(session_id).ok().flatten()?;
-        if session.project_id.is_empty() {
-            return None;
-        }
-        let config = store.project_index_config(&session.project_id).ok()?;
-        if !config.enabled {
-            return None;
-        }
         let db = self.db_path(&session.project_id).ok()?;
         let summary = read_summary(&db).ok()?;
         if !summary.indexed || summary.total_files == 0 {
             return None;
         }
         Some(format!(
-            "[Oint Code Index] Prebuilt local Tree-sitter AST + cross-language graph index ({} files, {} symbols, {} resolved / {} total edges). Start with `oint_code_index(action=\"explore\", query=...)` to get ranked symbols, cross-file/cross-language flow, and verbatim code slices in ONE call. Also supports `grep` (AST-attributed exact/regex search), `batch_symbols` (multi-symbol/range read in 1 call), `impact` (multi-hop reverse blast radius), `call_graph`, `search`, `outline`, `symbol`, and `overview`.",
-            summary.total_files, summary.total_symbols, summary.resolved_edges, summary.total_edges
+            r#"[Oint Code Index] Local index ready ({} files, {} symbols). For repository questions start with oint_tools {{"op":"call","tool":"oint_code_index","input":{{"action":"explore","query":"..."}}}}."#,
+            summary.total_files, summary.total_symbols
         ))
     }
 }

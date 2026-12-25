@@ -210,3 +210,109 @@ fn pi_completion_preserves_all_blocks_and_replayed_starts_do_not_reset_streamed_
         if id == &source && text == "Unstreamed reasoning")
     );
 }
+
+#[test]
+fn pi_output_limit_interrupts_turn_and_next_successful_message_clears_failure() {
+    for stop_reason in ["length", "max_tokens", "max_output_tokens", "incomplete"] {
+        let mut native = protocol();
+        native
+            .ingest(json!({
+                "type":"message_end",
+                "message":{
+                    "role":"assistant",
+                    "stopReason":stop_reason,
+                    "content":[{"type":"text","text":"Partial response"}]
+                }
+            }))
+            .unwrap();
+        let interrupted = native.ingest(json!({"type":"agent_settled"})).unwrap();
+        assert!(
+            matches!(
+                interrupted.events.as_slice(),
+                [NativeEvent::TurnCompleted {
+                    status: TurnStatus::Interrupted,
+                    detail: Some(detail),
+                }] if detail.contains("max_output_tokens") && detail.contains(stop_reason)
+            ),
+            "unexpected result for {stop_reason}: {:?}",
+            interrupted.events
+        );
+
+        if stop_reason == "length" {
+            native.prompt("Continue").unwrap();
+            native
+                .ingest(end(Some("continued"), "Finished response"))
+                .unwrap();
+            let completed = native.ingest(json!({"type":"agent_settled"})).unwrap();
+            assert!(matches!(
+                completed.events.as_slice(),
+                [NativeEvent::TurnCompleted {
+                    status: TurnStatus::Completed,
+                    detail: None,
+                }]
+            ));
+        }
+    }
+}
+
+#[test]
+fn pi_streamed_message_records_output_limit_before_duplicate_end_is_deduplicated() {
+    let mut native = protocol();
+    native
+        .ingest(json!({"type":"message_start","message":{"role":"assistant","id":"truncated"}}))
+        .unwrap();
+    text_source(
+        native.ingest(delta("Partial response")).unwrap(),
+        "Partial response",
+    );
+
+    native
+        .ingest(end(Some("truncated"), "Partial response"))
+        .unwrap();
+    let duplicate_with_limit = native
+        .ingest(json!({
+            "type":"message_end",
+            "message":{
+                "id":"truncated",
+                "role":"assistant",
+                "stopReason":"length",
+                "content":[{"type":"text","text":"Partial response"}]
+            }
+        }))
+        .unwrap();
+    assert!(duplicate_with_limit.events.is_empty());
+
+    let interrupted = native.ingest(json!({"type":"agent_settled"})).unwrap();
+    assert!(matches!(
+        interrupted.events.as_slice(),
+        [NativeEvent::TurnCompleted {
+            status: TurnStatus::Interrupted,
+            detail: Some(detail),
+        }] if detail.contains("max_output_tokens") && detail.contains("length")
+    ));
+}
+
+#[test]
+fn pi_successful_message_end_clears_an_earlier_output_limit_stop() {
+    let mut native = protocol();
+    native
+        .ingest(json!({
+            "type":"message_end",
+            "message":{"id":"limited","role":"assistant","stopReason":"length","content":[]}
+        }))
+        .unwrap();
+    native
+        .ingest(json!({
+            "type":"message_end",
+            "message":{"id":"recovered","role":"assistant","stopReason":"stop","content":[]}
+        }))
+        .unwrap();
+    let completed = native.ingest(json!({"type":"agent_settled"})).unwrap();
+    assert!(matches!(
+        completed.events.as_slice(),
+        [NativeEvent::TurnCompleted {
+            status: TurnStatus::Completed,
+            detail: None,
+        }]
+    ));
+}

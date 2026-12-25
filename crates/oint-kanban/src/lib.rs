@@ -108,10 +108,14 @@ mod tests {
         let board = sample_board("b1", "running");
         let enabled = vec!["claude".to_string(), "codex".to_string()];
         let orch = build_prompt_prefix(&board, "orch-b1", &enabled).unwrap();
-        assert!(orch.contains("oint_kanban"));
+        assert!(orch.contains(r#""tool":"oint_kanban""#));
+        assert!(orch.contains(r#""input":{"action":"resume_board"}"#));
 
         let module = build_prompt_prefix(&board, "mod-sess-b1", &enabled).unwrap();
         assert!(module.contains("Core module"));
+        assert!(module.contains(
+            r#"oint_tools {"op":"call","tool":"oint_kanban","input":{"action":"report_progress""#
+        ));
 
         assert!(build_prompt_prefix(&board, "other", &enabled).is_none());
     }

@@ -1106,6 +1106,25 @@ impl Workbench {
             .await
     }
 
+    /// Resolves a conflicting canonical todo/checkpoint progress record.
+    pub async fn resolve_progress(
+        sys: System,
+        session_id: String,
+        source: String,
+    ) -> Result<PersistentStatusView, String> {
+        bounded(&session_id, 256, "会话 ID")?;
+        if !matches!(source.as_str(), "todos" | "checkpoint") {
+            return Err("请选择待办或检查点作为进度来源".into());
+        }
+        current(&sys)?
+            .call(true, |reply| Command::ResolveProgress {
+                session: session_id,
+                source,
+                reply,
+            })
+            .await
+    }
+
     /// Executes a user-initiated collaboration action (`oint_delegate`, `oint_swarm`, `oint_board_post`, `oint_board_read`).
     pub async fn collaboration_action(
         sys: System,

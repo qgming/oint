@@ -4,6 +4,7 @@
     "status": {
       "rejected": { "en": "Denied", "zh-CN": "已拒绝" },
       "failed": { "en": "Incomplete", "zh-CN": "处理未完成" },
+      "outputLimit": { "en": "The model reached its output limit for this reply. Send “Continue” to resume where it left off without repeating completed steps.", "zh-CN": "模型已达到单次输出上限。请发送“继续”，从已完成处接着做，不要重复执行。" },
       "stopped": { "en": "Stopped", "zh-CN": "处理已停止" },
       "awaitingPermission": { "en": "Waiting for permission", "zh-CN": "等待权限确认" },
       "running": { "en": "Running…", "zh-CN": "执行中…" },

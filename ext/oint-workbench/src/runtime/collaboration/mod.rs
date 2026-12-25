@@ -52,6 +52,9 @@ impl GroupStore {
                     dirty = true;
                 }
             }
+            if dispatch::recover_delegated_results(workbench, &mut group, false)? {
+                dirty = true;
+            }
             if group.restore() {
                 dirty = true;
             }
@@ -153,10 +156,11 @@ impl GroupStore {
 
     pub(super) fn restore_and_persist(&mut self, workbench: &Workbench) -> Result<(), String> {
         for root in self.roots() {
-            let changed = self
-                .groups
-                .get_mut(&root)
-                .is_some_and(state::Group::restore);
+            let mut changed = false;
+            if let Some(group) = self.groups.get_mut(&root) {
+                changed |= dispatch::recover_delegated_results(workbench, group, false)?;
+                changed |= group.restore();
+            }
             if changed {
                 self.persist(workbench, &root)?;
             }

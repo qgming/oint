@@ -492,6 +492,10 @@ pub struct PersistentStatusView {
     pub sleep_requested_seconds: u64,
     pub sleep_remaining_seconds: u64,
     pub sleep_reason: String,
+    pub checkpoint_enabled: bool,
+    pub checkpoint_conflict: bool,
+    pub checkpoint_stale: bool,
+    pub todos_recorded: bool,
     pub checkpoint: Option<PersistentCheckpointView>,
     pub todos: Vec<SessionTodoItemView>,
 }

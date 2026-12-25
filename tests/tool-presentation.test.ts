@@ -17,6 +17,40 @@ function tool(toolName: string, input: unknown, output: unknown = "", overrides:
   };
 }
 
+test("gateway calls use the same cards as their direct historical equivalents without rewriting messages", () => {
+  const samples = [
+    { name: "oint_todo", input: { action: "write", items: [{ id: "task", content: "计划", status: "pending" }] }, output: { saved: true } },
+    { name: "oint_code_index", input: { action: "explore", query: "settings" }, output: "index results" },
+    { name: "oint_swarm", input: { action: "status" }, output: { status: "active" } },
+    { name: "oint_delegate", input: { action: "delegate", task: "Review" }, output: { childSessionId: "child" } },
+    { name: "oint_board_post", input: { text: "ready" }, output: { seq: 1 } },
+    { name: "oint_kanban", input: { action: "get_board" }, output: { title: "Board" } },
+    { name: "oint_search", input: { query: "Oint" }, output: { query: "Oint", results: [] } },
+    { name: "oint_fetch", input: { url: "https://example.com" }, output: { content: "page" } },
+  ];
+  for (const sample of samples) {
+    const direct = presentTool(tool(sample.name, sample.input, sample.output));
+    for (const name of ["oint_tools", "functions.oint_tools", "mcp__oint__oint_tools", "oint / oint_tools"]) {
+      const gateway = tool(name, { op: "call", tool: sample.name, input: sample.input }, sample.output);
+      expect(presentTool(gateway)).toEqual(direct);
+      expect(gateway.toolName).toBe(name);
+      expect(JSON.parse(gateway.toolInput).op).toBe("call");
+    }
+  }
+});
+
+test("gateway discovery stays distinct from calls and malformed requests cannot impersonate tools", () => {
+  const output = { tools: ["oint_todo"] };
+  for (const op of ["list", "describe"]) {
+    const result = presentTool(tool("mcp__oint__oint_tools", { op, group: "progress" }, output));
+    expect(result).toMatchObject({ discovery: op, kind: "tool", title: "oint_tools · " + op + " · progress", output });
+    expect(result.plan).toBeUndefined();
+  }
+  expect(presentTool(tool("oint_tools", { op: "call", tool: "oint_todo", input: [] })).kind).toBe("tool");
+  expect(presentTool(tool("other", { op: "call", tool: "oint_swarm", input: {} })).swarm).toBeUndefined();
+  expect(presentTool(tool("oint_tools", { op: "call", tool: "oint_todo" }, { error: "disabled" })).status).toBe("error");
+});
+
 test("presents command streams and nonzero exit without losing status", () => {
   const result = presentTool(tool("functions.exec_command", { cmd: "cargo test", workdir: "C:/repo" }, {
     stdout: "passed", stderr: "warning: unused", exit_code: 101,
@@ -544,6 +578,28 @@ test("Codex collaboration wait calls use the final agent state message rather th
   const input = { type: "collabAgentToolCall", tool: "wait", receiverThreadIds: [], prompt: "Original task prompt." };
   const result = presentTool(tool("wait", input, { ...input, agentsStates: { child: { status: "completed", message: "Completed review with no issues." } } }));
   expect(result).toMatchObject({ kind: "agent", outputText: "Completed review with no issues.", agent: { action: "received", childSessionId: "child", result: "Completed review with no issues." } });
+});
+
+test("Codex wait results retain the selected child status when the wait tool succeeds", () => {
+  const detail = "Incomplete response returned, reason: max_output_tokens";
+  for (const status of ["failed", "interrupted", "completed"]) {
+    const output = {
+      type: "collabAgentToolCall", tool: "wait", status: "completed", receiverThreadIds: ["limited"],
+      agentsStates: { other: { status: "completed", message: "Other result." }, limited: { status, message: detail } },
+    };
+    for (const response of [output, { tool_use_result: output }]) {
+      const result = presentTool(tool("wait", {}, response));
+      expect(result.agent).toMatchObject({ action: "received", childSessionId: "limited", status, result: detail });
+    }
+  }
+
+  for (const name of ["spawn_agent", "send_input"]) {
+    const result = presentTool(tool(name, { prompt: "Continue review." }, {
+      type: "collabAgentToolCall", tool: name, status: "completed", receiverThreadIds: ["limited"],
+      agentsStates: { limited: { status: "failed", message: detail } },
+    }));
+    expect(result.agent?.status).toBe("completed");
+  }
 });
 
 test("Codex collaboration results retain dispatch prompts without a mirrored input", () => {

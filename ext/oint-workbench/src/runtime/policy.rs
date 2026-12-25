@@ -138,6 +138,44 @@ fn ordinary(mode: PermissionMode, root: &Path, title: &str, request: &Value) -> 
     } else {
         return false;
     };
+    let (name, input) = if matches!(
+        name,
+        "oint_tools" | "mcp__oint__oint_tools" | "oint__oint_tools"
+    ) {
+        match input["op"].as_str() {
+            Some("list" | "describe")
+                if input.as_object().is_some_and(|fields| {
+                    fields
+                        .keys()
+                        .all(|key| matches!(key.as_str(), "op" | "tool" | "group" | "action"))
+                }) =>
+            {
+                ("tool_search", input)
+            }
+            Some("call") => {
+                let Some(target) = input["tool"].as_str() else {
+                    return false;
+                };
+                if !input["input"].is_object()
+                    || !input.as_object().is_some_and(|fields| {
+                        fields
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "op" | "tool" | "input"))
+                    })
+                    || !matches!(
+                        oint_cli::bridge::tools::group_for(target),
+                        Some("code" | "delegate" | "swarm" | "progress")
+                    )
+                {
+                    return false;
+                }
+                (target, &input["input"])
+            }
+            _ => return false,
+        }
+    } else {
+        (name, input)
+    };
     let name = name.to_ascii_lowercase();
     if matches!(kind, "delete" | "move")
         || request.get("cwd").is_some_and(|value| {

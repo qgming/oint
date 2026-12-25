@@ -181,7 +181,9 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
     timeline::create_schema(connection)?;
     native_transcript::create_schema(connection)?;
     native_context::create_schema(connection)?;
-    persistent::create_schema(connection)?;
+    let transaction = connection.unchecked_transaction()?;
+    persistent::create_schema(&transaction)?;
+    transaction.commit()?;
     kanban::create_schema(connection)?;
     code_index::create_schema(connection)?;
     Ok(())

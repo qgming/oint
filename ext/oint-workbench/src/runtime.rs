@@ -44,6 +44,8 @@ mod persistent;
 mod policy;
 #[path = "runtime/stream.rs"]
 mod stream;
+#[path = "runtime/toolbox.rs"]
+mod toolbox;
 #[path = "runtime/web_search.rs"]
 mod web_search;
 use connection::Connection;
@@ -248,6 +250,11 @@ pub(crate) enum Command {
     },
     PersistentStatus {
         session: String,
+        reply: Reply<PersistentStatusView>,
+    },
+    ResolveProgress {
+        session: String,
+        source: String,
         reply: Reply<PersistentStatusView>,
     },
     ApplyModelCatalog {
@@ -1319,6 +1326,28 @@ impl Actor {
             Command::PersistentStatus { session, reply } => {
                 let _ = reply.send(self.persistent_status(&session));
             }
+            Command::ResolveProgress {
+                session,
+                source,
+                reply,
+            } => {
+                let result = self
+                    .store
+                    .save_progress(&session, None, None, Some(&source))
+                    .map_err(|error| error.to_string())
+                    .and_then(|_| {
+                        if let Some(state) = self
+                            .connections
+                            .get_mut(&session)
+                            .and_then(|connection| connection.persistent.as_mut())
+                        {
+                            state.needs_refresh = true;
+                        }
+                        self.session_changed(&session);
+                        self.persistent_status(&session)
+                    });
+                let _ = reply.send(result);
+            }
             Command::ApplyModelCatalog {
                 backend,
                 identity,
@@ -1946,10 +1975,19 @@ impl Actor {
                 Some((requested, remaining, reason)) => (true, requested, remaining, reason),
                 None => (false, 0, 0, String::new()),
             };
-        let checkpoint = self
+        let progress = self
             .store
-            .load_checkpoint(session)
-            .map_err(|error| error.to_string())?
+            .load_progress(session)
+            .map_err(|error| error.to_string())?;
+        let preferences = self
+            .store
+            .get_preferences()
+            .map_err(|error| error.to_string())?;
+        let checkpoint_enabled = native_tools::tool_enabled(&preferences, "oint_checkpoint")
+            && native_tools::tool_enabled(&preferences, "oint_todo");
+        let todos_recorded = progress.todos.is_some();
+        let checkpoint = progress
+            .effective_checkpoint()
             .map(|cp| PersistentCheckpointView {
                 updated_at_utc: persistent::format_utc_iso(cp.updated_at / 1000),
                 goal: cp.goal,
@@ -1960,10 +1998,8 @@ impl Actor {
                 revision: cp.revision,
                 updated_at: cp.updated_at,
             });
-        let todos = self
-            .store
-            .load_todos(session)
-            .map_err(|error| error.to_string())?
+        let todos = progress
+            .todos
             .map(|list| {
                 list.items
                     .into_iter()
@@ -1988,6 +2024,10 @@ impl Actor {
             sleep_requested_seconds,
             sleep_remaining_seconds,
             sleep_reason,
+            checkpoint_enabled,
+            checkpoint_conflict: progress.conflict,
+            checkpoint_stale: progress.checkpoint_stale,
+            todos_recorded,
             checkpoint,
             todos,
         })

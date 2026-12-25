@@ -214,6 +214,7 @@ export type ToolAgentPresentation = {
 };
 export type ToolStatus = "running" | "pending" | "error" | "stopped" | "completed";
 export interface ToolPresentation {
+  discovery?: "list" | "describe";
   kind: ToolKind; icon: IconName; title: string; label: string; displayLabel: string; status: ToolStatus; statusLabel: string; subtitle?: string; additions?: number; deletions?: number; input: unknown; output: unknown;
   outputText: string; shell?: { command: string; cwd: string; output: string; exitCode?: number };
   diffs: ToolDiff[]; plan?: ToolPlan; planExplanation: string; queries: string[]; page?: string; results: ToolSearchResult[]; files: ToolSearchFile[];
@@ -1381,8 +1382,24 @@ function createToolPresentation(message: Message): ToolPresentation {
   const toolMeta = parseToolMeta(message.toolMeta);
   const agentMeta = toolMeta?.kind === "agent" ? toolMeta.fields : undefined;
   const compaction = toolMeta?.kind === "compaction" ? toolMeta.meta : undefined;
-  const input = parse(message.toolInput);
+  const rawInput = parse(message.toolInput);
+  const request = matchesToolSuffix(message.toolName, "oint_tools") ? record(rawInput) : undefined;
   const output = parse(message.text);
+  if (request?.op === "list" || request?.op === "describe") {
+    const status = statusFor(message, output);
+    const label = "oint_tools · " + request.op;
+    const target = field(request, "group", "tool");
+    return {
+      kind: "tool", discovery: request.op, icon: "wrench", title: target ? label + " · " + target : label,
+      label, displayLabel: label, status: status.status, statusLabel: status.label,
+      input: rawInput, output, outputText: outputBody(output), diffs: [], planExplanation: "",
+      queries: [], results: [], files: [], warnings: [], note: "", images: [],
+    };
+  }
+  const target = request?.op === "call" && typeof request.tool === "string" && /^oint_[a-z_]+$/.test(request.tool)
+    && (request.input === undefined || record(request.input)) ? request.tool : undefined;
+  const input = target ? request?.input ?? {} : rawInput;
+  if (target) message = { ...message, toolName: target };
   const shell = shellDetails(message.toolName, input, output);
   const diffs = editDiffs(message.toolName, input, output);
   const planResult = planSteps(message.toolName, input, output);
@@ -1447,6 +1464,8 @@ function createToolPresentation(message: Message): ToolPresentation {
   const agentNote = nonEmptyField(agentValue, "note") || undefined;
   const isWake = isSwarmWakeName(message.toolName);
   const resolvedAgentAction: ToolAgentPresentation["action"] = isWake ? "received" : agentAction;
+  const agentStatus = (resolvedAgentAction === "received" ? nonEmptyField(agentState, "status") : "")
+    || nonEmptyField(agentValue, "status", "kind") || activityKind;
   const agent: ToolAgentPresentation | undefined = kind === "agent" ? {
     action: resolvedAgentAction,
     name: nonEmptyField(item, "agentName", "agent_name", "agentPath", "agent_path", "name", "recipient") || swarmNames || nonEmptyField(agentMeta, "agentName") || nonEmptyField(agentValue, "agentName", "agent_name", "agentPath", "agent_path", "name") || nonEmptyField(member, "name") || nonEmptyField(item, "agent", "subagent_type"),
@@ -1460,7 +1479,7 @@ function createToolPresentation(message: Message): ToolPresentation {
     taskId: nonEmptyField(agentMeta, "taskId") || field(agentValue, "taskId", "task_id") || field(item, "taskId", "task_id"),
     requestId: nonEmptyField(agentMeta, "requestId") || field(item, "requestId", "request_id"),
     childSessionId,
-    status: nonEmptyField(agentValue, "status", "kind") || activityKind,
+    status: agentStatus,
     result: nonEmptyField(agentValue, "result", "message", "content") || field(agentState, "message") || nonEmptyField(agentMeta, "resultPreview") || (resolvedAgentAction === "dispatch" && !managed && typeof output === "string" && !/^\s*[\[{]/.test(output) ? output.trim() : ""),
     ...(agentSource ? { source: agentSource } : {}),
     ...(deliveryMode ? { deliveryMode } : {}),

@@ -125,17 +125,20 @@ impl Protocol {
             if method == "turn/completed" && self.active.is_some() {
                 let turn = params.get("turn").unwrap_or(&params);
                 let status = string(turn, "status").unwrap_or_default();
+                let detail = codex_turn_detail(turn);
                 self.settle(
                     match status {
                         "interrupted" | "cancelled" => TurnStatus::Cancelled,
+                        "failed" | "error" if codex_turn_is_incomplete(turn) => {
+                            TurnStatus::Interrupted
+                        }
                         "failed" | "error" => TurnStatus::Error,
+                        "incomplete" => TurnStatus::Interrupted,
+                        "completed" if codex_turn_is_incomplete(turn) => TurnStatus::Interrupted,
                         "completed" => TurnStatus::Completed,
                         _ => TurnStatus::Interrupted,
                     },
-                    turn.pointer("/error/message")
-                        .and_then(Value::as_str)
-                        .or_else(|| string(turn, "error"))
-                        .map(str::to_owned),
+                    detail,
                     &mut out,
                 )?;
                 return Ok(out);
@@ -492,6 +495,82 @@ impl Protocol {
             .record_raw_summary(summary, explicit, Some("codex"));
         self.emit_compaction(emission, out);
     }
+}
+
+fn codex_turn_detail(turn: &Value) -> Option<String> {
+    let error = turn.get("error");
+    let message = error
+        .and_then(|error| error.get("message").and_then(Value::as_str))
+        .or_else(|| error.and_then(Value::as_str))
+        .or_else(|| turn.get("message").and_then(Value::as_str));
+    let reason = codex_turn_reason(turn);
+
+    match (message, reason) {
+        (Some(message), Some(reason)) if !message.contains(reason) => {
+            Some(format!("{message} (reason: {reason})"))
+        }
+        (Some(message), _) => Some(message.to_owned()),
+        (None, Some(reason))
+            if turn.get("status").and_then(Value::as_str) == Some("incomplete")
+                || reason.eq_ignore_ascii_case("max_output_tokens") =>
+        {
+            Some(format!("Incomplete response returned, reason: {reason}"))
+        }
+        (None, Some(reason)) => Some(reason.to_owned()),
+        (None, None) => None,
+    }
+}
+
+fn codex_turn_is_incomplete(turn: &Value) -> bool {
+    if string(turn, "status") == Some("incomplete") {
+        return true;
+    }
+    let error = turn.get("error");
+    let has_incomplete_details = [
+        turn.get("incomplete_details"),
+        turn.get("incompleteDetails"),
+        error.and_then(|error| error.get("incomplete_details")),
+        error.and_then(|error| error.get("incompleteDetails")),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|details| !details.is_null());
+    if has_incomplete_details {
+        return true;
+    }
+    if codex_turn_reason(turn).is_some_and(|reason| {
+        let reason = reason.to_ascii_lowercase();
+        reason.contains("max_output_tokens") || reason.contains("incomplete")
+    }) {
+        return true;
+    }
+    codex_turn_detail(turn).is_some_and(|detail| {
+        let detail = detail.to_ascii_lowercase();
+        detail.contains("max_output_tokens") || detail.contains("incomplete response returned")
+    })
+}
+
+fn codex_turn_reason(turn: &Value) -> Option<&str> {
+    let error = turn.get("error");
+    [
+        turn.get("incomplete_details"),
+        turn.get("incompleteDetails"),
+        error.and_then(|error| error.get("incomplete_details")),
+        error.and_then(|error| error.get("incompleteDetails")),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|details| details.get("reason").and_then(Value::as_str))
+    .or_else(|| turn.get("incomplete_reason").and_then(Value::as_str))
+    .or_else(|| turn.get("incompleteReason").and_then(Value::as_str))
+    .or_else(|| error.and_then(|error| error.get("incomplete_reason").and_then(Value::as_str)))
+    .or_else(|| error.and_then(|error| error.get("incompleteReason").and_then(Value::as_str)))
+    .or_else(|| error.and_then(|error| error.get("reason").and_then(Value::as_str)))
+    .or_else(|| turn.get("failure_reason").and_then(Value::as_str))
+    .or_else(|| turn.get("failureReason").and_then(Value::as_str))
+    .or_else(|| error.and_then(|error| error.get("failure_reason").and_then(Value::as_str)))
+    .or_else(|| error.and_then(|error| error.get("failureReason").and_then(Value::as_str)))
+    .or_else(|| turn.get("reason").and_then(Value::as_str))
 }
 
 fn codex_raw_collab_tool(item: &Value) -> Option<String> {

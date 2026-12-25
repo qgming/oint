@@ -3,8 +3,9 @@ import { Button, Popover } from "nsh/base";
 import { collaborationCopy, collaborationStatus } from "../../collaboration/copy";
 import { currentLanguage, t } from "../../i18n";
 import { Icon } from "../../design/icons";
-import { ICON_BUTTON } from "../../design/controls";
-import type { KanbanBoard, PersistentStatus, Project, Session, SessionTodoItem } from "../../workbench";
+import { ICON_BUTTON, OUTLINE_BUTTON } from "../../design/controls";
+import type { KanbanBoard, PersistentStatus, Project, Session, SessionPage, SessionTodoItem } from "../../workbench";
+import { presentTool } from "../../conversation/timeline/tool-presentation";
 import { kanbanStatusMeta } from "../../kanban/kanban-status";
 import { createStatusView } from "./controller";
 import { statusActive, statusAgents } from "./agents";
@@ -90,7 +91,17 @@ function PersistentStatusCard(props: { state: PersistentStatus }) {
         </View>
       )}
 
-      {checkpoint() ? (
+      {props.state.checkpointEnabled && !props.state.checkpointConflict && (props.state.checkpointStale ? (
+        <View testID="session-status-checkpoint-stale" class="min-w-0 gap-1 border-t border-border/60 pt-1.5">
+          <Text class="text-[11px] leading-4 text-muted-foreground">{t("workspace.status.checkpointStale")}</Text>
+          {!!checkpoint()?.goal && (
+            <Text testID="session-status-checkpoint-stale-goal" class="text-[11px] leading-4 font-medium text-foreground">{checkpoint()!.goal}</Text>
+          )}
+          {!!checkpoint()?.notes && (
+            <Text testID="session-status-checkpoint-stale-notes" class="text-[11px] leading-4 text-muted-foreground">{checkpoint()!.notes}</Text>
+          )}
+        </View>
+      ) : checkpoint() ? (
         <View testID="session-status-persistent-checkpoint" class="min-w-0 gap-1 border-t border-border/60 pt-1.5">
           <View class="min-w-0 flex-row items-center gap-1.5">
             <Icon name="notebook" size={12} class="text-muted-foreground" />
@@ -110,7 +121,24 @@ function PersistentStatusCard(props: { state: PersistentStatus }) {
         </View>
       ) : (
         <Text class="text-[10px] text-muted-foreground/80">{t("workspace.status.persistentNoCheckpoint")}</Text>
-      )}
+      ))}
+    </View>
+  );
+}
+
+function ProgressConflict(props: { view: ReturnType<typeof createStatusView> }) {
+  const checkpoint = () => props.view.persistent()?.checkpoint;
+  return (
+    <View testID="session-status-progress-conflict" class="mx-1 mt-1 min-w-0 gap-1.5 rounded-lg border border-border p-2">
+      <Text class="text-[11px] font-medium leading-4">{t("workspace.status.progressConflict")}</Text>
+      <Text class="text-[11px] leading-4 text-muted-foreground">{t("workspace.status.checkpointVersion")}</Text>
+      {checkpoint()?.completed.map((item) => <Text class="text-[11px] leading-4 text-muted-foreground line-through">{item}</Text>)}
+      {checkpoint()?.nextSteps.map((item) => <Text class="text-[11px] leading-4">{item}</Text>)}
+      <View class="flex-row flex-wrap gap-1.5">
+        <Button testID="session-status-keep-todos" class={OUTLINE_BUTTON} disabled={props.view.resolving()} onPress={() => { void props.view.selectProgress("todos"); }}>{t("workspace.status.keepTodos")}</Button>
+        <Button testID="session-status-use-checkpoint" class={OUTLINE_BUTTON} disabled={props.view.resolving() || !checkpoint()} onPress={() => { void props.view.selectProgress("checkpoint"); }}>{t("workspace.status.useCheckpoint")}</Button>
+      </View>
+      {!!props.view.resolutionError() && <Text testID="session-status-resolution-error" role="alert" class="text-[11px] leading-4 text-destructive">{props.view.resolutionError()}</Text>}
     </View>
   );
 }
@@ -143,6 +171,7 @@ function StatusTodoList(props: { items: SessionTodoItem[] }) {
 export interface SessionStatusProps {
   session: Session;
   open: Signal<boolean>;
+  progressPage?(): SessionPage | null | undefined;
   project?: Project;
   kanbanBoard?: KanbanBoard;
   onOpenGit(): void;
@@ -194,25 +223,31 @@ export function SessionStatus(props: SessionStatusProps) {
       sleepRequestedSeconds: 0,
       sleepRemainingSeconds: 0,
       sleepReason: "",
+      checkpointEnabled: false,
+      checkpointStale: false,
+      checkpointConflict: false,
+      todosRecorded: false,
       checkpoint: null,
       todos: [],
     };
   });
-  const todoItems = computed<SessionTodoItem[]>(() => {
-    if (isPersistentMode()) {
-      const checkpoint = persistentState()?.checkpoint;
-      if (!checkpoint) return [];
-      return [
-        ...checkpoint.completed
-          .map((content, index) => ({ id: `checkpoint-completed-${index}`, content: content.trim(), status: "completed" }))
-          .filter((item) => item.content.length > 0),
-        ...checkpoint.nextSteps
-          .map((content, index) => ({ id: `checkpoint-next-${index}`, content: content.trim(), status: "pending" }))
-          .filter((item) => item.content.length > 0),
-      ];
+  const nativePlan = computed(() => {
+    const progress = view.persistent();
+    if (!open() || !progress || progress.todosRecorded || progress.todos.length || progress.checkpoint || progress.checkpointConflict || progress.checkpointStale) return null;
+    const page = props.progressPage?.();
+    if (!page || page.sessionId !== props.session.id) return null;
+    for (let index = page.items.length - 1; index >= 0; index--) {
+      const message = page.items[index]!;
+      if (message.role !== "tool" || !/^(?:functions\.)?(?:todowrite|update_?plan)$/i.test(message.toolName)) continue;
+      const tool = presentTool(message);
+      if (tool.status !== "completed") continue;
+      if (!tool.plan?.length) return null;
+      const items = tool.plan.map((step, position) => ({ id: "native-" + message.id + "-" + position, content: step.text, status: step.status }));
+      return { backend: message.backend, items };
     }
-    return (view.persistent()?.todos ?? []).filter((item) => item.content.trim().length > 0);
+    return null;
   });
+  const todoItems = computed(() => nativePlan()?.items ?? (view.persistent()?.todos ?? []).filter((item) => item.content.trim().length > 0));
   const todoCompletedCount = computed(() => todoItems().filter((item) => item.status === "completed").length);
   const hasAnyContent = computed(() =>
     (!!props.kanbanBoard && !!props.onOpenKanban)
@@ -221,6 +256,7 @@ export function SessionStatus(props: SessionStatusProps) {
     || !!visibleGitError()
     || !!view.groupError()
     || persistentState() != null
+    || view.persistent()?.checkpointConflict
     || todoItems().length > 0
     || agents().length > 0,
   );
@@ -266,11 +302,12 @@ export function SessionStatus(props: SessionStatusProps) {
       </View></If>
       <If when={todoItems().length > 0}><View testID="session-status-todos" class="mt-1">
         <View class="mb-1 min-h-6 flex-row items-center gap-1.5 px-1.5">
-          <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground">{t("workspace.status.todos")}</Text>
+          <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground">{nativePlan() ? t("timeline.tool.plan") + " · " + (nativePlan()!.backend || "CLI") : t("workspace.status.todos")}</Text>
           <Text testID="session-status-todos-count" class="shrink-0 text-[11px] tabular-nums text-muted-foreground">{todoCompletedCount()}/{todoItems().length}</Text>
         </View>
         <StatusTodoList items={todoItems()} />
       </View></If>
+      <If when={!!view.persistent()?.checkpointConflict}><ProgressConflict view={view} /></If>
       <If when={agents().length > 0}><View class="mt-1">
         <View class="mb-1 min-h-6 flex-row items-center px-1.5"><Text class="min-w-0 flex-1 text-[11px] text-muted-foreground">{text.agents} · {running() ? t("workspace.status.runningCount", { count: running() }) : t("workspace.status.totalCount", { count: agents().length })}</Text><Button testID="session-status-all-agents" class="h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent" accessibilityLabel={t("workspace.status.showAllAgents")} onPress={() => click(() => props.onOpenAgents())}><Icon name="more" size={14} /></Button></View>
         <Scroll class="max-h-56"><Each of={agents()} key={(agent) => agent.selection}>{(agent) => <StatusAgentRow agent={agent()} now={now()} onPress={() => click(() => agent().member ? props.onOpenTeam() : props.onOpenAgents(agent().selection))} />}</Each></Scroll>

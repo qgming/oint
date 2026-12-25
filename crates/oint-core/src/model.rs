@@ -169,6 +169,21 @@ pub struct SessionTodoList {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckpointUpdate {
+    pub goal: Option<String>,
+    pub status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionProgress {
+    pub todos: Option<SessionTodoList>,
+    pub checkpoint: Option<PersistentCheckpoint>,
+    pub conflict: bool,
+    pub checkpoint_stale: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackendSettings {

@@ -6,6 +6,56 @@ fn cwd() -> &'static str {
 }
 
 #[test]
+fn grouped_calls_use_inner_permissions_and_workspace_checks() {
+    for name in ["oint_tools", "mcp__oint__oint_tools", "oint__oint_tools"] {
+        let allow = |input: Value| {
+            automatic(
+                PermissionMode::AskForApproval,
+                cwd(),
+                "permission",
+                name,
+                &json!({"tool_name":name,"tool_input":input}),
+                &[],
+            )
+        };
+        assert_eq!(
+            allow(json!({"op":"describe","group":"web"})),
+            Some(ApprovalDecision::Allow)
+        );
+        assert_eq!(
+            allow(json!({"op":"call","tool":"oint_todo","input":{"action":"read"}})),
+            Some(ApprovalDecision::Allow)
+        );
+        assert_eq!(
+            allow(json!({"op":"call","tool":"oint_code_index","input":{"path":"../private"}})),
+            None
+        );
+        for target in [
+            "oint_search",
+            "oint_fetch",
+            "oint_kanban",
+            "oint_sleep",
+            "oint_tools",
+            "Bash",
+        ] {
+            let input = json!({"op":"call", "tool":target, "input":{}});
+            assert_eq!(allow(input.clone()), None);
+            assert!(!ordinary(
+                PermissionMode::AskForApproval,
+                Path::new(cwd()),
+                "",
+                &json!({"toolCall":{"name":name,"kind":"read","rawInput":input}})
+            ));
+        }
+        assert_eq!(allow(json!({"op":"list","input":{}})), None);
+        assert_eq!(
+            allow(json!({"op":"call","tool":"oint_todo","input":null})),
+            None
+        );
+    }
+}
+
+#[test]
 fn full_access_only_answers_verified_tool_requests() {
     let request = json!({"tool_name":"Bash","input":{"command":"git status"}});
     assert_eq!(

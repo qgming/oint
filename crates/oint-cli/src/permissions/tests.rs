@@ -235,7 +235,7 @@ fn generated_plugins_keep_tool_requests_separate_from_questions() {
     assert!(pi.contains("pi.registerTool("));
     assert!(pi.contains("request(\"/permission\""));
     assert!(pi.contains("request(\"/tool\""));
-    assert!(pi.contains("event.toolName"));
+    assert!(pi.contains("tool_name: event.toolName, tool_input: event.input"));
     let opencode = include_str!("opencode.mjs");
     assert!(opencode.contains("context.permission.hook(\"evaluate\""));
     assert!(opencode.contains("event.effect = \"ask\""));
@@ -243,17 +243,37 @@ fn generated_plugins_keep_tool_requests_separate_from_questions() {
     assert!(hook.contains("AskUserQuestion"));
     assert!(hook.contains("request_user_input"));
     assert!(hook.contains("const questions = new Set("));
-    assert!(hook.contains("const ointTools = new Set("));
-    assert!(hook.contains("\"mcp__oint__oint_swarm\""));
-    assert!(hook.contains("decision(event, true"));
+    assert!(hook.contains(r#"request("/permission""#));
+    assert!(hook.contains("input: { ...payload, backend: configuration.backend }"));
+    for script in [hook, pi] {
+        assert!(script.contains("mcp__oint__oint_tools"));
+        assert!(script.contains("oint__oint_tools"));
+        assert!(!script.contains("automaticOintCalls"));
+    }
     assert!(hook.contains("process.exitCode = 2"));
+}
+
+fn claude_hook_configuration(dir: &Path) -> Value {
+    let path = dir
+        .join("permissions")
+        .join(bridge().token)
+        .join("hook.cjs");
+    let source = std::fs::read_to_string(path).unwrap();
+    let configuration = source
+        .strip_prefix("const configuration = ")
+        .unwrap()
+        .strip_suffix(include_str!("hook.cjs"))
+        .unwrap()
+        .strip_suffix(';')
+        .unwrap();
+    serde_json::from_str(configuration).unwrap()
 }
 
 #[test]
 fn claude_settings_allows_builtin_oint_tools_and_wires_permission_request_hook() {
     let dir = std::env::temp_dir().join(format!("oint-claude-perm-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let prepared = prepare(Backend::Claude, &dir, &bridge(), true, false, &[]).unwrap();
+    let prepared = prepare(Backend::Claude, &dir, &bridge(), true, false, &[], &[]).unwrap();
     let settings_index = prepared
         .args
         .iter()
@@ -265,16 +285,61 @@ fn claude_settings_allows_builtin_oint_tools_and_wires_permission_request_hook()
     let allow = settings["permissions"]["allow"]
         .as_array()
         .expect("Claude settings should allow built-in Oint MCP tools");
-    for tool in [
-        "mcp__oint__oint_delegate",
-        "mcp__oint__oint_swarm",
-        "mcp__oint__oint_board_post",
-        "mcp__oint__oint_board_read",
-        "mcp__oint__oint_todo",
-    ] {
-        assert!(allow.iter().any(|entry| entry.as_str() == Some(tool)));
-    }
+    assert_eq!(
+        allow.len(),
+        1,
+        "Claude should only expose the current gateway schema"
+    );
+    assert_eq!(allow[0].as_str(), Some("mcp__oint__oint_tools"));
     assert!(settings["hooks"]["PreToolUse"].is_array());
     assert!(settings["hooks"]["PermissionRequest"].is_array());
+    let configuration = claude_hook_configuration(&dir);
+    assert_eq!(configuration["publishedTools"], json!(["oint_tools"]));
+    let available = configuration["availableTools"].as_array().unwrap();
+    assert!(available.contains(&json!("oint_todo")));
+    assert!(!available.contains(&json!("oint_clock")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claude_permissions_only_allow_the_published_tool_gateway() {
+    let dir =
+        std::env::temp_dir().join(format!("oint-claude-filtered-perm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let prepared = prepare(
+        Backend::Claude,
+        &dir,
+        &bridge(),
+        true,
+        true,
+        &["claude".into()],
+        &["oint_swarm".into(), "oint_checkpoint".into()],
+    )
+    .unwrap();
+    let settings_index = prepared
+        .args
+        .iter()
+        .position(|arg| arg == "--settings")
+        .unwrap();
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(&prepared.args[settings_index + 1]).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings["permissions"]["allow"],
+        json!([
+            "mcp__oint__oint_tools",
+            "mcp__oint__oint_clock",
+            "mcp__oint__oint_sleep"
+        ])
+    );
+    let configuration = claude_hook_configuration(&dir);
+    assert_eq!(
+        configuration["publishedTools"],
+        json!(["oint_tools", "oint_clock", "oint_sleep"])
+    );
+    let available = configuration["availableTools"].as_array().unwrap();
+    assert!(available.contains(&json!("oint_todo")));
+    assert!(!available.contains(&json!("oint_swarm")));
+    assert!(!available.contains(&json!("oint_checkpoint")));
     let _ = std::fs::remove_dir_all(&dir);
 }
