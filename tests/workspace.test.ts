@@ -190,7 +190,7 @@ test("built-in web fetch settings persist timeout and content limit", async () =
   expect(app.accessibility("id:toggle-builtin-tool-oint_fetch")?.checked).toBe("true");
   await app.press("id:settings-builtin-tool-oint_fetch");
   await app.waitFor("id:builtin-tool-settings-oint_fetch");
-  expect(app.texts().some((text) => text.includes("不跟随跳转"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("最多跟随 5 次重定向"))).toBe(true);
   await app.press("id:fetch-timeout");
   await app.waitFor("text:15 秒");
   await app.press("text:15 秒");

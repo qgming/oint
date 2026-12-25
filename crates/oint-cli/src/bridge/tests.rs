@@ -57,6 +57,10 @@ fn tool_schemas_advertise_supported_collaboration_configuration() {
         .find(|tool| tool["name"] == "oint_fetch")
         .unwrap();
     assert_eq!(fetch["inputSchema"]["required"], json!(["url"]));
+    let fetch_options = &fetch["inputSchema"]["properties"];
+    assert_eq!(fetch_options["format"]["enum"], json!(["markdown", "text"]));
+    assert_eq!(fetch_options["format"]["default"], "markdown");
+    assert_eq!(fetch_options["frontmatter"]["default"], false);
     assert_eq!(
         fetch["inputSchema"]["properties"]["maxChars"]["maximum"],
         20000

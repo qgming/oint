@@ -123,11 +123,11 @@
       },
       "fetch": {
         "label": { "en": "Web page reader", "zh-CN": "网页内容读取" },
-        "summary": { "en": "Reads public web pages supplied by the user or search results and extracts the body text for the Agent to analyze.", "zh-CN": "读取用户或搜索结果提供的公开网页，提取正文文本供 Agent 分析。" },
+        "summary": { "en": "Uses the built-in Rust version of Webxtract to read public pages as Markdown or plain text.", "zh-CN": "使用内置的纯 Rust 版 Webxtract 读取公开网页，默认返回 Markdown，也支持纯文本。" },
         "capability1": { "en": "Only accesses public HTTP/HTTPS pages", "zh-CN": "仅访问公网 HTTP/HTTPS 网页" },
-        "capability2": { "en": "Extracts body text and discards navigation and other unrelated content", "zh-CN": "提取正文并丢弃页面导航等无关内容" },
+        "capability2": { "en": "Preserves headings, links, code blocks and tables in Markdown and extracts available metadata", "zh-CN": "在 Markdown 中保留标题、链接、代码块和表格，并提取作者、日期等元数据" },
         "capability3": { "en": "Limits request time and returned text length", "zh-CN": "限制请求时间和返回文本长度" },
-        "capability4": { "en": "Does not run page scripts or follow redirects", "zh-CN": "不执行页面脚本或跟随重定向" }
+        "capability4": { "en": "Checks each redirect and never runs page scripts", "zh-CN": "逐次校验重定向地址，不执行页面脚本" }
       },
       "clock": {
         "label": { "en": "Persistent clock", "zh-CN": "持续时钟" },
@@ -207,7 +207,7 @@
       "maxCharsLabel": { "en": "Maximum web page characters", "zh-CN": "网页正文最大字符数" },
       "seconds": { "en": "%{value}s", "zh-CN": "%{value} 秒" },
       "characters": { "en": "%{value} characters", "zh-CN": "%{value} 字符" },
-      "fetchHint": { "en": "Only extracts body text from publicly accessible pages. To prevent intranet requests, redirects are not followed and HTTP proxies are not used. Use a VPN in TUN/global mode when a proxy network is required. Page text is truncated to the configured limit.", "zh-CN": "仅提取可公开访问的网页正文；为防止内网请求，不跟随跳转或使用 HTTP 代理。需要代理网络时，请使用 VPN TUN/全局模式。页面文本会截断到设定上限。" },
+      "fetchHint": { "en": "Follows up to 5 redirects, checking that each destination is public. HTTP proxies are not used. If needed, use a VPN in TUN/global mode. Responses are limited to 5 MiB and content is truncated to the configured length.", "zh-CN": "最多跟随 5 次重定向，每次都校验目标是否为公网地址。不使用 HTTP 代理，需要代理时请使用 VPN TUN/全局模式。响应上限为 5 MiB，正文按设定长度截断。" },
       "codeIndexMaxChars": { "en": "Max response budget", "zh-CN": "单次返回字符上限" },
       "codeIndexMaxCharsLabel": { "en": "Maximum code index response characters", "zh-CN": "代码索引单次返回最大字符数" },
       "codeIndexHint": { "en": "Controls the default character budget returned to Agent CLIs per oint_code_index call. Smaller budgets save more context tokens; per-project indexing is managed in the right sidebar's Code Index panel.", "zh-CN": "控制 Agent CLI 每次调用 oint_code_index 的默认返回字符预算。较小的预算可更显著节省上下文 Token；单个项目的索引构建与更新可在右侧栏「代码索引」面板中管理。" }

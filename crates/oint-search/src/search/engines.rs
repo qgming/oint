@@ -234,6 +234,14 @@ struct BingRssItem {
     description: String,
 }
 
+fn rss_text(fragment: &str) -> String {
+    if !fragment.contains(['<', '&']) {
+        return clean_inline(fragment);
+    }
+    let tree = crate::webxtract::html_tree::parse_html(fragment);
+    clean_inline(&tree.readable_text(0, false))
+}
+
 fn parse_bing_rss(xml: &str, limit: usize) -> Result<Vec<RawResult>, String> {
     let feed: BingRss = xml_from_str(xml).map_err(|error| format!("Bing RSS 解析失败：{error}"))?;
     let mut results = Vec::new();
@@ -244,8 +252,8 @@ fn parse_bing_rss(xml: &str, limit: usize) -> Result<Vec<RawResult>, String> {
         let Some(url) = resolve_bing_url(item.link.trim()) else {
             continue;
         };
-        let title = crate::extract::fragment_text(&item.title);
-        let snippet = crate::extract::fragment_text(&item.description);
+        let title = rss_text(&item.title);
+        let snippet = rss_text(&item.description);
         if title.is_empty() {
             continue;
         }
@@ -618,6 +626,16 @@ fn is_redirect_host(host: &str, hosts: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleans_rss_fragments_without_running_article_extraction() {
+        assert_eq!(rss_text("<b>Hello</b> &amp; welcome"), "Hello & welcome");
+        assert_eq!(
+            rss_text("<script>skip()</script>正文<style>.ad{}</style>"),
+            "正文"
+        );
+        assert_eq!(rss_text("A &amp;lt; B"), "A &lt; B");
+    }
 
     #[test]
     fn parses_bing_rss_and_html_urls() {

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use oint_search::{
-    FetchOptions, Language, SearchCredentials, SearchOptions, SearchSource,
+    FetchFormat, FetchOptions, Language, SearchCredentials, SearchOptions, SearchSource,
     fetch_page as fetch_public_page, search as run_search,
 };
 use serde_json::{Value, json};
@@ -161,26 +161,29 @@ pub(super) fn fetch_page(
         .filter(|value| *value >= 1000)
         .map(|requested| requested.min(configured_max_chars))
         .unwrap_or(configured_max_chars);
+    let format = input
+        .get("format")
+        .and_then(Value::as_str)
+        .and_then(FetchFormat::from_id)
+        .unwrap_or_default();
+    let frontmatter = input
+        .get("frontmatter")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("无法初始化网页读取运行时：{error}"))?;
-    let page = runtime
-        .block_on(fetch_public_page(
-            &url,
-            FetchOptions {
-                timeout: Duration::from_secs(timeout as u64),
-                max_chars,
-            },
-        ))
-        .map_err(|error| error.to_string())?;
-    serde_json::to_string(&json!({
-        "url": page.url,
-        "title": page.title,
-        "characters": page.characters,
-        "content": page.content,
-    }))
-    .map_err(|error| format!("无法编码网页正文：{error}"))
+    let page = runtime.block_on(fetch_public_page(
+        &url,
+        FetchOptions {
+            timeout: Duration::from_secs(timeout as u64),
+            max_chars,
+            format,
+            frontmatter,
+        },
+    ))?;
+    serde_json::to_string(&page).map_err(|error| format!("无法编码网页正文：{error}"))
 }
 
 fn preference_number(

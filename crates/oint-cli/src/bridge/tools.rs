@@ -81,11 +81,13 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
     vec![
         json!({
             "name":"oint_fetch",
-            "description":"Fetch the main readable text from one public HTTP or HTTPS webpage. Do not use for local, private, loopback, link-local, or credential-bearing URLs. Redirects are not followed.",
+            "description":"Read a public HTTP(S) page with built-in Webxtract. Returns Markdown by default, or plain text, plus available metadata. Follows up to 5 redirects, validating each destination. Do not use local, private, loopback, link-local, or credential-bearing URLs.",
             "inputSchema":{
                 "type":"object",
                 "properties":{
                     "url":{"type":"string","minLength":1,"maxLength":4096},
+                    "format":{"type":"string","enum":["markdown","text"],"default":"markdown"},
+                    "frontmatter":{"type":"boolean","default":false,"description":"Prepend YAML metadata to Markdown extracted from HTML."},
                     "maxChars":{"type":"integer","minimum":1000,"maximum":20000}
                 },
                 "required":["url"],
