@@ -2,7 +2,8 @@ import { cleanup, effect, Image, Scroll, signal, Text, View } from "nsh";
 import { Button, Collapsible, Editor, TextView } from "nsh/base";
 import { Icon } from "../design/icons";
 import { ICON_BUTTON, IconButton, ROW } from "../design/controls";
-import { ImageLightbox } from "../design/image-lightbox";
+import { openImageLightbox } from "../design/image-lightbox-state";
+import type { ImageUrlLease } from "../design/image-urls";
 import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
 import { CopyButton } from "../conversation/timeline/code-block";
 import type { SurfaceProps } from "./inspector-panel";
@@ -145,9 +146,8 @@ export function FilesSurface(props: SurfaceProps) {
   const imageSource = signal("");
   const imageError = signal("");
   const imageBusy = signal(false);
-  const lightboxOpen = signal(false);
   let imageRequest = 0;
-  let imageLease: { source: string; release(): void } | undefined;
+  let imageLease: ImageUrlLease | undefined;
   const releaseImage = () => { imageLease?.release(); imageLease = undefined; };
   cleanup(() => { imageRequest += 1; releaseImage(); });
   let imageProject = p.project()?.id ?? "";
@@ -162,7 +162,6 @@ export function FilesSurface(props: SurfaceProps) {
       imageSource.set("");
       imageError.set("");
       imageBusy.set(false);
-      lightboxOpen.set(false);
     });
   });
 
@@ -192,7 +191,6 @@ export function FilesSurface(props: SurfaceProps) {
     imageSource.set("");
     imageError.set("");
     imageBusy.set(false);
-    lightboxOpen.set(false);
   };
   const loadImage = async (projectId: string, path: string) => {
     const request = ++imageRequest;
@@ -301,18 +299,17 @@ export function FilesSurface(props: SurfaceProps) {
                     style={{ cursor: "zoom-in" }}
                     accessibilityLabel={translate("inspector.files.viewOriginal", { path: imagePath() })}
                     tooltip={<Hint text={translate("inspector.files.clickFullscreen")} />}
-                    onPress={() => lightboxOpen.set(true)}
+                    onPress={() => {
+                      const projectId = p.project()!.id;
+                      const path = imagePath();
+                      openImageLightbox({
+                        src: imageSource(), label: fileBasename(path), filePath: path, lease: imageLease,
+                        onOpenExternal: () => { void openLocalImage(projectId, path).catch(() => {}); },
+                      });
+                    }}
                   >
                     <Image src={imageSource()} accessibilityLabel={imagePath()} class="max-h-96 max-w-full object-contain" />
                   </Button>
-                  <ImageLightbox
-                    open={lightboxOpen()}
-                    src={imageSource()}
-                    label={fileBasename(imagePath())}
-                    filePath={imagePath()}
-                    onOpenExternal={p.project() ? () => { void openLocalImage(p.project()!.id, imagePath()).catch(() => {}); } : undefined}
-                    onClose={() => lightboxOpen.set(false)}
-                  />
                 </>
               ) : (
                 <Text class={imageError() ? "text-xs text-destructive" : "text-xs text-muted-foreground"} accessibilityLiveRegion="polite">

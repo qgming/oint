@@ -45,6 +45,8 @@ export function ActionMenu(props: {
   trigger: JSX.Element;
   contextTrigger?(buttonMenu: JSX.Element): JSX.Element;
   items: readonly MenuAction[];
+  placement?: "top" | "bottom";
+  align?: "start" | "end";
   open?: boolean;
   onOpenChange?(open: boolean): void;
 }) {
@@ -58,7 +60,7 @@ export function ActionMenu(props: {
   const items = () => props.items.map((item) => <ActionMenuItem testID={item.testID} disabled={item.disabled} tooltip={item.tooltip}
     presentation={item} onSelect={item.onSelect} />);
   const buttonMenu = <Menu open={opened("button")} onOpenChange={({ open }) => changeOpen("button", open)}
-    presentation="popover" placement="bottom" align="end" offset={6} popupClass={MENU} trigger={props.trigger}>
+    presentation="popover" placement={props.placement ?? "bottom"} align={props.align ?? "end"} offset={6} popupClass={MENU} trigger={props.trigger}>
     {items()}
   </Menu>;
   return props.contextTrigger ? <ContextMenu open={opened("context")} onOpenChange={({ open }) => changeOpen("context", open)}

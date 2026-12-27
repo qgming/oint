@@ -174,6 +174,29 @@ test("image URL cache retries failures, handles temporary leases, and guards con
   activeLease.release();
 });
 
+test("retained image leases survive their source owner and release independently", async () => {
+  const revoked: string[] = [];
+  const cache = createImageUrlCache<{ size: number }>({
+    maxBytes: 4, maxEntries: 1, sizeOf: (blob) => blob.size,
+    createUrl: () => "blob:retained", revokeUrl: (source) => revoked.push(source),
+  });
+  const source = await cache.acquire("source", async () => ({ size: 4 }), false);
+  const preview = source.retain();
+  source.release();
+  source.release();
+  expect(revoked).toEqual([]);
+  expect(() => source.retain()).toThrow("released");
+  const editor = preview.retain();
+  preview.release();
+  expect(revoked).toEqual([]);
+  const exporting = editor.retain();
+  editor.release();
+  expect(revoked).toEqual([]);
+  exporting.release();
+  exporting.release();
+  expect(revoked).toEqual(["blob:retained"]);
+});
+
 test("download progress formats actual transfer totals, follows app language, and clamps percentage", () => {
   setLocale("zh-CN");
   const progress = { received: 5_000_000, total: 23_000_000 };

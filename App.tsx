@@ -17,6 +17,9 @@ import { Icon } from "./src/design/icons";
 import { SIDEBAR, INSPECTOR, TITLE_HEIGHT } from "./src/design/layout";
 import { scrollerButtonStyle } from "./src/design/motion";
 import { imageLightboxOpen } from "./src/design/image-lightbox-state";
+import { ImageLightbox } from "./src/design/image-lightbox";
+import { DrawingBoard } from "./src/conversation/drawing-board";
+import { drawingBoardOpen } from "./src/conversation/drawing-board-state";
 import { EmptySessionPrompt, WorkbenchHeader, type ResolvedWorkspaceTab } from "./src/workspace/header";
 import { EmptyWorkspaceScreen } from "./src/workspace/empty-workspace";
 import { ManagedAgentDetailTab, NativeAgentDetailTab } from "./src/workspace/agent-detail-tab";
@@ -51,7 +54,7 @@ function App() {
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, confirmDeleteBoard, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
-    attachments, pickingAttachments, addAttachments, pasteAttachmentFiles, removeAttachment,
+    attachments, attachmentDrafts, saveAttachments, pickingAttachments, addAttachments, addImageAttachments, addDrawingAttachment, pasteAttachmentFiles, removeAttachment,
     queued, queueMessage, editQueued, removeQueued, queuePaused, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
     busy, configurationBusy, error, act, refresh,
   } = createWorkspace();
@@ -91,7 +94,8 @@ function App() {
   };
   effect(() => { selectedSession(); resetMessageScroll(); });
 
-  const modalOpen = () => settingsOpen() || searchOpen() || confirmation() || editTarget();
+  const imageModalOpen = () => imageLightboxOpen() || drawingBoardOpen();
+  const modalOpen = () => imageModalOpen() || settingsOpen() || searchOpen() || confirmation() || editTarget();
   // Ctrl+B / Cmd+B toggles the left navigation sidebar; Ctrl+Shift+B / Cmd+Shift+B toggles the right inspector.
   keymap.bind("mod+b", () => {
     if (modalOpen()) return;
@@ -114,15 +118,15 @@ function App() {
     void addProjectFromPicker();
   }, { when: "notEditing" });
   keymap.bind("mod+shift+f", () => {
-    if (settingsOpen() || confirmation() || editTarget()) return;
+    if (imageModalOpen() || settingsOpen() || confirmation() || editTarget()) return;
     searchOpen.set(!searchOpen());
   }, { when: "notEditing" });
   keymap.bind("mod+k", () => {
-    if (settingsOpen() || confirmation() || editTarget()) return;
+    if (imageModalOpen() || settingsOpen() || confirmation() || editTarget()) return;
     searchOpen.set(!searchOpen());
   }, { when: "notEditing" });
   keymap.bind("mod+,", () => {
-    if (confirmation() || editTarget()) return;
+    if (imageModalOpen() || confirmation() || editTarget()) return;
     settingsOpen.set(true);
   }, { when: "notEditing" });
 
@@ -269,7 +273,7 @@ function App() {
   const list = computed(() => snapshotRows(rows()));
   const showLatestButton = () => Boolean(page() && !followingLatest());
 
-  return <Window id="main" title="Oint" titleBar={{ style: "hidden", height: TITLE_HEIGHT, controlsOffset: { x: 8, y: 3 }, controls: imageLightboxOpen() ? "app" : "system" }}>
+  return <Window id="main" title="Oint" titleBar={{ style: "hidden", height: TITLE_HEIGHT, controlsOffset: { x: 8, y: imageLightboxOpen() || drawingBoardOpen() ? 12 : 3 }, controls: imageLightboxOpen() || drawingBoardOpen() ? "app" : "system" }}>
     <View class="min-w-0 flex-1 bg-background text-foreground">
       <AnimatedWorkbenchPanels
         sidebarOpen={sidebarOpen()}
@@ -415,6 +419,9 @@ function App() {
               projects={projects()}
               language={currentLanguage()}
               expandedTasksByAgent={expandedAgentTasks}
+              attachmentDrafts={attachmentDrafts()}
+              onAttachmentsChange={saveAttachments}
+              onAddDrawing={addDrawingAttachment}
               onInspectAgent={inspectAgent}
               onRefresh={() => { void refresh(true, false); }}
             />
@@ -499,6 +506,8 @@ function App() {
               queuePaused={queuePaused()}
               onChange={(value) => saveDraft(selectedSession(), value)}
               onAttach={() => { void addAttachments(); }}
+              onAttachImages={() => { void addImageAttachments(); }}
+              onAddDrawing={addDrawingAttachment}
               onPasteAttachments={pasteAttachmentFiles}
               onRemoveAttachment={removeAttachment}
               onSend={send}
@@ -555,6 +564,8 @@ function App() {
         onClose={() => searchOpen.set(false)}
       />
       <ConfirmationDialog confirmation={confirmation} onConfirm={remove} onClose={() => confirmation.set(null)} />
+      <ImageLightbox />
+      <DrawingBoard />
     </View>
   </Window>;
 }

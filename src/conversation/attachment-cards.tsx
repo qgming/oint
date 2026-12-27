@@ -3,7 +3,7 @@ import { Button } from "nsh/base";
 import { FOCUS } from "../design/controls";
 import { Hint } from "../design/hint";
 import { Icon } from "../design/icons";
-import { ImageLightbox } from "../design/image-lightbox";
+import { openImageLightbox } from "../design/image-lightbox-state";
 import type { Attachment } from "../workbench";
 import { attachmentExtension, attachmentKind, attachmentPreview } from "./attachments";
 import { t } from "../i18n";
@@ -20,7 +20,6 @@ export interface AttachmentCardsProps {
 function AttachmentCard(props: { attachment: Attachment; testID: string; size: number; disabled?: boolean; onRemove?(id: string): void }) {
   const loaded = signal<{ hash: string; source: string } | null>(null);
   const failed = signal("");
-  const lightboxOpen = signal(false);
   const kind = () => attachmentKind(props.attachment);
   const source = () => loaded()?.hash === props.attachment.hash && failed() !== props.attachment.hash ? loaded()!.source : "";
   const extension = () => attachmentExtension(props.attachment.name).toUpperCase().slice(0, 7) || t("conversation.attachment.file");
@@ -38,10 +37,9 @@ function AttachmentCard(props: { attachment: Attachment; testID: string; size: n
   return <View testID={`${props.testID}-${props.attachment.id}`} class="group relative shrink-0" style={{ width: props.size, height: props.size }} accessibilityLabel={label()} tooltip={<Hint text={label()} />}>
     {kind() === "image" && source() ? <>
       <Button testID={`${props.testID}-preview-${props.attachment.id}`} class={`h-full w-full overflow-hidden rounded-[10px] border border-border bg-muted ${FOCUS}`}
-        accessibilityLabel={t("conversation.attachment.preview", { name: props.attachment.name })} onPress={() => lightboxOpen.set(true)}>
+        accessibilityLabel={t("conversation.attachment.preview", { name: props.attachment.name })} onPress={() => openImageLightbox({ src: source(), label: props.attachment.name })}>
         <Image testID={`${props.testID}-image-${props.attachment.id}`} src={source()} fadeDuration={0} class="h-full w-full object-cover" accessibilityLabel={props.attachment.name} onError={() => failed.set(props.attachment.hash)} />
       </Button>
-      <ImageLightbox open={lightboxOpen()} src={source()} label={props.attachment.name} onClose={() => lightboxOpen.set(false)} />
     </> : <View class="h-full w-full items-center justify-center gap-1 overflow-hidden rounded-[10px] border border-border bg-muted/60 text-muted-foreground">
       <Icon name={kind() === "image" ? failed() === props.attachment.hash ? "imageOff" : "image" : kind() === "code" ? "codeXml" : kind() === "document" ? "fileText" : "file"} size={props.size === 64 ? 24 : 21} />
       <Text class="max-w-full px-1 text-[9px] font-medium leading-3">{extension()}</Text>

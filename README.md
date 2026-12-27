@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 1.2.9" src="https://img.shields.io/badge/version-1.2.9-171717?style=flat-square" />
+  <img alt="Version 1.3.0" src="https://img.shields.io/badge/version-1.3.0-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -47,6 +47,7 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 | 对话与模型 | 展示消息、思考、工具执行及错误；从 CLI 查询真实模型、思考选项与 `/` 指令 |
 | Agent CLI | 接入 Claude Code、Codex、Pi、Antigravity 和 OpenCode 的原生或 ACP 协议 |
 | 工具与审批 | 关联真实工具调用、权限请求、表单输入和处理结果 |
+| 图片与画板 | 全屏预览、复制图片；空白画板和原图标注，导出 PNG 为新附件 |
 | 子智能体与团队 | 展示 CLI 子会话、委派、团队任务与成员消息 |
 | 网络搜索 | 内置 `oint_search`，自研搜索包支持 Bing、百度、搜狗、360 免费来源及 AnySearch、Tavily API 来源 |
 | 网页内容 | 内置 `oint_fetch`，以纯 Rust 版 Webxtract 提取公开网页的 Markdown、纯文本和元数据 |
@@ -85,7 +86,7 @@ Oint 只有**默认**和**持续**两种会话模式。两者共享 `oint_tools`
 ### 准备工具链
 
 - Windows 10/11 x64
-- NSH CLI 0.11.0
+- NSH CLI 0.11.1
 - Rust / Cargo 1.97+ 与 Windows MSVC 工具链
 - 需要连接的本机 Agent CLI，以及其官方要求的认证或 runtime
 
@@ -102,7 +103,7 @@ nsh test
 nsh run --target windows
 ```
 
-常用 NSH 0.11.0 开发辅助命令：
+常用 NSH 0.11.1 开发辅助命令：
 
 ```powershell
 # 仅运行受当前改动影响的相关测试
@@ -115,6 +116,15 @@ nsh run --target windows --fps
 nsh vendor
 nsh check --offline
 nsh test --offline
+```
+
+图片画板需要 Windows 原生渲染器验证，普通无头测试不会将“不支持 PNG 导出”计为成功。原生用例放在默认测试发现排除的 `tests/.native/` 中，需显式指定文件运行。回归会解码并断言导出图片的像素，截图保存为 `.nsh/test/image-native-*.png`。NSH 测试使用隔离剪贴板，不读写系统图片剪贴板；真实复制、粘贴需另外运行下方夹具并通过附加模式验证：
+
+```powershell
+nsh test tests/.native/drawing-board.test.ts --target windows --headless
+
+# 在一个终端启动真实系统剪贴板夹具；另一个终端用 nsh test --attach=8800 操作
+nsh run tests/drawing-board-host.tsx --target windows --headless --port 8800
 ```
 
 创建 Windows 打包并在新目录运行：
@@ -158,7 +168,7 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
 
 ### 自动检查
 
-`.github/workflows/ci.yml` 会在推送到任意分支和 Pull Request 更新时运行 Rust 格式检查、严格 Clippy 检查、发布脚本回归、NSH 类型检查、Rust 测试与 NSH UI/集成测试。流水线固定使用 Rust 1.97.0 与 NSH 0.11.0，并缓存 Cargo 依赖及 Rust/NSH 原生构建产物；同一分支或 PR 的新提交会取消旧校验，生成的 NSH JUnit 报告保留 7 天，即使测试失败也会上传。只有推送到 GitHub 才会触发，单纯的本地提交不会占用本机资源。
+`.github/workflows/ci.yml` 会在 Pull Request 更新或手动触发时运行 Rust 格式检查、严格 Clippy 检查、发布脚本回归、NSH 类型检查、Rust 测试与 NSH UI/集成测试。流水线固定使用 Rust 1.97.0 与 NSH 0.11.1，并缓存 Cargo 依赖及 Rust/NSH 原生构建产物；同一分支或 PR 的新提交会取消旧校验，生成的 NSH JUnit 报告保留 7 天，即使测试失败也会上传。本地提交不会触发远程工作流，也不会因此启动本机检查。
 
 ### 推送 Tag 自动发布
 
@@ -169,7 +179,7 @@ git tag -a v0.1.7 -m "Oint 0.1.7"
 git push origin v0.1.7
 ```
 
-`.github/workflows/release.yml` 在 Windows runner 上固定使用 Rust 1.97.0 与 NSH 0.11.0，检查和测试通过后构建 Windows x64 应用并创建 GitHub Release：
+`.github/workflows/release.yml` 在 Windows runner 上固定使用 Rust 1.97.0 与 NSH 0.11.1，通过发布准备与打包脚本回归后构建 Windows x64 应用并创建 GitHub Release；完整 Rust 与 NSH 检查由发布前验证和独立 CI 负责：
 
 - 普通分支提交与 PR 不生成安装包；只有新的 `v*` Tag 触发发布。发布不因后续分支提交而取消，复用原生构建缓存，并保留测试报告及 Windows 包作为 Actions 产物。
 - 应用版本取自 Tag（移除 `v` 和 `+` 后的构建元数据），构建号取自 GitHub Actions run number；如 `v0.1.4+build.2` 仍打包应用版本 `0.1.4`。只修改本次构建的 `nsh.json`，不会自动提交或改动仓库版本；已有 Tag 不覆盖。

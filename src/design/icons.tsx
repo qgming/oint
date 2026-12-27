@@ -4,7 +4,7 @@ import {
   Activity, Archive, ArchiveRestore, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ArrowUpFromLine, ArrowUpRight, Bell, BookOpen, Bot, Brain, BriefcaseBusiness, Check, ChevronDown, ChevronLeft, ChevronRight,
   Circle, CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, CircleStop, CircleX, Code, CodeXml, Columns3, Copy, Cpu, Database, Download, ExternalLink, Eye, File, FileDiff, FilePlus2, FilePenLine, Files, FileText, Folder, FolderKanban, FolderOpen, FolderPlus, FolderSearch, FolderTree, GitBranch, GitMerge, Glasses, Globe, History,
   Image as ImageIcon, ImageOff, Images, Inbox, Info, Layers, Link, ListChecks, LoaderCircle, Maximize2, Megaphone, MessageSquare, Minus, Monitor, Moon, MoreHorizontal, NotebookPen, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, PanelRightOpen,
-  Pause, Pencil, Play, Plug, Plus, Power, Radar, RefreshCw, RotateCcw, ScrollText, Search, SearchCode, Send, Settings, Shield, ShieldCheck, ShieldOff, ShieldQuestion, SquareKanban, SquareMenu, SquarePen, SquareTerminal, Clock, Clock3,
+  Pause, Pencil, Play, Plug, Plus, Power, Radar, RefreshCw, RotateCcw, ScrollText, Search, SearchCode, Send, Settings, Shield, ShieldCheck, ShieldOff, ShieldQuestion, SquareKanban, SquareMenu, SquarePen, SquareTerminal, Clock, Clock3, Brush, Highlighter, Eraser,
   ListTodo, Mail, Route, Sparkles, Square, Sun, Tag, Terminal, Trash2, TriangleAlert, UserMinus, UserPlus, UsersRound, Wrench, X, ZoomIn, ZoomOut,
 } from "nsh-icon-lucide";
 import claude from "../../assets/icons/agent/claude.svg";
@@ -42,6 +42,7 @@ const controls = {
   codeXml: CodeXml, eye: Eye, download: Download, minus: Minus, zoomIn: ZoomIn, zoomOut: ZoomOut, maximize: Maximize2, rotateCcw: RotateCcw,
   tag: Tag, pull: ArrowDownToLine, push: ArrowUpFromLine, folderTree: FolderTree,
   kanban: SquareKanban, columns3: Columns3, folderKanban: FolderKanban, play: Play, pause: Pause, gitMerge: GitMerge, layers: Layers, activity: Activity,
+  brush: Brush, highlighter: Highlighter, eraser: Eraser,
   megaphone: Megaphone, inbox: Inbox, scrollText: ScrollText, userPlus: UserPlus, userMinus: UserMinus, cpu: Cpu, listChecks: ListChecks, folderSearch: FolderSearch, power: Power, radar: Radar, bell: Bell, bookOpen: BookOpen,
 };
 const brands = { claude, codex, pi, antigravity, opencode };

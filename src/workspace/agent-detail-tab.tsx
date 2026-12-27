@@ -7,7 +7,7 @@ import { StatusDot } from "../collaboration/controls";
 import { NativeTranscript } from "../collaboration/native/transcript";
 import { activeDelegation, descendantNativeAgents, reconcileCollaborationState, type CollaborationLanguage, type Delegation } from "../collaboration/types";
 import { ApprovalPanel } from "../conversation/approval-panel";
-import { MAX_TOTAL_ATTACHMENT_BYTES, pasteAttachments, pickAttachments } from "../conversation/attachments";
+import { MAX_TOTAL_ATTACHMENT_BYTES, pasteAttachments, pickAttachments, pickImageAttachments } from "../conversation/attachments";
 import { ConversationComposer } from "../conversation/conversation-composer";
 import { createConversationRows, type ConversationRow } from "../conversation/conversation-rows";
 import { ConversationMessageRow } from "../conversation/message-row";
@@ -68,6 +68,9 @@ export function ManagedAgentDetailTab(props: {
   projects?: readonly Project[];
   language?: CollaborationLanguage;
   expandedTasksByAgent?: Map<string, Set<string>>;
+  attachmentDrafts: Record<string, Attachment[]>;
+  onAttachmentsChange(id: string, files: Attachment[]): void;
+  onAddDrawing(sessionId: string, file: File): Promise<boolean>;
   onInspectAgent(id: string): void;
   onRefresh?(): void;
 }) {
@@ -78,7 +81,7 @@ export function ManagedAgentDetailTab(props: {
   const messageList = signal<ListRef | undefined>(undefined);
   const followingLatest = linkedSignal(() => { props.agentId; return true; });
   const drafts = signal<Record<string, string>>({});
-  const attachmentDrafts = signal<Record<string, Attachment[]>>({});
+  const attachmentDrafts = () => props.attachmentDrafts;
   const queuedByAgent = signal<Record<string, QueuedMessage[]>>({});
   const pausedQueues = signal<Record<string, boolean>>({});
   const pickingAttachments = signal(false);
@@ -199,25 +202,28 @@ export function ManagedAgentDetailTab(props: {
     drafts.update((current) => ({ ...current, [id]: value }));
   };
   const setAttachments = (id: string, files: Attachment[]) => {
-    attachmentDrafts.update((current) => files.length
-      ? { ...current, [id]: files }
-      : Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)));
+    props.onAttachmentsChange(id, files);
   };
 
-  const addAttachments = async () => {
+  const addAttachmentsWith = async (pick: (existing: Attachment[]) => Promise<Attachment[]>) => {
     const id = props.agentId;
-    if (!id || pickingAttachments() || agentSession().archived) return;
+    if (!id || disposed || pickingAttachments() || agentSession().archived || sending() || configuring()) return false;
     pickingAttachments.set(true);
     actionError.set("");
     try {
-      const next = await pickAttachments(attachmentDrafts()[id] ?? EMPTY_ATTACHMENTS);
-      if (!disposed) setAttachments(id, next);
+      const next = await pick(attachmentDrafts()[id] ?? EMPTY_ATTACHMENTS);
+      if (disposed || props.sessions?.some((session) => session.id === id && session.archived)) return false;
+      setAttachments(id, mergeAttachments(attachmentDrafts()[id] ?? EMPTY_ATTACHMENTS, next));
+      return true;
     } catch (reason) {
       showError(reason);
+      return false;
     } finally {
       if (!disposed) pickingAttachments.set(false);
     }
   };
+  const addAttachments = () => addAttachmentsWith(pickAttachments);
+  const addImageAttachments = () => addAttachmentsWith(pickImageAttachments);
 
   const pasteAttachmentFiles = (paste: PasteEvent, pasteMaxSize: number) => {
     const id = props.agentId;
@@ -560,6 +566,8 @@ export function ManagedAgentDetailTab(props: {
         queuePaused={queuePaused()}
         onChange={(value) => setDraft(props.agentId, value)}
         onAttach={() => { void addAttachments(); }}
+        onAttachImages={() => { void addImageAttachments(); }}
+        onAddDrawing={props.onAddDrawing}
         onPasteAttachments={pasteAttachmentFiles}
         onRemoveAttachment={removeAttachment}
         onSend={send}

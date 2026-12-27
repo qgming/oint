@@ -3,6 +3,7 @@ import type { Attachment, GitOverview, GitRepoProbe, KanbanBoard, AgentCatalog, 
 import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
 import { UI_PREFERENCE_PREFIX } from "../src/preferences";
+import { TEST_IMAGE_SOURCE } from "./fixtures/image";
 
 export function fixtureProgress(overrides: Partial<PersistentStatus> = {}): PersistentStatus {
   return {
@@ -84,6 +85,10 @@ export function fakeWorkbench() {
     turns: new Map<string, { activeTurnId: string | null; lastStatus: string | null }>(),
     fileReads: 0,
     imageReads: 0,
+    imageSource: TEST_IMAGE_SOURCE,
+    clipboardImages: [] as string[],
+    clipboardImageError: "",
+    clipboardImageGate: undefined as Promise<void> | undefined,
     gitRequests: 0,
     gitGate: undefined as Promise<void> | undefined,
     gitError: "",
@@ -220,6 +225,15 @@ export function fakeWorkbench() {
   };
   const modules = {
     "nsh": {
+      // The ordinary headless renderer does not decode images; native coverage
+      // verifies the real dimensions, loading and pixels without these stand-ins.
+      "Image.getSize": async () => ({ width: 320, height: 200 }),
+      "Image.prefetch": async () => {},
+      "Clipboard.writeImage": async (source: string) => {
+        model.clipboardImages.push(source);
+        if (model.clipboardImageGate) await model.clipboardImageGate;
+        if (model.clipboardImageError) throw new Error(model.clipboardImageError);
+      },
       "Storage.getItem": async (key: string) => storage.get(key) ?? null,
       "Storage.setItem": async (key: string, value: string) => {
         storage.set(key, value);
@@ -405,11 +419,11 @@ export function fakeWorkbench() {
       },
       "Workbench.readImage": async (projectId: string, path: string) => {
         model.imageReads++;
-        return "data:image/png;base64,iVBORw0KGgo=";
+        return model.imageSource;
       },
       "Workbench.readLocalImage": async (_projectId: string, _path: string) => {
         model.imageReads++;
-        return "data:image/png;base64,iVBORw0KGgo=";
+        return model.imageSource;
       },
       "Workbench.importAttachment": async (name: string, mediaType: string, data: Uint8Array | Record<string, number>): Promise<Attachment> => {
         const bytes = data instanceof Uint8Array ? data : Uint8Array.from(Object.values(data));

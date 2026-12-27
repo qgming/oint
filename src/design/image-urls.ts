@@ -1,7 +1,19 @@
 import { t } from "../i18n";
 
+// Image views resolve blob URLs, but native canvas and clipboard APIs need
+// encoded image bytes. Callers keep their URL lease until this read completes.
+export async function resolveBlobImageSource(source: string): Promise<string> {
+  if (!source.startsWith("blob:")) return source;
+  const response = await fetch(source);
+  if (!response.ok) throw new Error(`Image readback failed (${response.status})`);
+  const blob = await response.blob();
+  const mediaType = /^image\/[a-z0-9.+-]+$/i.test(blob.type) ? blob.type : "image/png";
+  return `data:${mediaType};base64,${Buffer.from(await blob.arrayBuffer()).toString("base64")}`;
+}
+
 export interface ImageUrlLease {
   readonly source: string;
+  retain(): ImageUrlLease;
   release(): void;
 }
 
@@ -83,6 +95,12 @@ export function createImageUrlCache<T>(options: ImageUrlCacheOptions<T>) {
     let released = false;
     return {
       source: entry.source,
+      retain() {
+        if (released) throw new Error("Cannot retain a released image URL");
+        entry.leases += 1;
+        touch(key, entry);
+        return lease(key, entry);
+      },
       release() {
         if (released) return;
         released = true;

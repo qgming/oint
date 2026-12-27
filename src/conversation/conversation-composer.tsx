@@ -1,5 +1,7 @@
 import { effect, keymap, Scroll, signal, Text, View, type InputRef } from "nsh";
 import { Button, Input, type CommandRef } from "nsh/base";
+import { ActionMenu, type MenuAction } from "../design/action-menu";
+import { openDrawingBoard, registerDrawingAttachmentTarget } from "./drawing-board-state";
 import type { PasteEvent } from "nsh";
 import { CARD_ICON_BUTTON, FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
@@ -28,6 +30,8 @@ export interface ConversationComposerProps {
   queuePaused: boolean;
   onChange(value: string): void;
   onAttach(): void;
+  onAttachImages(): void;
+  onAddDrawing(sessionId: string, file: File): Promise<boolean>;
   onPasteAttachments(paste: PasteEvent, pasteMaxSize: number): void;
   onRemoveAttachment(id: string): void;
   onSend(): void;
@@ -49,6 +53,28 @@ export function ConversationComposer(props: ConversationComposerProps) {
   const hasContent = () => !!props.value.trim() || props.attachments.length > 0;
   const configDisabled = () => disabled() || props.active || props.configuring;
   const showStop = () => props.active && !hasContent();
+  const drawingTarget = () => {
+    const session = props.session;
+    const add = props.onAddDrawing;
+    return { sessionId: session.id, label: session.title, add: (file: File) => add(session.id, file) };
+  };
+  effect(() => {
+    if (props.session.archived) return;
+    const target = drawingTarget();
+    let active = true;
+    let unregister: (() => void) | undefined;
+    // Register after the reactive pass rather than writing global state inside it.
+    queueMicrotask(() => { if (active) unregister = registerDrawingAttachmentTarget(target); });
+    return () => { active = false; unregister?.(); };
+  });
+  const attachActions = (): MenuAction[] => [
+    { testID: "composer-attach-file", label: t("conversation.composer.attachFile"), icon: "file", onSelect: props.onAttach },
+    { testID: "composer-attach-image", label: t("conversation.composer.attachImage"), icon: "image", onSelect: props.onAttachImages },
+    { testID: "composer-attach-drawing", label: t("conversation.composer.drawImage"), icon: "pencil", onSelect: () => {
+      const target = drawingTarget();
+      openDrawingBoard(target.add, undefined, target.label);
+    } },
+  ];
   let input: InputRef | undefined;
   let commandList: CommandRef | undefined;
   const inputFocused = signal(false);
@@ -227,16 +253,20 @@ export function ConversationComposer(props: ConversationComposerProps) {
           </Text>
         )}
         <View testID="composer-actions" class="flex-row items-center gap-1.5 px-2.5 pt-1 pb-2">
-          <Button
-            testID="composer-attach"
-            class={CARD_ICON_BUTTON}
-            disabled={sendDisabled()}
-            accessibilityLabel={t("conversation.composer.attachLabel")}
-            tooltip={<Hint text={props.pickingAttachments ? t("conversation.composer.attaching") : t("conversation.composer.attachLabel")} />}
-            onPress={props.onAttach}
-          >
-            <Icon name={props.pickingAttachments ? "loader" : "plus"} size={16} class={props.pickingAttachments ? "animate-spin motion-reduce:animate-none" : ""} />
-          </Button>
+          <ActionMenu placement="top" align="start"
+            trigger={
+              <Button
+                testID="composer-attach"
+                class={CARD_ICON_BUTTON}
+                disabled={sendDisabled()}
+                accessibilityLabel={t("conversation.composer.attachLabel")}
+                tooltip={<Hint text={props.pickingAttachments ? t("conversation.composer.attaching") : t("conversation.composer.attachLabel")} />}
+              >
+                <Icon name={props.pickingAttachments ? "loader" : "plus"} size={16} class={props.pickingAttachments ? "animate-spin motion-reduce:animate-none" : ""} />
+              </Button>
+            }
+            items={attachActions()}
+          />
           <ModePicker
             value={props.session.sessionMode || "default"}
             disabled={configDisabled()}

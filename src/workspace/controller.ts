@@ -823,7 +823,7 @@ export function createWorkspace() {
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, confirmDeleteBoard, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft: composer.draft, saveDraft: composer.saveDraft, send: () => act(composer.send),
-    attachments: composer.attachments, pickingAttachments: composer.pickingAttachments, addAttachments: composer.addAttachments, pasteAttachmentFiles: composer.pasteAttachmentFiles, removeAttachment: composer.removeAttachment,
+    attachments: composer.attachments, attachmentDrafts: composer.attachmentDrafts, saveAttachments: composer.saveAttachments, pickingAttachments: composer.pickingAttachments, addAttachments: composer.addAttachments, addImageAttachments: composer.addImageAttachments, addDrawingAttachment: composer.addDrawingAttachment, pasteAttachmentFiles: composer.pasteAttachmentFiles, removeAttachment: composer.removeAttachment,
     queued: composer.selectedQueue, queuePaused: composer.selectedQueuePaused,
     queueMessage: composer.queueMessage, editQueued: composer.editQueued, removeQueued: composer.removeQueued, retryQueued: composer.retryQueued, resumeQueued: composer.resumeQueued, cancelActiveTurn: () => act(composer.cancelActiveTurn), sendQueuedNow: composer.sendQueuedNow,
     busy, configurationBusy, error, act, refresh,

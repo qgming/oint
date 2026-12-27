@@ -101,7 +101,13 @@
   "design": {
     "imagePreview": {
       "label": { "en": "Image preview", "zh-CN": "图片预览" },
-      "copyPath": { "en": "Copy path", "zh-CN": "复制路径" },
+      "copyImage": { "en": "Copy image", "zh-CN": "复制图片" },
+      "copied": { "en": "Image copied", "zh-CN": "图片已复制" },
+      "copyFailed": { "en": "Could not copy the image. Try again: %{reason}", "zh-CN": "图片复制失败，请重试：%{reason}" },
+      "waitForImage": { "en": "Wait for the image to load, then try again.", "zh-CN": "请等待图片加载后重试。" },
+      "loadFailed": { "en": "Could not load the image. Close the preview and try opening it again.", "zh-CN": "图片加载失败，请关闭预览后重新打开。" },
+      "edit": { "en": "Edit image", "zh-CN": "编辑图片" },
+      "selectConversation": { "en": "Open a conversation to add an annotated image.", "zh-CN": "请先打开一个会话，再将标注后的图片添加为附件。" },
       "openExternal": { "en": "Open in system viewer", "zh-CN": "在系统查看器中打开" },
       "close": { "en": "Close image preview", "zh-CN": "关闭图片预览" },
       "closeKey": { "en": "Close (Esc)", "zh-CN": "关闭 (Esc)" },

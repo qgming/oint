@@ -1,6 +1,6 @@
 import { batch, computed, effect, signal, type Accessor, type Signal } from "nsh";
 import type { PasteEvent } from "nsh";
-import { MAX_TOTAL_ATTACHMENT_BYTES, pasteAttachments, pickAttachments } from "../conversation/attachments";
+import { importAttachments, MAX_TOTAL_ATTACHMENT_BYTES, pasteAttachments, pickAttachments, pickImageAttachments } from "../conversation/attachments";
 import type { MessageWindow } from "../conversation/message-window";
 import { isActive } from "../navigation/navigation";
 import { cancelTurn, startTurn, type Attachment, type Overview, type Session } from "../workbench";
@@ -72,26 +72,37 @@ export function createWorkspaceComposer(dependencies: WorkspaceComposerDependenc
     pendingCommands.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
   };
   const resetSelectedDraft = () => draft.set(EMPTY);
-  const sessionAvailable = (sessionId: string) => sessionId === DRAFT_HOME_SESSION_ID || state().sessions.some((session) => session.id === sessionId && !session.archived);
+  const sessionAvailable = (sessionId: string) => {
+    const session = state().sessions.find((item) => item.id === sessionId) ?? (selected()?.id === sessionId ? selected() : undefined);
+    if (session) return !session.archived;
+    const collaboration = page()?.collaborationState;
+    return sessionId === DRAFT_HOME_SESSION_ID || !!collaboration?.agents.some((agent) => agent.id === sessionId && !agent.stopped)
+      && state().sessions.some((item) => item.id === collaboration.root && !item.archived);
+  };
   const mergeAttachments = (existing: Attachment[], incoming: Attachment[]) => {
     const merged = [...new Map([...existing, ...incoming].map((attachment) => [attachment.id, attachment])).values()];
     if (merged.reduce((total, attachment) => total + attachment.size, 0) > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error(message("workspace.error.attachmentTotal"));
     return merged;
   };
-  const addAttachments = async () => {
-    const id = selectedSession();
-    if (!id || disposed() || pickingSession() || selected()?.archived || busy() || configurationBusy()) return;
+  const addAttachmentsWith = async (pick: (existing: Attachment[]) => Promise<Attachment[]>, id = selectedSession()) => {
+    if (!id || disposed() || pickingSession() || !sessionAvailable(id) || busy() || configurationBusy()) return false;
     pickingSession.set(id);
+    error.set(EMPTY);
     try {
-      const picked = await pickAttachments(attachmentDrafts()[id] ?? []);
-      if (disposed() || !sessionAvailable(id)) return;
+      const picked = await pick(attachmentDrafts()[id] ?? []);
+      if (disposed() || !sessionAvailable(id)) return false;
       saveAttachments(id, mergeAttachments(attachmentDrafts()[id] ?? [], picked));
+      return true;
     } catch (reason) {
       if (!disposed() && selectedSession() === id) showError(reason);
+      return false;
     } finally {
       if (!disposed() && pickingSession() === id) pickingSession.set(EMPTY);
     }
   };
+  const addAttachments = () => addAttachmentsWith(pickAttachments);
+  const addImageAttachments = () => addAttachmentsWith(pickImageAttachments);
+  const addDrawingAttachment = async (sessionId: string, file: File) => addAttachmentsWith((existing) => importAttachments(existing, [file]), sessionId);
   const pasteAttachmentFiles = async (paste: PasteEvent, pasteMaxSize: number) => {
     const id = selectedSession();
     if (!id || disposed() || pickingSession() || selected()?.archived || busy() || configurationBusy()) return;
@@ -248,5 +259,5 @@ export function createWorkspaceComposer(dependencies: WorkspaceComposerDependenc
     queueMicrotask(() => { void runQueued(id, item); });
   });
 
-  return { draft, drafts, attachmentDrafts, attachments, pickingAttachments, queued, pausedQueues, saveDraft, saveAttachments, restoreDraft, saveSelectedDraft, clearPendingHome, transferHomeDraft, removeSessions, resetSelectedDraft, send, addAttachments, pasteAttachmentFiles, removeAttachment, queueMessage, editQueued, removeQueued, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow, selectedQueue: () => queued()[selectedSession()] ?? [], selectedQueuePaused: () => pausedQueues()[selectedSession()] ?? false };
+  return { draft, drafts, attachmentDrafts, attachments, pickingAttachments, queued, pausedQueues, saveDraft, saveAttachments, restoreDraft, saveSelectedDraft, clearPendingHome, transferHomeDraft, removeSessions, resetSelectedDraft, send, addAttachments, addImageAttachments, addDrawingAttachment, pasteAttachmentFiles, removeAttachment, queueMessage, editQueued, removeQueued, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow, selectedQueue: () => queued()[selectedSession()] ?? [], selectedQueuePaused: () => pausedQueues()[selectedSession()] ?? false };
 }

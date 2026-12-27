@@ -711,9 +711,9 @@ test("left and right animated sidebars toggle cleanly, resize conversation width
   expect(Math.abs(restoredList!.width - initialList!.width) <= 2).toBe(true);
 });
 
-test("tool image renders compact thumbnail for outside-project paths and opens full-screen lightbox", async () => {
+test("tool image preview stays open through streaming and source removal, and copies image content", async () => {
   const imgInput = JSON.stringify({ file_path: "D:/external-folder/screenshot.png" });
-  const { app, model } = await openApp();
+  const { app, model, changed } = await openApp();
   await createProjectAndSession(app);
   model.messages.set("session-2", [
     msg("u1", 1, "user", "查看这张外部截图"),
@@ -735,12 +735,83 @@ test("tool image renders compact thumbnail for outside-project paths and opens f
   expect(thumb!.width).toBeLessThanOrEqual(270);
   await app.press("id:tool-image-trigger");
   await app.waitFor("id:image-lightbox");
-  expect(app.shows("id:image-lightbox-copy-path")).toBe(true);
+  expect(app.shows("id:image-lightbox-copy-image")).toBe(true);
   expect(app.shows("id:image-lightbox-open-external")).toBe(true);
+  expect(app.layout("id:image-lightbox-edit")!.x).toBeLessThan(app.layout("id:image-lightbox-copy-image")!.x);
+  for (const id of ["image-lightbox-edit", "image-lightbox-copy-image", "image-lightbox-open-external", "image-lightbox-close"]) {
+    const button = app.layout(`id:${id}`)!;
+    expect(button.width).toBe(36);
+    expect(button.height).toBe(36);
+    expect(button.y).toBeGreaterThanOrEqual(20);
+    expect(app.viewStyle(`id:${id}`)?.cornerRadii?.every((radius) => radius >= 18)).toBe(true);
+  }
+  await app.press("id:image-lightbox-copy-image");
+  await app.waitUntil(() => model.clipboardImages.length === 1);
+  expect(model.clipboardImages[0]).toBe(model.imageSource);
+  expect(model.clipboardImages[0]!.startsWith("data:image/png;base64,")).toBe(true);
+  await app.waitUntil(() => app.enabled("id:image-lightbox-copy-image"));
+  model.clipboardImageError = "fixture clipboard unavailable";
+  await app.press("id:image-lightbox-copy-image");
+  await app.waitFor("id:image-lightbox-error");
+  expect(app.texts("id:image-lightbox-error").join("")).toContain("fixture clipboard unavailable");
+  model.clipboardImageError = "";
+
+  // Stream another assistant/tool update, then remove the virtualized source entirely.
+  const reads = model.messageRequests.length;
+  model.messages.get("session-2")!.push(msg("a1", 3, "assistant", "继续输出", { turnStatus: "running" }));
+  changed("workspace", "session-2");
+  await app.waitUntil(() => model.messageRequests.length > reads);
+  expect(app.shows("id:image-lightbox")).toBe(true);
+  // Replace the tool snapshot without truncating append-only message history.
+  // Its image card unmounts while the root-owned preview must remain usable.
+  const messages = model.messages.get("session-2")!;
+  messages[1] = { ...messages[1]!, toolName: "Bash", toolInput: '{"command":"pwd"}', toolInputBytes: 17, contentVersion: 2 };
+  changed("workspace", "session-2");
+  await app.waitFor("id:tool-image-trigger", { state: "gone" });
+  expect(app.shows("id:image-lightbox")).toBe(true);
+  expect(app.texts("id:image-lightbox").join("")).toContain("screenshot.png");
+  await app.press("id:image-lightbox-copy-image");
+  await app.waitUntil(() => model.clipboardImages.length === 3);
+  expect(model.clipboardImages[2]).toBe(model.imageSource);
+
+  const sessionCount = model.overview.sessions.length;
+  for (const key of ["Control+n", "Control+k", "Control+Shift+k", "Control+,"]) await app.keyboard.press(key);
+  expect(model.overview.sessions.length).toBe(sessionCount);
+  expect(app.shows("id:search-dialog")).toBe(false);
+  expect(app.shows("id:settings-dialog")).toBe(false);
   await app.press("id:image-lightbox-zoom-in");
   await app.press("id:image-lightbox-reset");
   await app.press("id:image-lightbox-close");
   await app.waitUntil(() => !app.shows("id:image-lightbox"));
+});
+
+test("an in-flight image copy can finish after closing the preview without affecting a new preview", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  app.onPick(() => [{ name: "original.png", type: "image/png", data: new Uint8Array(Buffer.from(model.imageSource.split(",")[1]!, "base64")) }]);
+  await app.press("id:composer-attach");
+  await app.press("id:composer-attach-image");
+  await app.waitUntil(() => model.importedAttachments.length === 1);
+  const trigger = `id:composer-attachments-preview-${model.importedAttachments[0]!.id}`;
+  await app.press(trigger);
+  let finish!: () => void;
+  model.clipboardImageGate = new Promise<void>((resolve) => { finish = resolve; });
+  await app.press("id:image-lightbox-copy-image");
+  await app.waitUntil(() => model.clipboardImages.length === 1);
+  expect(app.enabled("id:image-lightbox-copy-image")).toBe(false);
+  await app.press("id:image-lightbox-close");
+  await app.press(trigger);
+  expect(app.accessibility("id:image-lightbox-copy-image")?.label).toBe("复制图片");
+  finish();
+  model.clipboardImageGate = undefined;
+  await app.press("id:image-lightbox-zoom-in");
+  expect(app.shows("id:image-lightbox")).toBe(true);
+  expect(app.enabled("id:image-lightbox-copy-image")).toBe(true);
+  expect(app.accessibility("id:image-lightbox-copy-image")?.label).toBe("复制图片");
+  await app.press("id:image-lightbox-copy-image");
+  await app.waitUntil(() => model.clipboardImages.length === 2);
+  expect(model.clipboardImages).toEqual([model.imageSource, model.imageSource]);
+  await app.press("id:image-lightbox-close");
 });
 
 test("model picker immediately renders prewarmed CLI models, truncates long names to 20 chars, and keeps permission inside popup", async () => {

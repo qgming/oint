@@ -74,9 +74,16 @@ export async function pickAttachments(existing: Attachment[]): Promise<Attachmen
     if (item.status === "tooLarge" || item.size > MAX_ATTACHMENT_BYTES) throw new Error(t("conversation.attachment.tooLarge", { name: item.name }));
     if (!item.file || item.status !== "read" || !Number.isSafeInteger(item.size) || item.size <= 0) throw new Error(t("conversation.attachment.empty", { name: item.name }));
   }
-  const totalBytes = existing.reduce((total, attachment) => total + attachment.size, 0) + picked.reduce((total, item) => total + item.size, 0);
-  if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error(t("conversation.attachment.total"));
-  return addAttachmentFiles(existing, picked.map((item) => ({ file: item.file!, name: item.name, mediaType: item.type, size: item.size })));
+  return importAttachments(existing, picked.map((item) => item.file!));
+}
+
+export async function pickImageAttachments(existing: Attachment[]): Promise<Attachment[]> {
+  const picked = await Picker.pickImages({ multiple: true });
+  return importAttachments(existing, picked.map((item) => item.file));
+}
+
+export async function importAttachments(existing: Attachment[], files: File[]): Promise<Attachment[]> {
+  return addAttachmentFiles(existing, files.map((file) => ({ file, name: file.name, mediaType: file.type, size: file.size })));
 }
 
 export async function pasteAttachments(existing: Attachment[], paste: PasteEvent, pasteMaxSize = MAX_ATTACHMENT_BYTES): Promise<Attachment[]> {

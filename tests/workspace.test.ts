@@ -272,6 +272,10 @@ test("picks image and document attachments, removes one, then sends image-only a
     ];
   });
   await app.press("id:composer-attach");
+  expect(app.texts()).toContain("添加文件");
+  expect(app.texts()).toContain("添加图片");
+  expect(app.texts()).toContain("画板绘制");
+  await app.press("id:composer-attach-file");
   await app.waitFor("id:composer-attachments");
   expect(model.importedAttachments.map((item) => [item.name, item.mediaType])).toEqual([["photo.png", "image/png"], ["notes.md", "text/markdown"]]);
   expect(model.importedAttachments.map((item) => item.size)).toEqual([imageBytes.byteLength, documentBytes.byteLength]);
@@ -296,6 +300,145 @@ test("picks image and document attachments, removes one, then sends image-only a
   await app.press("id:navigation-project-session-session-2");
   await app.waitFor(`id:message-attachments-${userMessage.id}`);
   expect(app.shows(`id:message-attachments-${userMessage.id}-${imageId}`)).toBe(true);
+});
+
+test("attachment image action uses the image picker and imports selected images", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  const bytes = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZV8AAAAASUVORK5CYII=", "base64"));
+  app.onPick((pick) => {
+    expect(pick.kind).toBe("images");
+    expect(pick.multiple).toBe(true);
+    return [{ name: "sketch.png", type: "image/png", data: bytes }];
+  });
+  await app.press("id:composer-attach");
+  expect(app.picks()).toHaveLength(0);
+  const trigger = app.layout("id:composer-attach")!;
+  for (const action of ["file", "image", "drawing"]) {
+    const item = app.layout(`id:composer-attach-${action}`)!;
+    expect(item.y + item.height).toBeLessThan(trigger.y);
+  }
+  await app.press("id:composer-attach-image");
+  await app.waitUntil(() => model.importedAttachments.length === 1);
+  const attachment = model.importedAttachments[0]!;
+  expect(attachment).toMatchObject({ name: "sketch.png", mediaType: "image/png", size: bytes.byteLength });
+  await app.waitFor(`id:composer-attachments-image-${attachment.id}`);
+});
+
+test("drawing board supports independent strokes, tools, undo, clear and a fresh board on reopen", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:composer-attach");
+  await app.press("id:composer-attach-drawing");
+  await app.waitFor("id:drawing-board");
+  const board = app.layout("id:drawing-board")!;
+  expect(board.width).toBeGreaterThanOrEqual(1100);
+  expect(board.height).toBeGreaterThanOrEqual(700);
+  expect(app.enabled("id:drawing-add-attachment")).toBe(false);
+  expect(app.enabled("id:drawing-undo")).toBe(false);
+  expect(app.accessibility("id:drawing-tool-brush")?.selected).toBe(true);
+
+  await app.drag("id:drawing-board-canvas", { x: 80, y: 30 });
+  expect(app.enabled("id:drawing-add-attachment")).toBe(true);
+  await app.press("id:drawing-tool-highlighter");
+  await app.press("id:drawing-color-1677d2");
+  await app.press("id:drawing-width-7");
+  expect(app.accessibility("id:drawing-tool-highlighter")?.selected).toBe(true);
+  expect(app.accessibility("id:drawing-color-1677d2")?.selected).toBe(true);
+  expect(app.accessibility("id:drawing-width-7")?.selected).toBe(true);
+  await app.drag("id:drawing-board-canvas", { x: -60, y: 20 });
+  await app.press("id:drawing-tool-eraser");
+  await app.drag("id:drawing-board-canvas", { x: 30, y: 10 });
+  await app.press("id:drawing-undo");
+  await app.press("id:drawing-undo");
+  expect(app.enabled("id:drawing-undo")).toBe(true);
+  await app.press("id:drawing-undo");
+  expect(app.enabled("id:drawing-undo")).toBe(false);
+  expect(app.enabled("id:drawing-add-attachment")).toBe(false);
+
+  await app.drag("id:drawing-board-canvas", { x: 40, y: 10 });
+  await app.press("id:drawing-clear");
+  expect(app.enabled("id:drawing-undo")).toBe(false);
+  await app.drag("id:drawing-board-canvas", { x: 40, y: 10 });
+  await app.press("id:drawing-board-close");
+  await app.waitFor("id:drawing-board", { state: "gone" });
+  expect(model.importedAttachments).toHaveLength(0);
+  await app.press("id:composer-attach");
+  await app.press("id:composer-attach-drawing");
+  await app.waitFor("id:drawing-board");
+  expect(app.enabled("id:drawing-add-attachment")).toBe(false);
+  expect(app.accessibility("id:drawing-tool-brush")?.selected).toBe(true);
+
+  const original = app.layout("id:drawing-board-canvas")!;
+  await app.setViewport(860, 600);
+  const canvas = app.layout("id:drawing-board-canvas")!;
+  const toolbar = app.layout("id:drawing-toolbar")!;
+  expect(canvas.width).toBeGreaterThan(650);
+  expect(canvas.height).toBeGreaterThan(300);
+  expect(Math.abs(canvas.width / canvas.height - original.width / original.height)).toBeLessThan(0.02);
+  expect(toolbar.y).toBeGreaterThanOrEqual(canvas.y + canvas.height);
+  expect(toolbar.y + toolbar.height).toBeLessThanOrEqual(600);
+  await app.press("id:drawing-board-close");
+});
+
+test("drawing board ends the active stroke when its finger lifts before another finger", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:composer-attach");
+  await app.press("id:composer-attach-drawing");
+  await app.touch([
+    { id: 1, actions: [
+      { type: "down", target: "id:drawing-board-canvas", position: { x: 100, y: 100 } },
+      { type: "move", position: { x: 180, y: 140 } }, { type: "up" },
+    ] },
+    { id: 2, actions: [
+      { type: "pause" }, { type: "down", target: "id:drawing-board-canvas", position: { x: 220, y: 120 } },
+      { type: "pause" }, { type: "move", position: { x: 260, y: 160 } }, { type: "up" },
+    ] },
+  ]);
+  expect(app.enabled("id:drawing-undo")).toBe(true);
+  await app.drag("id:drawing-board-canvas", { x: 50, y: 20 });
+  await app.press("id:drawing-undo");
+  expect(app.enabled("id:drawing-undo")).toBe(true);
+  await app.press("id:drawing-undo");
+  expect(app.enabled("id:drawing-undo")).toBe(false);
+  const sessionCount = model.overview.sessions.length;
+  for (const key of ["Control+n", "Control+k", "Control+Shift+k", "Control+,"]) await app.keyboard.press(key);
+  expect(model.overview.sessions.length).toBe(sessionCount);
+  expect(app.shows("id:drawing-board")).toBe(true);
+  expect(app.shows("id:settings-dialog")).toBe(false);
+  await app.press("id:drawing-board-close");
+});
+
+test("attachment menu labels follow language changes without remounting the composer", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:navigation-settings");
+  await app.waitFor("id:settings-dialog");
+  await app.press("id:settings-language");
+  await app.press("text:English");
+  await app.waitUntil(() => model.uiPreferences.get("language") === "en");
+  await app.press("id:settings-close");
+  await app.press("id:composer-attach");
+  expect(app.texts()).toContain("Add files");
+  expect(app.texts()).toContain("Add images");
+  expect(app.texts()).toContain("Draw on a canvas");
+});
+
+test("drawing board retains strokes when PNG export is unavailable in headless tests", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:composer-attach");
+  await app.press("id:composer-attach-drawing");
+  await app.waitFor("id:drawing-board");
+  await app.drag("id:drawing-board-canvas", { x: 60, y: 20 });
+  await app.press("id:drawing-add-attachment");
+  await app.waitFor("id:drawing-error");
+  expect(app.texts("id:drawing-error").join("")).toContain("画作导出失败");
+  expect(app.enabled("id:drawing-add-attachment")).toBe(true);
+  expect(app.enabled("id:drawing-undo")).toBe(true);
+  expect(model.importedAttachments).toHaveLength(0);
+  await app.press("id:drawing-board-close");
 });
 
 test("renders streamed output instead of thinking and clears active status on completion", async () => {
@@ -667,6 +810,41 @@ test("previews supported project images without treating them as text files", as
   expect(model.fileReads).toBe(0);
   await app.press("id:inspector-preview-back");
   await app.waitFor("id:inspector-file-list");
+});
+
+test("image editing reuses the full image as paper and keeps the original attachment unchanged", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  app.onPick(() => [{ name: "original.png", type: "image/png", data: new Uint8Array(Buffer.from(model.imageSource.split(",")[1]!, "base64")) }]);
+  await app.press("id:composer-attach");
+  await app.press("id:composer-attach-image");
+  await app.waitUntil(() => model.importedAttachments.length === 1);
+  const original = { ...model.importedAttachments[0]! };
+  await app.press(`id:composer-attachments-preview-${original.id}`);
+  await app.waitUntil(() => app.enabled("id:image-lightbox-edit"));
+  await app.press("id:image-lightbox-edit");
+  await app.waitFor("id:drawing-board");
+  expect(app.shows("id:image-lightbox")).toBe(false);
+  expect(app.texts("id:drawing-board").join("")).toContain("original.png");
+  expect(app.shows("id:drawing-target")).toBe(false);
+  expect(app.texts("id:drawing-board").join("")).not.toContain("在原图上圈写标注");
+  const canvas = app.layout("id:drawing-board-canvas")!;
+  expect(Math.abs(canvas.width / canvas.height - 1.6)).toBeLessThan(0.02);
+  expect(app.enabled("id:drawing-add-attachment")).toBe(true);
+  await app.drag("id:drawing-board-canvas", { x: 65, y: 25 });
+  await app.press("id:drawing-tool-eraser");
+  await app.drag("id:drawing-board-canvas", { x: 20, y: 10 });
+  await app.press("id:drawing-undo");
+  expect(app.enabled("id:drawing-undo")).toBe(true);
+  await app.press("id:drawing-clear");
+  expect(app.enabled("id:drawing-undo")).toBe(false);
+  expect(app.enabled("id:drawing-add-attachment")).toBe(true);
+  await app.setViewport(860, 600);
+  const resized = app.layout("id:drawing-board-canvas")!;
+  expect(Math.abs(resized.width / resized.height - 1.6)).toBeLessThan(0.02);
+  await app.press("id:drawing-board-close");
+  expect(model.importedAttachments).toEqual([original]);
+  expect(app.shows(`id:composer-attachments-${original.id}`)).toBe(true);
 });
 
 test("panel visibility is persisted as a local preference", async () => {

@@ -3,7 +3,8 @@ import { Button } from "nsh/base";
 import { FOCUS } from "../../../design/controls";
 import { Hint } from "../../../design/hint";
 import { Icon } from "../../../design/icons";
-import { ImageLightbox } from "../../../design/image-lightbox";
+import { openImageLightbox } from "../../../design/image-lightbox-state";
+import type { ImageUrlLease } from "../../../design/image-urls";
 import { t } from "../../../i18n";
 import { openLocalImage, readLocalImage } from "../../../workbench";
 import { CodeBlockContent, CopyButton, DiffCodeBlock } from "../code-block";
@@ -14,10 +15,9 @@ export function ToolImageCard(props: { src?: string; path?: string; projectId: s
   const image = signal("");
   const error = signal("");
   const loading = signal(false);
-  const lightboxOpen = signal(false);
   const natural = signal<{ width: number; height: number } | null>(null);
   let request = 0;
-  let imageLease: { source: string; release(): void } | undefined;
+  let imageLease: ImageUrlLease | undefined;
   const releaseImage = () => { imageLease?.release(); imageLease = undefined; };
 
   cleanup(() => { request += 1; releaseImage(); });
@@ -85,7 +85,14 @@ export function ToolImageCard(props: { src?: string; path?: string; projectId: s
             style={{ cursor: "zoom-in" }}
             accessibilityLabel={t("timeline.detail.viewImage", { label: label() })}
             tooltip={<Hint text={t("timeline.detail.imageHint", { path: props.path || label() })} />}
-            onPress={() => lightboxOpen.set(true)}
+            onPress={() => {
+              const projectId = props.projectId;
+              const path = props.path;
+              openImageLightbox({
+                src: image(), label: label(), filePath: path, size: natural() ?? undefined, lease: imageLease,
+                onOpenExternal: path ? () => { void openLocalImage(projectId, path).catch(() => {}); } : undefined,
+              });
+            }}
           >
             <Image
               src={image()}
@@ -95,14 +102,6 @@ export function ToolImageCard(props: { src?: string; path?: string; projectId: s
               onError={() => { error.set(t("timeline.detail.imageDecodeFailed")); image.set(""); releaseImage(); }}
             />
           </Button>
-          <ImageLightbox
-            open={lightboxOpen()}
-            src={image()}
-            label={label()}
-            filePath={props.path}
-            onOpenExternal={props.path ? () => { void openLocalImage(props.projectId, props.path!).catch(() => {}); } : undefined}
-            onClose={() => lightboxOpen.set(false)}
-          />
         </>
       ) : error() ? (
         <View class="flex-row items-center gap-2 rounded-[10px] border border-border bg-muted/40 px-3 py-2.5" tooltip={<Hint text={props.path || label()} />}>
