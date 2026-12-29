@@ -20,7 +20,7 @@ export function ReasoningOptions(props: ReasoningOptionsProps) {
     <Text class="h-10 shrink-0 border-b border-border px-3.5 py-3 text-xs text-muted-foreground">{t("conversation.reasoning.title")}</Text>
     <Scroll class="min-h-0 flex-1" contentClass="gap-0.5 px-2.5 pt-1.5 pb-2.5">
       {choices().map((value) => <Button testID={`reasoning-choice-${value || "default"}`}
-        class="min-h-8 flex-row items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent disabled:opacity-40"
+        class="min-h-8 flex-row items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-xs hover:bg-hover focus-visible:bg-hover disabled:opacity-40"
         selected={props.value === value} disabled={props.disabled || unavailable(value)}
         accessibilityLabel={(value ? reasoningEffortLabel(value) : t("conversation.reasoning.default")) + (unavailable(value) ? t("conversation.reasoning.unavailable") : "")}
         onPress={() => props.onChange(value)}>

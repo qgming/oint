@@ -51,8 +51,8 @@ test("attention and failure states use consistent shared tones and never overlap
   expect(sessionIndicator("awaitingApproval", undefined, true)).toBeUndefined();
   expect(statusTone("running")).toBe("running");
   expect(statusColor("running")).toBe("bg-blue-500");
-  expect(statusColor("completed")).toBe("bg-emerald-500");
-  expect(statusColor("awaitingApproval")).toBe("bg-amber-500");
+  expect(statusColor("completed")).toBe("bg-success");
+  expect(statusColor("awaitingApproval")).toBe("bg-warning");
   expect(statusColor("failed")).toBe("bg-destructive");
 });
 

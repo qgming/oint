@@ -1,8 +1,11 @@
 import { Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button, Menu, MenuItem } from "nsh/base";
-import { ICON_BUTTON, MENU } from "./controls";
+import { FOCUS, ICON_BUTTON, MENU } from "./controls";
 import { Hint } from "./hint";
 import { Icon } from "./icons";
+
+export const TAB_SELECTED = "bg-accent text-accent-foreground";
+export const TAB_UNSELECTED = "text-muted-foreground hover:bg-hover hover:text-foreground focus-within:bg-hover focus-within:text-foreground";
 
 const OVERFLOW_TOLERANCE = 1;
 
@@ -164,7 +167,7 @@ export function TabOverflowMenu<T extends TabOverflowItem>(props: {
         <Button
           testID={props.testID}
           expanded={open()}
-          class={`${ICON_BUTTON} ${open() ? "bg-accent text-foreground" : ""}`}
+          class={`${ICON_BUTTON} ${open() ? TAB_SELECTED : ""}`}
           accessibilityLabel={props.label}
           tooltip={<Hint text={props.label} />}
         >
@@ -181,15 +184,15 @@ export function TabOverflowMenu<T extends TabOverflowItem>(props: {
               checked={item().active}
               accessibilityLabel={item().title}
               tooltip={<Hint text={item().tooltip ?? item().title} />}
-              class="min-h-7 flex-row items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent focus-visible:bg-accent"
+              class={`min-h-7 flex-row items-center gap-2 rounded-md px-2 py-1 text-left text-xs ${FOCUS} ${item().active ? TAB_SELECTED : "text-popover-foreground hover:bg-hover focus-visible:bg-hover"}`}
               onSelect={() => props.onSelect(item().id)}
             >
               {props.renderIcon(item())}
-              <Text class={`min-w-0 flex-1 truncate text-xs ${item().active ? "font-medium text-foreground" : "text-popover-foreground"}`}>
+              <Text class={`min-w-0 flex-1 truncate text-xs ${item().active ? "font-medium" : ""}`}>
                 {item().title}
               </Text>
               <View class="w-4 shrink-0 items-center justify-center">
-                {item().active && <Icon name="check" size={14} class="text-foreground" />}
+                {item().active && <Icon name="check" size={14} />}
               </View>
             </MenuItem>
           )}

@@ -1329,6 +1329,10 @@ impl Actor {
                             if let Some(finished) = connection.turn.take() {
                                 connection.last_turn = Some(finished);
                             }
+                            // Cancellation can settle without a provider frame.
+                            connection.finish_output_speed();
+                            self.telemetry
+                                .insert(session.into(), connection.telemetry.clone());
                             connection.deadline = None;
                             connection.pending_host_tools.clear();
                             connection.approvals.clear();
@@ -1373,6 +1377,9 @@ impl Actor {
         }
         let turn = if let Some(connection) = self.connections.get_mut(session) {
             connection.broken = true;
+            connection.finish_output_speed();
+            self.telemetry
+                .insert(session.into(), connection.telemetry.clone());
             connection.deadline = None;
             connection.pending = None;
             connection.revoke_bridge_approvals();

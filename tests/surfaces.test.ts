@@ -1,17 +1,20 @@
-import { expect, test } from "nsh/test";
+import { expect, open, test } from "nsh/test";
 import { projectFileLink } from "../src/conversation/timeline/markdown-view";
 import { panelSizes } from "../src/design/layout";
-import { PALETTES, STYLES, type ThemeMode } from "../src/design/theme";
-import { createProjectAndSession, openApp } from "./workbench";
+import { STYLES, themeTokens, type ThemeMode } from "../src/design/theme";
+import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
 
 test("theme selection persists independent light and dark styles", async () => {
   const { app, model } = await openApp();
   await app.press("id:navigation-settings");
   await app.press("id:settings-appearance-light");
   await app.waitUntil(() => model.uiPreferences.get("appearance") === "light");
+  const defaults = themeTokens("light", "classic");
   expect(app.viewStyle("id:theme-classic")?.borderWidths).toBeFalsy();
-  expect(app.viewStyle("id:theme-classic")?.backgroundColor).toBe(app.viewStyle("id:theme-blue")?.backgroundColor);
+  expect(app.viewStyle("id:theme-classic")?.backgroundColor).toBe(defaults.accent + "ff");
+  expect(app.viewStyle("id:theme-blue")?.backgroundColor).toBe(defaults["muted-surface"] + "ff");
   expect(app.accessibility("id:theme-classic")?.selected).toBe(true);
+  for (const label of ["默认", "陶土", "蓝墨", "黑胶"]) expect(app.texts()).toContain(label);
   await app.press("id:theme-blue");
   await app.waitUntil(() => model.uiPreferences.get("lightStyle") === "blue");
   await app.press("id:settings-appearance-dark");
@@ -27,6 +30,29 @@ test("theme selection persists independent light and dark styles", async () => {
   expect(model.uiPreferences.get("darkStyle")).toBe("sand");
   expect(model.uiPreferences.get("lightStyle")).toBe("blue");
   expect(model.preferenceWrites).toHaveLength(0);
+});
+
+test("each theme has its own canvas, sidebar and controls in light and dark mode", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const palettes = STYLES.map((style) => themeTokens(mode, style));
+    for (const token of ["background", "sidebar", "accent", "primary-fill", "link"] as const) {
+      expect(new Set(palettes.map((palette) => palette[token])).size).toBe(STYLES.length);
+    }
+    for (const palette of palettes) {
+      expect(palette["settings-surface"]).not.toBe(palette.card);
+      expect(palette["composer-status"]).not.toBe(palette.background);
+      expect(palette["composer-status"]).not.toBe(palette.composer);
+      expect(palette.hover).not.toBe(palette.accent);
+    }
+  }
+  expect(themeTokens("dark", "green").sidebar).toBe("#000000");
+  expect(themeTokens("light", "sand").background).toBe("#faf9f5");
+  expect(themeTokens("dark", "blue")).toMatchObject({
+    background: "#0d1117",
+    sidebar: "#010409",
+    link: "#4493f8",
+    "primary-fill": "#238636",
+  });
 });
 
 test("session deletion can be cancelled and project removal clears the remaining selection", async () => {
@@ -75,39 +101,46 @@ test("archive settings require confirmation before deleting the selected record"
   expect(app.shows("id:settings-dialog")).toBe(true);
 });
 
-test("borderless settings cards and shared buttons use a stronger light surface without changing dark opacity", async () => {
-  const { app, model } = await openApp((model) => {
-    model.storage.set("oint:ui-preference:v1:appearance", "light");
-    model.storage.set("oint:ui-preferences-migrated:v1", "1");
-  });
+test("default settings use distinct surfaces for navigation, hover, selection and cards in both modes", async () => {
+  const { model, modules } = fakeWorkbench();
+  const app = await open("../App.tsx", { platform: "windows", width: 1180, height: 780, modules });
+  const background = (id: string) => app.viewStyle("id:" + id)?.backgroundColor;
   await app.press("id:navigation-settings");
-  await app.press("id:settings-appearance-light");
-  expect(app.viewStyle("id:theme-classic")?.backgroundColor).toBe("#edededff");
-  expect(app.viewStyle("id:theme-blue")?.backgroundColor).toBe("#edededff");
-  await app.press("id:settings-tab-about");
-  expect(app.viewStyle("id:settings-update-card")?.backgroundColor).toBe("#edededff");
-  expect(app.viewStyle("id:settings-author-link")?.backgroundColor).toBe("#edededff");
-  expect(app.viewStyle("id:settings-repository-link")?.backgroundColor).toBe("#edededff");
-  await app.press("id:settings-tab-cli");
-  await app.waitFor("id:backend-row-claude");
-  expect(app.viewStyle("id:settings-defaults-card")?.backgroundColor).toBe("#edededff");
-  expect(app.viewStyle("id:settings-default-permission-card")?.backgroundColor).toBe("#edededff");
-  expect(app.viewStyle("id:backend-row-claude")?.backgroundColor).toBe("#edededff");
-  await app.press("id:settings-tab-tools");
-  expect(app.viewStyle("id:builtin-tool-oint_delegate")?.backgroundColor).toBe("#edededff");
-  expect(app.viewStyle("id:builtin-tool-oint_swarm")?.backgroundColor).toBe("#edededff");
-  await app.press("id:settings-tab-general");
-  await app.press("id:settings-appearance-dark");
-  await app.waitUntil(() => model.uiPreferences.get("appearance") === "dark");
-  expect(app.viewStyle("id:theme-classic")?.backgroundColor).toBe("#2929294d");
-  await app.press("id:settings-tab-about");
-  expect(app.viewStyle("id:settings-update-card")?.backgroundColor).toBe("#2929294d");
-  expect(app.viewStyle("id:settings-author-link")?.backgroundColor).toBe("#2929294d");
+  for (const mode of ["light", "dark"] as const) {
+    const palette = themeTokens(mode, "classic");
+    await app.press("id:settings-tab-general");
+    await app.press("id:settings-appearance-" + mode);
+    await app.waitUntil(() => model.uiPreferences.get("appearance") === mode);
+    expect(background("settings-sidebar")).toBe(palette.sidebar + "ff");
+    expect(background("settings-content")).toBe(palette["settings-surface"] + "ff");
+    expect(background("settings-appearance-card")).toBe(palette.card + "ff");
+    expect(background("settings-theme-style-card")).toBe(palette.card + "ff");
+    expect(new Set([palette.sidebar, palette["settings-surface"], palette.card, palette.hover, palette.accent]).size).toBe(5);
+    await app.hover("id:settings-tab-general");
+    await app.hover("id:settings-tab-cli");
+    await app.waitUntil(() => background("settings-tab-cli") === palette.hover + "ff");
+    expect(background("settings-tab-general")).toBe(palette.accent + "ff");
+    await app.press("id:settings-tab-cli");
+    await app.waitFor("id:backend-row-claude");
+    expect(background("settings-tab-cli")).toBe(palette.accent + "ff");
+    for (const id of ["settings-defaults-card", "settings-default-permission-card", "backend-row-claude"]) {
+      expect(background(id)).toBe(palette.card + "ff");
+    }
+    await app.press("id:settings-tab-tools");
+    expect(background("builtin-tool-oint_delegate")).toBe(palette.card + "ff");
+    expect(background("builtin-tool-oint_swarm")).toBe(palette.card + "ff");
+    await app.press("id:settings-tab-about");
+    for (const id of ["settings-update-card", "settings-author-link", "settings-repository-link"]) {
+      expect(background(id)).toBe(palette.card + "ff");
+    }
+  }
 });
 
-test("focused inputs and their containers use subtle borders in every theme and mode", async () => {
+test("conversation surfaces, previews and input focus use the active palette in every mode", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
+  await app.press("id:inspector-choose-files");
+  await app.waitFor("id:inspector-tab-files");
   const modes: ThemeMode[] = ["light", "dark"];
   for (const mode of modes) {
     for (const style of STYLES) {
@@ -116,9 +149,20 @@ test("focused inputs and their containers use subtle borders in every theme and 
       await app.press(`id:settings-appearance-${mode}`);
       await app.press(`id:theme-${style}`);
       await app.waitUntil(() => model.uiPreferences.get("appearance") === mode && app.accessibility(`id:theme-${style}`)?.selected === true);
+      const palette = themeTokens(mode, style);
+      expect(app.viewStyle(`id:theme-preview-${style}`)?.backgroundColor).toBe(palette.background + "ff");
+      expect(app.viewStyle("id:settings-content")?.backgroundColor).toBe(palette["settings-surface"] + "ff");
+      expect(app.viewStyle("id:settings-appearance-card")?.backgroundColor).toBe(palette.card + "ff");
       await app.press("id:settings-close");
-      const focusBorders = Array(4).fill(PALETTES[style][mode].ring + "99");
+      expect(app.viewStyle("id:navigation-sidebar")?.backgroundColor).toBe(palette.sidebar + "ff");
+      for (const id of ["workspace-tab-strip", "conversation-canvas", "inspector-tab-strip", "inspector-panel"]) {
+        expect(app.viewStyle("id:" + id)?.backgroundColor).toBe(palette.background + "ff");
+      }
+      expect(app.viewStyle("id:composer-input-surface")?.backgroundColor).toBe(palette.composer + "ff");
+      expect(app.viewStyle("id:composer-workspace-status")?.backgroundColor).toBe(palette["composer-status"] + "ff");
+      const focusBorders = Array(4).fill(palette.ring + "99");
       await app.type("id:message-input", "draft");
+      expect(app.viewStyle("id:send-message")?.backgroundColor).toBe(palette["primary-fill"] + "ff");
       expect(app.viewStyle("id:composer-input-surface")?.borderColors).toEqual(focusBorders);
       await app.press("id:navigation-search-toggle");
       await app.waitFor("id:session-search-surface");

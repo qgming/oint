@@ -11,8 +11,8 @@ import { ErrorBanner, StatusPill } from "./shared";
 function kindPillClass(kind: string): string {
   const k = kind.trim().toLowerCase();
   if (k === "blocker" || k === "alert" || k === "error") return "bg-destructive/12 text-destructive";
-  if (k === "decision" || k === "handoff" || k === "done") return "bg-[#157347]/12 text-[#157347] dark:bg-[#3fb950]/16 dark:text-[#3fb950]";
-  if (k === "question" || k === "request") return "bg-[#b2802d]/15 text-[#b2802d] dark:text-[#d4ad67]";
+  if (k === "decision" || k === "handoff" || k === "done") return "bg-success/12 text-success";
+  if (k === "question" || k === "request") return "bg-warning/15 text-warning";
   return "bg-muted text-muted-foreground";
 }
 
@@ -50,7 +50,7 @@ export function BoardPostsList(props: { posts: ToolBoardPostItem[]; maxHeightCla
               <Text class="min-w-0 truncate text-[11px] font-medium text-foreground">@{post.author}</Text>
             )}
             {post.mentioned && (
-              <Text class="rounded-full bg-[#b2802d]/15 px-1.5 py-0.5 text-[10px] leading-3.5 font-medium text-[#b2802d] dark:text-[#d4ad67]">
+              <Text class="rounded-full bg-warning/15 px-1.5 py-0.5 text-[10px] leading-3.5 font-medium text-warning">
                 @you
               </Text>
             )}
@@ -69,7 +69,7 @@ export function BoardPostsList(props: { posts: ToolBoardPostItem[]; maxHeightCla
 
 export function BoardPostCard(props: { id: string; board: ToolBoardPresentation; errorText?: string }) {
   return (
-    <View testID={`tool-board-post-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-board-post-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row flex-wrap items-center gap-1.5 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="megaphone" size={14} class="text-primary" />
         <Text class="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] leading-3.5 font-medium text-primary">
@@ -120,7 +120,7 @@ export function BoardPostCard(props: { id: string; board: ToolBoardPresentation;
 
 export function BoardReadCard(props: { id: string; board: ToolBoardPresentation; errorText?: string }) {
   return (
-    <View testID={`tool-board-read-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-board-read-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name={props.board.mode === "wake" ? "bell" : "inbox"} size={14} class="text-primary" />
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
@@ -195,7 +195,7 @@ export function SwarmCard(props: {
       : t("timeline.agent.swarmControl", { action: props.swarm.action });
 
   return (
-    <View testID={`tool-swarm-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-swarm-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name={icon()} size={14} class="text-primary" />
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{headerTitle()}</Text>
@@ -211,7 +211,7 @@ export function SwarmCard(props: {
         {!!props.errorText && <ErrorBanner message={props.errorText} />}
 
         {!!props.swarm.goal && (
-          <View class="min-w-0 gap-0.5 rounded-md bg-muted/40 px-2.5 py-1.5">
+          <View class="min-w-0 gap-0.5 rounded-md bg-muted-surface px-2.5 py-1.5">
             <Text class="text-[10px] font-medium text-muted-foreground">{t("timeline.detail.checkpointGoal")}</Text>
             <Text class="text-xs leading-5 text-foreground">{props.swarm.goal}</Text>
           </View>
@@ -237,7 +237,7 @@ export function SwarmCard(props: {
                   <StatusPill text={member.status} />
                   {!!member.id && !!props.onInspectAgent && (
                     <Button
-                      class={`h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS}`}
+                      class={`h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-hover hover:text-foreground ${FOCUS}`}
                       accessibilityLabel={t("timeline.viewExecution", { title: member.name })}
                       onPress={() => props.onInspectAgent?.(member.id)}
                     >
@@ -262,7 +262,7 @@ export function SwarmCard(props: {
                     <Icon
                       name={task.status === "completed" || task.status === "done" ? "completed" : task.status === "in_progress" || task.status === "running" ? "circleDot" : "circle"}
                       size={13}
-                      class={task.status === "completed" || task.status === "done" ? "text-[#157347] dark:text-[#3fb950]" : task.status === "in_progress" || task.status === "running" ? "text-primary" : "text-muted-foreground"}
+                      class={task.status === "completed" || task.status === "done" ? "text-success" : task.status === "in_progress" || task.status === "running" ? "text-primary" : "text-muted-foreground"}
                     />
                     <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{task.title}</Text>
                     {!!task.assignee && (

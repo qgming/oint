@@ -17,11 +17,11 @@ export function ConversationFileText(props: { path?: string; label: string; line
       {(path) => (
         <Button
           testID={props.testID}
-          class="group min-w-0 flex-1 flex-row items-center rounded text-left hover:text-primary focus-visible:bg-accent"
+          class="group min-w-0 flex-1 flex-row items-center rounded text-left hover:text-link focus-visible:bg-hover"
           accessibilityLabel={t("timeline.detail.open", { title: props.label })}
           onPress={() => files?.open(path(), props.line)}
         >
-          <Text class={textClass + " group-hover:text-primary group-hover:underline"}>{props.label}</Text>
+          <Text class={textClass + " group-hover:text-link group-hover:underline"}>{props.label}</Text>
         </Button>
       )}
     </If>
@@ -52,10 +52,10 @@ const MARKDOWN_CLASSES: TextViewClasses = {
   heading3: "mt-1 text-sm font-semibold leading-snug",
   blockquote: "border-l-2 border-border pl-3 text-muted-foreground",
   code: "rounded-sm bg-muted px-1 py-0.5 font-mono text-[12.5px]",
-  codeBlock: "overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30",
+  codeBlock: "overflow-hidden rounded-lg border border-input bg-card",
   codeBlockCode: "font-mono text-[12.5px] leading-5",
   table: "overflow-hidden rounded-lg border border-border",
-  link: "underline underline-offset-2",
+  link: "text-link underline underline-offset-2",
 };
 
 const MUTED_MARKDOWN_CLASSES: TextViewClasses = {

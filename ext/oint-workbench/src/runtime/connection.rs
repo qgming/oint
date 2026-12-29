@@ -17,10 +17,13 @@ mod bridge;
 mod context;
 #[path = "connection/configuration.rs"]
 mod native_configuration;
+#[path = "connection/output_speed.rs"]
+mod output_speed;
 #[path = "connection/pi_startup.rs"]
 mod pi_startup;
 #[path = "connection/retry.rs"]
 pub(super) mod retry;
+use output_speed::{OutputRate, OutputSpeed};
 use pi_startup::PiStartup;
 
 fn working_directory_text(path: &Path) -> String {
@@ -49,7 +52,7 @@ pub(super) struct Dispatch {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Telemetry {
-    pub tokens_per_second: Option<f64>,
+    pub output_speed: Option<OutputRate>,
     pub cache_rate: Option<f64>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -87,7 +90,7 @@ pub(super) struct Connection {
     pub broken: bool,
     pub cancelling: bool,
     pub last_used: Instant,
-    pub response_started_at: Option<Instant>,
+    output_speed: OutputSpeed,
     pub telemetry: Telemetry,
     pub bridge: Option<Bridge>,
     pub bridge_approvals: HashMap<String, Sender<Result<Value, String>>>,
@@ -274,7 +277,7 @@ impl Connection {
             broken: false,
             cancelling: false,
             last_used: Instant::now(),
-            response_started_at: None,
+            output_speed: OutputSpeed::default(),
             telemetry: actor.telemetry.get(session).cloned().unwrap_or_default(),
             bridge,
             bridge_approvals: HashMap::new(),
@@ -426,8 +429,7 @@ impl Connection {
         self.cancelling = false;
         self.turn = Some(turn.to_owned());
         self.retry = Some(retry::RetryState::new(turn));
-        self.response_started_at = None;
-        self.telemetry.tokens_per_second = None;
+        self.reset_output_speed();
         self.last_used = Instant::now();
         if let Some(state) = &mut self.persistent {
             state.begin_turn();
@@ -460,10 +462,6 @@ impl Connection {
                     let output = protocol
                         .prompt_with_attachments(text, &attachments)
                         .map_err(|error| error.to_string())?;
-                    // A prompt starts a fresh response window. Do not reuse
-                    // the previous response's clock or throughput sample.
-                    self.response_started_at = None;
-                    self.telemetry.tokens_per_second = None;
                     self.pi_startup = None;
                     Self::send(&self.process, output, false)?;
                     self.context_dispatched = self.context_history.is_some();
@@ -487,7 +485,7 @@ impl Connection {
     }
 
     pub fn frame(&mut self, value: Value) -> Result<Vec<NativeEvent>, String> {
-        match &mut self.driver {
+        let events = match &mut self.driver {
             Driver::Native { protocol, .. } => {
                 if let Some(gate) = &mut self.permission_gate
                     && let Some(output) = gate.ingest(&value)?
@@ -542,12 +540,13 @@ impl Connection {
                         .map_err(|error| error.to_string())?;
                     Self::send(&self.process, start, false)?;
                 }
-                self.observe_usage_timing(&events);
-                Ok(events)
+                events
             }
             #[cfg(test)]
-            Driver::Fixture => super::fixture::frame(self.turn.as_deref(), value),
-        }
+            Driver::Fixture => super::fixture::frame(self.turn.as_deref(), value)?,
+        };
+        self.observe_usage_timing(&events, Instant::now());
+        Ok(events)
     }
 
     pub fn cancel(&mut self) -> Result<Vec<NativeEvent>, String> {
@@ -612,24 +611,44 @@ impl Connection {
         }
     }
 
-    fn observe_usage_timing(&mut self, events: &[NativeEvent]) {
-        let model_response_started = events
-            .iter()
-            .any(|event| matches!(event, NativeEvent::ModelResponseStarted));
+    fn reset_output_speed(&mut self) {
+        self.output_speed = OutputSpeed::default();
+        self.telemetry.output_speed = None;
+    }
+
+    pub(super) fn finish_output_speed(&mut self) {
+        let estimate = self.output_speed.finish();
+        self.telemetry.output_speed = self.telemetry.output_speed.or(estimate);
+    }
+
+    fn observe_usage_timing(&mut self, events: &[NativeEvent], now: Instant) {
+        let mut active_turn = self.turn.is_some();
         for event in events {
             match event {
-                NativeEvent::TurnStarted { .. } => {
-                    if !model_response_started {
-                        self.response_started_at = None;
-                        self.telemetry.tokens_per_second = None;
-                    }
+                NativeEvent::ModelResponseStarted if active_turn => {
+                    self.output_speed.start_response();
                 }
-                NativeEvent::ModelResponseStarted => {
-                    self.response_started_at = Some(Instant::now());
-                    self.telemetry.tokens_per_second = None;
+                NativeEvent::TextDelta { text, .. } if active_turn && !text.is_empty() => {
+                    self.telemetry.output_speed =
+                        self.output_speed
+                            .text(text, now, self.telemetry.output_speed);
                 }
-                NativeEvent::TextDelta { text, .. } if !text.is_empty() => {
-                    self.response_started_at.get_or_insert_with(Instant::now);
+                NativeEvent::TurnCompleted { .. } => {
+                    self.finish_output_speed();
+                    active_turn = false;
+                }
+                NativeEvent::ToolUpdate {
+                    name: Some(_),
+                    status,
+                    ..
+                } if active_turn
+                    && status == "running"
+                    && !matches!(
+                        self.configuration.backend,
+                        BackendId::Claude | BackendId::Pi
+                    ) =>
+                {
+                    self.output_speed.pause_response();
                 }
                 NativeEvent::TokenUsage {
                     input_tokens,
@@ -647,17 +666,13 @@ impl Connection {
                     }
                     if let Some(tokens) = output_tokens {
                         self.telemetry.output_tokens = Some(*tokens);
-                        if let Some(started) = self.response_started_at
-                            && *tokens > 0
-                        {
-                            let elapsed = Instant::now().duration_since(started).as_secs_f64();
-                            if elapsed > 0.0 {
-                                self.telemetry.tokens_per_second = Some(*tokens as f64 / elapsed);
-                            }
+                        if active_turn {
+                            self.telemetry.output_speed = self.output_speed.reported(
+                                *tokens,
+                                *turn_total,
+                                self.telemetry.output_speed,
+                            );
                         }
-                    }
-                    if *turn_total {
-                        self.response_started_at = None;
                     }
                     if let Some(tokens) = cached_read_tokens {
                         self.telemetry.cached_read_tokens = Some(*tokens);
@@ -784,8 +799,7 @@ impl Connection {
         };
         // Recovery starts a new response stream. Do not include retry backoff
         // in the resumed response's throughput sample.
-        self.response_started_at = None;
-        self.telemetry.tokens_per_second = None;
+        self.reset_output_speed();
         let mut options = self.native_options.clone().ok_or("原生连接缺少启动配置")?;
         options.session_id = Some(native_session);
         let restarted = (|| {

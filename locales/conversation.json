@@ -46,6 +46,7 @@
       "metricsLabel": { "en": "Show API usage details", "zh-CN": "显示 API 用量详情" },
       "metricsTitle": { "en": "API usage", "zh-CN": "API 用量" },
       "metricsThroughput": { "en": "Observed output speed", "zh-CN": "观测输出速度" },
+      "metricsThroughputEstimated": { "en": "streaming estimate", "zh-CN": "流式估算" },
       "metricsCacheRate": { "en": "Input cache hit rate", "zh-CN": "输入缓存命中率" },
       "metricsContext": { "en": "Context (used / limit)", "zh-CN": "上下文（已用 / 上限）" },
       "metricsContextEstimated": { "en": "estimated", "zh-CN": "估算" },

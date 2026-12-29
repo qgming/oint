@@ -26,11 +26,11 @@ export function SlashCommandMenu(props: SlashCommandMenuProps) {
       <View class="min-h-9 flex-row items-center gap-2 border-b border-border px-3 py-1.5">
         <AgentIcon backend={props.backend} size={15} />
         <Text class="min-w-0 flex-1 text-xs font-medium">{t("conversation.slash.title", { backend: backendLabel(props.backend) })}</Text>
-        <Button testID="slash-command-refresh" class={`h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent disabled:opacity-40 ${FOCUS}`}
+        <Button testID="slash-command-refresh" class={`h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-hover disabled:opacity-40 ${FOCUS}`}
           accessibilityLabel={t("conversation.slash.refreshLabel")} tooltip={<Hint text={t("conversation.slash.refreshHint")} />} disabled={props.picker.pending()} onPress={() => { void props.picker.refresh(); }}>
           <Icon name="refresh" size={13} class={props.picker.pending() ? "animate-spin motion-reduce:animate-none" : ""} />
         </Button>
-        <Button testID="slash-command-close" class={`h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent ${FOCUS}`}
+        <Button testID="slash-command-close" class={`h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-hover ${FOCUS}`}
           accessibilityLabel={t("conversation.slash.closeLabel")} tooltip={<Hint text={t("conversation.slash.closeHint")} />} onPress={props.onDismiss}>
           <Icon name="close" size={13} />
         </Button>
@@ -46,7 +46,7 @@ export function SlashCommandMenu(props: SlashCommandMenuProps) {
         loading={props.picker.pending()}
         accessibilityLabel={t("conversation.slash.listLabel")}
         listClass="max-h-60"
-        itemClass="group mx-1 rounded-md px-2 py-2 focus:bg-accent hover:bg-accent disabled:opacity-40"
+        itemClass="group mx-1 rounded-md px-2 py-2 focus:bg-accent hover:bg-hover disabled:opacity-40"
         renderItem={(entry) => {
           const command = () => byName().get(entry.id);
           return <View testID={"slash-command-" + entry.id} class="min-w-0 gap-0.5">
@@ -65,7 +65,7 @@ export function SlashCommandMenu(props: SlashCommandMenuProps) {
       {props.picker.ready() && !!props.picker.catalog().notice && <Text testID="slash-command-notice" class="px-3 py-2 text-[11px] leading-4 text-muted-foreground">{props.picker.catalog().notice}</Text>}
       <View class="min-h-9 flex-row items-center gap-2 border-t border-border px-3 py-1.5">
         <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground">{t("conversation.slash.hint")}</Text>
-        <Button testID="slash-command-execute" class={`h-7 shrink-0 flex-row items-center gap-1 rounded-md px-2 text-xs text-primary hover:bg-accent disabled:opacity-40 ${FOCUS}`}
+        <Button testID="slash-command-execute" class={`h-7 shrink-0 flex-row items-center gap-1 rounded-md px-2 text-xs text-primary hover:bg-hover disabled:opacity-40 ${FOCUS}`}
           disabled={props.executingDisabled || !props.picker.canExecute()} accessibilityLabel={t("conversation.slash.executeLabel")} tooltip={<Hint text={t("conversation.slash.executeHint")} />}
           onPress={() => { const command = props.picker.chosen(); if (command) props.onSelect(command.name, true); }}>
           <Icon name="send" size={12} /><Text>{t("conversation.slash.execute")}</Text>

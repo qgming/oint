@@ -308,7 +308,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
       return <View testID={`builtin-tool-group-${group.id}`} class="flex-col">
         <Text testID={`settings-tools-group-${group.id}`} class={groupIndex === 0 ? "mb-1.5 text-xs text-muted-foreground" : "mb-1.5 mt-5 text-xs text-muted-foreground"}>{t(group.label)}</Text>
         <View class="gap-2.5">
-          {groupTools.map((tool) => <View testID={`builtin-tool-${tool.id}`} class="flex-row items-center gap-3 rounded-xl bg-muted-surface px-4 py-4">
+          {groupTools.map((tool) => <View testID={`builtin-tool-${tool.id}`} class="flex-row items-center gap-3 rounded-xl bg-card px-4 py-4">
             <Icon name={tool.icon} size={19} class="text-muted-foreground" />
             <View class="min-w-0 flex-1"><Text class="text-[13px] font-medium">{t(tool.label)}</Text></View>
             <Button testID={`settings-builtin-tool-${tool.id}`} class={ICON_BUTTON} accessibilityLabel={t("settings.tools.configure", { name: t(tool.label) })} disabled={!ready() || loading()} onPress={() => { error.set(""); editing.set(tool.id); }}>

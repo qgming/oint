@@ -30,13 +30,13 @@ function formatUtcDisplay(iso: string): string {
 function checkpointStatusStyle(status: string): { label: string; cls: string } {
   const normalized = status.trim().toLowerCase();
   if (normalized === "completed" || normalized === "done") {
-    return { label: t("timeline.detail.checkpointStatusCompleted"), cls: "bg-[#157347]/12 text-[#157347] dark:bg-[#3fb950]/16 dark:text-[#3fb950]" };
+    return { label: t("timeline.detail.checkpointStatusCompleted"), cls: "bg-success/12 text-success" };
   }
   if (normalized === "blocked" || normalized === "failed") {
     return { label: t("timeline.detail.checkpointStatusBlocked"), cls: "bg-destructive/12 text-destructive" };
   }
   if (normalized === "waiting" || normalized === "paused") {
-    return { label: t("timeline.detail.checkpointStatusWaiting"), cls: "bg-[#b2802d]/15 text-[#b2802d] dark:text-[#d4ad67]" };
+    return { label: t("timeline.detail.checkpointStatusWaiting"), cls: "bg-warning/15 text-warning" };
   }
   return { label: t("timeline.detail.checkpointStatusInProgress"), cls: "bg-primary/12 text-primary" };
 }
@@ -57,12 +57,12 @@ export function ClockCard(props: { id: string; clock: ToolClock }) {
   const badgeTone = () => remainingRatio() < 0.1
     ? "bg-destructive/12 text-destructive"
     : remainingRatio() < 0.25
-      ? "bg-[#b2802d]/15 text-[#b2802d] dark:text-[#d4ad67]"
-      : "bg-[#157347]/12 text-[#157347] dark:bg-[#3fb950]/16 dark:text-[#3fb950]";
+      ? "bg-warning/15 text-warning"
+      : "bg-success/12 text-success";
   const cpStatus = () => props.clock.checkpoint ? checkpointStatusStyle(props.clock.checkpoint.status) : null;
 
   return (
-    <View testID={`tool-clock-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-clock-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="clock" size={14} class="text-primary" />
         <Text class="min-w-0 flex-1 truncate font-mono text-xs font-medium text-foreground">
@@ -77,21 +77,21 @@ export function ClockCard(props: { id: string; clock: ToolClock }) {
 
       <View class="min-w-0 gap-2 px-2.5 py-2">
         {props.clock.budgetRemainingSeconds !== undefined && (
-          <View class="h-1.5 w-full overflow-hidden rounded-full bg-muted/80">
+          <View class="h-1.5 w-full overflow-hidden rounded-full bg-muted-surface">
             <View class="h-full rounded-full bg-primary/80" style={{ width: `${Math.max(usedPercent(), 2)}%` }} />
           </View>
         )}
 
         <View class="min-w-0 flex-row flex-wrap gap-1.5">
-          <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted/40 px-2 py-1.5">
+          <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted-surface px-2 py-1.5">
             <Text class="text-[10px] text-muted-foreground">{t("timeline.detail.clockElapsed")}</Text>
             <Text class="text-xs font-medium tabular-nums text-foreground">{formatShortDuration(props.clock.sessionElapsedSeconds)}</Text>
           </View>
-          <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted/40 px-2 py-1.5">
+          <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted-surface px-2 py-1.5">
             <Text class="text-[10px] text-muted-foreground">{t("timeline.detail.clockTurn")}</Text>
             <Text class="text-xs font-medium tabular-nums text-foreground">{formatShortDuration(props.clock.turnElapsedSeconds)}</Text>
           </View>
-          <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted/40 px-2 py-1.5">
+          <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted-surface px-2 py-1.5">
             <Text class="text-[10px] text-muted-foreground">{t("timeline.detail.clockCompactions")}</Text>
             <Text class="text-xs font-medium tabular-nums text-foreground">{String(props.clock.compactionsObserved ?? 0)}</Text>
           </View>
@@ -132,10 +132,10 @@ export function SleepCard(props: { id: string; sleep: ToolSleep; errorText: stri
       return { label: t("timeline.detail.sleepFailed"), cls: "bg-destructive/12 text-destructive" };
     }
     if (props.sleep.state === "woken") {
-      return { label: t("timeline.detail.sleepWoken"), cls: "bg-[#b2802d]/15 text-[#b2802d] dark:text-[#d4ad67]" };
+      return { label: t("timeline.detail.sleepWoken"), cls: "bg-warning/15 text-warning" };
     }
     if (props.sleep.state === "completed") {
-      return { label: t("timeline.detail.sleepCompleted"), cls: "bg-[#157347]/12 text-[#157347] dark:bg-[#3fb950]/16 dark:text-[#3fb950]" };
+      return { label: t("timeline.detail.sleepCompleted"), cls: "bg-success/12 text-success" };
     }
     return { label: t("timeline.detail.sleepWaiting"), cls: "bg-primary/12 text-primary" };
   };
@@ -148,7 +148,7 @@ export function SleepCard(props: { id: string; sleep: ToolSleep; errorText: stri
   };
 
   return (
-    <View testID={`tool-sleep-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-sleep-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon
           name={props.sleep.state === "running" ? "loader" : "clock3"}
@@ -164,15 +164,15 @@ export function SleepCard(props: { id: string; sleep: ToolSleep; errorText: stri
 
       <View class="min-w-0 gap-2 px-2.5 py-2">
         {!!props.sleep.reason && (
-          <View class="min-w-0 rounded-md bg-muted/40 px-2 py-1.5">
+          <View class="min-w-0 rounded-md bg-muted-surface px-2 py-1.5">
             <Text class="text-xs leading-5 text-foreground">{props.sleep.reason}</Text>
           </View>
         )}
 
         {progress() > 0 && (
-          <View class="h-1.5 w-full overflow-hidden rounded-full bg-muted/80">
+          <View class="h-1.5 w-full overflow-hidden rounded-full bg-muted-surface">
             <View
-              class={`h-full rounded-full ${props.sleep.state === "woken" ? "bg-[#b2802d] dark:bg-[#d4ad67]" : props.sleep.state === "completed" ? "bg-[#157347] dark:bg-[#3fb950]" : "bg-primary/80"}`}
+              class={`h-full rounded-full ${props.sleep.state === "woken" ? "bg-warning" : props.sleep.state === "completed" ? "bg-success" : "bg-primary/80"}`}
               style={{ width: `${progress()}%` }}
             />
           </View>
@@ -180,19 +180,19 @@ export function SleepCard(props: { id: string; sleep: ToolSleep; errorText: stri
 
         <View class="min-w-0 flex-row flex-wrap gap-1.5">
           {props.sleep.requestedSeconds !== undefined && (
-            <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted/40 px-2 py-1.5">
+            <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted-surface px-2 py-1.5">
               <Text class="text-[10px] text-muted-foreground">{t("timeline.detail.sleepRequested")}</Text>
               <Text class="text-xs font-medium tabular-nums text-foreground">{formatShortDuration(props.sleep.requestedSeconds)}</Text>
             </View>
           )}
           {props.sleep.elapsedSeconds !== undefined && (
-            <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted/40 px-2 py-1.5">
+            <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted-surface px-2 py-1.5">
               <Text class="text-[10px] text-muted-foreground">{t("timeline.detail.sleepElapsed")}</Text>
               <Text class="text-xs font-medium tabular-nums text-foreground">{formatShortDuration(props.sleep.elapsedSeconds)}</Text>
             </View>
           )}
           {props.sleep.budgetRemainingSeconds !== undefined && (
-            <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted/40 px-2 py-1.5">
+            <View class="min-w-[88px] flex-1 gap-0.5 rounded-md bg-muted-surface px-2 py-1.5">
               <Text class="text-[10px] text-muted-foreground">{t("timeline.detail.clockBudgetLeft")}</Text>
               <Text class="text-xs font-medium tabular-nums text-foreground">{formatShortDuration(props.sleep.budgetRemainingSeconds)}</Text>
             </View>
@@ -200,7 +200,7 @@ export function SleepCard(props: { id: string; sleep: ToolSleep; errorText: stri
         </View>
 
         {!!props.sleep.wokenBy && (
-          <Text class="text-[11px] text-[#b2802d] dark:text-[#d4ad67]">{wokenLabel(props.sleep.wokenBy)}</Text>
+          <Text class="text-[11px] text-warning">{wokenLabel(props.sleep.wokenBy)}</Text>
         )}
 
         {!!props.errorText && (
@@ -229,7 +229,7 @@ export function CheckpointCard(props: { id: string; checkpoint: ToolCheckpoint; 
   const statusPill = () => props.checkpoint.status ? checkpointStatusStyle(props.checkpoint.status) : null;
 
   return (
-    <View testID={`tool-checkpoint-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-checkpoint-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="notebook" size={14} class="text-primary" />
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{actionLabel()}</Text>
@@ -258,7 +258,7 @@ export function CheckpointCard(props: { id: string; checkpoint: ToolCheckpoint; 
         ) : (
           <>
             {!!props.checkpoint.goal && (
-              <View class="min-w-0 gap-0.5 rounded-md bg-muted/40 px-2.5 py-1.5">
+              <View class="min-w-0 gap-0.5 rounded-md bg-muted-surface px-2.5 py-1.5">
                 <Text class="text-[10px] font-medium text-muted-foreground">{t("timeline.detail.checkpointGoal")}</Text>
                 <Text class="text-xs leading-5 font-medium text-foreground">{props.checkpoint.goal}</Text>
               </View>
@@ -272,7 +272,7 @@ export function CheckpointCard(props: { id: string; checkpoint: ToolCheckpoint; 
                 <View class="min-w-0 gap-1">
                   {props.checkpoint.completed.map((item) => (
                     <View class="min-w-0 flex-row items-start gap-1.5">
-                      <Icon name="completed" size={13} class="mt-0.5 text-[#157347] dark:text-[#3fb950]" />
+                      <Icon name="completed" size={13} class="mt-0.5 text-success" />
                       <Text class="min-w-0 flex-1 text-xs leading-4 text-foreground">{item}</Text>
                     </View>
                   ))}
@@ -346,7 +346,7 @@ export function CompactionCard(props: {
   const pending = () => Boolean(props.loading || props.status === "running" || props.status === "pending");
 
   return (
-    <View testID={`tool-compaction-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-compaction-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="brain" size={14} class="text-muted-foreground" />
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{t("timeline.detail.compactionSummary")}</Text>

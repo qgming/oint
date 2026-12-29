@@ -19,8 +19,8 @@ export function statusTone(status: string): StatusTone {
 export function statusColor(status: string): string {
   switch (statusTone(status)) {
     case "running": return "bg-blue-500";
-    case "completed": return "bg-emerald-500";
-    case "attention": return "bg-amber-500";
+    case "completed": return "bg-success";
+    case "attention": return "bg-warning";
     case "failed": return "bg-destructive";
     case "paused": return "bg-violet-500";
     default: return "bg-muted-foreground/60";

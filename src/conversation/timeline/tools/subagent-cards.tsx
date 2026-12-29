@@ -15,7 +15,7 @@ function looksLikeLaunchReceipt(value: string): boolean {
 
 export function CapabilitiesCard(props: { id: string; capabilities: ToolCapabilities }) {
   return (
-    <View testID={`tool-capabilities-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-capabilities-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="cpu" size={14} class="text-primary" />
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{t("timeline.detail.capabilitiesTitle")}</Text>
@@ -93,7 +93,7 @@ export function DelegateListCard(props: {
 }) {
   const empty = () => !props.list.agents.length && !props.list.tasks.length;
   return (
-    <View testID={`tool-delegate-list-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-delegate-list-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="listChecks" size={14} class="text-primary" />
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{t("timeline.tool.delegateList")}</Text>
@@ -126,7 +126,7 @@ export function DelegateListCard(props: {
                       <StatusPill text={agent.status} />
                       {!!agent.id && !!props.onInspectAgent && (
                         <Button
-                          class={`h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS}`}
+                          class={`h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-hover hover:text-foreground ${FOCUS}`}
                           accessibilityLabel={t("timeline.viewExecution", { title: agent.name })}
                           onPress={() => props.onInspectAgent?.(agent.id)}
                         >
@@ -153,7 +153,7 @@ export function DelegateListCard(props: {
                         <StatusPill text={task.status} />
                         {!!task.childSessionId && !!props.onInspectAgent && (
                           <Button
-                            class={`h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS}`}
+                            class={`h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-hover hover:text-foreground ${FOCUS}`}
                             accessibilityLabel={t("timeline.viewExecution", { title: task.name || task.taskId })}
                             onPress={() => props.onInspectAgent?.(task.childSessionId)}
                           >
@@ -192,7 +192,7 @@ export function SubagentStepBody(props: {
   return (
     <View class="min-w-0 gap-2">
       {showDualSections() ? (
-        <View class="min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+        <View class="min-w-0 overflow-hidden rounded-lg border border-input bg-card">
           <View class="min-w-0 gap-1 px-2.5 py-2">
             <View class="flex-row items-center gap-1.5">
               <Icon name="send" size={11} class="text-muted-foreground" />
@@ -225,7 +225,7 @@ export function AgentSummaryCard(props: { id: string; agent: ToolAgentPresentati
     && !looksLikeLaunchReceipt(props.agent.result);
 
   return (
-    <View testID={`tool-agent-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-agent-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         {props.agent.backend ? <AgentIcon backend={props.agent.backend} size={14} /> : <Icon name="inspectorAgents" size={14} class="text-primary" />}
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">

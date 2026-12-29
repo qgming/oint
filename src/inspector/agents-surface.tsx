@@ -209,7 +209,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
     <If when={!!props.session} else={<InspectorEmptyState icon="inspectorAgents" message={text().noSession} />}>
       <If when={!!nativeAgent()}>
         <Each of={nativeAgent() ? [nativeAgent()!] : []} key={(item) => nativeSelection(item)}>{(item) => <View class="min-h-0 min-w-0 flex-1">
-          <View class="min-h-10 shrink-0 flex-row items-center border-t border-border px-2">
+          <View class="min-h-10 shrink-0 flex-row items-center px-2">
             <IconButton testID="agents-back" icon="arrowLeft" label={text().back} onPress={() => selected.set("")} />
           </View>
           <NativeTranscript agent={item()} text={text()} english={props.language === "en"} collaboration={view.state()} embedded onInspectAgent={(id) => selected.set(id)} />
@@ -230,7 +230,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
       </If>
       <If when={!nativeAgent() && !!agent()}>
         <Each of={agent() ? [agent()!] : []} key={(item) => item.id}>{() => <>
-          <View class="min-h-10 shrink-0 flex-row items-center border-t border-border px-2">
+          <View class="min-h-10 shrink-0 flex-row items-center px-2">
             <IconButton testID="agents-back" icon="arrowLeft" label={text().back} onPress={() => selected.set("")} />
           </View>
           <Scroll class="max-h-48 shrink-0" contentClass="gap-1 px-3 py-2">

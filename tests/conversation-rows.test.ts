@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
 import type { Message } from "../src/workbench";
-import { conversationRows, createConversationRows } from "../src/conversation/conversation-rows";
+import { conversationRows, createConversationRows, displayedSessionError } from "../src/conversation/conversation-rows";
 import { conversationRunStatus } from "../src/conversation/timeline/run-status";
 import { presentTool } from "../src/conversation/timeline/tool-presentation";
 import type { CollaborationState } from "../src/collaboration/types";
@@ -165,6 +165,21 @@ test("preserves earlier assistant and error blocks alongside their tool activity
   expect(rows[1]?.message.id).toBe("answer");
   expect(rows[1]?.process.map((item) => item.id)).toEqual(["progress", "read", "error"]);
   expect(rows[1]?.process.map((item) => item.text)).toEqual(["First partial answer", "Read completed", "A recoverable issue"]);
+});
+
+test("session error suppression requires a matching row in the latest turn", () => {
+  const error = "Connection dropped";
+  const failure = message("failure", "error", { turnStatus: "failed", text: error });
+  const lateTool = message("late-tool", "tool", { createdAt: 900, sequence: 3, turnId: "older", turnStartedAt: 50 });
+  const items = [failure, lateTool];
+  expect(displayedSessionError({ error, items }, conversationRows(items))).toBe(error);
+
+  const nextPrompt = message("next-prompt", "user", { createdAt: 600, sequence: 2, turnId: "next", turnStartedAt: 600 });
+  const history = [failure, nextPrompt, lateTool];
+  expect(displayedSessionError({ error, items: history }, conversationRows(history))).toBe("");
+
+  const hidden = [failure, message("reply", "assistant", { createdAt: 1, sequence: 1, turnStatus: "failed" })];
+  expect(displayedSessionError({ error, items: hidden }, conversationRows(hidden))).toBe("");
 });
 
 test("keeps earlier assistant text at its actual position while a later tool runs", () => {

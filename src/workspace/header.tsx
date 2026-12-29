@@ -4,7 +4,7 @@ import { AgentIcon, Icon, type IconName } from "../design/icons";
 import { FOCUS, IconButton } from "../design/controls";
 import { Hint } from "../design/hint";
 import { StatusDot } from "../design/status-dot";
-import { createTabOverflow, createTabReveal, TabOverflowMenu } from "../design/tab-overflow-menu";
+import { createTabOverflow, createTabReveal, TAB_SELECTED, TAB_UNSELECTED, TabOverflowMenu } from "../design/tab-overflow-menu";
 import type { AgentCatalog, Session } from "../workbench";
 import { SessionStatus, type SessionStatusProps } from "./status/session-status";
 import { truncateTabTitle } from "./tabs";
@@ -58,26 +58,26 @@ function WorkspaceTabItem(props: {
       ref={props.onRef}
       testID={`workspace-tab-item-${props.tab.id}`}
       onLayout={({ bounds }) => props.onLayoutWidth(bounds.size.width)}
-      class={`group h-7 max-w-[180px] min-w-0 shrink-0 flex-row items-center rounded-[7px] pr-1 transition-colors ${props.tab.active ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"}`}
+      class={`group h-7 max-w-[180px] min-w-0 shrink-0 flex-row items-center rounded-[7px] pr-1 transition-colors ${props.tab.active ? TAB_SELECTED : TAB_UNSELECTED}`}
     >
       <Tab
         testID={`workspace-tab-${props.tab.id}`}
         selected={props.tab.active}
         accessibilityLabel={props.tab.title}
         tooltip={<Hint text={props.tab.tooltip ?? props.tab.title} />}
-        class={`h-7 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-l-[7px] pl-2 pr-1 text-xs ${FOCUS}`}
+        class={`h-full min-w-0 flex-1 flex-row items-center gap-1.5 rounded-l-[7px] pl-2 pr-1 text-xs ${FOCUS}`}
         onPress={props.onSelect}
       >
         <WorkspaceTabIcon
           tab={props.tab}
-          dotBorderClass="border-background"
+          dotBorderClass={props.tab.active ? "border-accent" : "border-background group-hover:border-hover group-focus-within:border-hover"}
           statusTestID={`workspace-tab-status-${props.tab.id}`}
         />
         <Text class="min-w-0 flex-1 truncate text-center text-xs font-medium">{displayTitle()}</Text>
       </Tab>
       <Button
         testID={`workspace-tab-close-${props.tab.id}`}
-        class={`h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/75 transition-colors hover:bg-border/80 hover:text-foreground ${props.tab.active ? "opacity-90" : "opacity-60 group-hover:opacity-100"} ${FOCUS}`}
+        class={`h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-hover hover:text-foreground focus-visible:text-foreground ${props.tab.active ? "" : "opacity-70 group-hover:opacity-100 group-focus-within:opacity-100"} ${FOCUS}`}
         accessibilityLabel={closeLabel()}
         tooltip={<Hint text={closeLabel()} />}
         onPress={props.onClose}
@@ -113,7 +113,7 @@ export function WorkbenchHeader(props: {
   });
 
   return (
-    <TitleBar class="relative h-11 min-w-0 shrink-0">
+    <TitleBar testID="workspace-tab-strip" class="relative h-11 min-w-0 shrink-0 bg-background">
       <View class={`min-w-0 flex-1 flex-row items-center gap-1.5 pr-2 ${props.sidebarOpen ? "pl-2" : "pl-10"}`}>
         <If when={props.tabs.length > 0} else={<View class="min-w-0 flex-1" />}>
           <Scroll
@@ -151,7 +151,7 @@ export function WorkbenchHeader(props: {
             itemTestID={(id) => `workspace-tab-overflow-item-${id}`}
             label={t("workspace.tabs.allTabs")}
             items={props.tabs}
-            renderIcon={(tab) => <WorkspaceTabIcon tab={tab} dotBorderClass="border-popover" />}
+            renderIcon={(tab) => <WorkspaceTabIcon tab={tab} dotBorderClass={tab.active ? "border-accent" : "border-popover"} />}
             onSelect={(id) => {
               tabReveal.select(id, () => props.onSelectTab(id), "center");
             }}
@@ -184,7 +184,7 @@ export function EmptySessionPrompt(props: { catalog: AgentCatalog; projectName?:
       <View class="w-full max-w-[540px] items-center gap-5">
         <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" class="flex-row items-center justify-center gap-3">
           {props.catalog.backends.map((backend) => (
-            <View class="h-9 w-9 items-center justify-center rounded-xl border border-border bg-muted/50">
+            <View class="h-9 w-9 items-center justify-center rounded-xl border border-border bg-muted-surface">
               <AgentIcon backend={backend.id} size={19} />
             </View>
           ))}

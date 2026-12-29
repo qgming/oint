@@ -1,5 +1,5 @@
 import type { CollaborationState, TeamLetter } from "../collaboration/types";
-import type { Message } from "../workbench";
+import type { Message, SessionPage } from "../workbench";
 import { presentTool } from "./timeline/tool-presentation";
 import { reuseRows, sameItems, sameRecord } from "../records";
 import { utf8Bytes } from "../utf8";
@@ -14,6 +14,25 @@ export interface ConversationRow {
 }
 
 export type ConversationMessage = Message & { collaborationTitle?: string; collaborationKind?: "delegation" | "received" | "message"; collaborationAgentId?: string };
+
+export function displayedSessionError(page: Pick<SessionPage, "error" | "items">, rows: readonly ConversationRow[]): string {
+  const error = page.error?.trim();
+  if (!error) return "";
+
+  // A late tool message can belong to an earlier turn. Match only the latest turn's visible response.
+  let latest: Message | undefined;
+  for (const message of page.items) {
+    if (!latest || (message.turnStartedAt ?? message.createdAt) >= (latest.turnStartedAt ?? latest.createdAt)) {
+      latest = message;
+    }
+  }
+  if (!latest) return "";
+  const { id, turnId } = latest;
+  const displayed = rows.some(({ message }) => message.role === "error"
+    && (turnId ? message.turnId === turnId : message.id === id)
+    && message.text.trim() === error);
+  return displayed ? error : "";
+}
 
 interface TurnRows { id: string; user?: Message; activity: Message[]; last: Message }
 type CollaborationTask = CollaborationState["tasks"][number];

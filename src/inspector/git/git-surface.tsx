@@ -207,7 +207,7 @@ export function GitSurface(props: { project?: Project | null }) {
               {grouped() && !item().file.conflicted && <Button testID={"git-toggle-" + item().mode + "-" + item().file.path}
                 class="h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-accent" accessibilityLabel={item().mode === "staged" ? t("inspector.git.unstage", { path: item().file.path }) : t("inspector.git.stage", { path: item().file.path })}
                 disabled={busy()} onPress={() => view.stage(item())}>
-                <View class={`h-4 w-4 items-center justify-center rounded border ${item().mode === "staged" ? "border-primary bg-primary text-primary-foreground" : "border-input bg-background text-muted-foreground"}`}>
+                <View class={`h-4 w-4 items-center justify-center rounded border ${item().mode === "staged" ? "border-primary-fill bg-primary-fill text-primary-foreground" : "border-input bg-background text-muted-foreground"}`}>
                   {item().mode === "staged" ? <Icon name="check" size={11} /> : <Icon name="plus" size={10} />}
                 </View>
               </Button>}
@@ -244,7 +244,7 @@ export function GitSurface(props: { project?: Project | null }) {
             checked={amend()}
             disabled={busy()}
             class="flex-row items-center gap-1.5"
-            indicatorClass="h-4 w-4 items-center justify-center rounded border border-input bg-background checked:border-primary checked:bg-primary"
+            indicatorClass="h-4 w-4 items-center justify-center rounded border border-input bg-background checked:border-primary-fill checked:bg-primary-fill"
             indicator={amend() ? <Icon name="check" size={11} class="text-primary-foreground" /> : undefined}
             accessibilityLabel={t("inspector.git.amendAccessibility")}
             onChange={({ checked }) => amend.set(checked)}

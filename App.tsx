@@ -6,7 +6,7 @@ import { ConversationComposer } from "./src/conversation/conversation-composer";
 import { ApprovalPanel } from "./src/conversation/approval-panel";
 import { ConversationMessageRow } from "./src/conversation/message-row";
 import { ConversationFiles } from "./src/conversation/timeline/markdown-view";
-import { createConversationRows, type ConversationRow } from "./src/conversation/conversation-rows";
+import { createConversationRows, displayedSessionError, type ConversationRow } from "./src/conversation/conversation-rows";
 import { InspectorPanel } from "./src/inspector/inspector-panel";
 import { currentLanguage, t } from "./src/i18n";
 import { ConfirmationDialog, ProjectEditDialog, SessionRenameDialog } from "./src/navigation/edit-dialogs";
@@ -281,6 +281,15 @@ function App() {
   const activeTurnId = computed(() => page()?.activeTurnId);
   const buildRows = createConversationRows();
   const rows = computed(() => buildRows(messageItems(), activeTurnId(), collaboration(), selectedSession()));
+  const sessionPage = () => {
+    const current = page();
+    return current && current.sessionId === activeSessionTab()?.id ? current : null;
+  };
+  const displayedError = computed(() => {
+    const current = sessionPage();
+    return current?.error ? displayedSessionError(current, rows()) : "";
+  });
+  const composerError = () => error() || (displayedError() ? "" : sessionPage()?.error ?? "");
   const snapshotRows = createKeyedListSource<ConversationRow>((row) => row.key);
   const list = computed(() => snapshotRows(rows()));
   const showLatestButton = () => Boolean(page() && !followingLatest());
@@ -453,7 +462,7 @@ function App() {
           </If>
 
           <If when={!!activeSessionTab()}>
-            <View class="relative min-h-0 min-w-0 flex-1">
+            <View testID="conversation-canvas" class="relative min-h-0 min-w-0 flex-1 bg-background">
               <List each={list()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} testID="message-list" class="min-h-0 min-w-0 flex-1" contentClass="gap-6 pt-6 pb-8" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }} loadMoreAtStartThreshold={0.25}
                 onLoadMoreAtStart={() => { if (page()?.nextBefore != null && !olderLoading()) void loadOlderMessages(); }}
                 onScrollDragStart={() => { draggingMessages = true; }}
@@ -489,7 +498,7 @@ function App() {
               >
                 <Button
                   testID={showLatestButton() ? "latest-messages" : undefined}
-                  class={`h-8 w-8 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-sm transition-colors hover:bg-muted ${FOCUS}`}
+                  class={`h-8 w-8 items-center justify-center rounded-full border border-border bg-popover text-foreground shadow-sm transition-colors hover:bg-hover ${FOCUS}`}
                   accessibilityLabel={t("conversation.scrollLatest")}
                   tooltip={<Hint text={t("conversation.scrollLatest")} />}
                   onPress={() => { resetMessageScroll(); returnToLatest(); }}
@@ -517,7 +526,7 @@ function App() {
               sending={busy()}
               active={!!page()?.activeTurnId}
               configuring={busy() || configurationBusy()}
-              error={error() || page()?.error || ""}
+              error={composerError()}
               queued={queued()}
               queuePaused={queuePaused()}
               onOpenFiles={openProjectFiles}

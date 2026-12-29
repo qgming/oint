@@ -19,8 +19,8 @@ import {
 } from "../workbench";
 
 const SWITCH_CLASS = "h-5 w-9 shrink-0 rounded-full p-0.5";
-const SWITCH_TRACK = "h-5 w-9 rounded-full bg-muted checked:bg-primary";
-const SWITCH_THUMB = "h-4 w-4 rounded-full bg-background shadow-sm";
+const SWITCH_TRACK = "h-5 w-9 rounded-full bg-muted checked:bg-primary-fill";
+const SWITCH_THUMB = "h-4 w-4 rounded-full bg-background checked:bg-primary-foreground shadow-sm";
 
 function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);

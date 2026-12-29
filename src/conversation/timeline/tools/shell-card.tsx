@@ -11,7 +11,7 @@ export function ShellCard(props: {
   const outputLines = () => (props.shell.output ? lineCount(props.shell.output) : 0);
 
   return (
-    <View testID={`tool-command-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-command-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="terminal" size={13} class="text-muted-foreground" />
         <Text class="shrink-0 text-xs font-medium text-foreground">{t("timeline.detail.fullCommand")}</Text>
@@ -27,7 +27,7 @@ export function ShellCard(props: {
             class={
               "shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-3.5 font-medium " +
               (props.shell.exitCode === 0
-                ? "bg-[#157347]/12 text-[#157347] dark:bg-[#3fb950]/16 dark:text-[#3fb950]"
+                ? "bg-success/12 text-success"
                 : "bg-destructive/12 text-destructive")
             }
           >
@@ -42,7 +42,7 @@ export function ShellCard(props: {
           <View class="flex-row items-center gap-2 border-t border-border/60 bg-muted/20 px-2.5 py-1">
             <Text class="min-w-0 flex-1 text-[11px] font-medium text-muted-foreground">{t("timeline.detail.output")}</Text>
             {outputLines() > 1 && (
-              <Text class="shrink-0 rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
+              <Text class="shrink-0 rounded-full bg-muted-surface px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
                 {t("timeline.detail.linesCount", { count: outputLines() })}
               </Text>
             )}

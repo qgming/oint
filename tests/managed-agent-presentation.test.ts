@@ -75,7 +75,7 @@ test("Oint team detail normalizes only exact persisted initial wrappers for all 
 });
 
 test("Pi Oint swarm activity renders task text and opens member detail with incoming user messages", async () => {
-  const { app, model } = await openApp((model) => { model.collaborations.set("session-2", state()); });
+  const { app, model, changed } = await openApp((model) => { model.collaborations.set("session-2", state()); });
   await createProjectAndSession(app);
   const tool = message("oint_swarm", { action: "spawn", brief: "实际团队任务提示词", name: "reviewer" }, { member: state().agents[0], text: "不应显示的创建回执" });
   model.messages.set("session-2", [
@@ -96,4 +96,14 @@ test("Pi Oint swarm activity renders task text and opens member detail with inco
   await app.waitFor("text:最后真实回复");
   await app.waitFor("text:实际团队任务提示词");
   await app.waitFor("text:中途传递的真实要求");
+
+  const detail = "子智能体运行失败。";
+  model.turns.set("managed-child", { activeTurnId: null, lastStatus: "failed", error: detail });
+  model.messages.get("managed-child")!.push({
+    ...tool, id: "child-error", role: "error", sequence: 2, createdAt: 200, turnId: "failed-turn",
+    turnStartedAt: 190, turnFinishedAt: 200, turnStatus: "failed", text: detail, textBytes: new TextEncoder().encode(detail).length,
+  });
+  changed("workspace", "managed-child");
+  await app.waitFor("id:message-child-error");
+  expect(app.texts("id:composer-input-surface").join("")).not.toContain(detail);
 });

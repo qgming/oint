@@ -68,11 +68,11 @@ export function AboutSection(props: AboutSectionProps) {
   const progressValue = () => downloadPercentage(downloadProgress());
 
   return <View class="gap-3">
-    <View testID="settings-update-card" class="flex-row items-center gap-4 rounded-xl bg-muted-surface p-4">
+    <View testID="settings-update-card" class="flex-row items-center gap-4 rounded-xl bg-card p-4">
       <Image src={logo} accessibilityLabel={t("settings.update.icon")} class="h-14 w-14 shrink-0 rounded-xl" />
       <View class="min-w-0 flex-1 gap-1">
         <Text class="text-base font-semibold">Oint</Text>
-        {update() && updateStatus() !== "downloading" && updateStatus() !== "installing" ? <View testID="settings-app-version" class="self-start"><Button testID="settings-update-version" class="text-left text-xs text-primary hover:underline" accessibilityHint={t("settings.update.notesHint")} onPress={() => notesOpen.set(true)}>{versionText()}</Button></View>
+        {update() && updateStatus() !== "downloading" && updateStatus() !== "installing" ? <View testID="settings-app-version" class="self-start"><Button testID="settings-update-version" class="text-left text-xs text-link hover:underline" accessibilityHint={t("settings.update.notesHint")} onPress={() => notesOpen.set(true)}>{versionText()}</Button></View>
           : updateStatus() === "downloading" ? <View testID="settings-update-progress" role="progressbar" accessibilityLabel={t("settings.update.progress")} accessibilityValue={{ min: 0, max: 100, now: progressValue(), text: progressValue() ? `${progressValue()}%` : t("settings.update.downloadingShort") }} class="h-2 w-full max-w-64 overflow-hidden rounded-full bg-muted">
             <View class="h-full rounded-full bg-primary" style={progressValue() ? { width: `${progressValue()}%` } : { width: "35%" }} />
           </View>
@@ -100,12 +100,12 @@ export function AboutSection(props: AboutSectionProps) {
       </Button>
     </View>
 
-    {update() && <Dialog testID="settings-update-notes-modal" open={notesOpen()} accessibilityLabel={t("settings.update.notesLabel", { version: update()!.version })} onOpenChange={({ open }) => notesOpen.set(open)} class="m-auto w-[92%] max-w-[560px] gap-4 rounded-xl border border-border bg-background p-5 text-foreground shadow-xl" backdropClass="bg-black/30">
+    {update() && <Dialog testID="settings-update-notes-modal" open={notesOpen()} accessibilityLabel={t("settings.update.notesLabel", { version: update()!.version })} onOpenChange={({ open }) => notesOpen.set(open)} class="m-auto w-[92%] max-w-[560px] gap-4 rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-xl" backdropClass="bg-black/30">
       <View class="flex-row items-center gap-3">
         <View class="min-w-0 flex-1 gap-1"><Text role="header" class="text-sm font-semibold">{t("settings.update.availableTitle", { version: update()!.version })}</Text><Text class="text-[11px] text-muted-foreground">{t("settings.update.releaseNotes")}</Text></View>
         <Button testID="settings-update-notes-close" class={ICON_BUTTON} accessibilityLabel={t("settings.update.closeNotes")} onPress={() => notesOpen.set(false)}><Icon name="close" size={16} /></Button>
       </View>
-      {update()!.notes ? <Scroll testID="settings-update-notes-content" class="h-[320px] min-h-0 rounded-lg bg-muted/20" contentClass="p-3"><TextView markdown={update()!.notes!} links="open" selectable class="text-xs leading-5 text-muted-foreground" classes={{ root: "gap-2", heading1: "text-base font-semibold text-foreground", heading2: "text-sm font-semibold text-foreground", heading3: "text-[13px] font-semibold text-foreground", code: "rounded bg-muted px-1 font-mono", codeBlock: "rounded-md bg-muted p-2 font-mono text-[11px]", link: "text-primary underline" }} /></Scroll> : <Text class="text-xs leading-5 text-muted-foreground">{t("settings.update.noNotes")}</Text>}
+      {update()!.notes ? <Scroll testID="settings-update-notes-content" class="h-[320px] min-h-0 rounded-lg bg-muted-surface" contentClass="p-3"><TextView markdown={update()!.notes!} links="open" selectable class="text-xs leading-5 text-muted-foreground" classes={{ root: "gap-2", heading1: "text-base font-semibold text-foreground", heading2: "text-sm font-semibold text-foreground", heading3: "text-[13px] font-semibold text-foreground", code: "rounded bg-muted px-1 font-mono", codeBlock: "rounded-md bg-muted p-2 font-mono text-[11px]", link: "text-link underline" }} /></Scroll> : <Text class="text-xs leading-5 text-muted-foreground">{t("settings.update.noNotes")}</Text>}
       <View class="flex-row items-center justify-end gap-2">
         <Button class={QUIET_BUTTON} onPress={() => notesOpen.set(false)}>{t("settings.update.close")}</Button>
         {updateStatus() === "readyOnQuit" ? <Button testID="settings-install-update" class={PRIMARY_BUTTON + " flex-row gap-2"} disabled={!updater.canRestart()} onPress={() => { notesOpen.set(false); void updater.restart(); }}><Icon name="refresh" size={14} /><Text>{t("settings.update.restartInstall")}</Text></Button>

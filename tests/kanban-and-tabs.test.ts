@@ -1,10 +1,11 @@
-import { afterEach, expect, test } from "nsh/test";
+import { afterEach, expect, open, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
 import { applyLanguage } from "../src/i18n";
 import { computeTabOverflow } from "../src/design/tab-overflow-menu";
+import { themeTokens } from "../src/design/theme";
 import { INSPECTOR_SURFACES } from "../src/inspector/inspector-panel";
 import { parseTabs, serializeTabs, truncateTabTitle } from "../src/workspace/tabs";
-import { createProjectAndSession, openApp } from "./workbench";
+import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
 
 setLocale("zh-CN");
 afterEach(() => { applyLanguage("zh-CN"); });
@@ -60,6 +61,55 @@ test("tabs: multiple sessions open as switchable tabs in the top bar", async () 
   await app.press("id:workspace-tab-close-session:session-3");
   expect(app.shows("id:workspace-tab-session:session-3")).toBe(false);
   expect(app.shows("id:workspace-tab-session:session-2")).toBe(true);
+});
+
+test("default workspace distinguishes hover and selection in light and dark modes", async () => {
+  const app = await open("../App.tsx", { platform: "windows", width: 1180, height: 780, modules: fakeWorkbench().modules });
+  await app.waitFor("id:empty-state");
+  await createProjectAndSession(app);
+  await app.press("id:navigation-new-session-project-1");
+  await app.waitFor("id:workspace-tab-session:session-3");
+  await app.press("id:inspector-choose-files");
+  await app.press("id:inspector-add-surface");
+  await app.press("id:inspector-add-git");
+  const inactiveSession = "id:navigation-project-session-session-2";
+  const activeSession = "id:navigation-project-session-session-3";
+  const inactiveTab = "id:workspace-tab-item-session:session-2";
+  const activeTab = "id:workspace-tab-item-session:session-3";
+  const inactiveInspectorTab = "id:inspector-tab-item-files";
+  const activeInspectorTab = "id:inspector-tab-item-git";
+
+  for (const mode of ["light", "dark"] as const) {
+    await app.setColorScheme(mode);
+    const colors = themeTokens(mode, "classic");
+    expect(app.viewStyle("id:navigation-sidebar")?.backgroundColor).toBe(colors.sidebar + "ff");
+    const workspaceStrip = app.viewStyle("id:workspace-tab-strip");
+    const inspectorStrip = app.viewStyle("id:inspector-tab-strip");
+    expect(app.viewStyle("id:conversation-canvas")?.backgroundColor).toBe(colors.background + "ff");
+    expect(app.viewStyle("id:inspector-panel")?.backgroundColor).toBe(colors.background + "ff");
+    expect(workspaceStrip?.backgroundColor).toBe(colors.background + "ff");
+    expect(inspectorStrip?.backgroundColor).toBe(colors.background + "ff");
+    expect(workspaceStrip?.borderWidths).toBeFalsy();
+    expect(inspectorStrip?.borderWidths).toBeFalsy();
+
+    await app.hover(inactiveSession);
+    expect(app.viewStyle(`${inactiveSession}-row`)?.backgroundColor).toBe(colors.hover + "ff");
+    expect(app.viewStyle(`${activeSession}-row`)?.backgroundColor).toBe(colors.accent + "ff");
+    await app.hover(activeSession);
+    expect(app.viewStyle(`${inactiveSession}-row`)?.backgroundColor).toBeFalsy();
+    expect(app.viewStyle(`${activeSession}-row`)?.backgroundColor).toBe(colors.accent + "ff");
+
+    for (const [inactive, active] of [[inactiveTab, activeTab], [inactiveInspectorTab, activeInspectorTab]]) {
+      await app.hover(inactive);
+      expect(app.viewStyle(inactive)?.backgroundColor).toBe(colors.hover + "ff");
+      expect(app.viewStyle(inactive)?.borderWidths).toBeFalsy();
+      expect(app.viewStyle(active)?.backgroundColor).toBe(colors.accent + "ff");
+      expect(app.viewStyle(active)?.borderWidths).toBeFalsy();
+      await app.hover(active);
+      expect(app.viewStyle(inactive)?.backgroundColor).toBeFalsy();
+      expect(app.viewStyle(active)?.backgroundColor).toBe(colors.accent + "ff");
+    }
+  }
 });
 
 test("kanban: right-sidebar surface attaches to normal session, prompts git init, expands to center tab, and preserves main session on delete", async () => {

@@ -38,7 +38,7 @@ export function CopyButton(props: {
   return (
     <Button
       testID={props.testID}
-      class={`${buttonSize} shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${FOCUS} ${props.class ?? ""}`}
+      class={`${buttonSize} shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-hover hover:text-foreground ${FOCUS} ${props.class ?? ""}`}
       accessibilityLabel={label()}
       tooltip={<Hint text={label()} />}
       onPress={onCopy}
@@ -96,7 +96,7 @@ export function CodeBlock(props: {
   return (
     <View
       testID={props.testID}
-      class="group relative w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30"
+      class="group relative w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card"
     >
       {props.title ? (
         <View class="flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
@@ -128,13 +128,13 @@ export function DiffCodeBlock(props: { diff: ToolDiff; testID?: string }) {
   return (
     <View
       testID={props.testID}
-      class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30"
+      class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card"
     >
       <View class="flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="edit" size={13} class="text-muted-foreground" />
         <ConversationFileText testID={props.testID + "-file"} path={props.diff.path} label={props.diff.path || t("timeline.detail.output")} />
         <View class="shrink-0 flex-row items-center gap-1.5">
-          <Text class="text-[11px] font-medium tabular-nums text-[#157347] dark:text-[#3fb950]">+{props.diff.additions}</Text>
+          <Text class="text-[11px] font-medium tabular-nums text-success">+{props.diff.additions}</Text>
           <Text class="text-[11px] font-medium tabular-nums text-[#cf222e] dark:text-[#f85149]">−{props.diff.deletions}</Text>
         </View>
         <CopyButton value={patch()} class="-my-1 -mr-1" />
@@ -145,7 +145,7 @@ export function DiffCodeBlock(props: { diff: ToolDiff; testID?: string }) {
             class={
               "min-w-0 flex-row px-2 " +
               (line.kind === "added"
-                ? "bg-[#157347]/12 dark:bg-[#3fb950]/16"
+                ? "bg-success/12"
                 : line.kind === "removed"
                   ? "bg-destructive/10"
                   : "")
@@ -157,7 +157,7 @@ export function DiffCodeBlock(props: { diff: ToolDiff; testID?: string }) {
                 (line.kind === "removed"
                   ? "text-[#cf222e] dark:text-[#f85149]"
                   : line.kind === "added"
-                    ? "text-[#157347] dark:text-[#3fb950]"
+                    ? "text-success"
                     : "text-muted-foreground/70")
               }
             >

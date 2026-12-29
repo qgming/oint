@@ -83,7 +83,7 @@ export function fakeWorkbench() {
     progressResolutions: [] as { sessionId: string; source: string }[],
     progressResolutionError: "",
     approvals: new Map<string, SessionPage["approvals"]>(),
-    turns: new Map<string, { activeTurnId: string | null; lastStatus: string | null }>(),
+    turns: new Map<string, { activeTurnId: string | null; lastStatus: string | null; error?: string }>(),
     fileReads: 0,
     imageReads: 0,
     imageSource: TEST_IMAGE_SOURCE,
@@ -157,7 +157,7 @@ export function fakeWorkbench() {
       approvals: model.approvals.get(sessionId) ?? [],
       activeTurnId: turn.activeTurnId,
       lastStatus: turn.lastStatus,
-      error: null,
+      error: turn.error ?? null,
       collaborationState: collaboration ? { ...collaboration, nativeAgents: collaboration.nativeAgents ?? [] } : null,
     };
   };

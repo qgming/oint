@@ -7,10 +7,10 @@ import { t } from "../i18n";
 import { gitOverview, type GitOverview, type Project, type SessionPage } from "../workbench";
 
 const STATUS_POLL_MS = 2_500;
-const STATUS_BUTTON = "h-7 min-w-0 flex-row items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS;
+const STATUS_BUTTON = "h-7 min-w-0 flex-row items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-hover hover:text-foreground " + FOCUS;
 
 type Usage = Pick<SessionPage,
-  "tokensPerSecond" | "cacheRate" | "contextUsed" | "contextSize"
+  "tokensPerSecond" | "tokensPerSecondEstimated" | "cacheRate" | "contextUsed" | "contextSize"
   | "contextEstimated" | "inputTokens" | "outputTokens" | "cachedReadTokens" | "cachedWriteTokens"
 >;
 
@@ -29,8 +29,12 @@ function gitChangeCounts(git: GitOverview | null) {
   return { added, removed };
 }
 
-function formatted(value: number | null | undefined, suffix: string): string {
-  return value == null ? "—" : String(Math.round(value * 10) / 10) + suffix;
+function formatted(value: number | null | undefined, suffix: string, prefix = ""): string {
+  return value == null ? "—" : prefix + String(Math.round(value * 10) / 10) + suffix;
+}
+
+function outputSpeed(usage?: Usage | null): string {
+  return formatted(usage?.tokensPerSecond, " tok/s", usage?.tokensPerSecondEstimated ? "≈" : "");
 }
 
 function tokenCount(value: number | null | undefined): string {
@@ -52,6 +56,9 @@ function UsageDetails(props: { usage?: Usage | null }) {
     || usage()?.cachedReadTokens != null || usage()?.cachedWriteTokens != null;
   const hasMissing = () => usage()?.tokensPerSecond == null || usage()?.cacheRate == null
     || usage()?.contextUsed == null || usage()?.contextSize == null;
+  const speedLabel = () => usage()?.tokensPerSecond != null && usage()?.tokensPerSecondEstimated
+    ? `${t("conversation.composer.metricsThroughput")} · ${t("conversation.composer.metricsThroughputEstimated")}`
+    : t("conversation.composer.metricsThroughput");
   const contextLabel = () => usage()?.contextEstimated
     ? `${t("conversation.composer.metricsContext")} · ${t("conversation.composer.metricsContextEstimated")}`
     : t("conversation.composer.metricsContext");
@@ -59,7 +66,7 @@ function UsageDetails(props: { usage?: Usage | null }) {
     <View testID="composer-api-metrics-popover" class="gap-2.5 px-3.5 py-3" style={{ width: 280 }}>
       <Text class="text-sm font-medium text-foreground">{t("conversation.composer.metricsTitle")}</Text>
       <View class="gap-1.5">
-        <UsageRow label={t("conversation.composer.metricsThroughput")} value={formatted(usage()?.tokensPerSecond, " tok/s")} />
+        <UsageRow testID="composer-api-speed-detail" label={speedLabel()} value={outputSpeed(usage())} />
         <UsageRow label={t("conversation.composer.metricsCacheRate")} value={formatted(usage()?.cacheRate, "%")} />
         <UsageRow testID="composer-context-usage-detail" label={contextLabel()} value={tokenCount(usage()?.contextUsed) + " / " + tokenCount(usage()?.contextSize)} />
       </View>
@@ -89,7 +96,6 @@ export function ComposerWorkspaceStatus(props: {
   const git = computed(() => gitResult().projectId === projectId() ? gitResult().overview : null);
   const changes = computed(() => gitChangeCounts(git()));
   const branch = () => git()?.detached ? "HEAD" : git()?.branch || "HEAD";
-  const speed = () => formatted(props.telemetry?.tokensPerSecond, " tok/s");
   const cache = () => formatted(props.telemetry?.cacheRate, "%");
   const context = () => {
     const used = props.telemetry?.contextUsed;
@@ -114,7 +120,7 @@ export function ComposerWorkspaceStatus(props: {
   });
 
   return (
-    <View testID="composer-workspace-status" class="mx-4 min-h-8 min-w-0 flex-row items-center justify-between gap-1 rounded-b-2xl bg-card px-2.5 dark:bg-muted">
+    <View testID="composer-workspace-status" class="mx-4 min-h-8 min-w-0 flex-row items-center justify-between gap-1 rounded-b-2xl bg-composer-status px-2.5">
       <View class="min-w-0 flex-1 flex-row items-center">
         <If when={props.project?.path}>
           <Button testID="composer-project-folder"
@@ -135,7 +141,7 @@ export function ComposerWorkspaceStatus(props: {
             <Text testID="composer-git-branch" class="min-w-0 shrink truncate text-xs">{branch()}</Text>
             {(changes().added > 0 || changes().removed > 0) && (
               <View testID="composer-git-diff" class="shrink-0 flex-row items-center gap-1">
-                <Text class="text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400">+{changes().added}</Text>
+                <Text class="text-[11px] tabular-nums text-success">+{changes().added}</Text>
                 <Text class="text-[11px] tabular-nums text-destructive">−{changes().removed}</Text>
               </View>
             )}
@@ -156,7 +162,7 @@ export function ComposerWorkspaceStatus(props: {
             tooltip={<Hint text={t("conversation.composer.metricsLabel")} />}>
             <View class="flex-row items-center gap-1">
               <Icon name="activity" size={13} />
-              <Text testID="composer-api-speed" class="text-xs tabular-nums">{speed()}</Text>
+              <Text testID="composer-api-speed" class="text-xs tabular-nums">{outputSpeed(props.telemetry)}</Text>
             </View>
             <View class="flex-row items-center gap-1">
               <Icon name="database" size={13} />

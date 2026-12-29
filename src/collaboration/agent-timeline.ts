@@ -6,7 +6,8 @@ import { t } from "../i18n";
 export function createAgentTimeline(session: () => string) {
   const page = signal<MessageWindow | null>(null);
   const loading = signal(false);
-  const error = signal("");
+  const loadError = signal("");
+  const error = () => loadError() || page()?.error || "";
   let selected = "";
   let request = 0;
   let pending = false;
@@ -56,13 +57,13 @@ export function createAgentTimeline(session: () => string) {
       }
       batch(() => {
         page.set(older && current ? olderWindow(current, next) : latestWindow(next, current));
-        error.set(next.error ?? "");
+        loadError.set("");
       });
       loadOlderNext = draining && next.nextBefore != null;
       if (draining && !loadOlderNext) draining = false;
     } catch (reason) {
       if (!disposed && token === request) {
-        error.set(reason instanceof Error ? reason.message : String(reason));
+        loadError.set(reason instanceof Error ? reason.message : String(reason));
         draining = false;
         loadOlderNext = false;
       }
@@ -95,10 +96,10 @@ export function createAgentTimeline(session: () => string) {
       batch(() => {
         page.set(null);
         loading.set(false);
-        error.set("");
+        loadError.set("");
       });
       if (pending) dirty = true; else void load();
     });
   });
-  return { page, loading, error, refresh: () => load(), loadOlder: () => load(true) };
+  return { page, loading, error, loadError, refresh: () => load(), loadOlder: () => load(true) };
 }

@@ -9,7 +9,7 @@ import { activeDelegation, descendantNativeAgents, reconcileCollaborationState, 
 import { ApprovalPanel } from "../conversation/approval-panel";
 import { MAX_TOTAL_ATTACHMENT_BYTES, pasteAttachments, pickAttachments, pickImageAttachments } from "../conversation/attachments";
 import { ConversationComposer } from "../conversation/conversation-composer";
-import { createConversationRows, type ConversationRow } from "../conversation/conversation-rows";
+import { createConversationRows, displayedSessionError, type ConversationRow } from "../conversation/conversation-rows";
 import { ConversationMessageRow } from "../conversation/message-row";
 import { FOCUS, QUIET_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
@@ -168,6 +168,12 @@ export function ManagedAgentDetailTab(props: {
   const approvals = computed(() => timeline.page()?.approvals ?? []);
   const buildRows = createConversationRows();
   const conversation = computed(() => buildRows(messageItems(), activeTurnId() || null, detailCollaboration(), props.agentId));
+  const composerError = () => {
+    const page = timeline.page();
+    const current = page?.sessionId === props.agentId ? page : null;
+    const displayedError = current?.error ? displayedSessionError(current, conversation()) : "";
+    return actionError() || timeline.loadError() || (displayedError ? "" : current?.error ?? "");
+  };
   const snapshotRows = createKeyedListSource<ConversationRow>((row) => row.key);
   const conversationList = computed(() => snapshotRows(conversation()));
   const showLatestButton = computed(() => conversation().length > 0 && !followingLatest());
@@ -565,7 +571,7 @@ export function ManagedAgentDetailTab(props: {
         sending={sending()}
         active={!!activeTurnId()}
         configuring={sending() || configuring()}
-        error={actionError() || timeline.error()}
+        error={composerError()}
         queued={queued()}
         queuePaused={queuePaused()}
         onOpenFiles={props.onOpenFiles}

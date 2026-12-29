@@ -3,7 +3,12 @@ use super::*;
 impl Protocol {
     // Pi messages do not always expose an ID. Keep a generated source until the
     // next message_start, and remember a native ID supplied only by later frames.
-    fn pi_message_source(&mut self, message: &Value, start: bool) -> Option<String> {
+    fn pi_message_source(
+        &mut self,
+        message: &Value,
+        start: bool,
+        out: &mut ProtocolOutput,
+    ) -> Option<String> {
         let native_id = string(message, "id").filter(|id| !id.is_empty());
         let active = self.active.as_mut()?;
         if let Some(native_id) = native_id {
@@ -32,6 +37,11 @@ impl Protocol {
         active.pi_message_id = native_id.map(str::to_owned);
         active.has_text = false;
         active.has_reasoning = false;
+        if start {
+            active.pi_last_usage = None;
+            active.pi_usage_message_id = None;
+            out.events.push(NativeEvent::ModelResponseStarted);
+        }
         Some(source)
     }
 
@@ -197,11 +207,7 @@ impl Protocol {
             "message_start" => {
                 let message = &value["message"];
                 if string(message, "role").is_none_or(|role| role == "assistant") {
-                    if let Some(active) = self.active.as_mut() {
-                        active.pi_last_usage = None;
-                        active.pi_usage_message_id = None;
-                    }
-                    self.pi_message_source(message, true);
+                    self.pi_message_source(message, true, &mut out);
                 }
             }
             "message_update" => {
@@ -211,7 +217,7 @@ impl Protocol {
                 {
                     active.pi_last_usage = Some(usage.clone());
                 }
-                let source = self.pi_message_source(&value["message"], false);
+                let source = self.pi_message_source(&value["message"], false, &mut out);
                 if source.as_ref().is_some_and(|source| {
                     self.active
                         .as_ref()
@@ -253,7 +259,7 @@ impl Protocol {
             }
             "message_end" if string(&value["message"], "role") == Some("assistant") => {
                 let message = &value["message"];
-                let source = self.pi_message_source(message, false);
+                let source = self.pi_message_source(message, false, &mut out);
                 let usage_key = string(message, "id")
                     .map(str::to_owned)
                     .or_else(|| source.clone());

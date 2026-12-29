@@ -1,9 +1,9 @@
 import { cleanup, effect, linkedSignal, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button, Menu, Tab, Tabs, TitleBar } from "nsh/base";
 import { Icon, type IconName } from "../design/icons";
-import { IconButton, ICON_BUTTON, MENU as MENU_POPUP } from "../design/controls";
+import { FOCUS, IconButton, ICON_BUTTON, MENU as MENU_POPUP } from "../design/controls";
 import { ActionMenuItem } from "../design/action-menu";
-import { createTabOverflow, createTabReveal, TabOverflowMenu } from "../design/tab-overflow-menu";
+import { createTabOverflow, createTabReveal, TAB_SELECTED, TAB_UNSELECTED, TabOverflowMenu } from "../design/tab-overflow-menu";
 import type { CollaborationAgent } from "../collaboration/types";
 import type { NativeAgent } from "../collaboration/native/types";
 import type { DirectoryPage, KanbanBoard, Project, Session } from "../workbench";
@@ -123,15 +123,16 @@ function InspectorTabItem(props: {
   return (
     <View
       ref={props.onRef}
+      testID={`inspector-tab-item-${props.id}`}
       onLayout={({ bounds }) => props.onLayoutWidth(bounds.size.width)}
-      class={`group relative h-7 max-w-[168px] min-w-0 shrink-0 flex-row items-center rounded-[7px] transition-colors ${props.active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+      class={`group relative h-7 max-w-[168px] min-w-0 shrink-0 flex-row items-center rounded-[7px] transition-colors ${props.active ? TAB_SELECTED : TAB_UNSELECTED}`}
     >
       <Tab
         testID={`inspector-tab-${props.id}`}
         selected={props.active}
         accessibilityLabel={props.label}
         tooltip={<Hint text={props.label} />}
-        class="h-7 min-w-0 flex-row items-center gap-1.5 rounded-[7px] px-2 text-xs focus-visible:bg-accent"
+        class={"h-full min-w-0 flex-row items-center gap-1.5 rounded-[7px] px-2 text-xs " + FOCUS}
         onPress={props.onSelect}
       >
         <View class="h-4 w-4 shrink-0 items-center justify-center opacity-100 group-hover:opacity-0 group-focus-within:opacity-0">
@@ -141,7 +142,7 @@ function InspectorTabItem(props: {
       </Tab>
       <Button
         testID={`inspector-close-${props.id}`}
-        class="absolute top-1 left-1.5 h-5 w-5 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-border/80 hover:text-foreground focus-visible:bg-border/80 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+        class={"absolute top-1 left-1.5 h-5 w-5 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-hover hover:text-foreground focus-visible:bg-hover focus-visible:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 " + FOCUS}
         accessibilityLabel={props.closeLabel}
         tooltip={<Hint text={props.closeLabel} />}
         onPress={props.onClose}
@@ -277,7 +278,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
         }
       }}
     >
-      <TitleBar class="h-11 min-w-0 shrink-0">
+      <TitleBar testID={props.open() ? "inspector-tab-strip" : undefined} class="h-11 min-w-0 shrink-0 bg-background">
         <View testID={props.open() ? "inspector-header" : undefined} class="min-w-0 flex-1 flex-row items-center gap-1 px-2">
           <View
             class="min-w-0 flex-1 flex-row items-center gap-1"
@@ -403,7 +404,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   testID={`inspector-choose-${surface()}`}
                   disabled={!supported(surface())}
                   tooltip={<Hint text={supported(surface()) ? undefined : text().unavailable} />}
-                  class="min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
+                  class={"min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-hover focus-visible:bg-hover disabled:opacity-50 " + FOCUS}
                   onPress={() => choose(surface())}
                 >
                   <SurfaceIcon surface={surface()} size={18} />
@@ -414,7 +415,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
             </Each>
             <Button
               testID="inspector-choose-terminal"
-              class="min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-muted focus-visible:bg-muted"
+              class={"min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-hover focus-visible:bg-hover " + FOCUS}
               onPress={openTerminal}
             >
               <Icon name="inspectorTerminal" size={18} />

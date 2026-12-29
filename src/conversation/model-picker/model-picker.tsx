@@ -35,7 +35,7 @@ export function ModelPicker(props: ModelPickerProps) {
       trigger={
         <Button
           testID="session-model"
-          class="h-7 max-w-[232px] flex-row items-center gap-1.5 rounded-md px-2 text-xs hover:bg-accent focus-visible:bg-accent disabled:opacity-40"
+          class="h-7 max-w-[232px] flex-row items-center gap-1.5 rounded-md px-2 text-xs hover:bg-hover focus-visible:bg-hover disabled:opacity-40"
           accessibilityLabel={t("conversation.model.select")}
           tooltip={<Hint text={triggerTooltip()} />}
           disabled={props.disabled || props.saving}
@@ -61,7 +61,7 @@ export function ModelPicker(props: ModelPickerProps) {
               <View class="items-center justify-center">
                 <Button
                   testID={`session-backend-choice-${item.id}`}
-                  class={`h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[7px] hover:bg-accent focus-visible:bg-accent disabled:opacity-30 ${active ? "bg-accent" : ""}`}
+                  class={`h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[7px] hover:bg-hover focus-visible:bg-hover disabled:opacity-30 ${active ? "bg-accent" : ""}`}
                   selected={active}
                   disabled={!item.enabled || !item.available || props.disabled || props.saving}
                   accessibilityLabel={backendLabel(item.id)}
@@ -97,7 +97,7 @@ export function ModelPicker(props: ModelPickerProps) {
               <Text class="text-[11px] leading-4 text-destructive">{picker.native.error()}</Text>
               <Button
                 testID="model-retry"
-                class="h-7 flex-row items-center gap-1.5 self-start rounded-md px-2 text-xs hover:bg-accent focus-visible:bg-accent"
+                class="h-7 flex-row items-center gap-1.5 self-start rounded-md px-2 text-xs hover:bg-hover focus-visible:bg-hover"
                 disabled={picker.native.pending()}
                 onPress={() => { void picker.native.refresh(); }}
               >
@@ -111,7 +111,7 @@ export function ModelPicker(props: ModelPickerProps) {
               {(item) => (
                 <Button
                   testID={`model-choice-${item().id}`}
-                  class="min-h-8 flex-row items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent disabled:opacity-40"
+                  class="min-h-8 flex-row items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs hover:bg-hover focus-visible:bg-hover disabled:opacity-40"
                   selected={picker.chosen(item().id)}
                   disabled={picker.blocked() || item().disabled}
                   tooltip={<Hint text={item().description || item().label} />}
@@ -139,7 +139,7 @@ export function ModelPicker(props: ModelPickerProps) {
       <View testID="model-picker-footer" class="min-h-[44px] shrink-0 flex-row items-center gap-2 border-t border-border px-3 py-1.5">
         <Button
           testID="model-refresh"
-          class="h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent disabled:opacity-40"
+          class="h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover focus-visible:bg-hover disabled:opacity-40"
           accessibilityLabel={t("conversation.model.refresh")}
           tooltip={<Hint text={t("conversation.model.refresh")} />}
           disabled={picker.native.pending() || !picker.available()}
@@ -150,7 +150,7 @@ export function ModelPicker(props: ModelPickerProps) {
         <View class="min-w-0 flex-1" />
         <Button
           testID="model-dismiss"
-          class="h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent"
+          class="h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover focus-visible:bg-hover"
           accessibilityLabel={t("conversation.model.close")}
           tooltip={<Hint text={t("conversation.model.closeHint")} />}
           onPress={() => picker.setOpen(false)}

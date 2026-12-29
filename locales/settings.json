@@ -229,12 +229,12 @@
       "showMore": { "en": "Show more conversations", "zh-CN": "显示更多会话" }
     },
     "theme": {
-      "title": { "en": "Color style", "zh-CN": "配色样式" },
-      "hint": { "en": "Choose an accent palette for the current light or dark mode.", "zh-CN": "为当前浅色或深色模式选择界面配色方案。" },
-      "classic": { "en": "Classic gray", "zh-CN": "经典灰" },
-      "blue": { "en": "Misty blue", "zh-CN": "雾蓝" },
-      "green": { "en": "Pine green", "zh-CN": "松绿" },
-      "sand": { "en": "Warm sand", "zh-CN": "暖砂" }
+      "title": { "en": "Color theme", "zh-CN": "界面配色" },
+      "hint": { "en": "Light and dark modes remember separate themes.", "zh-CN": "浅色和深色模式分别记住各自的配色。" },
+      "classic": { "en": "Default", "zh-CN": "默认" },
+      "blue": { "en": "Blue Ink", "zh-CN": "蓝墨" },
+      "green": { "en": "Black Vinyl", "zh-CN": "黑胶" },
+      "sand": { "en": "Terracotta", "zh-CN": "陶土" }
     },
     "backend": {
       "notFound": { "en": "The saved CLI is missing from the result. Detect again.", "zh-CN": "保存结果中未找到此 CLI，请重新检测。" },

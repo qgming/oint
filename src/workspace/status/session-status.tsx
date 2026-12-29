@@ -24,10 +24,10 @@ function formatCompactDuration(seconds: number): string {
 
 function persistentBadge(state: PersistentStatus): { label: string; cls: string } {
   if (state.sleeping) {
-    return { label: t("workspace.status.persistentSleeping"), cls: "bg-[#b2802d]/15 text-[#b2802d] dark:text-[#d4ad67]" };
+    return { label: t("workspace.status.persistentSleeping"), cls: "bg-warning/15 text-warning" };
   }
   if (state.active) {
-    return { label: t("workspace.status.persistentActive"), cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" };
+    return { label: t("workspace.status.persistentActive"), cls: "bg-success/15 text-success" };
   }
   return { label: t("workspace.status.persistentStandby"), cls: "bg-muted text-muted-foreground" };
 }
@@ -35,13 +35,13 @@ function persistentBadge(state: PersistentStatus): { label: string; cls: string 
 function checkpointStatusMeta(status: string): { label: string; tone: string } {
   const normalized = status.trim().toLowerCase();
   if (normalized === "completed" || normalized === "done") {
-    return { label: t("workspace.status.checkpointStatusCompleted"), tone: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" };
+    return { label: t("workspace.status.checkpointStatusCompleted"), tone: "bg-success/15 text-success" };
   }
   if (normalized === "blocked" || normalized === "failed") {
     return { label: t("workspace.status.checkpointStatusBlocked"), tone: "bg-destructive/15 text-destructive" };
   }
   if (normalized === "waiting" || normalized === "paused") {
-    return { label: t("workspace.status.checkpointStatusWaiting"), tone: "bg-[#b2802d]/15 text-[#b2802d] dark:text-[#d4ad67]" };
+    return { label: t("workspace.status.checkpointStatusWaiting"), tone: "bg-warning/15 text-warning" };
   }
   return { label: t("workspace.status.checkpointStatusInProgress"), tone: "bg-primary/12 text-primary" };
 }
@@ -53,14 +53,14 @@ function PersistentStatusCard(props: { state: PersistentStatus }) {
   const cpStatus = () => checkpoint() ? checkpointStatusMeta(checkpoint()!.status) : null;
 
   return (
-    <View testID="session-status-persistent" class="mx-1 min-w-0 gap-1.5 rounded-lg border border-border/80 bg-card/60 p-2 dark:bg-input/25">
+    <View testID="session-status-persistent" class="mx-1 min-w-0 gap-1.5 rounded-lg border border-border/80 bg-card p-2">
       <View class="h-1 w-full overflow-hidden rounded-full bg-muted">
         <View class="h-full rounded-full bg-primary/80" style={{ width: `${Math.max(usedRatio(), props.state.active ? 2 : 0)}%` }} />
       </View>
 
       <View class="min-w-0 flex-row flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
         <View class="min-w-0 flex-row items-center gap-1.5">
-          <Icon name={props.state.sleeping ? "clock3" : "clock"} size={12} class={props.state.sleeping ? "text-[#b2802d] dark:text-[#d4ad67]" : "text-primary"} />
+          <Icon name={props.state.sleeping ? "clock3" : "clock"} size={12} class={props.state.sleeping ? "text-warning" : "text-primary"} />
           <Text class="text-[11px] tabular-nums text-muted-foreground">
             {t("workspace.status.persistentElapsed", { duration: formatCompactDuration(props.state.sessionElapsedSeconds) })}
             {" · "}
@@ -75,8 +75,8 @@ function PersistentStatusCard(props: { state: PersistentStatus }) {
       </View>
 
       {props.state.sleeping && (
-        <View testID="session-status-persistent-sleep" class="min-w-0 gap-0.5 rounded-md bg-[#b2802d]/10 px-2 py-1">
-          <Text class="text-[11px] font-medium tabular-nums text-[#b2802d] dark:text-[#d4ad67]">
+        <View testID="session-status-persistent-sleep" class="min-w-0 gap-0.5 rounded-md bg-warning/10 px-2 py-1">
+          <Text class="text-[11px] font-medium tabular-nums text-warning">
             {t("workspace.status.persistentSleepRemaining", { duration: formatCompactDuration(props.state.sleepRemainingSeconds) })}
           </Text>
           {!!props.state.sleepReason && (
@@ -139,7 +139,7 @@ function ProgressConflict(props: { view: ReturnType<typeof createStatusView> }) 
 
 function StatusTodoList(props: { items: SessionTodoItem[] }) {
   return (
-    <View testID="session-status-todos-list" class="mx-1 min-w-0 gap-1.5 rounded-lg border border-border/80 bg-card/60 px-2 py-1.5 dark:bg-input/25">
+    <View testID="session-status-todos-list" class="mx-1 min-w-0 gap-1.5 rounded-lg border border-border/80 bg-card px-2 py-1.5">
       <Each of={props.items} key={(item) => item.id}>{(item) => {
         const completed = () => item().status === "completed";
         const inProgress = () => item().status === "in_progress";
@@ -241,7 +241,7 @@ export function SessionStatus(props: SessionStatusProps) {
     if (!value && reason === "focus") return;
     open.set(value);
   }} placement="bottom" align="end" offset={12} margin={12}
-    popupClass="w-[292px] rounded-xl border border-border bg-sidebar p-1.5 text-foreground shadow-xl"
+    popupClass="w-[292px] rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
     trigger={
       <Button
         testID="session-status"
@@ -273,7 +273,7 @@ export function SessionStatus(props: SessionStatusProps) {
       </View></If>
       <If when={!!view.persistent()?.checkpointConflict}><ProgressConflict view={view} /></If>
       <If when={agents().length > 0}><View class="mt-1">
-        <View class="mb-1 min-h-6 flex-row items-center px-1.5"><Text class="min-w-0 flex-1 text-[11px] text-muted-foreground">{text.agents} · {running() ? t("workspace.status.runningCount", { count: running() }) : t("workspace.status.totalCount", { count: agents().length })}</Text><Button testID="session-status-all-agents" class="h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:bg-accent" accessibilityLabel={t("workspace.status.showAllAgents")} onPress={() => click(() => props.onOpenAgents())}><Icon name="more" size={14} /></Button></View>
+        <View class="mb-1 min-h-6 flex-row items-center px-1.5"><Text class="min-w-0 flex-1 text-[11px] text-muted-foreground">{text.agents} · {running() ? t("workspace.status.runningCount", { count: running() }) : t("workspace.status.totalCount", { count: agents().length })}</Text><Button testID="session-status-all-agents" class="h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-hover focus-visible:bg-hover" accessibilityLabel={t("workspace.status.showAllAgents")} onPress={() => click(() => props.onOpenAgents())}><Icon name="more" size={14} /></Button></View>
         <Scroll class="max-h-56"><Each of={agents()} key={(agent) => agent.selection}>{(agent) => <StatusAgentRow agent={agent()} now={now()} onPress={() => click(() => agent().member ? props.onOpenTeam() : props.onOpenAgents(agent().selection))} />}</Each></Scroll>
       </View></If>
       <If when={view.loaded() && !hasAnyContent()}>

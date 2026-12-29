@@ -68,8 +68,8 @@ const APPEARANCES = [
   { id: "dark", label: "settings.appearance.dark", icon: "moon" },
   { id: "system", label: "settings.appearance.system", icon: "monitor" },
 ] as const satisfies readonly { id: SettingsAppearance; label: TranslationKey; icon: IconName }[];
-const POPUP = "rounded-lg border border-border bg-background p-1 text-foreground shadow-lg";
-const OPTION = `h-9 flex-row items-center rounded-md px-3 text-left text-sm hover:bg-accent disabled:opacity-40 ${FOCUS}`;
+const POPUP = "rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg";
+const OPTION = `h-9 flex-row items-center rounded-md px-3 text-left text-sm hover:bg-hover disabled:opacity-40 ${FOCUS}`;
 export function SettingsDialog(props: SettingsDialogProps) {
   const page = signal<SettingsPage>(props.initialPage ?? "general");
   const catalog = signal<AgentCatalog>(props.catalog ?? EMPTY_CATALOG);
@@ -319,44 +319,44 @@ export function SettingsDialog(props: SettingsDialogProps) {
     closeOnEscape={!dirty() && !working()} closeOnBackdropPress={!dirty() && !working()}
     closeOnSwipe={!dirty() && !working()} onCancel={() => { if (dirty() && !working()) discardPrompt.set(true); }}
     onOpenChange={({ open }) => props.onOpenChange(open)} backdropClass="bg-black/30"
-    class="m-auto h-[86%] max-h-[640px] w-[92%] max-w-[880px] overflow-hidden rounded-2xl border border-border bg-background text-foreground shadow-xl">
+    class="m-auto h-[86%] max-h-[640px] w-[92%] max-w-[880px] overflow-hidden rounded-2xl border border-border bg-settings-surface text-foreground shadow-xl">
     <View class="min-h-0 flex-1 flex-row">
-      <View class="w-[200px] shrink-0 bg-sidebar max-md:w-[156px]">
+      <View testID="settings-sidebar" class="w-[200px] shrink-0 border-r border-border bg-sidebar text-sidebar-foreground max-md:w-[156px]">
         <View class="h-[60px] justify-center px-5"><Text role="header" class="text-[17px] font-semibold">{t("settings.title")}</Text></View>
         <Scroll class="min-h-0 flex-1" contentClass="px-2 pb-3">
           <Tabs orientation="vertical" accessibilityLabel={t("settings.tabsLabel")} class="gap-0.5">
             {PAGES.map((item) => <Tab testID={`settings-tab-${item.id}`} accessibilityLabel={t(item.label)} selected={page() === item.id}
-              class={`group min-h-8 flex-row items-center gap-2 rounded-lg px-3 py-2 text-muted-foreground hover:bg-accent hover:text-foreground selected:bg-accent selected:text-foreground ${FOCUS}`}
+              class={`min-h-8 flex-row items-center gap-2 rounded-lg px-3 py-2 ${page() === item.id ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-hover hover:text-foreground"} ${FOCUS}`}
               onPress={() => selectPage(item.id)}><Icon name={item.icon} size={16} /><Text class="text-[13px]">{t(item.label)}</Text></Tab>)}
           </Tabs>
         </Scroll>
         <Text class="px-5 pb-4 text-[11px] text-muted-foreground">Oint</Text>
       </View>
-      <View class="min-h-0 min-w-0 flex-1">
+      <View testID="settings-content" class="min-h-0 min-w-0 flex-1 bg-settings-surface">
         <View class="h-[60px] shrink-0 flex-row items-center gap-3 px-5">
           <Text role="header" class="flex-1 text-[17px] font-semibold">{t(PAGES.find((item) => item.id === page())!.label)}</Text>
-          <Button testID="settings-close" accessibilityLabel={t("settings.close")} disabled={working()} class={`h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={close}><Icon name="close" size={16} /></Button>
+          <Button testID="settings-close" accessibilityLabel={t("settings.close")} disabled={working()} class={`h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={close}><Icon name="close" size={16} /></Button>
         </View>
         <Scroll ref={body} testID="settings-body" class="min-h-0 flex-1" contentClass="px-5 pb-6">
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.general")} testID="settings-page-general" style={{ display: page() === "general" ? "flex" : "none" }}>
             <Text testID="settings-general-appearance" class="mb-1 text-xs text-muted-foreground">{t("settings.general.appearance")}</Text>
             <View class="gap-3">
-              <View testID="settings-appearance-card" class="rounded-xl bg-muted-surface px-4 py-1">
+              <View testID="settings-appearance-card" class="rounded-xl bg-card px-4 py-1">
                 <SettingRow label={t("settings.general.theme")} description={t("settings.general.themeHint")}>
-                  <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted p-1">
+                  <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted-surface p-1">
                     {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={t(item.label)} selected={appearance() === item.id} disabled={preferenceDisabled()}
-                      class={`group min-h-8 flex-row items-center gap-1.5 rounded-full px-3 text-muted-foreground selected:bg-background selected:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
+                      class={`min-h-8 flex-row items-center gap-1.5 rounded-full px-3 ${appearance() === item.id ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-hover hover:text-foreground"} disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
                       <Icon name={item.icon} size={13} /><Text class="text-xs">{t(item.label)}</Text>
                     </Tab>)}
                   </Tabs>
                 </SettingRow>
               </View>
-              <View testID="settings-theme-style-card" class="rounded-xl bg-muted-surface px-4 py-3">
+              <View testID="settings-theme-style-card" class="rounded-xl bg-card px-4 py-3">
                 <ThemePicker value={styles()} disabled={preferenceDisabled()} onChange={chooseStyle} />
               </View>
             </View>
             <Text testID="settings-general-language" class="mb-1 mt-5 text-xs text-muted-foreground">{t("settings.general.language")}</Text>
-            <View testID="settings-language-card" class="rounded-xl bg-muted-surface px-4 py-1">
+            <View testID="settings-language-card" class="rounded-xl bg-card px-4 py-1">
               <SettingRow label={t("settings.general.languageDisplay")} description={t("settings.general.languageHint")}>
                 <Select testID="settings-language" accessibilityLabel={t("settings.general.language")} class="w-[180px]" value={language()} items={(["system", "zh-CN", "en"] as const).map((value) => ({ value, title: languageLabel(value) }))} disabled={preferenceDisabled()}
                   onChange={({ value }) => { if (value === "system" || value === "zh-CN" || value === "en") chooseLanguage(value); }}
@@ -368,7 +368,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
           </View>
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.cli")} testID="settings-page-cli" style={{ display: page() === "cli" ? "flex" : "none" }}>
             <View class="gap-3">
-              <View testID="settings-defaults-card" class="rounded-xl bg-muted-surface px-4 py-1">
+              <View testID="settings-defaults-card" class="rounded-xl bg-card px-4 py-1">
                 <SettingRow label={t("settings.cli.defaultCli")} description={t("settings.cli.defaultCliHint")}>
                   <Select testID="default-backend" accessibilityLabel={t("settings.cli.defaultCli")} class="w-[224px]" value={backendDraft()} items={backendChoices(catalog())} disabled={catalogBusy() || !catalogReady()}
                     onChange={({ value }) => { if (value) { backendDraft.set(value); void saveDefaults(value, permissionDraft()); } }}
@@ -377,7 +377,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 </SettingRow>
                 {catalogReady() && !catalog().backends.some((backend) => backend.id === backendDraft() && backend.enabled && backend.available) && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{t("settings.cli.unavailable")}</Text>}
               </View>
-              <View testID="settings-default-permission-card" class="rounded-xl bg-muted-surface px-4 py-1">
+              <View testID="settings-default-permission-card" class="rounded-xl bg-card px-4 py-1">
                 <SettingRow label={t("settings.cli.defaultPermission")} description={t("settings.cli.defaultPermissionHint")}>
                   <Select testID="default-permission" accessibilityLabel={t("settings.cli.defaultPermissionLabel")} class="w-[224px]" value={permissionDraft()} items={PERMISSION_MODES.map((mode) => ({ value: mode.id, title: permissionLabel(mode.id) }))} disabled={catalogBusy() || !catalogReady()}
                     onChange={({ value }) => { if (value) { permissionDraft.set(value); void saveDefaults(backendDraft(), value); } }}
@@ -442,7 +442,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
               {!!archiveError() && <Text role="alert" class="mb-3 text-xs text-destructive">{archiveError()}</Text>}
               {!!archiveSaved() && <Text accessibilityLiveRegion="polite" class="mb-3 text-xs text-muted-foreground">{archiveSaved()}</Text>}
               <Each of={archived().slice(0, archiveLimit())} key={(session) => session.id}>
-                {(session) => <View testID={`settings-archived-${session().id}`} class="mb-2 flex-row items-center gap-3 rounded-xl bg-muted-surface p-3">
+                {(session) => <View testID={`settings-archived-${session().id}`} class="mb-2 flex-row items-center gap-3 rounded-xl bg-card p-3">
                   <AgentIcon backend={session().backend} size={18} />
                   <View class="min-w-0 flex-1 gap-1"><Text class="text-[13px] font-medium line-clamp-1">{session().title}</Text><Text class="text-[11px] text-muted-foreground line-clamp-1">{props.projects?.find((project) => project.id === session().projectId)?.name ?? t("settings.archive.noProject")} · {archiveDate(session().updatedAt)}</Text></View>
                   <View class="flex-row flex-wrap justify-end gap-1">

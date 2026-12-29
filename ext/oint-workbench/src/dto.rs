@@ -400,6 +400,7 @@ pub struct SessionPage {
     pub error: Option<String>,
     pub collaboration_state: Option<crate::collaboration_dto::CollaborationStateView>,
     pub tokens_per_second: Option<f64>,
+    pub tokens_per_second_estimated: Option<bool>,
     pub cache_rate: Option<f64>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,

@@ -122,13 +122,13 @@ export function kanbanActionLabel(action: string): string {
 export function statusPillTone(status: string): string {
   const normalized = status.trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (["completed", "done", "ready", "success", "succeeded", "active", "merged", "ok"].includes(normalized)) {
-    return "bg-[#157347]/12 text-[#157347] dark:bg-[#3fb950]/16 dark:text-[#3fb950]";
+    return "bg-success/12 text-success";
   }
   if (["error", "failed", "blocked", "unavailable", "denied", "rejected", "merge_conflict"].includes(normalized)) {
     return "bg-destructive/12 text-destructive";
   }
   if (["paused", "waiting", "queued", "pending", "woken", "degraded", "disabled", "awaiting_confirmation", "awaiting_approval", "awaiting_gate", "planning"].includes(normalized)) {
-    return "bg-[#b2802d]/15 text-[#b2802d] dark:text-[#d4ad67]";
+    return "bg-warning/15 text-warning";
   }
   if (["running", "in_progress", "inprogress", "dispatching", "starting", "merging"].includes(normalized)) {
     return "bg-primary/12 text-primary";

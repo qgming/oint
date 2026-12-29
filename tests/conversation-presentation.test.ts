@@ -688,11 +688,13 @@ test("max_output_tokens shows the failed child result after a successful Codex w
   expect(model.startRequests).toHaveLength(0);
 });
 
-test("failed turns fold process steps and keep the final destructive error banner visible", async () => {
+test("failed turns show their final error once and keep errors absent from the conversation in the composer", async () => {
   const cmdInput = JSON.stringify({ command: "cargo check" });
+  const detail = "fixture send failed";
   const { app, model, changed } = await openApp();
 
   await createProjectAndSession(app);
+  model.turns.set("session-2", { activeTurnId: null, lastStatus: "failed", error: detail });
   model.messages.set("session-2", [
     msg("u1", 1, "user", "检查编译", { turnStatus: "failed" }),
     msg("t1", 2, "tool", JSON.stringify({ stdout: "", stderr: "compile error", exit_code: 1 }), {
@@ -702,7 +704,7 @@ test("failed turns fold process steps and keep the final destructive error banne
       toolInput: cmdInput,
       toolInputBytes: cmdInput.length,
     }),
-    msg("e1", 3, "error", "编译失败，请先修复语法错误。", { turnStatus: "failed" }),
+    msg("e1", 3, "error", detail, { turnStatus: "failed" }),
   ]);
   await app.press("id:navigation-project-session-session-2");
   await app.waitFor("id:message-e1");
@@ -710,7 +712,8 @@ test("failed turns fold process steps and keep the final destructive error banne
   expect(app.shows("id:process-turn-1")).toBe(true);
   expect(app.accessibility("id:process-turn-1")?.expanded).toBe(false);
   expect(app.shows("id:trace-step-t1")).toBe(false);
-  expect(app.texts()).toContain("编译失败，请先修复语法错误。");
+  expect(app.texts().filter((text) => text === detail)).toHaveLength(1);
+  expect(app.texts("id:composer-input-surface").join("")).not.toContain(detail);
   // No redundant "处理未完成" header on error banners.
   expect(app.texts()).not.toContain("处理未完成");
   await app.press("id:process-turn-1");
@@ -720,6 +723,22 @@ test("failed turns fold process steps and keep the final destructive error banne
   await app.press("id:trace-step-t1");
   await app.waitFor("id:trace-content-t1");
   expect(app.accessibility("id:trace-step-t1")?.expanded).toBe(true);
+
+  const failureWithoutMessage = "连接关闭，失败详情未能保存。";
+  model.turns.set("session-2", { activeTurnId: null, lastStatus: "interrupted", error: failureWithoutMessage });
+  changed("workspace", "session-2");
+  await app.waitFor("text:" + failureWithoutMessage);
+  expect(app.texts("id:composer-input-surface").join("")).toContain(failureWithoutMessage);
+
+  model.turns.set("session-2", { activeTurnId: null, lastStatus: "failed", error: detail });
+  changed("workspace", "session-2");
+  await app.waitUntil(() => !app.texts("id:composer-input-surface").join("").includes(failureWithoutMessage));
+  expect(app.texts("id:composer-input-surface").join("")).not.toContain(detail);
+  model.failNextStarts = 1;
+  await app.type("id:message-input", "Retry with a new request");
+  await app.press("id:send-message");
+  await app.waitUntil(() => app.texts("id:composer-input-surface").join("").includes(detail));
+  expect(app.value("id:message-input")).toBe("Retry with a new request");
 });
 
 test("left and right animated sidebars toggle cleanly, resize conversation width, and stay aligned", async () => {

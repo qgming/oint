@@ -5,7 +5,7 @@ import { COLLAPSIBLE_SPRING } from "../design/motion";
 import { groupSortedHistory, isActive, sessionStatus, visibleSessions } from "./navigation";
 import type { Project, Session } from "../workbench";
 
-import { IconButton, ICON_BUTTON } from "../design/controls";
+import { FOCUS, IconButton, ICON_BUTTON } from "../design/controls";
 import { ActionMenu } from "../design/action-menu";
 import { Hint } from "../design/hint";
 import { StatusDot } from "../design/status-dot";
@@ -14,6 +14,9 @@ import { t } from "../i18n";
 
 const ROW_ACTION = "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100";
 const EMPTY_TEXT = "text-[11px] text-muted-foreground";
+const NAV_HOVER = "hover:bg-hover hover:text-foreground focus-visible:bg-hover focus-visible:text-foreground";
+const NAV_ROW_HOVER = "hover:bg-hover focus-within:bg-hover";
+const SECTION_BUTTON = "flex h-7 w-full flex-row items-center justify-between rounded-md px-1.5 text-left text-[11px] leading-[18px] text-muted-foreground " + NAV_HOVER + " " + FOCUS;
 
 interface SessionActions {
   onSelectSession(sessionId: string): void;
@@ -126,7 +129,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
       </View><View class="absolute left-2 top-2"><IconButton testID={visible() ? "navigation-collapse" : ""} label={t("navigation.collapseSidebar")} icon="panelLeftClose" onPress={props.onCollapse} /></View></TitleBar>
 
       <Scroll testID="navigation-scroll" class="min-h-0 flex-1" contentClass="px-2 pt-0 pb-6">
-        <Button testID="navigation-new-session" class="mb-1 h-[30px] w-full flex-row items-center gap-2 rounded-[10px] bg-transparent pl-2 pr-1 text-left text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel={t("navigation.newSession")} onPress={() => props.onNewSession("")}>
+        <Button testID="navigation-new-session" class={"mb-1 h-[30px] w-full flex-row items-center gap-2 rounded-[10px] bg-transparent pl-2 pr-1 text-left text-[13px] text-foreground " + NAV_HOVER + " " + FOCUS} accessibilityLabel={t("navigation.newSession")} onPress={() => props.onNewSession("")}>
           <Icon name="squarePen" size={17} /><Text>{t("navigation.newSession")}</Text>
         </Button>
         <View class="shrink-0 gap-0.5">
@@ -151,8 +154,8 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                   }
                 >
                   <ActionMenu contextTrigger={(menu) => (
-                    <View class="group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 hover:bg-accent focus-within:bg-accent">
-                      <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium focus-visible:bg-accent ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={<Hint text={project().path} />} expanded={expanded()} onPress={() => toggleProject(project().id)}>
+                    <View class={`group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 ${NAV_ROW_HOVER}`}>
+                      <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium group-hover:text-foreground group-focus-within:text-foreground ${FOCUS} ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={<Hint text={project().path} />} expanded={expanded()} onPress={() => toggleProject(project().id)}>
                         <View class="h-5 w-7 shrink-0 items-center justify-center">
                           <ProjectIcon icon={project().icon} name={project().name} projectId={project().id} size={20} />
                         </View>
@@ -178,7 +181,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
             }}
           </Each>
           </View>}>
-            <Button testID="navigation-projects-toggle" class="flex h-7 w-full flex-row items-center justify-between rounded-md px-1.5 text-left text-[11px] leading-[18px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel={t("navigation.projectsLabel")} expanded={projectsOpen()} onPress={toggleProjects}>
+            <Button testID="navigation-projects-toggle" class={SECTION_BUTTON} accessibilityLabel={t("navigation.projectsLabel")} expanded={projectsOpen()} onPress={toggleProjects}>
               <Text>{t("navigation.projects")}</Text><Icon name={projectsOpen() ? "chevronDown" : "chevronRight"} size={13} />
             </Button>
           </Collapsible>
@@ -192,7 +195,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                     {(session) => <NavigationSessionRow session={session()} selected={props.selectedSessionId === session().id} notice={props.sessionNotices?.[session().id]} projectName={projectNames().get(session().projectId)} location="history" onSelectSession={props.onSelectSession} onAcknowledgeSession={props.onAcknowledgeSession} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
                   </Each>
                 </View>}>
-                <Button testID={`navigation-history-${group().id}-toggle`} class="flex h-7 w-full flex-row items-center justify-between rounded-md px-1.5 text-left text-[11px] leading-[18px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground" accessibilityLabel={group().label} expanded={historyOpen(group().id)} onPress={() => toggleHistory(group().id)}>
+                <Button testID={`navigation-history-${group().id}-toggle`} class={SECTION_BUTTON} accessibilityLabel={group().label} expanded={historyOpen(group().id)} onPress={() => toggleHistory(group().id)}>
                   <Text>{group().label}</Text><Icon name={historyOpen(group().id) ? "chevronDown" : "chevronRight"} size={13} />
                 </Button>
               </Collapsible>
@@ -203,10 +206,10 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
       </Scroll>
 
       <View testID="navigation-footer" class="shrink-0 flex-row items-center gap-1 p-2">
-        <Button testID="navigation-settings" class="h-8 min-w-0 flex-1 flex-row items-center gap-2 rounded-lg px-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:bg-accent selected:bg-accent selected:text-foreground" selected={props.settingsOpen ?? false} accessibilityLabel={t("navigation.settings")} tooltip={<Hint text={t("navigation.settings")} />} onPress={props.onOpenSettings}>
+        <Button testID="navigation-settings" class={`h-8 min-w-0 flex-1 flex-row items-center gap-2 rounded-lg px-2 text-left text-xs ${FOCUS} ${props.settingsOpen ? "bg-accent text-accent-foreground" : "text-muted-foreground " + NAV_HOVER}`} selected={props.settingsOpen ?? false} accessibilityLabel={t("navigation.settings")} tooltip={<Hint text={t("navigation.settings")} />} onPress={props.onOpenSettings}>
           <Icon name="settings" size={16} /><Text>{t("navigation.settings")}</Text>
         </Button>
-        {props.updateHint && <Button testID="navigation-update-hint" class="h-7 max-w-[150px] shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-primary/10 px-2 text-[11px] text-primary hover:bg-primary/15 focus-visible:bg-primary/15 disabled:opacity-70" accessibilityLabel={updateLabel(props.updateHint)} disabled={props.updateHint.status === "checking" || props.updateHint.status === "downloading" || props.updateHint.status === "installing"} onPress={props.onUpdatePress}>
+        {props.updateHint && <Button testID="navigation-update-hint" class={"h-7 max-w-[150px] shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 text-[11px] text-foreground disabled:opacity-70 " + NAV_HOVER + " " + FOCUS} accessibilityLabel={updateLabel(props.updateHint)} disabled={props.updateHint.status === "checking" || props.updateHint.status === "downloading" || props.updateHint.status === "installing"} onPress={props.onUpdatePress}>
           <View testID="navigation-update-icon"><Icon name={props.updateHint.status === "downloading" || props.updateHint.status === "installing" || props.updateHint.status === "checking" ? "loader" : props.updateHint.status === "readyOnQuit" ? "check" : "download"} size={13} class={props.updateHint.status === "downloading" || props.updateHint.status === "installing" || props.updateHint.status === "checking" ? "animate-spin motion-reduce:animate-none" : ""} /></View>
           <Text testID="navigation-update-label" class="min-w-0 line-clamp-1">{updateLabel(props.updateHint)}</Text>
         </Button>}
@@ -239,8 +242,8 @@ function NavigationSessionRow(props: SessionActions & {
   const rowId = () => `navigation-${props.location}-session-${props.session.id}`;
   return (
     <ActionMenu open={menuOpen()} onOpenChange={menuOpen.set} contextTrigger={(menu) => (
-      <View class={`group h-[30px] shrink-0 flex-row items-center rounded-[10px] hover:bg-accent focus-within:bg-accent ${props.selected ? "bg-accent" : ""}`}>
-        <Button testID={rowId()} class={`h-full min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-left text-xs focus-visible:bg-accent group-hover:text-foreground group-focus-within:text-foreground ${props.selected ? "text-accent-foreground" : "text-muted-foreground"}`} selected={props.selected} accessibilityState={{ current: props.selected ? "page" : false }} accessibilityLabel={props.session.title} accessibilityDescription={description()} tooltip={<Hint text={[props.projectName, props.session.title].filter(Boolean).join(" · ")} />} onPress={() => { props.onSelectSession(props.session.id); props.onAcknowledgeSession?.(props.session.id); }}>
+      <View testID={`${rowId()}-row`} class={`group h-[30px] shrink-0 flex-row items-center rounded-[10px] ${props.selected ? "bg-accent" : NAV_ROW_HOVER}`}>
+        <Button testID={rowId()} class={`h-full min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-left text-xs ${FOCUS} ${props.selected ? "text-accent-foreground" : "text-muted-foreground group-hover:text-foreground group-focus-within:text-foreground"}`} selected={props.selected} accessibilityState={{ current: props.selected ? "page" : false }} accessibilityLabel={props.session.title} accessibilityDescription={description()} tooltip={<Hint text={[props.projectName, props.session.title].filter(Boolean).join(" · ")} />} onPress={() => { props.onSelectSession(props.session.id); props.onAcknowledgeSession?.(props.session.id); }}>
           <AgentIcon backend={props.session.backend} size={15} />
           <Text class="min-w-0 flex-1 line-clamp-1">{props.session.title}</Text>
         </Button>

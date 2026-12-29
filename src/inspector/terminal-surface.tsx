@@ -4,8 +4,6 @@ import { terminalClose, terminalOpen, terminalResize, terminalWrite, type Termin
 import { t } from "../i18n";
 
 const LIGHT_PALETTE: TerminalPalette = {
-  foreground: "#262626",
-  background: "#fafafa",
   ansi: [
     "#262626", "#b4434d", "#488574", "#b2802d", "#3874bd", "#7c5cbf", "#2f8f83", "#d4d4d4",
     "#6b6b6b", "#cf3f4a", "#3f9a7a", "#c8952f", "#4a87cf", "#9370d8", "#3aa89a", "#ffffff",
@@ -13,8 +11,6 @@ const LIGHT_PALETTE: TerminalPalette = {
 };
 
 const DARK_PALETTE: TerminalPalette = {
-  foreground: "#eeeeee",
-  background: "#171717",
   ansi: [
     "#171717", "#e88c94", "#7ebda8", "#d4ad67", "#80b4f3", "#a98ae6", "#55b3a5", "#c8c8c8",
     "#8a8a8a", "#f4a2a9", "#9ad4bf", "#e6c07d", "#9cc6f7", "#bfa3f0", "#6fc9bb", "#ffffff",
@@ -93,7 +89,7 @@ export function TerminalSurface(props: TerminalSurfaceProps) {
           flush();
           if (props.visible) value.focus();
         }}
-        class="min-h-0 min-w-0 flex-1 px-2 py-1.5"
+        class="min-h-0 min-w-0 flex-1 bg-background px-2 py-1.5 text-foreground"
         fontSize={12.5}
         lineHeight={18}
         scrollback={5000}

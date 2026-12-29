@@ -800,7 +800,7 @@ export function TraceRow(props: {
         {!!message().attachments?.length && <View class="mb-1 max-w-[80%] min-w-0 w-full"><AttachmentCards
           attachments={message().attachments!} testID={`message-attachments-${message().id}`} size={56} align="end" /></View>}
         <If when={!!body.text() || body.remaining()}>
-        <View class="max-w-[80%] min-w-0 rounded-xl bg-muted px-3 py-2">
+        <View class="max-w-[80%] min-w-0 rounded-xl bg-message-user px-3 py-2">
           <If when={!!body.text()}>
             <TextView
               document={userBubbleDocument()}

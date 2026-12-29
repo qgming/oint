@@ -1,7 +1,7 @@
 import { computed, linkedSignal, Scroll, Text, View, windowSize, type InputRef } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import { AgentIcon, Icon } from "../design/icons";
-import { ICON_BUTTON } from "../design/controls";
+import { FOCUS, ICON_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
 import { StatusDot } from "../design/status-dot";
 import { sessionIndicator, type SessionNotices } from "./notices";
@@ -129,7 +129,7 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
     >
       <View
         testID="session-search-surface"
-        class="w-full overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-2xl focus-within:border-ring/60"
+        class="w-full overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl focus-within:border-ring/60"
       >
         <View class="h-12 flex-row items-center gap-2.5 px-3.5">
           <Icon name="search" size={16} class="shrink-0 text-muted-foreground" />
@@ -193,13 +193,13 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                     return (
                       <Button
                         testID={`session-search-item-${session().id}`}
-                        class={`min-h-10 w-full flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${highlighted() ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-accent/70 focus-visible:bg-accent"}`}
+                        class={`min-h-10 w-full flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS} ${highlighted() ? "bg-accent text-accent-foreground" : "hover:bg-hover focus-visible:bg-hover"}`}
                         accessibilityLabel={session().title}
                         accessibilityDescription={description() || undefined}
                         onPress={() => openSession(session().id)}
                       >
                         <AgentIcon backend={session().backend} size={16} />
-                        <Text class="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{session().title}</Text>
+                        <Text class="min-w-0 flex-1 truncate text-[13px] font-medium">{session().title}</Text>
                         <View class="shrink-0 flex-row items-center gap-2">
                           {!!projectName() && (
                             <Text class="max-w-[140px] truncate text-[11px] text-muted-foreground">{projectName()}</Text>
@@ -211,7 +211,7 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                                 : <StatusDot status={indicator()!} size={6} />}
                             </View>
                           )}
-                          <Text class="text-[11px] text-muted-foreground/80">{formatShortDate(session().updatedAt)}</Text>
+                          <Text class="text-[11px] text-muted-foreground">{formatShortDate(session().updatedAt)}</Text>
                         </View>
                       </Button>
                     );

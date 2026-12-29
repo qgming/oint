@@ -99,7 +99,7 @@ impl Case {
             broken: false,
             cancelling: false,
             last_used: Instant::now(),
-            response_started_at: None,
+            output_speed: OutputSpeed::default(),
             telemetry: Telemetry::default(),
             bridge: Some(bridge),
             bridge_approvals: HashMap::new(),
@@ -265,74 +265,123 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     assert_eq!(prompts[1]["message"], "second task");
 }
 
-#[test]
-fn telemetry_timing_resets_at_each_response_boundary() {
-    let script = r#"
-import { createInterface } from "node:readline";
-createInterface({ input: process.stdin }).on("line", () => {});
-"#;
-    let mut case = Case::open(BackendId::Pi, "", PermissionMode::AutoEdit, script);
-    case.connection.response_started_at = Some(Instant::now() - Duration::from_millis(10));
-    case.connection.observe_usage_timing(&[
-        NativeEvent::TextDelta {
-            text: "first".into(),
-            source_id: None,
-        },
-        NativeEvent::TokenUsage {
-            input_tokens: None,
-            output_tokens: Some(10),
-            cached_read_tokens: None,
-            cached_write_tokens: None,
-            context_used: None,
-            context_size: None,
-            context_estimated: false,
-            turn_total: false,
-        },
-    ]);
-    assert!(case.connection.telemetry.tokens_per_second.is_some());
+fn text_delta(text: &str) -> NativeEvent {
+    NativeEvent::TextDelta {
+        text: text.into(),
+        source_id: None,
+    }
+}
 
-    // A new model turn cannot reuse the previous response's clock or speed.
-    case.connection
-        .observe_usage_timing(&[NativeEvent::TurnStarted { turn_id: None }]);
-    assert!(case.connection.response_started_at.is_none());
-    assert!(case.connection.telemetry.tokens_per_second.is_none());
-    case.connection
-        .observe_usage_timing(&[NativeEvent::TokenUsage {
-            input_tokens: None,
-            output_tokens: Some(20),
-            cached_read_tokens: None,
-            cached_write_tokens: None,
-            context_used: None,
-            context_size: None,
-            context_estimated: false,
-            turn_total: false,
-        }]);
-    assert!(case.connection.telemetry.tokens_per_second.is_none());
+fn output_usage(tokens: u64, turn_total: bool) -> NativeEvent {
+    NativeEvent::TokenUsage {
+        input_tokens: None,
+        output_tokens: Some(tokens),
+        cached_read_tokens: None,
+        cached_write_tokens: None,
+        context_used: None,
+        context_size: None,
+        context_estimated: false,
+        turn_total,
+    }
 }
 
 #[test]
-fn telemetry_timing_keeps_claude_model_response_marker_in_same_batch() {
+fn telemetry_speed_uses_body_deltas_then_matching_backend_usage() {
     let script = r#"
 import { createInterface } from "node:readline";
 createInterface({ input: process.stdin }).on("line", () => {});
 "#;
     let mut case = Case::open(BackendId::Pi, "", PermissionMode::AutoEdit, script);
-    case.connection.observe_usage_timing(&[
-        NativeEvent::ModelResponseStarted,
-        NativeEvent::TurnStarted { turn_id: None },
-        NativeEvent::TokenUsage {
-            input_tokens: None,
-            output_tokens: Some(8),
-            cached_read_tokens: None,
-            cached_write_tokens: None,
-            context_used: None,
-            context_size: None,
-            context_estimated: false,
-            turn_total: false,
-        },
-    ]);
-    assert!(case.connection.telemetry.tokens_per_second.is_some());
-    assert!(case.connection.response_started_at.is_some());
+    let connection = &mut case.connection;
+    let started = Instant::now();
+    connection.observe_usage_timing(
+        &[
+            NativeEvent::ModelResponseStarted,
+            NativeEvent::TurnStarted { turn_id: None },
+            NativeEvent::ReasoningDelta {
+                text: "Thinking text".repeat(100),
+                source_id: None,
+            },
+            output_usage(8, false),
+        ],
+        started,
+    );
+    assert!(connection.telemetry.output_speed.is_none());
+    connection.observe_usage_timing(
+        &[text_delta("First text")],
+        started + Duration::from_secs(2),
+    );
+    assert!(connection.telemetry.output_speed.is_none());
+    connection.observe_usage_timing(
+        &[text_delta("其中答复abcdefgh")],
+        started + Duration::from_secs(3),
+    );
+    let live = connection.telemetry.output_speed.unwrap();
+    assert!(live.estimated);
+    assert_eq!(live.tokens_per_second, 6.0);
+
+    // Claude may emit the previous response's usage with the start of the next one.
+    connection.observe_usage_timing(
+        &[
+            output_usage(20, false),
+            NativeEvent::ModelResponseStarted,
+            NativeEvent::TurnStarted { turn_id: None },
+            output_usage(5, false),
+        ],
+        started + Duration::from_secs(8),
+    );
+    let reported = connection.telemetry.output_speed.unwrap();
+    assert!(!reported.estimated);
+    assert_eq!(reported.tokens_per_second, 20.0);
+    assert_eq!(connection.telemetry.output_tokens, Some(5));
+
+    // The next short response can only report an estimate at completion.
+    connection.observe_usage_timing(&[text_delta("abcd")], started + Duration::from_secs(9));
+    assert!(connection.telemetry.output_speed.is_none());
+    connection.observe_usage_timing(
+        &[
+            text_delta("efgh"),
+            output_usage(0, false),
+            NativeEvent::TurnCompleted {
+                status: oint_cli::TurnStatus::Completed,
+                detail: None,
+            },
+        ],
+        started + Duration::from_millis(9_200),
+    );
+    let last = connection.telemetry.output_speed.unwrap();
+    assert!(last.estimated);
+    assert_eq!(last.tokens_per_second, 10.0);
+}
+
+#[test]
+fn telemetry_retains_the_last_streaming_estimate_without_matching_usage() {
+    let script = r#"
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", () => {});
+"#;
+    let mut case = Case::open(BackendId::Pi, "", PermissionMode::AutoEdit, script);
+    let connection = &mut case.connection;
+    let started = Instant::now();
+    connection.observe_usage_timing(&[text_delta("First chunk")], started);
+    connection.observe_usage_timing(&[text_delta("11112222")], started + Duration::from_secs(1));
+    connection.observe_usage_timing(
+        &[
+            NativeEvent::TurnCompleted {
+                status: oint_cli::TurnStatus::Completed,
+                detail: None,
+            },
+            output_usage(100, false),
+        ],
+        started + Duration::from_secs(2),
+    );
+    let last = connection.telemetry.output_speed.unwrap();
+    assert!(last.estimated);
+    assert_eq!(last.tokens_per_second, 2.0);
+    connection
+        .begin("next", "next task", &[], None, None, Dispatch::default())
+        .unwrap();
+    assert!(connection.telemetry.output_speed.is_none());
 }
 
 #[test]
@@ -372,8 +421,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
     case.connection.process.dispose().unwrap();
     assert!(case.connection.can_recover_active_turn());
-    case.connection.response_started_at = Some(Instant::now() - Duration::from_secs(30));
-    case.connection.telemetry.tokens_per_second = Some(123.0);
+    let started = Instant::now() - Duration::from_secs(30);
+    case.connection
+        .observe_usage_timing(&[text_delta("first")], started);
+    case.connection
+        .observe_usage_timing(&[text_delta("second")], started + Duration::from_secs(1));
+    assert!(case.connection.telemetry.output_speed.is_some());
 
     let attempt = case
         .connection
@@ -386,8 +439,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         Some(attempt.clone())
     );
     case.connection.restart_native_and_continue().unwrap();
-    assert!(case.connection.response_started_at.is_none());
-    assert!(case.connection.telemetry.tokens_per_second.is_none());
+    assert!(case.connection.telemetry.output_speed.is_none());
 
     case.initialize();
     let pending = case

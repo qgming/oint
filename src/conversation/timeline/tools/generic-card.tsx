@@ -17,7 +17,7 @@ export function GenericToolCard(props: {
   const rawOutputLines = () => (props.outputText ? lineCount(props.outputText) : 0);
 
   return (
-    <View class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       {props.showInput && (
         <>
           <View class="flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
@@ -48,7 +48,7 @@ export function GenericToolCard(props: {
               {props.outputHeaderLabel}
             </Text>
             {rawOutputLines() > 1 && (
-              <Text class="shrink-0 rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
+              <Text class="shrink-0 rounded-full bg-muted-surface px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
                 {t("timeline.detail.linesCount", { count: rawOutputLines() })}
               </Text>
             )}

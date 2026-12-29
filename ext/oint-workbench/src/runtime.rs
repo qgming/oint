@@ -1919,6 +1919,7 @@ impl Actor {
             .get(session)
             .map(|connection| &connection.telemetry)
             .or_else(|| self.telemetry.get(session));
+        let output_speed = telemetry.and_then(|value| value.output_speed);
         Ok(SessionPage {
             runtime_id: self.runtime_id.clone(),
             sequence: self.changes.borrow().sequence,
@@ -1930,7 +1931,8 @@ impl Actor {
             last_status: self.last.get(session).cloned(),
             error: self.failures.get(session).cloned(),
             collaboration_state,
-            tokens_per_second: telemetry.and_then(|value| value.tokens_per_second),
+            tokens_per_second: output_speed.map(|rate| rate.tokens_per_second),
+            tokens_per_second_estimated: output_speed.map(|rate| rate.estimated),
             cache_rate: telemetry.and_then(|value| value.cache_rate),
             input_tokens: telemetry.and_then(|value| value.input_tokens),
             output_tokens: telemetry.and_then(|value| value.output_tokens),

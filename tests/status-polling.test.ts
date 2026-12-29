@@ -1,6 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { createProjectAndSession, fixtureProgress, openApp } from "./workbench";
 import { statusAgentName, statusAgents, statusElapsed, type StatusAgent } from "../src/workspace/status/agents";
+import { themeTokens } from "../src/design/theme";
 import type { CollaborationState } from "../src/collaboration/types";
 import type { Message, PersistentCheckpoint } from "../src/workbench";
 
@@ -35,14 +36,14 @@ test("composer shows the current folder, Git branch, combined diff, and an unava
 test("the inset borderless composer status leaves the input's bottom corners visible", async () => {
   const { app } = await openApp();
   await createProjectAndSession(app);
-  for (const [mode, background] of [["light", "#ffffffff"], ["dark", "#292929ff"]] as const) {
+  for (const mode of ["light", "dark"] as const) {
     await app.press("id:navigation-settings");
     await app.press("id:settings-appearance-" + mode);
     await app.press("id:settings-close");
 
     const footer = app.viewStyle("id:composer-workspace-status")!;
     const input = app.viewStyle("id:composer-input-surface")!;
-    expect(footer.backgroundColor).toBe(background);
+    expect(footer.backgroundColor).toBe(themeTokens(mode, "classic")["composer-status"] + "ff");
     expect(footer.backgroundColor).not.toBe(input.backgroundColor);
     expect(footer.borderWidths).toBeFalsy();
     expect(footer.cornerRadii?.slice(0, 2)).toEqual([0, 0]);
@@ -270,16 +271,26 @@ test("composer telemetry shows the latest values and opens details above the tri
   expect(app.texts("id:composer-context-usage")).toContain("—");
   expect(app.shows("id:composer-api-metrics-popover")).toBe(false);
   await app.press("id:show-composer-metrics");
-  expect(app.texts("id:composer-api-speed")).toContain("150 tok/s");
+  expect(app.texts("id:composer-api-speed")).toContain("≈132 tok/s");
   expect(app.texts("id:composer-cache-rate")).toContain("11%");
   expect(app.texts("id:composer-context-usage")).toContain("55%");
   await app.press("id:composer-api-metrics");
   await app.waitFor("id:composer-api-metrics-popover");
+  expect(app.texts("id:composer-api-speed-detail")).toContain("≈132 tok/s");
+  expect(app.texts()).toContain("观测输出速度 · 流式估算");
   expect(app.texts("id:composer-context-usage-detail")).toContain("550 / 1,000");
   expect(app.texts()).toContain("上下文（已用 / 上限） · 估算");
   const trigger = app.layout("id:composer-api-metrics")!;
   const popover = app.layout("id:composer-api-metrics-popover")!;
   expect(popover.y + popover.height).toBeLessThan(trigger.y);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:composer-api-metrics-popover", { state: "gone" });
+  await app.press("id:show-composer-metrics");
+  expect(app.texts("id:composer-api-speed")).toContain("150 tok/s");
+  await app.press("id:composer-api-metrics");
+  await app.waitFor("id:composer-api-metrics-popover");
+  expect(app.texts("id:composer-api-speed-detail")).toContain("150 tok/s");
+  expect(app.texts()).toContain("观测输出速度");
 });
 
 for (const source of ["todos", "checkpoint"] as const) {

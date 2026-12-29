@@ -58,7 +58,7 @@ export function TraceDescription(props: { children: string; class?: string }) {
 export function TraceDiffCounts(props: { additions: number; deletions: number }) {
   return (
     <View class="shrink-0 flex-row items-center gap-1.5">
-      <Text class="text-[11px] font-medium text-[#157347] dark:text-[#3fb950]">+{props.additions}</Text>
+      <Text class="text-[11px] font-medium text-success">+{props.additions}</Text>
       <Text class="text-[11px] font-medium text-[#cf222e] dark:text-[#f85149]">−{props.deletions}</Text>
     </View>
   );
@@ -189,7 +189,7 @@ export function SubagentTrace(props: {
       trailing={
         props.onInspect ? (
           <Button
-            class={`h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground ${FOCUS}`}
+            class={`h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-hover hover:text-foreground ${FOCUS}`}
             accessibilityLabel={props.inspectLabel ?? t("timeline.viewExecution", { title: props.title })}
             tooltip={<Hint text={props.inspectLabel ?? t("timeline.viewExecution", { title: props.title })} />}
             onPress={props.onInspect}
@@ -214,12 +214,12 @@ export function ConversationDivider(props: {
   const textTone = () => props.tone === "error"
     ? "text-destructive"
     : props.tone === "warning"
-      ? "text-[#b2802d] dark:text-[#d4ad67]"
+      ? "text-warning"
       : "text-muted-foreground";
   const ruleTone = () => props.tone === "error"
     ? "bg-destructive/30"
     : props.tone === "warning"
-      ? "bg-[#b2802d]/30 dark:bg-[#d4ad67]/30"
+      ? "bg-warning/30"
       : "bg-border";
 
   return (

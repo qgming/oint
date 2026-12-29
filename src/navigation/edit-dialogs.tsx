@@ -81,7 +81,7 @@ const CATEGORY_LABELS: Record<ProjectIconCategory, TranslationKey> = {
 };
 
 const INPUT = "h-[35px] min-w-0 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring/60 disabled:opacity-50";
-const EMOJI_TAB = "min-h-8 flex-row items-center justify-center gap-1 rounded-md bg-muted-surface px-2 text-[11px] text-muted-foreground hover:bg-accent dark:hover:bg-muted/50 selected:bg-accent dark:selected:bg-muted/60 selected:text-foreground focus-visible:ring-1 focus-visible:ring-ring/60";
+const EMOJI_TAB = "min-h-8 flex-row items-center justify-center gap-1 rounded-md bg-muted-surface px-2 text-[11px] text-muted-foreground hover:bg-hover selected:bg-accent selected:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring/60";
 function confirmationKey(target: ConfirmationTarget): string {
   if (target.kind === "delete") return `delete:${target.session.id}`;
   if (target.kind === "delete-board") return `delete-board:${target.board.id}`;
@@ -224,7 +224,7 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
               disabled={locked()}
             >
               <ProjectIcon icon={icon()} name={name()} projectId={state.target()?.id} size={64} />
-              <View accessibilityElementsHidden class="absolute -bottom-1 -right-1 h-5 w-5 items-center justify-center rounded-md border border-border bg-sidebar"><Icon name="pencil" size={11} /></View>
+              <View accessibilityElementsHidden class="absolute -bottom-1 -right-1 h-5 w-5 items-center justify-center rounded-md border border-border bg-card"><Icon name="pencil" size={11} /></View>
             </Button>}
           >
             <View testID="project-edit-emoji-categories" class="flex-row flex-wrap gap-1 pb-1">
@@ -234,16 +234,16 @@ export function ProjectEditDialog(props: ProjectEditDialogProps) {
             <Scroll class="max-h-[276px]" contentClass="flex-row flex-wrap gap-1.5 p-1">
               {PROJECT_ICONS.filter((item) => item.category === iconCategory()).map((item) => <MenuItem
                 testID={`project-edit-icon-${item.id}`} role="menuitemradio" checked={icon() === item.id}
-                class={`h-[60px] w-[60px] items-center justify-center rounded-lg focus:bg-accent hover:bg-accent ${icon() === item.id ? "bg-accent" : ""}`}
+                class={`h-[60px] w-[60px] items-center justify-center rounded-lg focus-visible:ring-1 focus-visible:ring-ring/60 ${icon() === item.id ? "bg-accent" : "hover:bg-hover focus-visible:bg-hover"}`}
                 accessibilityLabel={t(item.label)} tooltip={<Hint text={t(item.label)} />} disabled={locked()}
                 onSelect={() => { if (!locked()) { icon.set(item.id); state.error.set(""); iconMenuOpen.set(false); } }}
               ><ProjectIcon icon={item.id} name={name()} projectId={state.target()?.id} size={52} /></MenuItem>)}
             </Scroll>
             <View class="mt-1 flex-row gap-2">
-            <Button testID="project-edit-external-icon" class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-40"
+            <Button testID="project-edit-external-icon" class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted-surface px-2 text-xs hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-40"
               disabled={locked()} onPress={() => { iconMenuOpen.set(false); void pickImage(); }}><Icon name="image" size={16} /><Text>{t(COPY.externalProjectIcon)}</Text></Button>
             {icon() !== "folder" && <Button testID="project-edit-reset-icon"
-              class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted/40 px-2 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-40"
+              class="min-h-10 min-w-0 flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-muted-surface px-2 text-xs text-muted-foreground hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-40"
               disabled={locked()} onPress={() => { icon.set("folder"); state.error.set(""); iconMenuOpen.set(false); }}><Icon name="rotateCcw" size={16} /><Text>{t(COPY.resetProjectIcon)}</Text></Button>}
             </View>
           </Menu>

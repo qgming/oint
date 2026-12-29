@@ -196,9 +196,12 @@ fn pi_completion_preserves_all_blocks_and_replayed_starts_do_not_reset_streamed_
     assert!(native.ingest(completed).unwrap().events.is_empty());
 
     let start = json!({"type":"message_start","message":{"role":"assistant","id":"streamed"}});
-    native.ingest(start.clone()).unwrap();
+    assert_eq!(
+        native.ingest(start.clone()).unwrap().events,
+        [NativeEvent::ModelResponseStarted]
+    );
     let source = text_source(native.ingest(delta("Streamed")).unwrap(), "Streamed");
-    native.ingest(start).unwrap();
+    assert!(native.ingest(start).unwrap().events.is_empty());
     let completed = json!({"type":"message_end","message":{"role":"assistant","id":"streamed","content":[
         {"type":"text","text":"Streamed"},
         {"type":"thinking","thinking":"Unstreamed reasoning"}

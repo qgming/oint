@@ -105,7 +105,7 @@ export function ToolImageCard(props: { src?: string; path?: string; projectId: s
           </Button>
         </>
       ) : error() ? (
-        <View class="flex-row items-center gap-2 rounded-[10px] border border-border bg-muted/40 px-3 py-2.5" tooltip={<Hint text={props.path || label()} />}>
+        <View class="flex-row items-center gap-2 rounded-[10px] border border-border bg-muted-surface px-3 py-2.5" tooltip={<Hint text={props.path || label()} />}>
           <Icon name="imageOff" size={16} class="shrink-0 text-muted-foreground" />
           <Text class="text-xs text-muted-foreground">{error()}</Text>
         </View>
@@ -132,7 +132,7 @@ export function ReadFileCard(props: { id: string; meta?: ToolReadMeta; title: st
   const lines = () => lineCount(props.outputText);
 
   return (
-    <View testID={`tool-read-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-read-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="fileText" size={13} class="text-muted-foreground" />
         <ConversationFileText testID={`tool-read-${props.id}-file`} path={props.meta?.path} line={props.meta?.offset} label={path()} />

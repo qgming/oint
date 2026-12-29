@@ -48,7 +48,7 @@ export function SearchCard(props: {
     try { return new URL(url).hostname; } catch { return ""; }
   };
   return (
-    <View testID={`tool-search-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-search-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="webSearch" size={14} class="text-primary" />
         <Text class="min-w-0 flex-1 truncate text-xs leading-5 font-medium text-foreground">
@@ -61,9 +61,9 @@ export function SearchCard(props: {
         )}
       </View>
       {props.warnings.length > 0 && (
-        <View class="min-w-0 flex-row items-start gap-1.5 border-b border-border/40 bg-[#b2802d]/10 px-2.5 py-1.5">
-          <Icon name="warning" size={12} class="mt-0.5 text-[#b2802d] dark:text-[#d4ad67]" />
-          <Text class="min-w-0 flex-1 text-[11px] leading-4 text-[#b2802d] dark:text-[#d4ad67]">
+        <View class="min-w-0 flex-row items-start gap-1.5 border-b border-border/40 bg-warning/10 px-2.5 py-1.5">
+          <Icon name="warning" size={12} class="mt-0.5 text-warning" />
+          <Text class="min-w-0 flex-1 text-[11px] leading-4 text-warning">
             {t("timeline.detail.warnings", { warnings: props.warnings.join(t("timeline.detail.warningSeparator")) })}
           </Text>
         </View>
@@ -71,7 +71,7 @@ export function SearchCard(props: {
       {props.results.length > 0 ? (
         <Scroll class="max-h-80" contentClass="gap-1 p-1.5">
           {props.results.map((result, position) => (
-            <View class="min-w-0 gap-1 rounded-md border border-transparent px-2 py-1.5 transition-colors hover:border-border/50 hover:bg-accent/50">
+            <View class="min-w-0 gap-1 rounded-md border border-transparent px-2 py-1.5 transition-colors hover:border-border/50 hover:bg-hover">
               <View class="min-w-0 flex-row items-center gap-1.5">
                 <Text class="h-4 min-w-4 shrink-0 rounded bg-muted px-1 text-center text-[10px] leading-4 font-medium tabular-nums text-muted-foreground">
                   {position + 1}
@@ -82,10 +82,10 @@ export function SearchCard(props: {
                   tooltip={<Hint text={result.url} />}
                   onPress={() => props.onOpenUrl(result.url)}
                 >
-                  <Text class="min-w-0 flex-1 truncate text-xs leading-5 font-medium text-foreground group-hover:text-primary">
+                  <Text class="min-w-0 flex-1 truncate text-xs leading-5 font-medium text-foreground group-hover:text-link">
                     {result.title || domainOf(result.url)}
                   </Text>
-                  <Icon name="arrowUpRight" size={12} class="text-muted-foreground/70 group-hover:text-primary" />
+                  <Icon name="arrowUpRight" size={12} class="text-muted-foreground/70 group-hover:text-link" />
                 </Button>
               </View>
               <View class="min-w-0 flex-row flex-wrap items-center gap-1.5 pl-[22px]">
@@ -128,7 +128,7 @@ export function FetchCard(props: {
   const target = () => safeUrl(props.fetch.url);
   const content = () => props.fetch.content.trim();
   return (
-    <View testID={`tool-fetch-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-fetch-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-start gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="webFetch" size={14} class="mt-0.5 text-primary" />
         <View class="min-w-0 flex-1 gap-0.5">
@@ -142,8 +142,8 @@ export function FetchCard(props: {
                 tooltip={<Hint text={props.fetch.url} />}
                 onPress={() => { if (target()) props.onOpenUrl(props.fetch.url); }}
               >
-                <Text class="min-w-0 flex-1 truncate font-mono text-xs leading-5 text-foreground group-hover:text-primary">{props.fetch.url}</Text>
-                <Icon name="arrowUpRight" size={12} class="text-muted-foreground/70 group-hover:text-primary" />
+                <Text class="min-w-0 flex-1 truncate font-mono text-xs leading-5 text-foreground group-hover:text-link">{props.fetch.url}</Text>
+                <Icon name="arrowUpRight" size={12} class="text-muted-foreground/70 group-hover:text-link" />
               </Button>
             ) : (
               <Text class="min-w-0 flex-1 text-xs text-muted-foreground">{t("timeline.detail.noUrl")}</Text>
@@ -162,8 +162,8 @@ export function FetchCard(props: {
               tooltip={<Hint text={props.fetch.url} />}
               onPress={() => { if (target()) props.onOpenUrl(props.fetch.url); }}
             >
-              <Text class="min-w-0 truncate font-mono text-[11px] leading-4 text-muted-foreground group-hover:text-primary">{props.fetch.url}</Text>
-              <Icon name="arrowUpRight" size={11} class="text-muted-foreground/70 group-hover:text-primary" />
+              <Text class="min-w-0 truncate font-mono text-[11px] leading-4 text-muted-foreground group-hover:text-link">{props.fetch.url}</Text>
+              <Icon name="arrowUpRight" size={11} class="text-muted-foreground/70 group-hover:text-link" />
             </Button>
           )}
         </View>
@@ -212,7 +212,7 @@ export function SearchDetails(props: {
   }
 
   return (
-    <View testID={`tool-search-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-search-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="search" size={14} class="text-muted-foreground" />
         <Text class="min-w-0 flex-1 truncate font-mono text-xs font-medium text-foreground">
@@ -299,7 +299,7 @@ export function SearchDetails(props: {
 export function CodeIndexCard(props: { id: string; codeIndex: ToolCodeIndexPresentation }) {
   const lines = () => lineCount(props.codeIndex.output);
   return (
-    <View testID={`tool-code-index-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-code-index-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="inspectorIndex" size={14} class="text-primary" />
         <Text class="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] leading-3.5 font-medium text-primary">
@@ -312,7 +312,7 @@ export function CodeIndexCard(props: { id: string; codeIndex: ToolCodeIndexPrese
         )}
         {!props.codeIndex.target && <View class="min-w-0 flex-1" />}
         {lines() > 1 && (
-          <Text class="shrink-0 rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
+          <Text class="shrink-0 rounded-full bg-muted-surface px-1.5 py-0.5 text-[10px] leading-3.5 tabular-nums text-muted-foreground">
             {t("timeline.detail.linesCount", { count: lines() })}
           </Text>
         )}

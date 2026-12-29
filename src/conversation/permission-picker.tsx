@@ -22,9 +22,9 @@ export function PermissionPicker(props: PermissionPickerProps) {
       ? "shrink-0"
       : "min-w-0 w-full gap-1.5";
   const triggerClass = props.iconOnly
-    ? "h-8 w-8 shrink-0 flex-row items-center justify-center rounded-full border border-border hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring/60"
+    ? "h-8 w-8 shrink-0 flex-row items-center justify-center rounded-full border border-border hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring/60"
     : props.compact
-      ? "h-7 shrink-0 flex-row items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent"
+      ? "h-7 shrink-0 flex-row items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-hover hover:text-foreground focus-visible:bg-hover"
       : "h-8 min-w-0 w-full shrink flex-row items-center gap-1.5 rounded-md border border-input px-2";
   return <View class={containerClass} tooltip={props.compact ? <Hint text={`${t("conversation.permission.label")} · ${permissionLabel(props.value)}`} /> : undefined}>
     {!props.compact && !props.iconOnly && <Text class="text-xs font-medium">{t("conversation.permission.label")}</Text>}
@@ -36,7 +36,7 @@ export function PermissionPicker(props: PermissionPickerProps) {
         <Icon name={permissionIcon(props.value)} size={14} />{!props.iconOnly && <Text class={props.compact ? "shrink-0 text-xs text-foreground" : "min-w-0 flex-1 text-xs"}>{permissionLabel(props.value)}</Text>}{!props.compact && !props.iconOnly && <Icon name="chevronDown" size={12} />}
       </View>}
       popupClass={props.compact ? "min-w-[224px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg" : "min-w-full rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"}
-      itemClass="min-h-9 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent selected:bg-accent"
+      itemClass="min-h-9 rounded-md px-2 py-1.5 text-left text-xs hover:bg-hover focus-visible:bg-hover selected:bg-accent"
       renderItem={(item) => (
         <View class="flex-row items-start gap-2">
           <Icon name={permissionIcon(item.value)} size={15} class="mt-0.5 text-muted-foreground" />

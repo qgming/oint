@@ -3,7 +3,7 @@ import { Button, Input, type CommandRef } from "nsh/base";
 import { ActionMenu, type MenuAction } from "../design/action-menu";
 import { openDrawingBoard, registerDrawingAttachmentTarget } from "./drawing-board-state";
 import type { PasteEvent } from "nsh";
-import { CARD_ICON_BUTTON, FOCUS } from "../design/controls";
+import { FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
 import { ModePicker } from "./mode-picker";
 import { ModelPicker } from "./model-picker/model-picker";
@@ -50,7 +50,10 @@ export interface ConversationComposerProps {
   onConfigure(backend: string, model: string, permission: string, reasoningEffort?: string, sessionMode?: string): Promise<boolean>;
 }
 
-const QUEUE_ACTION = `h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40 ${FOCUS}`;
+const QUEUE_ACTION = `h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-hover hover:text-foreground disabled:opacity-40 ${FOCUS}`;
+const COMPOSER_ACTION = "h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors " + FOCUS;
+const COMPOSER_ICON_BUTTON = COMPOSER_ACTION + " bg-muted-surface text-foreground hover:bg-hover disabled:opacity-40";
+const COMPOSER_SEND_BUTTON = COMPOSER_ACTION + " bg-primary-fill text-primary-foreground hover:opacity-90 disabled:bg-muted-surface disabled:text-muted-foreground";
 
 export function ConversationComposer(props: ConversationComposerProps) {
   const disabled = () => props.session.archived || props.sending || props.pickingAttachments;
@@ -129,10 +132,10 @@ export function ConversationComposer(props: ConversationComposerProps) {
         <View testID="queued-messages" class="mb-2 gap-1.5">
           {props.queuePaused && (
             <View class="flex-row items-center justify-between gap-2 px-1">
-              <Text class="text-[11px] text-[#b2802d] dark:text-[#d4ad67]">{t("conversation.composer.paused")}</Text>
+              <Text class="text-[11px] text-warning">{t("conversation.composer.paused")}</Text>
               <Button
                 testID="resume-queued-messages"
-                class={`h-7 flex-row items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-40 ${FOCUS}`}
+                class={`h-7 flex-row items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-hover disabled:opacity-40 ${FOCUS}`}
                 accessibilityLabel={t("conversation.composer.resumeLabel")}
                 tooltip={<Hint text={t("conversation.composer.resumeLabel")} />}
                 disabled={props.sending || props.session.archived}
@@ -152,7 +155,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                     "min-w-0 gap-1 rounded-[10px] border px-2.5 py-2 " +
                     (message().status === "failed"
                       ? "border-destructive/40 bg-destructive/5"
-                      : "border-border bg-muted")
+                      : "border-border bg-card")
                   }
                 >
                   {!!message().attachments?.length && <AttachmentCards attachments={message().attachments!} testID={`queued-attachments-${message().id}`} size={56} />}
@@ -223,7 +226,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
 
       {slash.open() && <SlashCommandMenu backend={props.session.backend} picker={slash} executingDisabled={disabled() || props.active || props.configuring}
         onSelect={selectCommand} onDismiss={dismissCommands} onRef={(ref) => { commandList = ref; }} />}
-      <View testID="composer-input-surface" class="rounded-2xl border border-input bg-muted/40 transition-colors focus-within:border-ring/60 dark:bg-input/30">
+      <View testID="composer-input-surface" class="rounded-2xl border border-input bg-composer transition-colors focus-within:border-ring/60">
         {!!props.attachments.length && <View class="px-2 pt-2"><AttachmentCards attachments={props.attachments} testID="composer-attachments"
           onRemove={props.onRemoveAttachment} disabled={sendDisabled()} /></View>}
         <Input
@@ -262,7 +265,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
             trigger={
               <Button
                 testID="composer-attach"
-                class={CARD_ICON_BUTTON}
+                class={COMPOSER_ICON_BUTTON}
                 disabled={sendDisabled()}
                 accessibilityLabel={t("conversation.composer.attachLabel")}
                 tooltip={<Hint text={props.pickingAttachments ? t("conversation.composer.attaching") : t("conversation.composer.attachLabel")} />}
@@ -312,7 +315,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           <If when={showStop()} else={<If when={props.active} else={
             <Button
               testID="send-message"
-              class={CARD_ICON_BUTTON + " text-primary"}
+              class={COMPOSER_SEND_BUTTON}
               disabled={sendDisabled() || !hasContent()}
               accessibilityLabel={t("conversation.composer.sendLabel")}
               tooltip={<Hint text={t("conversation.composer.sendHint")} />}
@@ -327,7 +330,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           }>
             <Button
               testID="queue-message"
-              class={CARD_ICON_BUTTON + " text-primary"}
+              class={COMPOSER_SEND_BUTTON}
               disabled={sendDisabled() || !hasContent()}
               accessibilityLabel={t("conversation.composer.queueLabel")}
               tooltip={<Hint text={t("conversation.composer.queueHint")} />}
@@ -338,7 +341,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           </If>}>
             <Button
               testID="cancel-turn"
-              class={CARD_ICON_BUTTON}
+              class={COMPOSER_ICON_BUTTON}
               disabled={props.sending}
               accessibilityLabel={t("conversation.composer.stopLabel")}
               tooltip={<Hint text={t("conversation.composer.stopLabel")} />}

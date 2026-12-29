@@ -11,7 +11,7 @@ export function KanbanCard(props: { id: string; kanban: ToolKanbanPresentation; 
     ?? props.kanban.stages.reduce((sum, stage) => sum + stage.modules.length, 0);
 
   return (
-    <View testID={`tool-kanban-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
+    <View testID={`tool-kanban-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         {props.kanban.backend ? <AgentIcon backend={props.kanban.backend} size={14} /> : <Icon name="kanban" size={14} class="text-primary" />}
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">

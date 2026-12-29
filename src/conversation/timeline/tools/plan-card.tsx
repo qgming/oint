@@ -29,8 +29,8 @@ export function PlanDetails(props: { id: string; steps: ToolPlan; explanation: s
         contentClass="gap-2"
       >
         <View class="min-w-0 gap-2 rounded-lg border border-input bg-card/60 px-2.5 py-2 dark:bg-input/30">
-          <View class="h-1 w-full overflow-hidden rounded-full bg-muted/80">
-            <View class="h-full rounded-full bg-[#157347] dark:bg-[#3fb950]" style={{ width: `${percent()}%` }} />
+          <View class="h-1 w-full overflow-hidden rounded-full bg-muted-surface">
+            <View class="h-full rounded-full bg-success" style={{ width: `${percent()}%` }} />
           </View>
           {!!props.explanation && <Text class="text-xs leading-5 text-muted-foreground">{props.explanation}</Text>}
           <View class="gap-1.5">
@@ -42,7 +42,7 @@ export function PlanDetails(props: { id: string; steps: ToolPlan; explanation: s
                   : undefined;
               const icon = step.status === "completed" ? "completed" : step.status === "in_progress" ? "circleDot" : "circle";
               const iconTone = step.status === "completed"
-                ? "text-[#157347] dark:text-[#3fb950]"
+                ? "text-success"
                 : step.status === "in_progress"
                   ? "text-primary"
                   : "text-muted-foreground/70";
