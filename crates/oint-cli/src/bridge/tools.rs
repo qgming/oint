@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
-const ALL_COLLABORATION_BACKENDS: &[&str] = &["claude", "codex", "pi", "antigravity", "opencode"];
+const ALL_COLLABORATION_BACKENDS: &[&str] =
+    &["claude", "codex", "pi", "antigravity", "opencode", "omp"];
 
 mod discovery;
 pub use discovery::discover;
@@ -447,6 +448,19 @@ mod tests {
                 .contains("claude, codex")
         );
         assert!(!swarm["description"].as_str().unwrap().contains("opencode"));
+    }
+
+    #[test]
+    fn definitions_for_backends_includes_enabled_omp() {
+        let defs = definitions_for_backends(false, &["omp".into()]);
+        let delegate = defs
+            .iter()
+            .find(|item| item["name"] == "oint_delegate")
+            .unwrap();
+        assert_eq!(
+            delegate["inputSchema"]["properties"]["backend"]["enum"],
+            json!(["omp"])
+        );
     }
 
     #[test]

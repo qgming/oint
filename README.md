@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 1.3.0" src="https://img.shields.io/badge/version-1.3.0-171717?style=flat-square" />
+  <img alt="Version 1.3.1" src="https://img.shields.io/badge/version-1.3.1-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -45,7 +45,7 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 | --- | --- |
 | 项目与会话 | 管理本地项目、会话与偏好；按页读取会话时间线 |
 | 对话与模型 | 展示消息、思考、工具执行及错误；从 CLI 查询真实模型、思考选项与 `/` 指令 |
-| Agent CLI | 接入 Claude Code、Codex、Pi、Antigravity 和 OpenCode 的原生或 ACP 协议 |
+| Agent CLI | 接入 Claude Code、Codex、Pi、Antigravity、OpenCode 和 Oh My Pi 的原生或 ACP 协议 |
 | 工具与审批 | 关联真实工具调用、权限请求、表单输入和处理结果 |
 | 图片与画板 | 全屏预览、复制图片；空白画板和原图标注，导出 PNG 为新附件 |
 | 子智能体与团队 | 展示 CLI 子会话、委派、团队任务与成员消息 |
@@ -175,8 +175,8 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
 将要发布的代码提交并推送到 GitHub 后，推送一个新的 SemVer Tag：
 
 ```powershell
-git tag -a v0.1.7 -m "Oint 0.1.7"
-git push origin v0.1.7
+git tag -a v1.3.1 -m "Oint 1.3.1"
+git push origin v1.3.1
 ```
 
 `.github/workflows/release.yml` 在 Windows runner 上固定使用 Rust 1.97.0 与 NSH 0.11.1，通过发布准备与打包脚本回归后构建 Windows x64 应用并创建 GitHub Release；完整 Rust 与 NSH 检查由发布前验证和独立 CI 负责：

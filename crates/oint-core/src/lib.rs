@@ -51,7 +51,7 @@ mod turns;
 
 pub use timeline::{TimelineEvent, ToolUpdate};
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const DEFAULT_MODEL: &str = "";
 const DEFAULT_PERMISSION_MODE: PermissionMode = PermissionMode::AskForApproval;
 pub const DEFAULT_SESSION_TITLE: &str = "新会话";

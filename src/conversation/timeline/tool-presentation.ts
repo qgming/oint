@@ -5,7 +5,7 @@ import {
   contentTexts, field, managedOutput, nonEmptyField, numberField, outputRecord, parse, rawTextContent, record, structuredOutput, text,
 } from "./tool-presentation-data";
 
-export type ToolKind = "terminal" | "read" | "write" | "edit" | "delete" | "search" | "web" | "fetch" | "agent" | "capabilities" | "swarm" | "kanban" | "image" | "plan" | "message" | "mcp" | "compaction" | "clock" | "sleep" | "checkpoint" | "tool";
+export type ToolKind = "terminal" | "read" | "write" | "edit" | "delete" | "search" | "web" | "fetch" | "agent" | "capabilities" | "swarm" | "kanban" | "image" | "plan" | "message" | "mcp" | "compaction" | "clock" | "sleep" | "checkpoint" | "connection" | "tool";
 export type ToolDiff = { path: string; lines: { kind: "context" | "added" | "removed"; text: string }[]; additions: number; deletions: number };
 export type ToolPlan = { text: string; status: string }[];
 export type ToolSearchResult = { url: string; title: string; snippet: string; sources?: string[] };
@@ -229,14 +229,14 @@ const icons: Record<ToolKind, IconName> = {
   search: "search", web: "webSearch", fetch: "webFetch", agent: "inspectorAgents",
   capabilities: "cpu", swarm: "usersRound", kanban: "kanban",
   image: "images", plan: "plan", message: "messageSquare", mcp: "plug", compaction: "brain",
-  clock: "clock", sleep: "clock3", checkpoint: "notebook", tool: "wrench",
+  clock: "clock", sleep: "clock3", checkpoint: "notebook", connection: "refresh", tool: "wrench",
 };
 const labels: Record<ToolKind, TranslationKey> = {
   terminal: "timeline.tool.terminal", read: "timeline.tool.read", write: "timeline.tool.write", edit: "timeline.tool.edit", delete: "timeline.tool.delete",
   search: "timeline.tool.search", web: "timeline.tool.web", fetch: "timeline.tool.fetch", agent: "timeline.tool.agent",
   capabilities: "timeline.tool.capabilities", swarm: "timeline.tool.swarm", kanban: "timeline.tool.kanban",
   image: "timeline.tool.image", plan: "timeline.tool.plan", message: "timeline.tool.message", mcp: "timeline.tool.mcp", compaction: "timeline.tool.compaction",
-  clock: "timeline.tool.clock", sleep: "timeline.tool.sleep", checkpoint: "timeline.tool.checkpoint", tool: "timeline.tool.fallback",
+  clock: "timeline.tool.clock", sleep: "timeline.tool.sleep", checkpoint: "timeline.tool.checkpoint", connection: "timeline.tool.connectionRetry", tool: "timeline.tool.fallback",
 };
 const rasterTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
 const imageExtensions = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i;
@@ -1196,6 +1196,7 @@ function kanbanDetails(input: unknown, output: unknown): ToolKanbanPresentation 
 function kindFor(name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], plan: ReturnType<typeof planSteps>, search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, images: ToolImage[], imagePath?: string, toolMeta?: ParsedToolMeta): ToolKind {
   const lowered = name.toLowerCase().replace(/^functions\./, "");
   const action = field(input, "action").toLowerCase();
+  if (lowered === "connection_retry") return "connection";
   if (toolMeta?.kind === "compaction" || lowered === "context_compaction" || lowered === "contextcompaction") return "compaction";
   if (isOintClockName(name)) return "clock";
   if (isOintSleepName(name)) return "sleep";
@@ -1234,6 +1235,12 @@ function titleFor(kind: ToolKind, name: string, input: unknown, output: unknown,
   const item = record(input);
   const file = field(item, "file_path", "filePath", "target_file", "notebook_path", "path", "file");
   const simple = (value: string) => (value.split(/\r?\n/, 1)[0] ?? "").trim().slice(0, 240);
+  if (kind === "connection") {
+    const attempt = numberField(item, "attempt");
+    const delay = numberField(item, "delaySeconds");
+    const state = status === "completed" ? t("timeline.connectionRetry.resumed") : status === "error" ? t("timeline.connectionRetry.failed") : status === "stopped" ? t("timeline.connectionRetry.cancelled") : t("timeline.connectionRetry.waiting");
+    return simple(text(output)) || [state, attempt ? t("timeline.connectionRetry.attempt", { count: attempt }) : "", delay ? t("timeline.connectionRetry.delay", { seconds: delay }) : ""].filter(Boolean).join(" · ");
+  }
   if (kind === "compaction") return status === "completed" ? t("timeline.compaction.completed") : status === "error" ? t("timeline.compaction.failed") : status === "stopped" ? t("timeline.compaction.stopped") : t("timeline.compaction.running");
   if (kind === "capabilities") {
     const backends = structured?.capabilities?.backends ?? [];

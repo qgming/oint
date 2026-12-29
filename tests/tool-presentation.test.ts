@@ -719,6 +719,13 @@ test("presents persistent-mode built-in tools across bare and MCP names", () => 
   });
 });
 
+test("presents connection retries with localized attempt and delay details", () => {
+  const waiting = presentTool(tool("connection_retry", { attempt: 3, delaySeconds: 4 }, "网络断开，正在等待重连。", { toolStatus: "running" }));
+  expect(waiting).toMatchObject({ kind: "connection", displayLabel: "连接恢复", title: "网络断开，正在等待重连。", status: "running" });
+  const resumed = presentTool(tool("connection_retry", { attempt: 3, delaySeconds: 4 }, "会话已恢复", { toolStatus: "completed" }));
+  expect(resumed.title).toBe("会话已恢复");
+});
+
 test("presentTool consumes structured ToolMeta for compaction, swarm controls, board fallback, and delivery degradation", () => {
   const compaction = presentTool(tool("context_compaction", "{}", "## Retained\nAll invariants.", {
     toolMeta: JSON.stringify({

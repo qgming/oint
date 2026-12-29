@@ -18,6 +18,7 @@ use windows_sys::Win32::{
     },
     Security::SECURITY_ATTRIBUTES,
     System::{
+        Diagnostics::Debug::{GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode},
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -317,7 +318,13 @@ fn launch(
         return Err(last_error("SetInformationJobObject"));
     }
     let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
-    if unsafe {
+    // An invalid executable can open a modal dialog inside CreateProcessW.
+    // Return the launch error to Oint without changing the host's error mode.
+    let error_mode = unsafe { GetThreadErrorMode() };
+    if unsafe { SetThreadErrorMode(error_mode | SEM_FAILCRITICALERRORS, null_mut()) } == 0 {
+        return Err(last_error("SetThreadErrorMode"));
+    }
+    let created = unsafe {
         CreateProcessW(
             app.as_ptr(),
             command.as_mut_ptr(),
@@ -337,9 +344,11 @@ fn launch(
             &startup.StartupInfo,
             &mut pi,
         )
-    } == 0
-    {
-        return Err(last_error("CreateProcessW"));
+    };
+    let error = (created == 0).then(|| last_error("CreateProcessW"));
+    unsafe { SetThreadErrorMode(error_mode, null_mut()) };
+    if let Some(error) = error {
+        return Err(error);
     }
     let mut suspended = Suspended {
         process: pi.hProcess,

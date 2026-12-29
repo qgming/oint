@@ -4,12 +4,12 @@ import { collaborationCopy, collaborationStatus } from "../../collaboration/copy
 import { currentLanguage, t } from "../../i18n";
 import { Icon } from "../../design/icons";
 import { ICON_BUTTON, OUTLINE_BUTTON } from "../../design/controls";
-import type { KanbanBoard, PersistentStatus, Project, Session, SessionPage, SessionTodoItem } from "../../workbench";
+import type { KanbanBoard, PersistentStatus, Session, SessionPage, SessionTodoItem } from "../../workbench";
 import { presentTool } from "../../conversation/timeline/tool-presentation";
 import { kanbanStatusMeta } from "../../kanban/kanban-status";
 import { createStatusView } from "./controller";
 import { statusActive, statusAgents } from "./agents";
-import { StatusAgentRow, StatusGitRow, StatusRow } from "./rows";
+import { StatusAgentRow, StatusRow } from "./rows";
 import { Hint } from "../../design/hint";
 
 function formatCompactDuration(seconds: number): string {
@@ -20,12 +20,6 @@ function formatCompactDuration(seconds: number): string {
   if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
   if (minutes > 0) return secs > 0 ? `${minutes}m ${secs}s` : `${minutes}m`;
   return `${secs}s`;
-}
-
-function isMissingGitRepoError(error: string): boolean {
-  const trimmed = error.trim();
-  if (!trimmed) return false;
-  return trimmed.includes("无法打开 Git 仓库") || /not a git repository/i.test(trimmed);
 }
 
 function persistentBadge(state: PersistentStatus): { label: string; cls: string } {
@@ -172,9 +166,7 @@ export interface SessionStatusProps {
   session: Session;
   open: Signal<boolean>;
   progressPage?(): SessionPage | null | undefined;
-  project?: Project;
   kanbanBoard?: KanbanBoard;
-  onOpenGit(): void;
   onOpenKanban?(): void;
   onOpenAgents(agentId?: string): void;
   onOpenTeam(): void;
@@ -192,20 +184,6 @@ export function SessionStatus(props: SessionStatusProps) {
     if (!open() || !agents().some((agent) => statusActive(agent.status) && agent.startedAt !== undefined)) return;
     const timer = setInterval(() => now.set(Date.now()), 1_000);
     return () => clearInterval(timer);
-  });
-  const hasGit = computed(() => view.git() != null);
-  const branch = () => view.git()?.detached ? "HEAD" : view.git()?.branch || "HEAD";
-  const sync = () => [view.git()?.ahead ? "↑" + view.git()!.ahead : "", view.git()?.behind ? "↓" + view.git()!.behind : ""].filter(Boolean).join(" ");
-  const hasDiffChanges = computed(() => (view.git()?.files.length ?? 0) > 0 || view.changes().added > 0 || view.changes().removed > 0);
-  const gitTooltip = () => [
-    view.git()?.detached ? t("workspace.status.detachedHead") : "",
-    branch(),
-    [view.git()?.upstream ?? "", sync()].filter(Boolean).join(" "),
-    hasDiffChanges() ? `+${view.changes().added} −${view.changes().removed}` : "",
-  ].filter(Boolean).join(" · ");
-  const visibleGitError = computed(() => {
-    const error = view.gitError();
-    return error && !isMissingGitRepoError(error) ? error : "";
   });
   const isPersistentMode = computed(() => props.session.sessionMode === "persistent");
   const persistentState = computed<PersistentStatus | null>(() => {
@@ -252,8 +230,6 @@ export function SessionStatus(props: SessionStatusProps) {
   const hasAnyContent = computed(() =>
     (!!props.kanbanBoard && !!props.onOpenKanban)
     || !!group()?.swarm
-    || hasGit()
-    || !!visibleGitError()
     || !!view.groupError()
     || persistentState() != null
     || view.persistent()?.checkpointConflict
@@ -280,18 +256,6 @@ export function SessionStatus(props: SessionStatusProps) {
     <Scroll testID="session-status-panel" accessibilityLabel={t("workspace.status.title")} class="max-h-[520px] min-w-0" contentClass="gap-0.5">
       <If when={!!props.kanbanBoard && !!props.onOpenKanban}><StatusRow testID="session-status-kanban" icon="kanban" label={props.kanbanBoard!.title || t("navigation.kanban")} value={kanbanStatusMeta(props.kanbanBoard!.status).label} onPress={() => click(props.onOpenKanban!)} /></If>
       <If when={!!group()?.swarm}><StatusRow testID="session-status-team" icon="usersRound" label={text.team} status={group()!.swarm!.status} value={collaborationStatus(group()!.swarm!.status, text)} onPress={() => click(props.onOpenTeam)} /></If>
-      <If when={hasGit()}>
-        <StatusGitRow
-          branch={branch()}
-          sync={sync()}
-          added={view.changes().added}
-          removed={view.changes().removed}
-          hasChanges={hasDiffChanges()}
-          tooltip={gitTooltip()}
-          onPress={() => click(props.onOpenGit)}
-        />
-      </If>
-      <If when={!!visibleGitError()}><Text testID="session-status-git-error" class="px-1.5 py-1 text-[11px] leading-4 text-muted-foreground">{visibleGitError()}</Text></If>
       <If when={!!view.groupError()}><Text testID="session-status-group-error" class="px-1.5 py-1 text-[11px] leading-4 text-destructive">{view.groupError()}</Text></If>
       <If when={persistentState() != null}><View testID="session-status-persistent-section" class="mt-1">
         <View class="mb-1 min-h-6 flex-row items-center gap-1.5 px-1.5">

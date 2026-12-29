@@ -171,6 +171,25 @@ impl Protocol {
                         turn_id: self.turn_id().map(str::to_owned),
                     });
                 }
+                if request == Request::PiSessionStats {
+                    let context = value.pointer("/data/contextUsage");
+                    let context_used = context.and_then(|usage| usage["tokens"].as_u64());
+                    let context_size = context
+                        .and_then(|usage| usage["contextWindow"].as_u64())
+                        .filter(|size| *size > 0);
+                    if context_used.is_some() || context_size.is_some() {
+                        out.events.push(NativeEvent::TokenUsage {
+                            input_tokens: None,
+                            output_tokens: None,
+                            cached_read_tokens: None,
+                            cached_write_tokens: None,
+                            context_used,
+                            context_size,
+                            context_estimated: false,
+                            turn_total: false,
+                        });
+                    }
+                }
             }
             "agent_start" => out.events.push(NativeEvent::TurnStarted {
                 turn_id: self.turn_id().map(str::to_owned),
@@ -178,11 +197,20 @@ impl Protocol {
             "message_start" => {
                 let message = &value["message"];
                 if string(message, "role").is_none_or(|role| role == "assistant") {
+                    if let Some(active) = self.active.as_mut() {
+                        active.pi_last_usage = None;
+                        active.pi_usage_message_id = None;
+                    }
                     self.pi_message_source(message, true);
                 }
             }
             "message_update" => {
                 let event = value.get("assistantMessageEvent").unwrap_or(&value);
+                if let Some(usage) = value.get("usage").filter(|usage| usage.is_object())
+                    && let Some(active) = self.active.as_mut()
+                {
+                    active.pi_last_usage = Some(usage.clone());
+                }
                 let source = self.pi_message_source(&value["message"], false);
                 if source.as_ref().is_some_and(|source| {
                     self.active
@@ -226,6 +254,38 @@ impl Protocol {
             "message_end" if string(&value["message"], "role") == Some("assistant") => {
                 let message = &value["message"];
                 let source = self.pi_message_source(message, false);
+                let usage_key = string(message, "id")
+                    .map(str::to_owned)
+                    .or_else(|| source.clone());
+                let usage = message
+                    .get("usage")
+                    .filter(|usage| usage.is_object())
+                    .cloned()
+                    .or_else(|| {
+                        value
+                            .get("usage")
+                            .filter(|usage| usage.is_object())
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        self.active
+                            .as_ref()
+                            .and_then(|active| active.pi_last_usage.clone())
+                    });
+                let should_emit_usage = self.active.as_ref().is_some_and(|active| {
+                    usage_key.as_deref() != active.pi_usage_message_id.as_deref()
+                });
+                if should_emit_usage {
+                    if let Some(usage) = usage.as_ref() {
+                        emit_pi_usage(usage, &mut out);
+                    }
+                    if let Some(active) = self.active.as_mut() {
+                        active.pi_usage_message_id = usage_key;
+                    }
+                }
+                if let Some(active) = self.active.as_mut() {
+                    active.pi_last_usage = None;
+                }
                 let failure = match string(message, "stopReason") {
                     Some("error") => Some(
                         string(message, "errorMessage")
@@ -287,6 +347,11 @@ impl Protocol {
                 }
             }
             "agent_settled" if self.active.is_some() => {
+                let stats_id = self.request(Request::PiSessionStats)?;
+                out.outbound.push(json!({
+                    "type": "get_session_stats",
+                    "id": stats_id,
+                }));
                 let failure = self
                     .active
                     .as_mut()
@@ -343,6 +408,33 @@ impl Protocol {
             _ => out.events.push(NativeEvent::Unknown { value }),
         }
         Ok(out)
+    }
+}
+
+fn emit_pi_usage(usage: &Value, out: &mut ProtocolOutput) {
+    let input_tokens = usage["input"].as_u64();
+    let output_tokens = usage["output"].as_u64();
+    let cached_read_tokens = usage["cacheRead"].as_u64();
+    let cached_write_tokens = usage["cacheWrite"].as_u64();
+    if input_tokens.is_some()
+        || output_tokens.is_some()
+        || cached_read_tokens.is_some()
+        || cached_write_tokens.is_some()
+    {
+        out.events.push(NativeEvent::TokenUsage {
+            input_tokens: input_tokens.map(|tokens| {
+                tokens
+                    .saturating_add(cached_read_tokens.unwrap_or_default())
+                    .saturating_add(cached_write_tokens.unwrap_or_default())
+            }),
+            output_tokens,
+            cached_read_tokens,
+            cached_write_tokens,
+            context_used: None,
+            context_size: None,
+            context_estimated: false,
+            turn_total: false,
+        });
     }
 }
 

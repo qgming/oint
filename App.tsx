@@ -87,6 +87,10 @@ function App() {
     inspectorOpen, setInspectorOpen, panel, surfaces, showSurface, openProjectFiles,
     directory, preview, fileBusy, fileError, openFiles, selectFile,
   } = inspector;
+  const openProjectGit = (projectId: string) => {
+    selectFileProject(projectId);
+    showSurface("git");
+  };
   const conversationFiles = {
     root: () => currentProject()?.path ?? "",
     open(path: string, line?: number) {
@@ -389,9 +393,8 @@ function App() {
             inspectorOpen={inspectorOpen()}
             showSidebar={() => setSidebarOpen(true)}
             showInspector={() => setInspectorOpen(true)}
-            statusActions={{ project: currentProject(), kanbanBoard: sessionKanbanBoard(),
+            statusActions={{ kanbanBoard: sessionKanbanBoard(),
               progressPage: page,
-              onOpenGit: () => { if (currentProject()) selectFileProject(currentProject()!.id); showSurface("git"); },
               onOpenKanban: () => showSurface("kanban"),
               onOpenAgents: inspectAgent, onOpenTeam: () => showSurface("team") }} />
 
@@ -431,6 +434,8 @@ function App() {
               attachmentDrafts={attachmentDrafts()}
               onAttachmentsChange={saveAttachments}
               onAddDrawing={addDrawingAttachment}
+              onOpenFiles={openProjectFiles}
+              onOpenGit={openProjectGit}
               onInspectAgent={inspectAgent}
               onRefresh={() => { void refresh(true, false); }}
             />
@@ -503,6 +508,8 @@ function App() {
               }} />}
             <ConversationComposer
               session={activeSessionTab()!}
+              project={currentProject()}
+              page={page()}
               catalog={catalog()}
               value={draft()}
               attachments={attachments()}
@@ -513,6 +520,8 @@ function App() {
               error={error() || page()?.error || ""}
               queued={queued()}
               queuePaused={queuePaused()}
+              onOpenFiles={openProjectFiles}
+              onOpenGit={openProjectGit}
               onChange={(value) => saveDraft(selectedSession(), value)}
               onAttach={() => { void addAttachments(); }}
               onAttachImages={() => { void addImageAttachments(); }}

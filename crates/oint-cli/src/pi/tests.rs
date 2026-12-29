@@ -316,3 +316,74 @@ fn pi_successful_message_end_clears_an_earlier_output_limit_stop() {
         }]
     ));
 }
+
+#[test]
+fn pi_message_usage_emits_inclusive_input_and_deduplicates_replayed_end() {
+    let mut native = protocol();
+    let message = json!({
+        "id": "usage-message",
+        "role": "assistant",
+        "usage": {"input": 100, "output": 25, "cacheRead": 40, "cacheWrite": 5},
+        "content": [{"type": "text", "text": "done"}]
+    });
+    let first = native
+        .ingest(json!({"type":"message_end","message":message}))
+        .unwrap();
+    assert!(first.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::TokenUsage {
+            input_tokens: Some(145),
+            output_tokens: Some(25),
+            cached_read_tokens: Some(40),
+            cached_write_tokens: Some(5),
+            ..
+        }
+    )));
+    let second = native
+        .ingest(json!({
+            "type":"message_end",
+            "message": {
+                "id":"usage-message",
+                "role":"assistant",
+                "usage": {"input": 100, "output": 25, "cacheRead": 40, "cacheWrite": 5},
+                "content": [{"type": "text", "text": "done"}]
+            }
+        }))
+        .unwrap();
+    assert!(
+        !second
+            .events
+            .iter()
+            .any(|event| matches!(event, NativeEvent::TokenUsage { .. }))
+    );
+}
+
+#[test]
+fn pi_settled_requests_session_stats_and_accepts_provider_context() {
+    let mut native = protocol();
+    native.ingest(end(Some("done"), "done")).unwrap();
+    let settled = native.ingest(json!({"type":"agent_settled"})).unwrap();
+    let stats = settled
+        .outbound
+        .iter()
+        .find(|frame| frame["type"] == "get_session_stats")
+        .expect("stats request");
+    let output = native
+        .ingest(json!({
+            "type":"response",
+            "id":stats["id"],
+            "command":"get_session_stats",
+            "success":true,
+            "data":{"contextUsage":{"tokens":321,"contextWindow":4096}}
+        }))
+        .unwrap();
+    assert!(matches!(
+        output.events.as_slice(),
+        [NativeEvent::TokenUsage {
+            context_used: Some(321),
+            context_size: Some(4096),
+            context_estimated: false,
+            ..
+        }]
+    ));
+}

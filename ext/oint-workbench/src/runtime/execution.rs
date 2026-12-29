@@ -487,6 +487,23 @@ impl Actor {
         self.pump_bridge();
         let sessions: Vec<_> = self.connections.keys().cloned().collect();
         for session in sessions {
+            // The previous process was disposed when the retry was scheduled.
+            // Start the replacement first when the backoff expires instead of
+            // polling that closed handle and consuming another retry attempt.
+            if self
+                .connections
+                .get(&session)
+                .is_some_and(|connection| connection.retry_deadline().is_some())
+            {
+                if self
+                    .connections
+                    .get(&session)
+                    .is_some_and(|connection| connection.retry_due(Instant::now()))
+                {
+                    self.pump_retry(&session);
+                }
+                continue;
+            }
             let started = Instant::now();
             let mut buffered = Vec::new();
             let mut failure = None;
@@ -506,6 +523,10 @@ impl Actor {
                 }
                 if expired {
                     let waiting = self.connections[&session].pending.is_some();
+                    if self.connections[&session].retrying() {
+                        self.retry_failed_connection(&session, "恢复连接初始化超时");
+                        break;
+                    }
                     failure = Some(
                         if waiting {
                             "CLI 初始化超时"
@@ -527,11 +548,20 @@ impl Actor {
                 match event {
                     Ok(ProcessEvent::Frame(value)) => {
                         if let Err(error) = self.frame(&session, value, &mut buffered) {
-                            failure = Some(error);
+                            if self.connections[&session].retrying() {
+                                self.retry_failed_connection(&session, &error);
+                            } else {
+                                failure = Some(error);
+                            }
                             break;
                         }
                     }
                     Ok(ProcessEvent::Exited { .. } | ProcessEvent::StdoutClosed) => {
+                        if self.connections[&session].retrying() {
+                            let diagnostic = self.connections[&session].process.stderr_tail();
+                            self.retry_failed_connection(&session, &diagnostic);
+                            break;
+                        }
                         if let Err(error) = self
                             .connections
                             .get_mut(&session)
@@ -543,6 +573,18 @@ impl Actor {
                             break;
                         }
                         let diagnostic = self.connections[&session].process.stderr_tail();
+                        if let Some(connection) = self.connections.get_mut(&session)
+                            && connection.can_recover_active_turn()
+                            && let Some(attempt) = connection.schedule_retry(Instant::now())
+                        {
+                            let _ = connection;
+                            self.start_retry_tool(
+                                &session,
+                                &attempt,
+                                "连接中断，等待后恢复原 Agent 会话。",
+                            );
+                            break;
+                        }
                         match self
                             .connections
                             .get_mut(&session)
@@ -569,7 +611,12 @@ impl Actor {
                     }
                     Err(ProcessError::Timeout) => break,
                     Err(error) => {
-                        failure = Some(format!("本地协议错误: {error}"));
+                        let detail = format!("本地协议错误: {error}");
+                        if self.connections[&session].retrying() {
+                            self.retry_failed_connection(&session, &detail);
+                        } else {
+                            failure = Some(detail);
+                        }
                         break;
                     }
                 }
@@ -583,7 +630,120 @@ impl Actor {
                 self.fail(&session, error);
                 self.fail_attachment_start(&session, "CLI 初始化失败，附件尚未发送");
             }
+            self.pump_retry(&session);
         }
+    }
+
+    pub(in crate::runtime) fn retry_failed_connection(&mut self, session: &str, detail: &str) {
+        let attempt = self
+            .connections
+            .get(session)
+            .and_then(Connection::current_retry_attempt);
+        let Some(attempt) = attempt else {
+            self.fail(session, detail.to_owned());
+            return;
+        };
+        let Some(connection) = self.connections.get_mut(session) else {
+            return;
+        };
+        connection.pending = None;
+        connection.deadline = None;
+        if let Err(error) = connection.process.dispose() {
+            self.fail(session, format!("{detail}，进程回收失败：{error}"));
+            return;
+        }
+        let next = connection.schedule_retry(Instant::now());
+        let _ = connection;
+        self.update_retry_tool(session, &attempt.call_id, "error", detail);
+        if let Some(next) = next {
+            let output = format!(
+                "第 {} 次恢复未完成。{} 秒后再次尝试。",
+                attempt.number,
+                next.delay.as_secs()
+            );
+            self.start_retry_tool(session, &next, &output);
+        } else {
+            self.fail(session, format!("自动恢复失败，已尝试 5 次。{detail}"));
+        }
+    }
+
+    fn pump_retry(&mut self, session: &str) {
+        let now = Instant::now();
+        let due = self
+            .connections
+            .get(session)
+            .is_some_and(|connection| connection.retry_due(now));
+        if !due {
+            return;
+        }
+        let Some(attempt) = self
+            .connections
+            .get_mut(session)
+            .and_then(|connection| connection.take_due_retry(now))
+        else {
+            return;
+        };
+        let result = self
+            .connections
+            .get_mut(session)
+            .ok_or_else(|| "重试连接不存在".to_owned())
+            .and_then(Connection::restart_native_and_continue);
+        if let Err(error) = result {
+            let retry = self
+                .connections
+                .get_mut(session)
+                .and_then(|connection| connection.schedule_retry(Instant::now()));
+            if let Some(next) = retry {
+                let output = format!(
+                    "第 {} 次连接尝试未能启动。{} 秒后重试。详情：{}",
+                    attempt.number,
+                    next.delay.as_secs(),
+                    error
+                );
+                self.update_retry_tool(session, &attempt.call_id, "error", &error);
+                self.start_retry_tool(session, &next, &output);
+            } else {
+                self.update_retry_tool(session, &attempt.call_id, "error", &error);
+                self.fail(session, format!("自动恢复失败，已尝试 5 次。{error}"));
+            }
+        } else {
+            if let Some(connection) = self.connections.get(session) {
+                self.track_process(&connection.process);
+            }
+            let output = format!("正在恢复 Agent 会话，第 {} 次尝试。", attempt.number);
+            self.update_retry_tool(session, &attempt.call_id, "running", &output);
+        }
+    }
+
+    fn update_retry_tool(&mut self, session: &str, call_id: &str, status: &str, output: &str) {
+        let event = NativeEvent::ToolUpdate {
+            call_id: call_id.to_owned(),
+            name: Some("connection_retry".into()),
+            input: None,
+            output: Some(output.to_owned()),
+            status: status.to_owned(),
+            append_output: false,
+            meta: None,
+        };
+        let _ = self.events(session, vec![event]);
+    }
+
+    fn start_retry_tool(
+        &mut self,
+        session: &str,
+        attempt: &connection::retry::RetryAttempt,
+        output: &str,
+    ) {
+        let event = NativeEvent::ToolUpdate {
+            call_id: attempt.call_id.clone(),
+            name: Some("connection_retry".into()),
+            input: Some(serde_json::json!({"attempt":attempt.number,"delaySeconds":attempt.delay.as_secs()}).to_string()),
+            output: Some(output.to_owned()),
+            status: "running".into(),
+            append_output: false,
+            meta: None,
+        };
+        let _ = self.events(session, vec![event]);
     }
     fn frame(
         &mut self,
@@ -591,8 +751,15 @@ impl Actor {
         value: Value,
         buffered: &mut Vec<NativeEvent>,
     ) -> Result<(), String> {
-        let connection = self.connections.get_mut(session).ok_or("会话连接已关闭")?;
-        let events = connection.frame(value)?;
+        let (events, telemetry) = {
+            let connection = self.connections.get_mut(session).ok_or("会话连接已关闭")?;
+            let events = connection.frame(value)?;
+            (events, connection.telemetry.clone())
+        };
+        // Keep the latest provider snapshot outside the process lifetime.
+        // Connections are intentionally evicted while sessions remain open,
+        // and SessionPage must continue to expose the last trusted values.
+        self.telemetry.insert(session.to_owned(), telemetry);
         super::stream::extend(buffered, events);
         // Only flush mid-tick if a structural/interactive event arrived or the
         // batch grew large; otherwise let Actor::pump flush all deltas from this
@@ -629,6 +796,21 @@ impl Actor {
             .get_mut(session)
             .ok_or("会话连接已关闭")?
             .dispatch_pending()?;
+        let retry_completion = self
+            .connections
+            .get_mut(session)
+            .and_then(Connection::take_retry_completion);
+        if let Some(attempt) = retry_completion {
+            self.update_retry_tool(
+                session,
+                &attempt.call_id,
+                "completed",
+                &format!(
+                    "已恢复原 Agent 会话并继续执行（第 {} 次尝试）。",
+                    attempt.number
+                ),
+            );
+        }
         // Sending the pending prompt succeeded; boundary cleanup is retried by
         // later frames if the store is temporarily unavailable.
         let _ = self.complete_context_handoff(session);
@@ -1034,6 +1216,14 @@ impl Actor {
                         append_output,
                         meta,
                     });
+                    continue;
+                }
+                // Usage updates can arrive after a turn has settled. Pi uses
+                // this path for its session statistics, so they must not be
+                // forced through the timeline's active-turn requirement.
+                NativeEvent::ModelResponseStarted => continue,
+                NativeEvent::TokenUsage { .. } => {
+                    structural_changed = true;
                     continue;
                 }
                 other => {

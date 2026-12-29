@@ -1,6 +1,9 @@
 use oint_cli::{ManagedProcess, ProcessEvent};
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_oint-fixture"))
@@ -72,17 +75,56 @@ fn root_exit_does_not_release_job_owned_descendant() {
         .expect("spawn root fixture");
     assert_eq!(frame(&process, "fixture")["type"], "root_spawned");
 
+    let started = Instant::now();
     match process
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(1))
         .expect("root exit")
     {
         ProcessEvent::Exited { code } => assert_eq!(code, Some(0)),
         other => panic!("expected root exit, got {other:?}"),
     }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(150),
+        "drain grace ended too early: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "inherited stdout drain exceeded bound: {elapsed:?}"
+    );
     assert!(process.active_processes().expect("job accounting") >= 1);
     let report = process.dispose().expect("descendant cleanup");
     assert!(report.forced);
     assert_eq!(report.active_processes, 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn root_exit_drains_final_stdout_frames_before_exited() {
+    let cwd = std::env::current_dir().expect("current directory");
+    let process =
+        ManagedProcess::spawn(fixture(), &["--fixture-exit-with-frames".to_owned()], &cwd)
+            .expect("spawn final-frame fixture");
+
+    let mut frames = Vec::new();
+    loop {
+        match process
+            .recv_timeout(Duration::from_secs(2))
+            .expect("final-frame fixture event")
+        {
+            ProcessEvent::Frame(value) => frames.push(value),
+            ProcessEvent::StdoutClosed => continue,
+            ProcessEvent::Exited { code } => {
+                assert_eq!(code, Some(0));
+                break;
+            }
+        }
+    }
+
+    assert_eq!(frames.len(), 258);
+    assert_eq!(frames[256]["type"], "token_usage");
+    assert_eq!(frames[256]["output_tokens"], 7);
+    assert_eq!(frames[257]["type"], "turn_completed");
 }
 
 #[cfg(windows)]

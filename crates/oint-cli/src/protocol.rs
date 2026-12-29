@@ -37,6 +37,7 @@ pub enum Backend {
     Pi,
     Antigravity,
     OpenCode,
+    Omp,
 }
 impl Backend {
     pub fn as_str(self) -> &'static str {
@@ -46,6 +47,7 @@ impl Backend {
             Self::Pi => "pi",
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
+            Self::Omp => "omp",
         }
     }
 }
@@ -143,6 +145,7 @@ pub enum NativeEvent {
     TurnStarted {
         turn_id: Option<String>,
     },
+    ModelResponseStarted,
     TextDelta {
         text: String,
         source_id: Option<String>,
@@ -150,6 +153,20 @@ pub enum NativeEvent {
     ReasoningDelta {
         text: String,
         source_id: Option<String>,
+    },
+    TokenUsage {
+        // Total prompt input, including cache reads and writes.
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        cached_read_tokens: Option<u64>,
+        cached_write_tokens: Option<u64>,
+        context_used: Option<u64>,
+        context_size: Option<u64>,
+        #[serde(default)]
+        context_estimated: bool,
+        // Some ACP bridges only report the sum of model calls for a prompt.
+        #[serde(default)]
+        turn_total: bool,
     },
     ToolUpdate {
         call_id: String,
@@ -248,6 +265,7 @@ enum Request {
     Cancel,
     PiClear,
     PiAbort,
+    PiSessionStats,
     Commands,
     ChildRead(String),
     ChildParentRead {
@@ -265,6 +283,9 @@ struct Active {
     has_reasoning: bool,
     pi_message_source: Option<String>,
     pi_message_id: Option<String>,
+    acp_token_usage: bool,
+    pi_last_usage: Option<Value>,
+    pi_usage_message_id: Option<String>,
     failure: Option<String>,
     tool_blocks: HashMap<String, String>,
     tool_names: HashMap<String, String>,
@@ -276,6 +297,7 @@ struct Active {
     collab_statuses: HashMap<String, String>,
     reasoning: reasoning::ReasoningState,
     claude_blocks: claude::ClaudeBlocks,
+    claude_usage: claude::ClaudeUsage,
 }
 #[derive(Clone)]
 struct Approval {
@@ -305,6 +327,8 @@ pub struct Protocol {
     capabilities: Value,
     commands: Option<crate::commands::CommandCatalog>,
     pending_commands: Option<(String, crate::commands::CommandCatalog)>,
+    pending_acp_session: Option<String>,
+    pending_acp_usage: Vec<NativeEvent>,
     children: HashMap<String, children::Child>,
     compaction: oint_subagent::CompactionTracker,
 }
@@ -330,6 +354,8 @@ impl Protocol {
             capabilities: Value::Null,
             commands: None,
             pending_commands: None,
+            pending_acp_session: None,
+            pending_acp_usage: Vec::new(),
             children: HashMap::new(),
             compaction: oint_subagent::CompactionTracker::new(),
         }
@@ -345,6 +371,9 @@ impl Protocol {
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }
+    pub fn options(&self) -> &ProtocolOptions {
+        &self.options
+    }
     pub fn is_ready(&self) -> bool {
         self.ready
     }
@@ -355,7 +384,9 @@ impl Protocol {
         self.permission_gate.take()
     }
     pub fn gate_verified(&self) -> bool {
-        !self.options.restricted || self.options.gate_verified || self.backend == Backend::Codex
+        !self.options.restricted
+            || self.options.gate_verified
+            || matches!(self.backend, Backend::Codex | Backend::Omp)
     }
     pub fn confirm_permission_gate(
         &mut self,
@@ -422,11 +453,11 @@ impl Protocol {
                 json!({"id":id,"method":"initialize","params":{"clientInfo":{"name":"codex-tui","version":self.options.native_cli_version},"capabilities":{"experimentalApi":true}}})
             }
             Backend::Pi => json!({"type":"get_state","id":id}),
-            Backend::Antigravity | Backend::OpenCode => {
+            Backend::Antigravity | Backend::OpenCode | Backend::Omp => {
                 let mut capabilities = json!({
                     "fs":{"readTextFile":false,"writeTextFile":false},
                     "terminal":false,
-                    "session":{"compaction":{}}
+                    "session":{"compaction":{},"tokenUsage":{}}
                 });
                 if self.backend == Backend::OpenCode {
                     capabilities["_meta"] = json!({"opencode/child-session-updates":true});
@@ -499,7 +530,7 @@ impl Protocol {
                 }
                 Ok(output)
             }
-            Backend::Antigravity | Backend::OpenCode => self.acp_start(cwd),
+            Backend::Antigravity | Backend::OpenCode | Backend::Omp => self.acp_start(cwd),
         }
     }
     pub fn prompt(&mut self, text: &str) -> Result<ProtocolOutput, ProtocolError> {
@@ -524,7 +555,7 @@ impl Protocol {
         }
         if matches!(
             self.backend,
-            Backend::Codex | Backend::Antigravity | Backend::OpenCode
+            Backend::Codex | Backend::Antigravity | Backend::OpenCode | Backend::Omp
         ) && self.session_id.is_none()
         {
             return Err(ProtocolError::MissingSession);
@@ -550,7 +581,7 @@ impl Protocol {
         }
         if matches!(
             self.backend,
-            Backend::Codex | Backend::Antigravity | Backend::OpenCode
+            Backend::Codex | Backend::Antigravity | Backend::OpenCode | Backend::Omp
         ) && self.session_id.is_none()
         {
             return Err(ProtocolError::MissingSession);
@@ -593,7 +624,7 @@ impl Protocol {
                 }
                 prompt
             }
-            Backend::Antigravity | Backend::OpenCode => {
+            Backend::Antigravity | Backend::OpenCode | Backend::Omp => {
                 json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":{"sessionId":self.session_id,"prompt":blocks}})
             }
         };
@@ -617,7 +648,7 @@ impl Protocol {
                 out.outbound.push(json!({"type":"clear_queue","id":clear_id}));
                 out.outbound.push(json!({"type":"abort","id":abort_id}));
             },
-            Backend::Antigravity|Backend::OpenCode=>out.outbound.push(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session_id}})),
+            Backend::Antigravity|Backend::OpenCode|Backend::Omp=>out.outbound.push(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session_id}})),
         }
         Ok(out)
     }
@@ -660,7 +691,9 @@ impl Protocol {
             Backend::Claude => self.claude_approval(&approval, &decision)?,
             Backend::Codex => self.codex_approval(&approval, &decision)?,
             Backend::Pi => self.pi_approval(&approval, &decision)?,
-            Backend::Antigravity | Backend::OpenCode => self.acp_approval(&approval, &decision)?,
+            Backend::Antigravity | Backend::OpenCode | Backend::Omp => {
+                self.acp_approval(&approval, &decision)?
+            }
         };
         self.approvals.remove(request_id);
         Ok(ProtocolOutput::frame(frame))
@@ -694,7 +727,7 @@ impl Protocol {
             Backend::Claude => self.ingest_claude(value),
             Backend::Codex => self.ingest_codex(value),
             Backend::Pi => self.ingest_pi(value),
-            Backend::Antigravity | Backend::OpenCode => self.ingest_acp(value),
+            Backend::Antigravity | Backend::OpenCode | Backend::Omp => self.ingest_acp(value),
         }
     }
     fn register(
@@ -727,7 +760,7 @@ impl Protocol {
                 Backend::Claude => self.claude_approval(&approval, &decision)?,
                 Backend::Codex => self.codex_approval(&approval, &decision)?,
                 Backend::Pi => self.pi_approval(&approval, &decision)?,
-                Backend::Antigravity | Backend::OpenCode => {
+                Backend::Antigravity | Backend::OpenCode | Backend::Omp => {
                     self.acp_approval(&approval, &decision)?
                 }
             };
@@ -939,6 +972,16 @@ impl Protocol {
 }
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
+}
+
+fn inclusive_input(
+    input: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+) -> Option<u64> {
+    input?
+        .checked_add(cache_read.unwrap_or_default())?
+        .checked_add(cache_write.unwrap_or_default())
 }
 fn remote_error(value: &Value) -> ProtocolError {
     ProtocolError::Remote {
@@ -1168,6 +1211,90 @@ mod tests {
             .remove(0);
         assert_eq!(frame["params"]["prompt"].as_array().unwrap().len(), 2);
         assert_eq!(frame["params"]["prompt"][1]["mimeType"], "image/jpeg");
+    }
+
+    #[test]
+    fn omp_uses_acp_and_advertises_token_usage() {
+        let mut protocol = Protocol::new(Backend::Omp, ProtocolOptions::default());
+        let init = protocol.initialize().unwrap().outbound.remove(0);
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(
+            init["params"]["clientCapabilities"]["session"]["tokenUsage"],
+            json!({})
+        );
+        let ready = protocol
+            .ingest(json!({
+                "id": init["id"],
+                "result": {"agentCapabilities": {}}
+            }))
+            .unwrap();
+        assert!(ready.events.iter().any(|event| matches!(
+            event,
+            NativeEvent::Ready {
+                backend: Backend::Omp,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn omp_uses_its_native_permission_policy_in_restricted_sessions() {
+        let mut protocol = Protocol::new(
+            Backend::Omp,
+            ProtocolOptions {
+                restricted: true,
+                ..ProtocolOptions::default()
+            },
+        );
+        let initialize = protocol.initialize().unwrap().outbound.remove(0);
+        protocol
+            .ingest(json!({
+                "id": initialize["id"],
+                "result": {"agentCapabilities": {}}
+            }))
+            .unwrap();
+        let start = protocol
+            .start(std::env::temp_dir().to_str().unwrap())
+            .unwrap()
+            .outbound
+            .remove(0);
+        protocol
+            .ingest(json!({
+                "id": start["id"],
+                "result": {"sessionId": "omp-session"}
+            }))
+            .unwrap();
+        assert_eq!(
+            protocol.prompt("task").unwrap().outbound[0]["method"],
+            "session/prompt"
+        );
+
+        let permission = protocol
+            .ingest(json!({
+                "jsonrpc": "2.0",
+                "id": "omp-permission-1",
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "omp-session",
+                    "toolCall": {"title": "Run shell command"},
+                    "options": [
+                        {"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}
+                    ]
+                }
+            }))
+            .unwrap();
+        let [NativeEvent::PermissionRequested { request_id, .. }] = permission.events.as_slice()
+        else {
+            panic!("OMP native permission request should be surfaced to the user");
+        };
+        let response = protocol
+            .approve(request_id, ApprovalDecision::Allow)
+            .unwrap()
+            .outbound
+            .remove(0);
+        assert_eq!(response["id"], "omp-permission-1");
+        assert_eq!(response["result"]["outcome"]["optionId"], "allow-once");
     }
 
     #[test]

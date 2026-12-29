@@ -4,6 +4,96 @@ use super::*;
 
 const MAX_CLAUDE_TRACKED_MESSAGES: usize = 8;
 
+#[derive(Default)]
+pub(super) struct ClaudeUsage {
+    message_id: Option<String>,
+    model: Option<String>,
+    emitted: bool,
+    input: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+    stream_finished: bool,
+}
+
+impl ClaudeUsage {
+    fn new(message: &Value) -> Self {
+        let mut usage = Self {
+            message_id: string(message, "id").map(str::to_owned),
+            model: string(message, "model").map(str::to_owned),
+            ..Self::default()
+        };
+        usage.merge_input(&message["usage"]);
+        usage
+    }
+
+    fn merge_input(&mut self, usage: &Value) {
+        self.input = usage["input_tokens"].as_u64().or(self.input);
+        self.cache_read = usage["cache_read_input_tokens"]
+            .as_u64()
+            .or(self.cache_read);
+        self.cache_write = usage["cache_creation_input_tokens"]
+            .as_u64()
+            .or(self.cache_write);
+    }
+
+    fn merge_final(&mut self, usage: &Value) {
+        self.merge_input(usage);
+        self.output = usage["output_tokens"].as_u64().or(self.output);
+    }
+
+    fn emit(&mut self, out: &mut ProtocolOutput) {
+        if self.emitted || self.model.as_deref() == Some("<synthetic>") {
+            return;
+        }
+        let input_tokens = inclusive_input(self.input, self.cache_read, self.cache_write);
+        if [input_tokens, self.output, self.cache_read, self.cache_write]
+            .iter()
+            .all(Option::is_none)
+        {
+            return;
+        }
+        self.emitted = true;
+        out.events.push(NativeEvent::TokenUsage {
+            input_tokens,
+            output_tokens: self.output,
+            cached_read_tokens: self.cache_read,
+            cached_write_tokens: self.cache_write,
+            context_used: input_tokens
+                .and_then(|input| input.checked_add(self.output.unwrap_or_default())),
+            context_size: None,
+            context_estimated: true,
+            turn_total: false,
+        });
+    }
+
+    fn emit_context_size(&self, result: &Value, out: &mut ProtocolOutput) {
+        let Some(models) = result["modelUsage"].as_object() else {
+            return;
+        };
+        let model_usage = match self.model.as_deref() {
+            Some(model) => models.get(model),
+            None if models.len() == 1 => models.values().next(),
+            None => None,
+        };
+        if let Some(size) = model_usage
+            .and_then(|usage| usage["contextWindow"].as_u64())
+            .filter(|size| *size > 0)
+        {
+            out.events.push(NativeEvent::TokenUsage {
+                input_tokens: None,
+                output_tokens: None,
+                cached_read_tokens: None,
+                cached_write_tokens: None,
+                context_used: None,
+                context_size: Some(size),
+                context_estimated: false,
+                turn_total: false,
+            });
+        }
+    }
+}
+
 type TrackedBlock = (Option<u64>, String, bool);
 type TrackedBlockMap = HashMap<String, Vec<TrackedBlock>>;
 
@@ -297,6 +387,8 @@ impl Protocol {
                 match string(event, "type").unwrap_or_default() {
                     "message_start" => {
                         if let Some(active) = self.active.as_mut() {
+                            active.claude_usage.emit(&mut out);
+                            active.claude_usage = ClaudeUsage::new(&event["message"]);
                             active.native_id = event
                                 .pointer("/message/id")
                                 .and_then(Value::as_str)
@@ -304,10 +396,28 @@ impl Protocol {
                             active.tool_blocks.clear();
                             active.tool_names.clear();
                             active.tool_inputs.clear();
+                            out.events.push(NativeEvent::ModelResponseStarted);
                         }
                         out.events.push(NativeEvent::TurnStarted {
                             turn_id: self.turn_id().map(str::to_owned),
                         });
+                    }
+                    "message_delta" => {
+                        if let Some(active) = self.active.as_mut() {
+                            let update = &event["usage"];
+                            let usage = &mut active.claude_usage;
+                            usage.merge_input(update);
+                            usage.output = update["output_tokens"].as_u64().or(usage.output);
+                        }
+                    }
+                    "message_stop" => {
+                        if let Some(active) = self.active.as_mut() {
+                            // Claude emits the authoritative aggregate usage on
+                            // the final assistant frame or result. Keep this
+                            // boundary so a placeholder message_delta count
+                            // cannot be published as the final output count.
+                            active.claude_usage.stream_finished = true;
+                        }
                     }
                     "content_block_delta" => {
                         let delta_kind =
@@ -511,6 +621,33 @@ impl Protocol {
                         }
                     }
                 }
+                let message = &value["message"];
+                if message["usage"].is_object()
+                    && let Some(active) = self.active.as_mut()
+                {
+                    let usage = &mut active.claude_usage;
+                    if usage.message_id.as_deref() == string(message, "id") {
+                        if usage.stream_finished {
+                            usage.merge_final(&message["usage"]);
+                            usage.emit(&mut out);
+                        } else if !usage.emitted && usage.output.is_none() {
+                            // Per-block assistant frames repeat the usage from
+                            // message_start. The final output count arrives in
+                            // the assistant frame after message_stop.
+                            usage.merge_input(&message["usage"]);
+                        }
+                        if usage.model.is_none() {
+                            usage.model = string(message, "model").map(str::to_owned);
+                        }
+                    } else if active
+                        .native_id
+                        .as_deref()
+                        .is_none_or(|current| current == id)
+                    {
+                        usage.emit(&mut out);
+                        *usage = ClaudeUsage::new(message);
+                    }
+                }
             }
             "user" => {
                 if ["isCompactSummary", "is_compact_summary"]
@@ -622,6 +759,10 @@ impl Protocol {
                 }
             }
             "result" => {
+                if let Some(active) = self.active.as_mut() {
+                    active.claude_usage.emit(&mut out);
+                    active.claude_usage.emit_context_size(&value, &mut out);
+                }
                 let status = if self
                     .active
                     .as_ref()
@@ -876,6 +1017,43 @@ mod tests {
 
         assert_eq!(collect_reasoning(&outputs), "Plan");
         assert_eq!(collect_text(&outputs), "Part APart B");
+    }
+
+    #[test]
+    fn streamed_assistant_usage_is_emitted_once_from_final_frame() {
+        let mut protocol = ready_claude();
+        protocol
+            .ingest(json!({
+                "type": "stream_event",
+                "event": {"type": "message_start", "message": {"id": "usage-msg", "model": "claude-test"}}
+            }))
+            .unwrap();
+        protocol
+            .ingest(json!({
+                "type": "stream_event",
+                "event": {"type": "message_delta", "usage": {"input_tokens": 4, "output_tokens": 2}}
+            }))
+            .unwrap();
+        protocol
+            .ingest(json!({
+                "type": "stream_event",
+                "event": {"type": "message_stop"}
+            }))
+            .unwrap();
+        let final_frame = protocol
+            .ingest(json!({
+                "type": "assistant",
+                "message": {"id": "usage-msg", "model": "claude-test", "usage": {"input_tokens": 4, "output_tokens": 3}, "content": []}
+            }))
+            .unwrap();
+        assert!(final_frame.events.iter().any(|event| matches!(
+            event,
+            NativeEvent::TokenUsage {
+                input_tokens: Some(4),
+                output_tokens: Some(3),
+                ..
+            }
+        )));
     }
 
     #[test]

@@ -73,7 +73,7 @@ pub(super) fn read(backend: BackendId, frame: &Value) -> Option<(Option<String>,
                 text(&state["reasoningEffort"], 128),
             )
         }
-        BackendId::OpenCode | BackendId::Antigravity => {
+        BackendId::OpenCode | BackendId::Antigravity | BackendId::Omp => {
             if frame["method"] == "session/update"
                 && (!acp_parent_update(frame)
                     || frame["params"]["update"]["sessionUpdate"] != "config_option_update")

@@ -1,8 +1,67 @@
-import { expect, test } from "nsh/test";
+import { expect, open, test } from "nsh/test";
 import { createProjectAndSession, fixtureProgress, openApp } from "./workbench";
 import { statusAgentName, statusAgents, statusElapsed, type StatusAgent } from "../src/workspace/status/agents";
 import type { CollaborationState } from "../src/collaboration/types";
 import type { Message, PersistentCheckpoint } from "../src/workbench";
+
+test("composer shows the current folder, Git branch, combined diff, and an unavailable metrics entry point", async () => {
+  const { app } = await openApp((model) => {
+    Object.assign(model.git, { branch: "feature/native", files: [{ path: "src/main.rs", oldPath: "", index: "M", worktree: "M", conflicted: false, combined: { added: 12, removed: 4, binary: false } }] });
+  });
+  await createProjectAndSession(app);
+  await app.waitFor("id:composer-project-folder");
+  await app.waitFor("id:composer-git-branch");
+  await app.waitFor("id:composer-git-diff");
+  expect(app.texts()).toContain("project");
+  expect(app.texts()).toContain("feature/native");
+  expect(app.texts()).toContain("+12");
+  expect(app.texts()).toContain("−4");
+  expect(app.shows("id:composer-api-metrics")).toBe(true);
+  expect(app.texts("id:composer-api-speed")).toContain("—");
+  expect(app.texts("id:composer-cache-rate")).toContain("—");
+
+  await app.press("id:toggle-inspector");
+  await app.waitFor("id:inspector-header", { state: "gone" });
+  await app.press("id:composer-project-folder");
+  await app.waitFor("id:inspector-file-README.md");
+  expect(app.shows("id:inspector-tab-files")).toBe(true);
+
+  await app.press("id:composer-git-status");
+  await app.waitFor("id:git-branch-trigger");
+  expect(app.texts("id:git-branch-trigger")).toContain("feature/native");
+  expect(app.shows("id:inspector-tab-git")).toBe(true);
+});
+
+test("the inset borderless composer status leaves the input's bottom corners visible", async () => {
+  const { app } = await openApp();
+  await createProjectAndSession(app);
+  for (const [mode, background] of [["light", "#ffffffff"], ["dark", "#292929ff"]] as const) {
+    await app.press("id:navigation-settings");
+    await app.press("id:settings-appearance-" + mode);
+    await app.press("id:settings-close");
+
+    const footer = app.viewStyle("id:composer-workspace-status")!;
+    const input = app.viewStyle("id:composer-input-surface")!;
+    expect(footer.backgroundColor).toBe(background);
+    expect(footer.backgroundColor).not.toBe(input.backgroundColor);
+    expect(footer.borderWidths).toBeFalsy();
+    expect(footer.cornerRadii?.slice(0, 2)).toEqual([0, 0]);
+    expect(footer.cornerRadii?.[2]).toBeGreaterThan(0);
+    expect(footer.cornerRadii?.[3]).toBeGreaterThan(0);
+    expect(input.borderWidths?.every((width) => width > 0)).toBe(true);
+    expect(input.cornerRadii?.[2]).toBeGreaterThan(0);
+    expect(input.cornerRadii?.[3]).toBeGreaterThan(0);
+
+    const footerBox = app.layout("id:composer-workspace-status")!;
+    const inputBox = app.layout("id:composer-input-surface")!;
+    const leftInset = footerBox.x - inputBox.x;
+    const rightInset = inputBox.x + inputBox.width - (footerBox.x + footerBox.width);
+    expect(leftInset).toBe(rightInset);
+    expect(leftInset).toBeGreaterThan(0);
+    expect(leftInset).toBeGreaterThanOrEqual(Math.max(input.cornerRadii![2], input.cornerRadii![3]));
+    expect(footerBox.y).toBe(inputBox.y + inputBox.height);
+  }
+});
 
 const savedCheckpoint: PersistentCheckpoint = {
   goal: "恢复任务",
@@ -24,16 +83,17 @@ function planEvent(toolName: string, args: unknown, sequence: number, toolStatus
   };
 }
 
-test("session status loads Git and collaboration only after opening the menu", async () => {
+test("session status loads collaboration only after opening the menu", async () => {
   const { app, model, changed } = await openApp();
   await createProjectAndSession(app);
-  expect(model.gitRequests).toBe(0);
+  await app.waitUntil(() => model.gitRequests > 0);
+  const composerGitRequests = model.gitRequests;
   expect(model.collaborationReads).toHaveLength(0);
   await app.press("id:session-status");
-  await app.waitFor("id:session-status-branch");
+  await app.waitFor("id:session-status-panel");
   expect(model.collaborationReads).toContain("session-2");
-  expect(model.gitRequests).toBe(1);
-  expect(app.shows("id:session-status-branch")).toBe(true);
+  expect(model.gitRequests).toBe(composerGitRequests);
+  expect(app.shows("id:session-status-branch")).toBe(false);
   changed();
   await app.waitUntil(() => app.shows("id:session-status-panel"));
   expect(app.shows("id:session-status-panel")).toBe(true);
@@ -42,10 +102,11 @@ test("session status loads Git and collaboration only after opening the menu", a
 test("session status stays open and refreshes the latest session snapshot", async () => {
   const { app, model, changed } = await openApp();
   await createProjectAndSession(app);
+  await app.waitUntil(() => model.gitRequests > 0);
+  const composerGitRequests = model.gitRequests;
   await app.press("id:session-status");
   await app.waitFor("id:session-status-panel");
   const initialCollaborationReads = model.collaborationReads.length;
-  const initialGitRequests = model.gitRequests;
 
   const index = model.overview.sessions.findIndex((item) => item.id === "session-2");
   model.overview = {
@@ -60,10 +121,10 @@ test("session status stays open and refreshes the latest session snapshot", asyn
   expect(app.shows("id:session-status-panel")).toBe(true);
   expect(app.shows("id:session-status-workspace")).toBe(false);
   expect(model.collaborationReads).toHaveLength(initialCollaborationReads);
-  expect(model.gitRequests).toBe(initialGitRequests);
+  expect(model.gitRequests).toBe(composerGitRequests);
 });
 
-test("session status preserves snapshots when a later poll fails", async () => {
+test("session status preserves collaboration snapshots when a later poll fails", async () => {
   const { app, model } = await openApp((model) => {
     model.collaborations.set("session-2", {
       root: "session-2", agents: [{ id: "visible-child", parent: "session-2", name: "reviewer", backend: "pi", model: "", member: false, stopped: false, cwd: "C:/fixture/project", status: "running", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
@@ -73,27 +134,21 @@ test("session status preserves snapshots when a later poll fails", async () => {
   await createProjectAndSession(app);
   await app.press("id:session-status");
   await app.waitFor("id:session-status-agent-visible-child");
-  model.gitError = "Git fixture unavailable";
   model.collaborationError = "Collaboration fixture unavailable";
-  await app.waitFor("id:session-status-git-error");
   await app.waitFor("id:session-status-group-error");
-  expect(app.shows("id:session-status-branch")).toBe(true);
+  expect(app.shows("id:session-status-branch")).toBe(false);
   expect(app.shows("id:session-status-agent-visible-child")).toBe(true);
 });
 
-test("session status formats real Git branch upstream counts and combined changes in one row", async () => {
+test("session status does not duplicate Git branch details moved below the composer", async () => {
   const { app } = await openApp((model) => {
     Object.assign(model.git, { branch: "feature/native", upstream: "origin/feature/native", ahead: 2, behind: 3, files: [{ path: "src/main.rs", oldPath: "", index: "M", worktree: "M", conflicted: false, combined: { added: 12, removed: 4, binary: false } }] });
   });
   await createProjectAndSession(app);
   await app.press("id:session-status");
-  await app.waitFor("id:session-status-branch");
-  expect(app.texts()).toContain("feature/native");
-  expect(app.texts()).toContain("↑2 ↓3");
-  expect(app.shows("id:session-status-diff")).toBe(true);
-  expect(app.texts()).toContain("+12");
-  expect(app.texts()).toContain("−4");
-  expect(app.accessibility("id:session-status-branch")?.label).toBe("feature/native (+12 −4)");
+  await app.waitFor("id:session-status-panel");
+  expect(app.shows("id:session-status-branch")).toBe(false);
+  expect(app.shows("id:session-status-diff")).toBe(false);
 });
 
 test("session status displays only the final segment of qualified agent names", () => {
@@ -190,17 +245,41 @@ test("session status preserves the same task IDs across modes and only shows che
   expect(app.texts()).toContain("执行完整测试集并核对所有边界条件");
 });
 
-test("session status hides Git branch, diff, and missing-repo error when project has no Git info", async () => {
+test("session status does not show Git errors after Git details move below the composer", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
+  await app.waitUntil(() => model.gitRequests > 0);
+  const composerGitRequests = model.gitRequests;
   model.gitError = "无法打开 Git 仓库，请检查项目目录和访问权限。";
   await app.press("id:session-status");
   await app.waitFor("id:session-status-panel");
-  await app.waitUntil(() => model.gitRequests > 0);
   await app.waitFor("id:session-status-empty");
   expect(app.shows("id:session-status-branch")).toBe(false);
   expect(app.shows("id:session-status-diff")).toBe(false);
   expect(app.shows("id:session-status-git-error")).toBe(false);
+  expect(model.gitRequests).toBe(composerGitRequests);
+});
+
+test("composer telemetry shows the latest values and opens details above the trigger", async () => {
+  const app = await open("./fixtures/composer-status.tsx", { platform: "windows", width: 800, height: 360, localeSettings: { languages: ["zh-CN"] } });
+  await app.waitFor("id:composer-project-folder");
+  expect(app.texts()).toContain("project");
+  expect(app.shows("id:composer-api-metrics")).toBe(true);
+  expect(app.texts("id:composer-api-speed")).toContain("—");
+  expect(app.texts("id:composer-cache-rate")).toContain("—");
+  expect(app.texts("id:composer-context-usage")).toContain("—");
+  expect(app.shows("id:composer-api-metrics-popover")).toBe(false);
+  await app.press("id:show-composer-metrics");
+  expect(app.texts("id:composer-api-speed")).toContain("150 tok/s");
+  expect(app.texts("id:composer-cache-rate")).toContain("11%");
+  expect(app.texts("id:composer-context-usage")).toContain("55%");
+  await app.press("id:composer-api-metrics");
+  await app.waitFor("id:composer-api-metrics-popover");
+  expect(app.texts("id:composer-context-usage-detail")).toContain("550 / 1,000");
+  expect(app.texts()).toContain("上下文（已用 / 上限） · 估算");
+  const trigger = app.layout("id:composer-api-metrics")!;
+  const popover = app.layout("id:composer-api-metrics-popover")!;
+  expect(popover.y + popover.height).toBeLessThan(trigger.y);
 });
 
 for (const source of ["todos", "checkpoint"] as const) {

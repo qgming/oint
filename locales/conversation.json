@@ -40,7 +40,20 @@
       "sendHint": { "en": "Send message (Enter; Shift+Enter for a new line)", "zh-CN": "发送消息（Enter；Shift+Enter 换行）" },
       "queueLabel": { "en": "Queue message", "zh-CN": "排队发送消息" },
       "queueHint": { "en": "Send after the current reply finishes", "zh-CN": "当前回复完成后发送" },
-      "stopLabel": { "en": "Stop generating", "zh-CN": "停止生成" }
+      "stopLabel": { "en": "Stop generating", "zh-CN": "停止生成" },
+      "openFiles": { "en": "Show files in %{path}", "zh-CN": "在侧栏打开文件夹 %{path}" },
+      "openGit": { "en": "Show Git for %{branch}", "zh-CN": "在侧栏打开 Git 分支 %{branch}" },
+      "metricsLabel": { "en": "Show API usage details", "zh-CN": "显示 API 用量详情" },
+      "metricsTitle": { "en": "API usage", "zh-CN": "API 用量" },
+      "metricsThroughput": { "en": "Observed output speed", "zh-CN": "观测输出速度" },
+      "metricsCacheRate": { "en": "Input cache hit rate", "zh-CN": "输入缓存命中率" },
+      "metricsContext": { "en": "Context (used / limit)", "zh-CN": "上下文（已用 / 上限）" },
+      "metricsContextEstimated": { "en": "estimated", "zh-CN": "估算" },
+      "metricsInput": { "en": "Input tokens", "zh-CN": "输入 Token" },
+      "metricsOutput": { "en": "Output tokens", "zh-CN": "输出 Token" },
+      "metricsCachedRead": { "en": "Tokens read from cache", "zh-CN": "缓存读取 Token" },
+      "metricsCachedWrite": { "en": "Tokens written to cache", "zh-CN": "缓存写入 Token" },
+      "metricsUnavailable": { "en": "— means the current CLI has yet to provide enough data.", "zh-CN": "— 表示当前 CLI 尚未提供足够的数据。" }
     },
     "attachment": {
       "file": { "en": "FILE", "zh-CN": "文件" },

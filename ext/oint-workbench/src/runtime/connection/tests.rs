@@ -65,7 +65,9 @@ impl Case {
         };
         let pi_startup =
             (backend == BackendId::Pi).then(|| PiStartup::new(options.clone(), native_dir.clone()));
-        let (process, mut protocol) = launcher.launch(&root, options, &native_dir).unwrap();
+        let (process, mut protocol) = launcher
+            .launch(&root, options.clone(), &native_dir)
+            .unwrap();
         let permission_gate = protocol.take_permission_gate();
         let init = protocol.initialize().unwrap();
         Connection::send(&process, init, false).unwrap();
@@ -97,12 +99,18 @@ impl Case {
             broken: false,
             cancelling: false,
             last_used: Instant::now(),
+            response_started_at: None,
+            telemetry: Telemetry::default(),
             bridge: Some(bridge),
             bridge_approvals: HashMap::new(),
             pending_host_tools: HashMap::new(),
             permission_gate,
             pi_startup,
             startup_notice: None,
+            retry: None,
+            retry_completed: None,
+            native_options: Some(options),
+            native_dir,
             native_defaults: None,
             native_defaults_identity: None,
             persistent: None,
@@ -255,6 +263,175 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     assert_eq!(first.matches("original task").count(), 1);
     assert!(first.contains("attachment body"));
     assert_eq!(prompts[1]["message"], "second task");
+}
+
+#[test]
+fn telemetry_timing_resets_at_each_response_boundary() {
+    let script = r#"
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", () => {});
+"#;
+    let mut case = Case::open(BackendId::Pi, "", PermissionMode::AutoEdit, script);
+    case.connection.response_started_at = Some(Instant::now() - Duration::from_millis(10));
+    case.connection.observe_usage_timing(&[
+        NativeEvent::TextDelta {
+            text: "first".into(),
+            source_id: None,
+        },
+        NativeEvent::TokenUsage {
+            input_tokens: None,
+            output_tokens: Some(10),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            context_used: None,
+            context_size: None,
+            context_estimated: false,
+            turn_total: false,
+        },
+    ]);
+    assert!(case.connection.telemetry.tokens_per_second.is_some());
+
+    // A new model turn cannot reuse the previous response's clock or speed.
+    case.connection
+        .observe_usage_timing(&[NativeEvent::TurnStarted { turn_id: None }]);
+    assert!(case.connection.response_started_at.is_none());
+    assert!(case.connection.telemetry.tokens_per_second.is_none());
+    case.connection
+        .observe_usage_timing(&[NativeEvent::TokenUsage {
+            input_tokens: None,
+            output_tokens: Some(20),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            context_used: None,
+            context_size: None,
+            context_estimated: false,
+            turn_total: false,
+        }]);
+    assert!(case.connection.telemetry.tokens_per_second.is_none());
+}
+
+#[test]
+fn telemetry_timing_keeps_claude_model_response_marker_in_same_batch() {
+    let script = r#"
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", () => {});
+"#;
+    let mut case = Case::open(BackendId::Pi, "", PermissionMode::AutoEdit, script);
+    case.connection.observe_usage_timing(&[
+        NativeEvent::ModelResponseStarted,
+        NativeEvent::TurnStarted { turn_id: None },
+        NativeEvent::TokenUsage {
+            input_tokens: None,
+            output_tokens: Some(8),
+            cached_read_tokens: None,
+            cached_write_tokens: None,
+            context_used: None,
+            context_size: None,
+            context_estimated: false,
+            turn_total: false,
+        },
+    ]);
+    assert!(case.connection.telemetry.tokens_per_second.is_some());
+    assert!(case.connection.response_started_at.is_some());
+}
+
+#[test]
+fn connection_retry_resumes_session_and_dispatches_continue_payload_once() {
+    let script = r#"
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const resumed = process.argv.includes("--session");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  appendFileSync("inputs.jsonl", line + "\n");
+  const data = frame.type === "get_state"
+    ? { sessionId: "native" }
+    : frame.type === "get_commands" ? { commands: [] } : { disposition: "handled" };
+  if (frame.type === "prompt" && !resumed) {
+    process.exit(17);
+    return;
+  }
+  process.stdout.write(JSON.stringify({ type: "response", id: frame.id, command: frame.type, success: true, data }) + "\n");
+});
+"#;
+    let mut case = Case::open(BackendId::Pi, "", PermissionMode::AutoEdit, script);
+    case.initialize();
+    let first_token = case.connection.bridge.as_ref().unwrap().config().token;
+    case.connection
+        .permission_ready("pi", &first_token)
+        .unwrap();
+
+    while let ProcessEvent::Frame(frame) = case
+        .connection
+        .process
+        .recv_timeout(TEST_PROCESS_TIMEOUT)
+        .unwrap()
+    {
+        case.connection.frame(frame).unwrap();
+        case.connection.dispatch_pending().unwrap();
+    }
+    case.connection.process.dispose().unwrap();
+    assert!(case.connection.can_recover_active_turn());
+    case.connection.response_started_at = Some(Instant::now() - Duration::from_secs(30));
+    case.connection.telemetry.tokens_per_second = Some(123.0);
+
+    let attempt = case
+        .connection
+        .schedule_retry(Instant::now() - Duration::from_secs(2))
+        .expect("first retry is scheduled");
+    assert_eq!(attempt.number, 1);
+    assert!(case.connection.retry_due(Instant::now()));
+    assert_eq!(
+        case.connection.take_due_retry(Instant::now()),
+        Some(attempt.clone())
+    );
+    case.connection.restart_native_and_continue().unwrap();
+    assert!(case.connection.response_started_at.is_none());
+    assert!(case.connection.telemetry.tokens_per_second.is_none());
+
+    case.initialize();
+    let pending = case
+        .connection
+        .pending
+        .clone()
+        .expect("continue prompt waits for gate");
+    let payload: Value = serde_json::from_str(&pending).expect("continue payload is JSON");
+    assert_eq!(
+        payload["text"],
+        "继续。请从中断处接着完成任务，检查已完成的操作，避免重复执行。"
+    );
+    assert!(payload["attachments"].as_array().is_some_and(Vec::is_empty));
+
+    let second_token = case.connection.bridge.as_ref().unwrap().config().token;
+    assert_ne!(second_token, first_token);
+    case.connection
+        .permission_ready("pi", &second_token)
+        .unwrap();
+    let mut completed = false;
+    for _ in 0..4 {
+        if case
+            .receive()
+            .iter()
+            .any(|event| matches!(event, NativeEvent::TurnCompleted { .. }))
+        {
+            completed = true;
+            break;
+        }
+    }
+    assert!(completed, "resumed prompt did not complete");
+    assert!(case.connection.pending.is_none());
+
+    let prompts: Vec<_> = case
+        .recorded("inputs.jsonl")
+        .into_iter()
+        .filter(|frame| frame["type"] == "prompt")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["message"], "original task");
+    assert_eq!(
+        prompts[1]["message"],
+        "继续。请从中断处接着完成任务，检查已完成的操作，避免重复执行。"
+    );
 }
 
 impl Drop for Case {

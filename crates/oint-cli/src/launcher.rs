@@ -129,7 +129,7 @@ fn npm_entry(backend: Backend, bin: &Path, shim_path: Option<&Path>) -> Option<P
             "@earendil-works/pi-coding-agent/dist/bundle/cli.js".to_owned(),
             "@mariozechner/pi-coding-agent/dist/cli.js".to_owned(),
         ],
-        Backend::Antigravity => return None,
+        Backend::Antigravity | Backend::Omp => return None,
     };
     candidates
         .into_iter()
@@ -150,6 +150,7 @@ impl Launcher {
             .to_ascii_lowercase();
         let entry = match extension.as_str() {
             "exe" | "com" => path.to_owned(),
+            "" if !cfg!(windows) => path.to_owned(),
             "js" | "mjs" | "cjs" => path.to_owned(),
             "cmd" | "bat" | "ps1" | "" => {
                 npm_entry(backend, path.parent().ok_or("缺少安装目录")?, Some(path))
@@ -301,7 +302,10 @@ impl Launcher {
         let permission = match (native_dir, options.bridge.as_ref()) {
             (Some(directory), Some(bridge))
                 if (options.restricted || self.backend == Backend::Pi)
-                    && !matches!(self.backend, Backend::Codex | Backend::Antigravity) =>
+                    && !matches!(
+                        self.backend,
+                        Backend::Codex | Backend::Antigravity | Backend::Omp
+                    ) =>
             {
                 let prepared = crate::permissions::prepare(
                     self.backend,
@@ -320,7 +324,7 @@ impl Launcher {
         if let (Some(directory), Some(bridge)) = (native_dir, options.bridge.as_ref())
             && matches!(
                 self.backend,
-                Backend::Claude | Backend::Antigravity | Backend::OpenCode
+                Backend::Claude | Backend::Antigravity | Backend::OpenCode | Backend::Omp
             )
         {
             let server = crate::bridge::install_filtered_mcp(
@@ -372,8 +376,12 @@ impl Launcher {
             }
             Backend::Pi => &["--mode", "rpc"],
             Backend::Antigravity | Backend::OpenCode => &["acp"],
+            Backend::Omp => &[],
         };
         args.extend(flags.iter().map(|flag| flag.to_string()));
+        if self.backend == Backend::Omp {
+            args.extend(omp_launch_arguments(options.permission_mode.as_deref()));
+        }
         if native_dir.is_none() {
             let catalog_flags: &[&str] = match self.backend {
                 Backend::Claude => &["--no-session-persistence", "--strict-mcp-config"],
@@ -469,5 +477,60 @@ impl Launcher {
             protocol.permission_gate = permission.map(|prepared| prepared.gate);
         }
         Ok((process, protocol))
+    }
+}
+
+fn omp_approval_mode(permission_mode: Option<&str>) -> Option<&'static str> {
+    match permission_mode {
+        Some("ask-for-approval") => Some("always-ask"),
+        Some("auto-edit") => Some("write"),
+        Some("full-access") => Some("yolo"),
+        _ => None,
+    }
+}
+
+fn omp_launch_arguments(permission_mode: Option<&str>) -> Vec<String> {
+    let mut args = vec!["acp".into()];
+    if let Some(mode) = omp_approval_mode(permission_mode) {
+        args.extend(["--approval-mode".into(), mode.into()]);
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omp_approval_mode_uses_the_session_permission_selection() {
+        assert_eq!(
+            omp_approval_mode(Some("ask-for-approval")),
+            Some("always-ask")
+        );
+        assert_eq!(omp_approval_mode(Some("auto-edit")), Some("write"));
+        assert_eq!(omp_approval_mode(Some("full-access")), Some("yolo"));
+        assert_eq!(omp_approval_mode(None), None);
+    }
+
+    #[test]
+    fn omp_launch_arguments_include_acp_once_and_the_selected_approval_mode() {
+        for (permission, approval) in [
+            ("ask-for-approval", "always-ask"),
+            ("auto-edit", "write"),
+            ("full-access", "yolo"),
+        ] {
+            assert_eq!(
+                omp_launch_arguments(Some(permission)),
+                vec!["acp", "--approval-mode", approval]
+            );
+        }
+        let mut args = Vec::new();
+        args.extend(omp_launch_arguments(Some("ask-for-approval")));
+        assert_eq!(
+            args.iter()
+                .filter(|argument| argument.as_str() == "acp")
+                .count(),
+            1
+        );
     }
 }

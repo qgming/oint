@@ -28,7 +28,15 @@ impl Actor {
                             .ok_or("CLI 连接已失效。".to_owned())
                             .and_then(|connection| connection.permission_ready(&backend, &token));
                         if let Err(error) = result {
-                            self.fail(&session, error);
+                            if self
+                                .connections
+                                .get(&session)
+                                .is_some_and(Connection::retrying)
+                            {
+                                self.retry_failed_connection(&session, &error);
+                            } else {
+                                self.fail(&session, error);
+                            }
                             break;
                         }
                         // The bridge handshake is complete. A transient store

@@ -12,6 +12,7 @@ import codex from "../../assets/icons/agent/codex.svg";
 import pi from "../../assets/icons/agent/pi.svg";
 import antigravity from "../../assets/icons/agent/antigravity.svg";
 import opencode from "../../assets/icons/agent/opencode.svg";
+import omp from "../../assets/icons/agent/omp.svg";
 import oint from "../../assets/branding/oint.png";
 import code from "../../assets/icons/code.svg";
 import terminal from "../../assets/icons/terminal.svg";
@@ -45,7 +46,8 @@ const controls = {
   brush: Brush, highlighter: Highlighter, eraser: Eraser,
   megaphone: Megaphone, inbox: Inbox, scrollText: ScrollText, userPlus: UserPlus, userMinus: UserMinus, cpu: Cpu, listChecks: ListChecks, folderSearch: FolderSearch, power: Power, radar: Radar, bell: Bell, bookOpen: BookOpen,
 };
-const brands = { claude, codex, pi, antigravity, opencode };
+const brands = { claude, codex, pi, antigravity, opencode, omp };
+const fullColorBrands = new Set(["claude", "antigravity", "omp"]);
 export type IconName = keyof typeof controls;
 
 export function Icon(props: { name: IconName; size?: number; class?: string }) {
@@ -53,8 +55,8 @@ export function Icon(props: { name: IconName; size?: number; class?: string }) {
 }
 
 export function AgentIcon(props: { backend: string; size?: number }) {
-  const isBrand = () => props.backend in brands;
-  return isBrand() ? <Image src={brands[props.backend as keyof typeof brands]} class={`shrink-0 ${props.backend === "claude" || props.backend === "antigravity" ? "" : "tint-current"}`} style={{ width: props.size ?? 16, height: props.size ?? 16 }} />
+  const isBrand = () => Object.hasOwn(brands, props.backend);
+  return isBrand() ? <Image src={brands[props.backend as keyof typeof brands]} class={fullColorBrands.has(props.backend) ? "shrink-0" : "shrink-0 tint-current"} style={{ width: props.size ?? 16, height: props.size ?? 16 }} />
     : <Icon name="terminal" size={props.size} />;
 }
 

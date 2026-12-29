@@ -195,7 +195,7 @@ function ToolStep(props: {
 
   const kind = () => props.message.collaborationKind;
   const backendLabel = (id: string) => {
-    const names: Record<string, string> = { claude: "Claude", codex: "Codex", pi: "Pi", antigravity: "Antigravity", opencode: "OpenCode" };
+    const names: Record<string, string> = { claude: "Claude", codex: "Codex", pi: "Pi", antigravity: "Antigravity", opencode: "OpenCode", omp: "Oh My Pi" };
     return names[id.toLowerCase()] ?? id;
   };
   const targetName = () => {

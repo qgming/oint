@@ -488,6 +488,7 @@ impl Client {
             process_stops: process_stops.clone(),
             dirty_sequences: HashMap::new(),
             dirty_revision: 0,
+            telemetry: HashMap::new(),
         };
         // Client::open is called on a blocking worker, never from the UI thread.
         let initial_catalog = actor.refresh_catalog()?;
@@ -735,6 +736,7 @@ struct Actor {
     process_stops: Arc<Mutex<Vec<ProcessStop>>>,
     dirty_sequences: HashMap<String, Vec<DirtySequenceView>>,
     dirty_revision: u32,
+    pub(crate) telemetry: HashMap<String, connection::Telemetry>,
 }
 
 #[derive(Clone, Default)]
@@ -948,12 +950,20 @@ impl Actor {
             let io_active = !self.attachment_starts.is_empty()
                 || !self.native_tools.is_empty()
                 || self.connections.values().any(|connection| {
-                    connection.turn.is_some()
-                        || connection.pending.is_some()
-                        || connection.deadline.is_some()
+                    connection.retry_deadline().is_none()
+                        && (connection.turn.is_some()
+                            || connection.pending.is_some()
+                            || connection.deadline.is_some())
                 });
+            let retry_deadline = self
+                .connections
+                .values()
+                .filter_map(|connection| connection.retry_deadline())
+                .min();
             let wait_timeout = if io_active {
                 Duration::from_millis(4)
+            } else if let Some(deadline) = retry_deadline {
+                deadline.saturating_duration_since(Instant::now())
             } else if self.groups.has_active_work(&self.connections)
                 || self.kanban.has_active_work()
                 || self.code_index.has_active_jobs()
@@ -1802,6 +1812,7 @@ impl Actor {
         self.code_index.remove_project(project);
         for session in sessions {
             self.connections.remove(&session);
+            self.telemetry.remove(&session);
             self.last.remove(&session);
             self.failures.remove(&session);
             self.groups.remove(&session);
@@ -1846,6 +1857,7 @@ impl Actor {
             .map_err(|error| error.to_string())?;
         for id in sessions {
             self.connections.remove(&id);
+            self.telemetry.remove(&id);
             self.last.remove(&id);
             self.failures.remove(&id);
         }
@@ -1902,6 +1914,11 @@ impl Actor {
             }
         }
         let collaboration_state = self.collaboration_state_for_session(session, &root)?;
+        let telemetry = self
+            .connections
+            .get(session)
+            .map(|connection| &connection.telemetry)
+            .or_else(|| self.telemetry.get(session));
         Ok(SessionPage {
             runtime_id: self.runtime_id.clone(),
             sequence: self.changes.borrow().sequence,
@@ -1913,6 +1930,15 @@ impl Actor {
             last_status: self.last.get(session).cloned(),
             error: self.failures.get(session).cloned(),
             collaboration_state,
+            tokens_per_second: telemetry.and_then(|value| value.tokens_per_second),
+            cache_rate: telemetry.and_then(|value| value.cache_rate),
+            input_tokens: telemetry.and_then(|value| value.input_tokens),
+            output_tokens: telemetry.and_then(|value| value.output_tokens),
+            cached_read_tokens: telemetry.and_then(|value| value.cached_read_tokens),
+            cached_write_tokens: telemetry.and_then(|value| value.cached_write_tokens),
+            context_used: telemetry.and_then(|value| value.context_used),
+            context_size: telemetry.and_then(|value| value.context_size),
+            context_estimated: telemetry.and_then(|value| value.context_estimated),
             dirty_sequences: self
                 .dirty_sequences
                 .get(session)

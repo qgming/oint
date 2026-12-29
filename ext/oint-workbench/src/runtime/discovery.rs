@@ -25,6 +25,7 @@ fn executable_names(id: &str) -> &'static [&'static str] {
         "pi" => &["pi"],
         "antigravity" => &["agy"],
         "opencode" => &["opencode"],
+        "omp" => &["omp"],
 
         _ => &[],
     }
@@ -39,6 +40,12 @@ pub(super) fn candidate_paths(directory: &Path, id: &str) -> Vec<PathBuf> {
         .iter()
         .flat_map(|name| {
             if cfg!(windows) {
+                if id == "omp" {
+                    return vec![
+                        directory.join(format!("{name}.exe")),
+                        directory.join(format!("{name}.com")),
+                    ];
+                }
                 vec![
                     directory.join(format!("{name}.exe")),
                     directory.join(format!("{name}.cmd")),
@@ -81,6 +88,9 @@ pub(super) fn extra_search_directories(id: &str) -> Vec<PathBuf> {
         }
         if let Some(local) = &local {
             dirs.push(local.join("pnpm"));
+            if id == "omp" {
+                dirs.push(local.join("omp"));
+            }
             if id == "antigravity" {
                 dirs.push(local.join("agy").join("bin"));
                 dirs.push(local.join("Programs").join("antigravity").join("bin"));
@@ -134,6 +144,13 @@ pub(super) fn passive_discover_with_extras(
                 error: "configured path must be absolute".into(),
             };
         }
+        if !supported_entry_path(id, &target) {
+            return Discovery {
+                path: None,
+                status: "invalid",
+                error: "OMP on Windows requires a direct .exe or .com executable; command and PowerShell shims cannot be launched".into(),
+            };
+        }
         return if is_file(&target) {
             Discovery {
                 path: Some(target.to_string_lossy().into_owned()),
@@ -175,12 +192,22 @@ pub(super) fn passive_discover_with_extras(
     Discovery::unavailable("")
 }
 
+fn supported_entry_path(id: &str, path: &Path) -> bool {
+    if id != "omp" || !cfg!(windows) {
+        return true;
+    }
+    path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("com")
+    })
+}
+
 pub(crate) fn resolve(entry: &BackendView) -> Result<Launcher, String> {
     let backend = match entry.id.as_str() {
         "claude" => Backend::Claude,
         "codex" => Backend::Codex,
         "pi" => Backend::Pi,
         "opencode" => Backend::OpenCode,
+        "omp" => Backend::Omp,
         "antigravity" => Backend::Antigravity,
         _ => return Err("不支持的 Agent CLI".into()),
     };

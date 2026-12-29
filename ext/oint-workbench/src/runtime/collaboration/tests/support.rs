@@ -112,6 +112,7 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         process_stops: Default::default(),
         dirty_sequences: HashMap::new(),
         dirty_revision: 0,
+        telemetry: HashMap::new(),
     };
     Case {
         actor,

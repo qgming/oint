@@ -10,14 +10,17 @@ import { ModelPicker } from "./model-picker/model-picker";
 import { PermissionPicker } from "./permission-picker";
 import { SlashCommandMenu } from "./slash-commands/slash-command-menu";
 import { useSlashCommands } from "./slash-commands/use-slash-commands";
-import type { AgentCatalog, Attachment, Session } from "../workbench";
+import type { AgentCatalog, Attachment, Project, Session, SessionPage } from "../workbench";
 import { Hint } from "../design/hint";
 import { AttachmentCards } from "./attachment-cards";
 import { MAX_ATTACHMENT_BYTES } from "./attachments";
+import { ComposerWorkspaceStatus } from "./composer-workspace-status";
 import { t } from "../i18n";
 
 export interface ConversationComposerProps {
   session: Session;
+  project?: Project;
+  page?: SessionPage | null;
   catalog: AgentCatalog;
   value: string;
   attachments: Attachment[];
@@ -28,6 +31,8 @@ export interface ConversationComposerProps {
   error: string;
   queued: { id: string; text: string; attachments?: Attachment[]; status: "queued" | "sending" | "failed"; error?: string }[];
   queuePaused: boolean;
+  onOpenFiles(projectId: string): void;
+  onOpenGit(projectId: string): void;
   onChange(value: string): void;
   onAttach(): void;
   onAttachImages(): void;
@@ -218,7 +223,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
 
       {slash.open() && <SlashCommandMenu backend={props.session.backend} picker={slash} executingDisabled={disabled() || props.active || props.configuring}
         onSelect={selectCommand} onDismiss={dismissCommands} onRef={(ref) => { commandList = ref; }} />}
-      <View testID="composer-input-surface" class="rounded-2xl border border-input bg-card transition-colors focus-within:border-ring/60 dark:bg-input/30">
+      <View testID="composer-input-surface" class="rounded-2xl border border-input bg-muted/40 transition-colors focus-within:border-ring/60 dark:bg-input/30">
         {!!props.attachments.length && <View class="px-2 pt-2"><AttachmentCards attachments={props.attachments} testID="composer-attachments"
           onRemove={props.onRemoveAttachment} disabled={sendDisabled()} /></View>}
         <Input
@@ -344,6 +349,13 @@ export function ConversationComposer(props: ConversationComposerProps) {
           </If>
         </View>
       </View>
+      <ComposerWorkspaceStatus
+        sessionId={props.session.id}
+        project={props.project}
+        telemetry={props.page?.sessionId === props.session.id ? props.page : null}
+        onOpenFiles={props.onOpenFiles}
+        onOpenGit={props.onOpenGit}
+      />
     </View>
   );
 }

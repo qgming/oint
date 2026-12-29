@@ -6,12 +6,12 @@ const changed = { path: "src/a.ts", oldPath: "", index: "M", worktree: "M", conf
 
 test("Unified Git surface loads on demand and toggles between grouped and flat diff without refetching", async () => {
   const { app, model } = await openApp();
-  await createProjectAndSession(app);
-  expect(model.gitRequests).toBe(0);
   model.git.files = [changed];
+  await createProjectAndSession(app);
+  expect(model.gitRequests).toBe(1);
   await app.press("id:inspector-choose-git");
   await app.waitFor("id:git-file-staged-src/a.ts");
-  expect(model.gitRequests).toBe(1);
+  expect(model.gitRequests).toBe(2);
   expect(model.patches).toHaveLength(0);
   expect(app.shows("id:git-totals")).toBe(true);
   await app.press("id:git-file-staged-src/a.ts");
@@ -29,7 +29,7 @@ test("Unified Git surface loads on demand and toggles between grouped and flat d
   await app.press("id:git-back");
   await app.press("id:git-view-mode");
   await app.waitFor("id:git-file-combined-src/a.ts");
-  expect(model.gitRequests).toBe(1);
+  expect(model.gitRequests).toBe(2);
   expect(app.shows("id:git-commit-message")).toBe(false);
   await app.press("id:git-file-combined-src/a.ts");
   await app.waitFor("id:git-patch");

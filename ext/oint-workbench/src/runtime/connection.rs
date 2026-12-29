@@ -19,6 +19,8 @@ mod context;
 mod native_configuration;
 #[path = "connection/pi_startup.rs"]
 mod pi_startup;
+#[path = "connection/retry.rs"]
+pub(super) mod retry;
 use pi_startup::PiStartup;
 
 fn working_directory_text(path: &Path) -> String {
@@ -43,6 +45,19 @@ pub(super) struct Dispatch {
     pub approval: bool,
     #[cfg(test)]
     pub slow: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Telemetry {
+    pub tokens_per_second: Option<f64>,
+    pub cache_rate: Option<f64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_read_tokens: Option<u64>,
+    pub cached_write_tokens: Option<u64>,
+    pub context_used: Option<u64>,
+    pub context_size: Option<u64>,
+    pub context_estimated: Option<bool>,
 }
 
 pub(super) enum Driver {
@@ -72,12 +87,18 @@ pub(super) struct Connection {
     pub broken: bool,
     pub cancelling: bool,
     pub last_used: Instant,
+    pub response_started_at: Option<Instant>,
+    pub telemetry: Telemetry,
     pub bridge: Option<Bridge>,
     pub bridge_approvals: HashMap<String, Sender<Result<Value, String>>>,
     pub pending_host_tools: HashMap<String, (String, String, Value)>,
     permission_gate: Option<PermissionGate>,
     pi_startup: Option<PiStartup>,
     pub startup_notice: Option<String>,
+    retry: Option<retry::RetryState>,
+    retry_completed: Option<retry::RetryAttempt>,
+    native_options: Option<ProtocolOptions>,
+    native_dir: PathBuf,
     pub native_defaults: Option<(Option<String>, Option<String>)>,
     pub native_defaults_identity: Option<String>,
     pub persistent: Option<super::persistent::PersistentState>,
@@ -160,7 +181,13 @@ impl Connection {
         };
         let is_persistent = configuration.session_mode == oint_core::SessionMode::Persistent;
         let enabled_backends = enabled_collaboration_backends(actor.catalog.as_ref());
-        let (process, driver, permission_gate) = match entry {
+        let native_dir = actor
+            .store
+            .data_dir()
+            .join("native")
+            .join(configuration.backend.as_str())
+            .join(session);
+        let (process, driver, permission_gate, native_options) = match entry {
             Some(launcher) => {
                 let context = actor
                     .store
@@ -200,12 +227,6 @@ impl Connection {
                 {
                     return Err("无效的工作台会话 ID".into());
                 }
-                let native_dir = actor
-                    .store
-                    .data_dir()
-                    .join("native")
-                    .join(launcher.backend.as_str())
-                    .join(session);
                 if launcher.backend == oint_cli::Backend::Pi {
                     pi_startup = Some(PiStartup::new(options.clone(), native_dir.clone()));
                 }
@@ -215,6 +236,7 @@ impl Connection {
                 let permission_gate = protocol.take_permission_gate();
                 let init = protocol.initialize().map_err(|error| error.to_string())?;
                 Self::send(&process, init, false)?;
+                let native_options = protocol.options().clone();
                 (
                     process,
                     Driver::Native {
@@ -222,12 +244,14 @@ impl Connection {
                         launcher,
                     },
                     permission_gate,
+                    Some(native_options),
                 )
             }
             #[cfg(test)]
             None if configuration.backend == BackendId::Fixture => (
                 super::fixture::open(actor, &cwd_text)?,
                 Driver::Fixture,
+                None,
                 None,
             ),
             None => return Err("没有可用的 CLI 启动器".into()),
@@ -250,12 +274,18 @@ impl Connection {
             broken: false,
             cancelling: false,
             last_used: Instant::now(),
+            response_started_at: None,
+            telemetry: actor.telemetry.get(session).cloned().unwrap_or_default(),
             bridge,
             bridge_approvals: HashMap::new(),
             pending_host_tools: HashMap::new(),
             permission_gate,
             pi_startup,
             startup_notice: None,
+            retry: None,
+            retry_completed: None,
+            native_options,
+            native_dir,
             native_defaults: None,
             native_defaults_identity,
             persistent: is_persistent.then(super::persistent::PersistentState::new),
@@ -395,6 +425,9 @@ impl Connection {
     ) -> Result<(), String> {
         self.cancelling = false;
         self.turn = Some(turn.to_owned());
+        self.retry = Some(retry::RetryState::new(turn));
+        self.response_started_at = None;
+        self.telemetry.tokens_per_second = None;
         self.last_used = Instant::now();
         if let Some(state) = &mut self.persistent {
             state.begin_turn();
@@ -427,6 +460,10 @@ impl Connection {
                     let output = protocol
                         .prompt_with_attachments(text, &attachments)
                         .map_err(|error| error.to_string())?;
+                    // A prompt starts a fresh response window. Do not reuse
+                    // the previous response's clock or throughput sample.
+                    self.response_started_at = None;
+                    self.telemetry.tokens_per_second = None;
                     self.pi_startup = None;
                     Self::send(&self.process, output, false)?;
                     self.context_dispatched = self.context_history.is_some();
@@ -434,6 +471,12 @@ impl Connection {
                     self.context_history = None;
                     if let Some(state) = &mut self.persistent {
                         state.mark_dispatched();
+                    }
+                    if let Some(retry) = &mut self.retry
+                        && let Some(attempt) = retry.current_attempt().cloned()
+                    {
+                        self.retry_completed = Some(attempt);
+                        retry.finish_attempt();
                     }
                     self.deadline = None;
                 }
@@ -499,6 +542,7 @@ impl Connection {
                         .map_err(|error| error.to_string())?;
                     Self::send(&self.process, start, false)?;
                 }
+                self.observe_usage_timing(&events);
                 Ok(events)
             }
             #[cfg(test)]
@@ -508,12 +552,40 @@ impl Connection {
 
     pub fn cancel(&mut self) -> Result<Vec<NativeEvent>, String> {
         self.cancelling = true;
+        let retry_attempt = self
+            .retry
+            .as_ref()
+            .and_then(retry::RetryState::current_attempt)
+            .cloned();
+        if let Some(retry) = &mut self.retry {
+            retry.clear_schedule();
+        }
         let mut events: Vec<_> = self
             .bridge_approvals
             .keys()
             .cloned()
             .map(|request_id| NativeEvent::PermissionRevoked { request_id })
             .collect();
+        if let Some(attempt) = retry_attempt {
+            self.broken = true;
+            self.pending = None;
+            self.deadline = None;
+            self.process.dispose().map_err(|error| error.to_string())?;
+            events.push(NativeEvent::ToolUpdate {
+                call_id: attempt.call_id,
+                name: Some("connection_retry".into()),
+                input: None,
+                output: Some("用户取消了连接恢复。".into()),
+                status: "stopped".into(),
+                append_output: false,
+                meta: None,
+            });
+            events.push(NativeEvent::TurnCompleted {
+                status: oint_cli::TurnStatus::Cancelled,
+                detail: None,
+            });
+            return Ok(events);
+        }
         self.revoke_bridge_approvals();
         self.deadline = Some(Instant::now() + Duration::from_secs(5));
         match &mut self.driver {
@@ -537,6 +609,79 @@ impl Connection {
                 .send_control(json!({"type":"cancel","id":self.turn}))
                 .map(|_| events)
                 .map_err(|error| error.to_string()),
+        }
+    }
+
+    fn observe_usage_timing(&mut self, events: &[NativeEvent]) {
+        let model_response_started = events
+            .iter()
+            .any(|event| matches!(event, NativeEvent::ModelResponseStarted));
+        for event in events {
+            match event {
+                NativeEvent::TurnStarted { .. } => {
+                    if !model_response_started {
+                        self.response_started_at = None;
+                        self.telemetry.tokens_per_second = None;
+                    }
+                }
+                NativeEvent::ModelResponseStarted => {
+                    self.response_started_at = Some(Instant::now());
+                    self.telemetry.tokens_per_second = None;
+                }
+                NativeEvent::TextDelta { text, .. } if !text.is_empty() => {
+                    self.response_started_at.get_or_insert_with(Instant::now);
+                }
+                NativeEvent::TokenUsage {
+                    input_tokens,
+                    output_tokens,
+                    cached_read_tokens,
+                    cached_write_tokens,
+                    context_used,
+                    context_size,
+                    context_estimated,
+                    turn_total,
+                    ..
+                } => {
+                    if let Some(tokens) = input_tokens {
+                        self.telemetry.input_tokens = Some(*tokens);
+                    }
+                    if let Some(tokens) = output_tokens {
+                        self.telemetry.output_tokens = Some(*tokens);
+                        if let Some(started) = self.response_started_at
+                            && *tokens > 0
+                        {
+                            let elapsed = Instant::now().duration_since(started).as_secs_f64();
+                            if elapsed > 0.0 {
+                                self.telemetry.tokens_per_second = Some(*tokens as f64 / elapsed);
+                            }
+                        }
+                    }
+                    if *turn_total {
+                        self.response_started_at = None;
+                    }
+                    if let Some(tokens) = cached_read_tokens {
+                        self.telemetry.cached_read_tokens = Some(*tokens);
+                    }
+                    if let Some(tokens) = cached_write_tokens {
+                        self.telemetry.cached_write_tokens = Some(*tokens);
+                    }
+                    if let Some(input) = input_tokens
+                        && let Some(cached) = cached_read_tokens
+                        && *input > 0
+                        && *cached <= *input
+                    {
+                        self.telemetry.cache_rate = Some(*cached as f64 / *input as f64 * 100.0);
+                    }
+                    if let Some(tokens) = context_used {
+                        self.telemetry.context_used = Some(*tokens);
+                        self.telemetry.context_estimated = Some(*context_estimated);
+                    }
+                    if let Some(size) = context_size {
+                        self.telemetry.context_size = Some(*size);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -571,6 +716,109 @@ impl Connection {
         for (_, reply) in self.bridge_approvals.drain() {
             let _ = reply.send(Ok(serde_json::json!({"allow":false})));
         }
+    }
+
+    pub fn can_recover_active_turn(&self) -> bool {
+        let native_session_known = match &self.driver {
+            Driver::Native { protocol, .. } => protocol.session_id().is_some(),
+            #[cfg(test)]
+            Driver::Fixture => false,
+        };
+        retry::RecoveryEligibility {
+            active_turn: self.turn.is_some(),
+            native_session_known,
+            cancelling: self.cancelling,
+            awaiting_approval: !self.approvals.is_empty() || !self.bridge_approvals.is_empty(),
+            pending_host_tool: !self.pending_host_tools.is_empty(),
+        }
+        .allows_retry()
+            && self.pending.is_none()
+    }
+
+    pub(super) fn retry_due(&self, now: Instant) -> bool {
+        self.retry.as_ref().is_some_and(|state| state.is_due(now))
+    }
+
+    pub(super) fn retry_deadline(&self) -> Option<Instant> {
+        self.retry
+            .as_ref()
+            .and_then(retry::RetryState::next_deadline)
+    }
+
+    pub(super) fn retrying(&self) -> bool {
+        self.retry
+            .as_ref()
+            .is_some_and(|retry| retry.current_attempt().is_some())
+    }
+
+    pub(super) fn current_retry_attempt(&self) -> Option<retry::RetryAttempt> {
+        self.retry
+            .as_ref()
+            .and_then(retry::RetryState::current_attempt)
+            .cloned()
+    }
+
+    pub(super) fn schedule_retry(&mut self, now: Instant) -> Option<retry::RetryAttempt> {
+        self.retry.as_mut()?.schedule_next(now)
+    }
+
+    pub(super) fn take_due_retry(&mut self, now: Instant) -> Option<retry::RetryAttempt> {
+        self.retry.as_mut()?.take_due(now)
+    }
+
+    pub(super) fn take_retry_completion(&mut self) -> Option<retry::RetryAttempt> {
+        self.retry_completed.take()
+    }
+
+    pub fn restart_native_and_continue(&mut self) -> Result<(), String> {
+        let (launcher, native_session) = match &self.driver {
+            Driver::Native { launcher, protocol } => (
+                launcher.clone(),
+                protocol
+                    .session_id()
+                    .ok_or("原生会话身份尚未确认")?
+                    .to_owned(),
+            ),
+            #[cfg(test)]
+            Driver::Fixture => return Err("只有原生 Agent 会话支持自动恢复".into()),
+        };
+        // Recovery starts a new response stream. Do not include retry backoff
+        // in the resumed response's throughput sample.
+        self.response_started_at = None;
+        self.telemetry.tokens_per_second = None;
+        let mut options = self.native_options.clone().ok_or("原生连接缺少启动配置")?;
+        options.session_id = Some(native_session);
+        let restarted = (|| {
+            if let Some(bridge) = &mut self.bridge {
+                bridge.close();
+                self.bridge = Some(Bridge::bind()?);
+                options.bridge = self.bridge.as_ref().map(Bridge::config);
+            }
+            let (process, mut protocol) =
+                launcher.launch(Path::new(&self.cwd), options.clone(), &self.native_dir)?;
+            let permission_gate = protocol.take_permission_gate();
+            let init = protocol.initialize().map_err(|error| error.to_string())?;
+            Self::send(&process, init, false)?;
+            self.native_options = Some(options.clone());
+            self.pi_startup = (launcher.backend == oint_cli::Backend::Pi)
+                .then(|| PiStartup::new(options, self.native_dir.clone()));
+            self.process = process;
+            self.driver = Driver::Native {
+                protocol: Box::new(protocol),
+                launcher,
+            };
+            self.permission_gate = permission_gate;
+            self.broken = false;
+            self.deadline = Some(Instant::now() + Duration::from_secs(45));
+            self.pending = Some(retry::resume_prompt_payload());
+            self.dispatch_pending()
+        })();
+        if restarted.is_err() {
+            self.broken = true;
+            self.deadline = None;
+            self.pending = None;
+        }
+        restarted
     }
 
     pub fn accepting_requests(&self) -> bool {
@@ -653,41 +901,46 @@ impl Actor {
             &preferences,
         )?;
         let mut retained_state = None;
-        if let Some(previous) = self.connections.get_mut(session)
-            && !previous.matches(config, entry.as_ref(), &enabled_backends, &access)
-        {
-            if previous.turn.is_some() {
+        if self.connections.get(session).is_some_and(|previous| {
+            !previous.matches(config, entry.as_ref(), &enabled_backends, &access)
+        }) {
+            if self.connections[session].turn.is_some() {
                 return Err("会话仍在执行中，请等待当前轮次完成后重试。".into());
             }
             if access.persistent {
-                retained_state = previous.persistent.clone();
+                retained_state = self.connections[session].persistent.clone();
             }
             if let Some(pending) = self.attachment_starts.remove(session) {
                 execution::settle_attachment_start(pending, "会话配置已变化，附件尚未发送");
             }
+            let mut previous = self.connections.remove(session).expect("connection exists");
             previous
                 .process
                 .dispose()
                 .map_err(|error| format!("无法回收旧连接。{error}"))?;
-            self.connections.remove(session);
         }
         if !self.connections.contains_key(session) {
             if self.connections.len() >= MAX_CONNECTIONS {
-                let (key, idle) = self
+                let key = self
                     .connections
-                    .iter_mut()
+                    .iter()
                     .filter(|(id, connection)| {
                         connection.turn.is_none()
                             && connection.deadline.is_none()
                             && !self.attachment_starts.contains_key(*id)
                     })
                     .min_by_key(|(_, connection)| connection.last_used)
+                    .map(|(key, _)| key.clone())
                     .ok_or("已有 8 个活跃会话")?;
-                let key = key.clone();
+                let mut idle = self
+                    .connections
+                    .remove(&key)
+                    .expect("idle connection exists");
+                let telemetry = idle.telemetry.clone();
                 idle.process
                     .dispose()
                     .map_err(|error| format!("无法回收空闲连接。{error}"))?;
-                self.connections.remove(&key);
+                self.telemetry.insert(key, telemetry);
             }
             let mut connection = Connection::open(self, session, config, entry, access)?;
             if let Some(mut state) = retained_state {

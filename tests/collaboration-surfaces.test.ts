@@ -173,19 +173,20 @@ test("collaboration UI: isolated session status selects the same child again aft
   expect(model.uiPreferences.get("selectedSession")).toBe("session-2");
 });
 
-test("collaboration UI: isolated session status exposes errors without fabricating agent or Git state", async () => {
+test("collaboration UI: isolated session status exposes collaboration errors without Git state", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
+  await app.waitUntil(() => model.gitRequests > 0);
+  const composerGitRequests = model.gitRequests;
   model.gitError = "隔离测试：无法读取 Git 状态";
   model.collaborationError = "隔离测试：无法读取协作状态";
   await app.press("id:session-status");
-  await app.waitFor("id:session-status-git-error");
   await app.waitFor("id:session-status-group-error");
-  expect(app.texts().some((content) => content.includes("隔离测试：无法读取 Git 状态"))).toBe(true);
   expect(app.texts().some((content) => content.includes("隔离测试：无法读取协作状态"))).toBe(true);
   expect(app.shows("id:session-status-all-agents")).toBe(false);
   expect(app.shows("id:session-status-branch")).toBe(false);
   expect(app.shows("id:session-status-diff")).toBe(false);
+  expect(model.gitRequests).toBe(composerGitRequests);
 });
 
 test("collaboration UI: isolated completed timeline collapses reasoning and expands completed tool input output", async () => {

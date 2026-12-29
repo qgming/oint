@@ -135,7 +135,7 @@ pub(super) fn prompt_content(
                 "data":attachment.data,
                 "mimeType":attachment.media_type
             }),
-            Backend::Antigravity | Backend::OpenCode if image => {
+            Backend::Antigravity | Backend::OpenCode | Backend::Omp if image => {
                 if !acp_prompt_capability(capabilities, "image") {
                     return Err(ProtocolError::InvalidInput(
                         "ACP agent does not advertise image prompt support",
@@ -147,7 +147,7 @@ pub(super) fn prompt_content(
                     "data":attachment.data
                 })
             }
-            Backend::Antigravity | Backend::OpenCode if audio => {
+            Backend::Antigravity | Backend::OpenCode | Backend::Omp if audio => {
                 if !acp_prompt_capability(capabilities, "audio") {
                     return Err(ProtocolError::InvalidInput(
                         "ACP agent does not advertise audio prompt support",
@@ -159,7 +159,7 @@ pub(super) fn prompt_content(
                     "data":attachment.data
                 })
             }
-            Backend::Antigravity | Backend::OpenCode
+            Backend::Antigravity | Backend::OpenCode | Backend::Omp
                 if pdf && acp_prompt_capability(capabilities, "embeddedContext") =>
             {
                 json!({

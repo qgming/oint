@@ -251,6 +251,7 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         process_stops: Arc::new(Mutex::new(Vec::new())),
         dirty_sequences: HashMap::new(),
         dirty_revision: 0,
+        telemetry: HashMap::new(),
     }
 }
 
@@ -833,6 +834,87 @@ fn passive_discovery_accepts_metadata_only_paths_and_never_falls_through_custom_
     assert!(!invalid.error.is_empty());
     let directory = passive_discover_in("codex", tools.to_str().unwrap(), None, metadata_is_file);
     assert_eq!(directory.status, "invalid");
+}
+
+#[test]
+fn omp_is_discovered_as_its_own_native_backend() {
+    let temp = TempDir::new();
+    let tools = temp.path.join("bin");
+    fs::create_dir(&tools).unwrap();
+    let path = std::env::join_paths([&tools]).unwrap();
+    let mut executable = None;
+    let mut found_path = None;
+    if let Some(candidate) = candidate_paths(&tools, "omp").into_iter().next() {
+        fs::write(&candidate, b"test shim").unwrap();
+        let found = passive_discover_in("omp", "", Some(&path), metadata_is_file);
+        assert_eq!(found.path.as_deref(), candidate.to_str());
+        assert_eq!(found.status, "available");
+        found_path = found.path;
+        executable = Some(candidate);
+    }
+    let entry = BackendView {
+        id: "omp".into(),
+        label: "Oh My Pi".into(),
+        available: true,
+        configured_path: String::new(),
+        executable_path: executable.unwrap().to_string_lossy().into_owned(),
+        status: "available".into(),
+        error: String::new(),
+        default_model: String::new(),
+        default_reasoning_effort: String::new(),
+        models: Vec::new(),
+        launch_mode: "direct".into(),
+        magpie_executable: String::new(),
+        detected_magpie_path: String::new(),
+        enabled: true,
+    };
+    let launcher = resolve(&entry).unwrap();
+    assert_eq!(launcher.backend, oint_cli::Backend::Omp);
+    assert_eq!(launcher.executable, PathBuf::from(found_path.unwrap()));
+}
+
+#[test]
+fn omp_windows_discovery_uses_install_fallback_and_rejects_script_shims() {
+    if !cfg!(windows) {
+        return;
+    }
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    if let Some(local_app_data) = local_app_data {
+        assert!(extra_search_directories("omp").contains(&local_app_data.join("omp")));
+    }
+
+    let temp = TempDir::new();
+    let stale_path = temp.path.join("stale-path");
+    let local_app_data = temp.path.join("LocalAppData");
+    let installed = local_app_data.join("omp");
+    fs::create_dir_all(&stale_path).unwrap();
+    fs::create_dir_all(&installed).unwrap();
+    let executable = installed.join("omp.exe");
+    fs::write(&executable, b"test executable").unwrap();
+    let path = std::env::join_paths([&stale_path]).unwrap();
+    let found = passive_discover_with_extras(
+        "omp",
+        "",
+        Some(&path),
+        std::slice::from_ref(&installed),
+        metadata_is_file,
+    );
+    assert_eq!(found.status, "available");
+    assert_eq!(found.path.as_deref(), executable.to_str());
+    assert_eq!(
+        candidate_paths(&installed, "omp"),
+        vec![executable.clone(), installed.join("omp.com")]
+    );
+
+    for extension in ["cmd", "ps1"] {
+        let shim = temp.path.join(format!("omp.{extension}"));
+        fs::write(&shim, b"test shim").unwrap();
+        let rejected = passive_discover_in("omp", shim.to_str().unwrap(), None, |_| {
+            panic!("OMP script shims must be rejected before filesystem probing")
+        });
+        assert_eq!(rejected.status, "invalid");
+        assert!(rejected.path.is_none());
+    }
 }
 
 #[test]

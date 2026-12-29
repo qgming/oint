@@ -115,6 +115,15 @@ impl Protocol {
             {
                 return Ok(out);
             }
+            if method == "thread/tokenUsage/updated" {
+                if self
+                    .session_id()
+                    .is_some_and(|session| string(&params, "threadId") == Some(session))
+                {
+                    codex_token_usage(&params["tokenUsage"], &mut out);
+                }
+                return Ok(out);
+            }
             if method == "rawResponseItem/completed" || method == "rawResponse/completed" {
                 if method == "rawResponseItem/completed" {
                     self.codex_raw_compaction(&params, &mut out);
@@ -494,6 +503,42 @@ impl Protocol {
             .compaction
             .record_raw_summary(summary, explicit, Some("codex"));
         self.emit_compaction(emission, out);
+    }
+}
+
+fn codex_token_usage(usage: &Value, out: &mut ProtocolOutput) {
+    // Codex exposes session totals separately. Its context display uses the
+    // most recent call's totalTokens. Its inputTokens already includes cache reads.
+    let last = &usage["last"];
+    let input_tokens = last["inputTokens"].as_u64();
+    let output_tokens = last["outputTokens"].as_u64();
+    let cached_read_tokens = last["cachedInputTokens"].as_u64();
+    let cached_write_tokens = last["cacheWriteInputTokens"].as_u64();
+    let context_used = last["totalTokens"].as_u64();
+    let context_size = usage["modelContextWindow"]
+        .as_u64()
+        .filter(|size| *size > 0);
+    if [
+        input_tokens,
+        output_tokens,
+        cached_read_tokens,
+        cached_write_tokens,
+        context_used,
+        context_size,
+    ]
+    .iter()
+    .any(Option::is_some)
+    {
+        out.events.push(NativeEvent::TokenUsage {
+            input_tokens,
+            output_tokens,
+            cached_read_tokens,
+            cached_write_tokens,
+            context_used,
+            context_size,
+            context_estimated: false,
+            turn_total: false,
+        });
     }
 }
 
@@ -915,5 +960,70 @@ fn tool_status(item: &Value, complete: bool) -> &'static str {
         }
         _ if item["exitCode"].as_i64().is_some_and(|code| code != 0) => "error",
         _ => "completed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_token_usage_uses_latest_breakdown_and_context_window() {
+        let mut protocol = Protocol::new(
+            Backend::Codex,
+            ProtocolOptions {
+                native_cli_version: Some("0.178.0".into()),
+                restricted: false,
+                ..ProtocolOptions::default()
+            },
+        );
+        protocol.session_id = Some("thread".into());
+        let output = protocol
+            .ingest_codex(json!({
+                "method": "thread/tokenUsage/updated",
+                "params": {
+                    "threadId": "thread",
+                    "turnId": "turn",
+                    "tokenUsage": {
+                        "total": {"totalTokens": 900, "inputTokens": 700, "cachedInputTokens": 500, "outputTokens": 200},
+                        "last": {"totalTokens": 180, "inputTokens": 100, "cachedInputTokens": 60, "cacheWriteInputTokens": 10, "outputTokens": 80, "reasoningOutputTokens": 20},
+                        "modelContextWindow": 4096
+                    }
+                }
+            }))
+            .unwrap();
+        assert!(matches!(
+            output.events.as_slice(),
+            [NativeEvent::TokenUsage {
+                input_tokens: Some(100),
+                output_tokens: Some(80),
+                cached_read_tokens: Some(60),
+                cached_write_tokens: Some(10),
+                context_used: Some(180),
+                context_size: Some(4096),
+                context_estimated: false,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn codex_token_usage_ignores_a_different_thread() {
+        let mut protocol = Protocol::new(
+            Backend::Codex,
+            ProtocolOptions {
+                native_cli_version: Some("0.178.0".into()),
+                restricted: false,
+                ..ProtocolOptions::default()
+            },
+        );
+        protocol.session_id = Some("thread".into());
+        let output = protocol
+            .ingest_codex(json!({
+                "method": "thread/tokenUsage/updated",
+                "params": {"threadId": "other", "tokenUsage": {"last": {"totalTokens": 1}}}
+            }))
+            .unwrap();
+        assert!(output.events.is_empty());
     }
 }

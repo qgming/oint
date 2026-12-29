@@ -56,6 +56,7 @@
       "clock": { "en": "Clock & budget", "zh-CN": "时钟状态" },
       "sleep": { "en": "Sleep", "zh-CN": "定时等待" },
       "checkpoint": { "en": "Checkpoint", "zh-CN": "进度检查点" },
+      "connectionRetry": { "en": "Reconnect", "zh-CN": "连接恢复" },
       "capabilities": { "en": "Subagent capabilities", "zh-CN": "子智能体能力" },
       "delegateList": { "en": "Subagent list", "zh-CN": "子智能体列表" },
       "swarm": { "en": "Swarm", "zh-CN": "蜂群协作" },
@@ -66,6 +67,14 @@
       "boardRead": { "en": "Read board", "zh-CN": "读取公告板" },
       "kanban": { "en": "Kanban", "zh-CN": "看板管理" },
       "fallback": { "en": "Tool call", "zh-CN": "工具调用" }
+    },
+    "connectionRetry": {
+      "waiting": { "en": "Retrying connection", "zh-CN": "正在重试连接" },
+      "resumed": { "en": "Agent session resumed", "zh-CN": "Agent 会话已恢复" },
+      "failed": { "en": "Reconnect failed", "zh-CN": "恢复连接失败" },
+      "cancelled": { "en": "Reconnect cancelled", "zh-CN": "已取消连接恢复" },
+      "attempt": { "en": "attempt %{count}", "zh-CN": "第 %{count} 次" },
+      "delay": { "en": "retry in %{seconds}s", "zh-CN": "%{seconds} 秒后重试" }
     },
     "compaction": {
       "completed": { "en": "Compaction complete", "zh-CN": "压缩已完成" },

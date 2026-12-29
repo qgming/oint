@@ -1,6 +1,54 @@
 use super::*;
 
 impl Workbench {
+    /// Returns the stored input and attachments for a turn that can be recovered.
+    pub fn active_turn_input(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<(String, Vec<MessageAttachment>)> {
+        validate_id(session_id, "session id")?;
+        validate_id(turn_id, "turn id")?;
+        let connection = self.lock_connection()?;
+        let row: Option<(String, String)> = connection
+            .query_row(
+                "SELECT input, status FROM turns WHERE id = ?1 AND session_id = ?2",
+                params![turn_id, session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (input, status) =
+            row.ok_or_else(|| Error::NotFound(format!("turn {turn_id} in session {session_id}")))?;
+        if status != TurnStatus::Running.as_str() {
+            return Err(Error::InvalidState(format!(
+                "turn {turn_id} is not running and cannot be retried"
+            )));
+        }
+        let mut statement = connection.prepare_cached(
+            "SELECT id, name, media_type, size, hash FROM message_attachments
+             WHERE message_id = (SELECT id FROM messages WHERE turn_id = ?1 AND role = 'user' ORDER BY sequence LIMIT 1)
+             ORDER BY position",
+        )?;
+        let attachments = statement
+            .query_map([turn_id], |row| {
+                Ok(MessageAttachment {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    media_type: row.get(2)?,
+                    size: u64::try_from(row.get::<_, i64>(3)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            3,
+                            rusqlite::types::Type::Integer,
+                            error.into(),
+                        )
+                    })?,
+                    hash: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((input, attachments))
+    }
+
     /// Reads one bounded keyset page. Items within a page are chronological;
     /// `next_before` is an exclusive cursor for the next older page.
     pub fn read_messages(

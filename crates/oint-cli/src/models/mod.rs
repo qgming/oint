@@ -102,7 +102,7 @@ pub fn read_catalog(
         Backend::Pi => process
             .request_until("get_commands", json!({}), command_deadline)
             .map(|value| crate::commands::pi(&value)),
-        Backend::Antigravity | Backend::OpenCode => Ok(CommandCatalog::default()),
+        Backend::Antigravity | Backend::OpenCode | Backend::Omp => Ok(CommandCatalog::default()),
     };
     let result = match launcher.backend {
         Backend::Claude => {
@@ -114,11 +114,14 @@ pub fn read_catalog(
         }
         Backend::Codex => codex(&mut process, cwd),
         Backend::Pi => pi(&mut process, &initialized),
-        Backend::Antigravity | Backend::OpenCode => {
+        Backend::Antigravity | Backend::OpenCode | Backend::Omp => {
             acp::read(&mut process, &initialized, cwd, selected)
         }
     };
-    let commands = if matches!(launcher.backend, Backend::Antigravity | Backend::OpenCode) {
+    let commands = if matches!(
+        launcher.backend,
+        Backend::Antigravity | Backend::OpenCode | Backend::Omp
+    ) {
         Ok(process.command_catalog().unwrap_or(CommandCatalog {
             notice: "此 CLI 尚未通过 ACP 公布可用指令。".into(),
             ..CommandCatalog::default()

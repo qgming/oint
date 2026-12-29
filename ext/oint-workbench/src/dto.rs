@@ -299,6 +299,7 @@ impl From<oint_core::AgentSettings> for AgentCatalog {
                     "pi" => "Pi",
                     "antigravity" => "Antigravity",
                     "opencode" => "OpenCode",
+                    "omp" => "Oh My Pi",
                     _ => "Unknown",
                 };
                 BackendView {
@@ -398,6 +399,15 @@ pub struct SessionPage {
     pub last_status: Option<String>,
     pub error: Option<String>,
     pub collaboration_state: Option<crate::collaboration_dto::CollaborationStateView>,
+    pub tokens_per_second: Option<f64>,
+    pub cache_rate: Option<f64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_read_tokens: Option<u64>,
+    pub cached_write_tokens: Option<u64>,
+    pub context_used: Option<u64>,
+    pub context_size: Option<u64>,
+    pub context_estimated: Option<bool>,
     pub dirty_sequences: Vec<DirtySequenceView>,
 }
 

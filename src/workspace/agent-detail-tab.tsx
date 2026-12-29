@@ -71,6 +71,8 @@ export function ManagedAgentDetailTab(props: {
   attachmentDrafts: Record<string, Attachment[]>;
   onAttachmentsChange(id: string, files: Attachment[]): void;
   onAddDrawing(sessionId: string, file: File): Promise<boolean>;
+  onOpenFiles(projectId: string): void;
+  onOpenGit(projectId: string): void;
   onInspectAgent(id: string): void;
   onRefresh?(): void;
 }) {
@@ -554,6 +556,8 @@ export function ManagedAgentDetailTab(props: {
 
       <ConversationComposer
         session={agentSession()}
+        project={project()}
+        page={timeline.page()}
         catalog={props.catalog}
         value={draft()}
         attachments={attachments()}
@@ -564,6 +568,8 @@ export function ManagedAgentDetailTab(props: {
         error={actionError() || timeline.error()}
         queued={queued()}
         queuePaused={queuePaused()}
+        onOpenFiles={props.onOpenFiles}
+        onOpenGit={props.onOpenGit}
         onChange={(value) => setDraft(props.agentId, value)}
         onAttach={() => { void addAttachments(); }}
         onAttachImages={() => { void addImageAttachments(); }}

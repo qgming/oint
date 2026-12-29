@@ -67,6 +67,7 @@ configuration_enum!(BackendId {
     Pi => "pi",
     Antigravity => "antigravity",
     OpenCode => "opencode",
+    Omp => "omp",
     Fixture => "fixture",
 });
 
@@ -78,12 +79,13 @@ impl BackendId {
         }
     }
 
-    pub const NATIVE: [Self; 5] = [
+    pub const NATIVE: [Self; 6] = [
         Self::Claude,
         Self::Codex,
         Self::Pi,
         Self::Antigravity,
         Self::OpenCode,
+        Self::Omp,
     ];
 }
 

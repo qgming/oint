@@ -157,7 +157,7 @@ pub(crate) fn prepare(
             config["permissions"] = json!([{"action":"*","resource":"*","effect":"ask"}]);
             environment.push(("OPENCODE_CONFIG_CONTENT".into(), config.to_string()));
         }
-        Backend::Antigravity => {}
+        Backend::Antigravity | Backend::Omp => {}
     }
     Ok(PreparedPermission {
         gate: PermissionGate::new(backend, bridge),

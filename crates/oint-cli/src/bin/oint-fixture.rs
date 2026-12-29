@@ -94,8 +94,24 @@ fn main() {
     match args.next().as_deref() {
         Some("--fixture-descendant") => descendant_process(),
         Some("--fixture-root") => root_with_descendant(),
+        Some("--fixture-exit-with-frames") => root_exit_with_final_frames(),
         _ => run_protocol(),
     }
+}
+
+fn root_exit_with_final_frames() {
+    let mut stdout = io::BufWriter::new(io::stdout().lock());
+    for index in 0..256 {
+        emit(&mut stdout, json!({"type":"chunk","index":index}));
+    }
+    emit(
+        &mut stdout,
+        json!({"type":"token_usage","input_tokens":512,"output_tokens":7}),
+    );
+    emit(
+        &mut stdout,
+        json!({"type":"turn_completed","status":"completed"}),
+    );
 }
 
 fn descendant_process() {

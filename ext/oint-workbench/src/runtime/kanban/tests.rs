@@ -48,6 +48,7 @@ fn make_actor(data: &Path) -> Actor {
         process_stops: Default::default(),
         dirty_sequences: HashMap::new(),
         dirty_revision: 0,
+        telemetry: HashMap::new(),
     }
 }
 

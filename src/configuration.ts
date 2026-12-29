@@ -19,6 +19,7 @@ export const BACKEND_LABELS: Record<string, string> = {
   pi: "Pi",
   antigravity: "Antigravity CLI",
   opencode: "OpenCode",
+  omp: "Oh My Pi",
 };
 
 export function permissionLabel(id: string): string {
@@ -65,7 +66,7 @@ export function backendChoices(catalog: AgentCatalog) {
 export function sessionDefaults(catalog: AgentCatalog) {
   const usable = (id: string) => catalog.backends.find((backend) => backend.id === id && backend.enabled && backend.available);
   const preferred = usable(catalog.defaultBackend);
-  const backend = preferred ?? ["claude", "codex", "pi", "antigravity", "opencode"]
+  const backend = preferred ?? ["claude", "codex", "pi", "antigravity", "opencode", "omp"]
     .map(usable)
     .find((value) => value !== undefined);
   return {

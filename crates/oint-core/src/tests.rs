@@ -118,7 +118,13 @@ fn agent_settings_and_backend_configuration_are_typed_and_persistent() {
         initial.default_permission_mode,
         PermissionMode::AskForApproval
     );
-    assert_eq!(initial.backends.len(), 6);
+    assert_eq!(initial.backends.len(), 7);
+    assert!(
+        initial
+            .backends
+            .iter()
+            .any(|backend| backend.id == BackendId::Omp)
+    );
 
     let configured_path = directory.0.join("tools").join("codex.cmd");
     let configured_path = configured_path.to_str().unwrap();
@@ -904,6 +910,142 @@ fn schema_v1_migration_preserves_session_rows_indexes_and_foreign_keys() {
 }
 
 #[test]
+fn schema_v3_migration_adds_omp_without_losing_sessions_or_turns() {
+    let directory = TempDir::new();
+    let workbench = Workbench::open(&directory.0).unwrap();
+    let project = workbench
+        .add_project(
+            directory.0.join("project").to_str().unwrap(),
+            "omp-migration",
+        )
+        .unwrap();
+    let session = workbench
+        .create_session(&project.id, "claude", "Existing session")
+        .unwrap();
+    let turn = workbench
+        .start_turn(&session.id, "omp-migration-turn", "preserved")
+        .unwrap();
+    workbench.append_text(&turn.id, "response").unwrap();
+    workbench
+        .finish_turn(&turn.id, TurnStatus::Completed)
+        .unwrap();
+    drop(workbench);
+
+    let connection = Connection::open(directory.0.join(DB_FILE)).unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             BEGIN IMMEDIATE;
+             CREATE TABLE sessions_v3 (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 project_id TEXT REFERENCES projects(id),
+                 title TEXT NOT NULL,
+                 backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+                 model TEXT NOT NULL,
+                 reasoning_effort TEXT NOT NULL DEFAULT '',
+                 permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
+                 execution_mode TEXT NOT NULL CHECK(execution_mode = CASE WHEN backend = 'fixture' THEN 'fixture' ELSE 'native' END),
+                 session_mode TEXT NOT NULL DEFAULT 'default' CHECK(session_mode IN ('default', 'persistent')),
+                 native_context TEXT,
+                 status TEXT NOT NULL CHECK(status IN ('idle', 'running', 'awaitingApproval', 'interrupted')),
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1))
+             );
+             INSERT INTO sessions_v3 SELECT id, project_id, title, backend, model, reasoning_effort, permission_mode, execution_mode, session_mode, native_context, status, created_at, updated_at, archived FROM sessions;
+             DROP TABLE sessions;
+             ALTER TABLE sessions_v3 RENAME TO sessions;
+             CREATE INDEX sessions_project_idx ON sessions(project_id, created_at, id);
+
+             CREATE TABLE turns_v3 (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 session_id TEXT NOT NULL REFERENCES sessions(id),
+                 command_id TEXT NOT NULL,
+                 input TEXT NOT NULL,
+                 input_hash TEXT NOT NULL,
+                 backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+                 model TEXT NOT NULL,
+                 reasoning_effort TEXT NOT NULL DEFAULT '',
+                 permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
+                 execution_mode TEXT NOT NULL CHECK(execution_mode = CASE WHEN backend = 'fixture' THEN 'fixture' ELSE 'native' END),
+                 session_mode TEXT NOT NULL DEFAULT 'default' CHECK(session_mode IN ('default', 'persistent')),
+                 status TEXT NOT NULL CHECK(status IN ('running', 'awaitingApproval', 'completed', 'failed', 'cancelled', 'interrupted')),
+                 assistant_message_id TEXT,
+                 started_at INTEGER NOT NULL,
+                 finished_at INTEGER,
+                 UNIQUE(command_id)
+             );
+             INSERT INTO turns_v3 SELECT id, session_id, command_id, input, input_hash, backend, model, reasoning_effort, permission_mode, execution_mode, session_mode, status, assistant_message_id, started_at, finished_at FROM turns;
+             DROP INDEX turns_one_active_idx;
+             DROP INDEX turns_session_state_idx;
+             DROP TABLE turns;
+             ALTER TABLE turns_v3 RENAME TO turns;
+             CREATE UNIQUE INDEX turns_one_active_idx ON turns(session_id) WHERE status IN ('running', 'awaitingApproval');
+             CREATE INDEX turns_session_state_idx ON turns(session_id, status, started_at);
+
+             CREATE TABLE backend_settings_v3 (
+                 id TEXT PRIMARY KEY NOT NULL CHECK(id IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+                 ordinal INTEGER NOT NULL UNIQUE,
+                 enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+                 configured_path TEXT NOT NULL,
+                 default_model TEXT NOT NULL,
+                 launch_mode TEXT NOT NULL DEFAULT 'direct' CHECK(launch_mode IN ('direct', 'magpie')),
+                 magpie_executable TEXT NOT NULL DEFAULT ''
+             );
+             INSERT INTO backend_settings_v3 SELECT id, ordinal, enabled, configured_path, default_model, launch_mode, magpie_executable FROM backend_settings WHERE id != 'omp';
+             DROP TABLE backend_settings;
+             ALTER TABLE backend_settings_v3 RENAME TO backend_settings;
+             CREATE TABLE agent_defaults_v3 (
+                 id INTEGER PRIMARY KEY CHECK(id = 1),
+                 default_backend TEXT NOT NULL CHECK(default_backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+                 default_permission_mode TEXT NOT NULL CHECK(default_permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access'))
+             );
+             INSERT INTO agent_defaults_v3 SELECT id, default_backend, default_permission_mode FROM agent_defaults;
+             DROP TABLE agent_defaults;
+             ALTER TABLE agent_defaults_v3 RENAME TO agent_defaults;
+             UPDATE meta SET value='3' WHERE key='schema_version';
+             COMMIT;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let workbench = Workbench::open(&directory.0).unwrap();
+    assert_eq!(workbench.overview().unwrap().sessions[0].id, session.id);
+    let settings = workbench.configure_backend("omp", true, "", "").unwrap();
+    assert!(
+        settings
+            .backends
+            .iter()
+            .any(|backend| backend.id == BackendId::Omp)
+    );
+    let selected = workbench.set_defaults("omp", "ask-for-approval").unwrap();
+    assert_eq!(selected.default_backend, BackendId::Omp);
+    let connection = workbench.lock_connection().unwrap();
+    let turn_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM turns WHERE session_id=?1",
+            [&session.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(turn_count, 1);
+    let versions = connection
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    assert_eq!(versions, "4");
+    let violations: i64 = connection
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(violations, 0);
+}
+
+#[test]
 fn keyset_pagination_is_bounded_and_ordered() {
     let (_directory, workbench, _project, session) = setup();
     for index in 0..105 {
@@ -1065,6 +1207,44 @@ fn replay_turn_is_read_only_for_new_matching_and_conflicting_commands() {
             .status,
         TurnStatus::Completed
     );
+}
+
+#[test]
+fn active_turn_input_returns_full_input_and_attachments_only_while_running() {
+    let (_directory, workbench, _project, session) = setup();
+    let input = format!("{} tail", "long input ".repeat(9000));
+    let attachment = workbench
+        .store_attachment("notes.md", "text/markdown", b"retry attachment")
+        .unwrap();
+    let turn = workbench
+        .start_turn_with_attachments(
+            &session.id,
+            "retry-input",
+            &input,
+            std::slice::from_ref(&attachment),
+        )
+        .unwrap();
+
+    assert_eq!(
+        workbench.active_turn_input(&session.id, &turn.id).unwrap(),
+        (input, vec![attachment])
+    );
+    assert!(matches!(
+        workbench.active_turn_input("missing", &turn.id),
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        workbench.active_turn_input(&session.id, "missing"),
+        Err(Error::NotFound(_))
+    ));
+
+    workbench
+        .finish_turn(&turn.id, TurnStatus::Completed)
+        .unwrap();
+    assert!(matches!(
+        workbench.active_turn_input(&session.id, &turn.id),
+        Err(Error::InvalidState(_))
+    ));
 }
 
 #[test]

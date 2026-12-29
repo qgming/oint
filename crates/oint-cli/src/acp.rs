@@ -2,9 +2,14 @@ use super::*;
 
 #[path = "acp/antigravity.rs"]
 mod antigravity;
+#[cfg(test)]
+#[path = "acp/tests.rs"]
+mod tests;
 
 impl Protocol {
     pub(super) fn acp_start(&mut self, cwd: &str) -> Result<ProtocolOutput, ProtocolError> {
+        self.pending_acp_session = None;
+        self.pending_acp_usage.clear();
         let mut params = json!({"cwd":cwd,"mcpServers":self.options.mcp_servers});
         let method = if let Some(session) = &self.session_id {
             params["sessionId"] = json!(session);
@@ -142,6 +147,34 @@ impl Protocol {
                 self.pending_commands = Some((session.to_owned(), catalog));
                 return Ok(out);
             }
+            if method == "session/update"
+                && self.start_pending
+                && self.session_id().is_none()
+                && let Some(session) = string(&params, "sessionId")
+                && matches!(
+                    string(&params["update"], "sessionUpdate")
+                        .or_else(|| string(&params["update"], "type")),
+                    Some("usage_update" | "token_usage")
+                )
+            {
+                // Antigravity sends its initial context window update before the
+                // session/new response. Keep it private until the response binds
+                // the same session ID, so an old session can never receive it.
+                if self
+                    .pending_acp_session
+                    .as_deref()
+                    .is_none_or(|pending| pending == session)
+                {
+                    self.pending_acp_session = Some(session.to_owned());
+                    let kind = string(&params["update"], "sessionUpdate")
+                        .or_else(|| string(&params["update"], "type"))
+                        .unwrap_or_default();
+                    let mut usage = ProtocolOutput::default();
+                    self.acp_usage_update(kind, &params["update"], &mut usage);
+                    self.pending_acp_usage.extend(usage.events);
+                }
+                return Ok(out);
+            }
             if self.acp_child(&value, &mut out) {
                 return Ok(out);
             }
@@ -231,7 +264,15 @@ impl Protocol {
                         .map(str::to_owned)
                         .or_else(|| self.session_id.clone())
                         .ok_or(ProtocolError::MissingSession)?;
+                    if let Some(pending) = self.pending_acp_session.take()
+                        && pending != session
+                    {
+                        self.pending_acp_usage.clear();
+                        return Err(ProtocolError::Malformed("ACP pending session mismatch"));
+                    }
+                    let pending_usage = std::mem::take(&mut self.pending_acp_usage);
                     self.session(&session, &mut out);
+                    out.events.extend(pending_usage);
                     self.acp_model(&result, &mut out)?;
                 }
                 Request::Model => {
@@ -258,6 +299,7 @@ impl Protocol {
                             ),
                             _ => (TurnStatus::Error, Some(stop.to_owned())),
                         };
+                        self.acp_prompt_usage(&result, &mut out);
                         self.settle(status, detail, &mut out)?;
                     } else {
                         return Err(ProtocolError::Malformed("ACP prompt missing stopReason"));
@@ -272,6 +314,11 @@ impl Protocol {
                 Request::PiAbort => {
                     return Err(ProtocolError::InvalidState(
                         "Pi abort response routed to ACP backend",
+                    ));
+                }
+                Request::PiSessionStats => {
+                    return Err(ProtocolError::InvalidState(
+                        "Pi session stats response routed to ACP backend",
                     ));
                 }
                 Request::Commands => {
@@ -290,6 +337,96 @@ impl Protocol {
         }
         Ok(out)
     }
+
+    fn acp_prompt_usage(&self, result: &Value, out: &mut ProtocolOutput) {
+        if !matches!(self.backend, Backend::Omp | Backend::OpenCode)
+            || !self
+                .active
+                .as_ref()
+                .is_some_and(|active| !active.acp_token_usage)
+        {
+            return;
+        }
+        let usage = &result["usage"];
+        let input_tokens = usage["inputTokens"].as_u64();
+        let output_tokens = usage["outputTokens"].as_u64();
+        if input_tokens.is_none() && output_tokens.is_none() {
+            return;
+        }
+
+        // These prompt results report cache counts separately and omit zero counts.
+        let cached_read_tokens = usage["cachedReadTokens"].as_u64();
+        let cached_write_tokens = usage["cachedWriteTokens"].as_u64();
+        let input_tokens = input_tokens.map(|tokens| {
+            tokens
+                .saturating_add(cached_read_tokens.unwrap_or_default())
+                .saturating_add(cached_write_tokens.unwrap_or_default())
+        });
+        // OpenCode's legacy prompt result reports reasoning separately from output.
+        let output_tokens = output_tokens.map(|tokens| {
+            if self.backend == Backend::OpenCode {
+                tokens.saturating_add(usage["thoughtTokens"].as_u64().unwrap_or_default())
+            } else {
+                tokens
+            }
+        });
+        out.events.push(NativeEvent::TokenUsage {
+            input_tokens,
+            output_tokens,
+            cached_read_tokens,
+            cached_write_tokens,
+            context_used: None,
+            context_size: None,
+            context_estimated: false,
+            turn_total: true,
+        });
+    }
+
+    fn acp_usage_update(&mut self, kind: &str, update: &Value, out: &mut ProtocolOutput) {
+        if kind == "usage_update" {
+            let context_used = update["used"].as_u64();
+            let context_size = update["size"].as_u64().filter(|size| *size > 0);
+            if context_used.is_some() || context_size.is_some() {
+                // Cumulative usage is session-wide and does not describe the latest call.
+                out.events.push(NativeEvent::TokenUsage {
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_read_tokens: None,
+                    cached_write_tokens: None,
+                    context_used,
+                    context_size,
+                    context_estimated: false,
+                    turn_total: false,
+                });
+            }
+            return;
+        }
+        let usage = &update["usage"];
+        let input_tokens = usage["inputTokens"].as_u64();
+        let output_tokens = usage["outputTokens"].as_u64();
+        let cached_read_tokens = usage["cachedReadTokens"].as_u64();
+        let cached_write_tokens = usage["cachedWriteTokens"].as_u64();
+        if input_tokens.is_some()
+            || output_tokens.is_some()
+            || cached_read_tokens.is_some()
+            || cached_write_tokens.is_some()
+        {
+            if let Some(active) = &mut self.active {
+                active.acp_token_usage = true;
+            }
+            out.events.push(NativeEvent::TokenUsage {
+                input_tokens,
+                output_tokens,
+                cached_read_tokens,
+                cached_write_tokens,
+                context_used: None,
+                context_size: None,
+                context_estimated: false,
+                turn_total: false,
+            });
+        }
+    }
+
     fn acp_update(&mut self, params: &Value, out: &mut ProtocolOutput) {
         let update = params.get("update").unwrap_or(params);
         let kind = string(update, "sessionUpdate")
@@ -321,6 +458,16 @@ impl Protocol {
                 .compaction
                 .record_acp_chunk(id, text, Some(self.backend.as_str()));
             self.emit_compaction(emission, out);
+        } else if matches!(kind, "usage_update" | "token_usage") {
+            let session_matches = self
+                .session_id()
+                .is_some_and(|session| string(params, "sessionId") == Some(session));
+            let pending_session = self.start_pending
+                && self.session_id().is_none()
+                && string(params, "sessionId").is_some();
+            if session_matches || pending_session {
+                self.acp_usage_update(kind, update, out);
+            }
         } else if let Some(catalog) = crate::commands::acp(update) {
             self.commands_changed(catalog, out);
         } else if kind == "agent_message_chunk" {

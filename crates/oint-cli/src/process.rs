@@ -95,6 +95,11 @@ fn io_error(operation: &'static str, error: io::Error) -> ProcessError {
     }
 }
 
+// A root process may exit while the independent stdout reader is still
+// delivering bytes already written to the pipe. Wait for EOF before reporting
+// exit, with a bound for descendants that inherit and keep stdout open.
+const STDOUT_EXIT_DRAIN_GRACE: Duration = Duration::from_millis(250);
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProcessEvent {
     Frame(Value),
@@ -118,6 +123,7 @@ struct Shared {
     fatal: Mutex<Option<ProcessError>>,
     stderr: Mutex<VecDeque<u8>>,
     root: Mutex<Option<Option<i32>>>,
+    stdout_finished: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -164,6 +170,7 @@ pub struct ManagedProcess {
     events: Mutex<Receiver<ProcessEvent>>,
     options: ProcessOptions,
     threads: Vec<JoinHandle<()>>,
+    root_exit_drain: Mutex<Option<Instant>>,
     disposed: Option<DisposeReport>,
 }
 
@@ -247,6 +254,7 @@ impl ManagedProcess {
             fatal: Mutex::new(None),
             stderr: Mutex::new(VecDeque::new()),
             root: Mutex::new(None),
+            stdout_finished: AtomicBool::new(false),
         });
         let (events_tx, events_rx) = mpsc::sync_channel(options.stdout_queue_frames);
         let (normal_tx, normal_rx) = mpsc::sync_channel(options.stdin_queue_frames);
@@ -279,6 +287,7 @@ impl ManagedProcess {
             events: Mutex::new(events_rx),
             options,
             threads,
+            root_exit_drain: Mutex::new(None),
             disposed: None,
         })
     }
@@ -346,7 +355,8 @@ impl ManagedProcess {
     }
 
     /// Polls the root handle without releasing Job ownership. Buffered stdout is
-    /// delivered before root exit, though inherited descendant stdout can remain open.
+    /// drained before root exit when possible, with a bounded grace for inherited
+    /// descendant stdout that keeps the pipe open.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<ProcessEvent, ProcessError> {
         let deadline = Instant::now() + timeout;
         let events = self.events.lock().unwrap();
@@ -358,27 +368,51 @@ impl ManagedProcess {
             if let Some(error) = self.shared.fatal.lock().unwrap().clone() {
                 return Err(error);
             }
-            let mut root = self.shared.root.lock().unwrap();
-            if root.is_none()
-                && let Some(code) = self.shared.owner.lock().unwrap().poll_exit()?
-            {
-                *root = Some(code);
-                return Ok(ProcessEvent::Exited { code });
+            let root_code = {
+                let mut root = self.shared.root.lock().unwrap();
+                if root.is_none()
+                    && let Some(code) = self.shared.owner.lock().unwrap().poll_exit()?
+                {
+                    *root = Some(code);
+                }
+                *root
+            };
+            if let Some(code) = root_code {
+                // The event queue is checked first on every pass so frames
+                // already decoded are delivered before exit. This grace also
+                // lets the reader consume frames still buffered in the OS pipe.
+                let drain_deadline = self.root_exit_drain_deadline();
+                if self.shared.stdout_finished.load(Ordering::Acquire)
+                    || Instant::now() >= drain_deadline
+                {
+                    return Ok(ProcessEvent::Exited { code });
+                }
             }
-            drop(root);
             if self.disposed.is_some() {
                 return Err(ProcessError::Closed);
             }
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 return Err(ProcessError::Timeout);
             }
-            match events.recv_timeout(
-                Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now())),
-            ) {
+            let wait = root_code
+                .map(|_| {
+                    self.root_exit_drain_deadline()
+                        .saturating_duration_since(now)
+                })
+                .unwrap_or(Duration::from_millis(5))
+                .min(Duration::from_millis(5))
+                .min(deadline.saturating_duration_since(now));
+            match events.recv_timeout(wait) {
                 Ok(event) => return Ok(event),
                 Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {}
             }
         }
+    }
+
+    fn root_exit_drain_deadline(&self) -> Instant {
+        let mut deadline = self.root_exit_drain.lock().unwrap();
+        *deadline.get_or_insert_with(|| Instant::now() + STDOUT_EXIT_DRAIN_GRACE)
     }
 
     pub fn active_processes(&self) -> Result<u32, ProcessError> {
@@ -515,6 +549,7 @@ fn read_stdout(
                     state.fail(ProcessError::Decode(e));
                 }
                 let _ = tx.try_send(ProcessEvent::StdoutClosed);
+                state.stdout_finished.store(true, Ordering::Release);
                 return;
             }
             Ok(len) => len,
@@ -522,6 +557,7 @@ fn read_stdout(
                 if !state.stopped.load(Ordering::Acquire) {
                     state.fail(io_error("read stdout", e));
                 }
+                state.stdout_finished.store(true, Ordering::Release);
                 return;
             }
         };
@@ -529,6 +565,7 @@ fn read_stdout(
             Ok(frames) => frames,
             Err(e) => {
                 state.fail(ProcessError::Decode(e));
+                state.stdout_finished.store(true, Ordering::Release);
                 return;
             }
         };
@@ -538,14 +575,19 @@ fn read_stdout(
             loop {
                 match tx.try_send(event) {
                     Ok(()) => break,
-                    Err(TrySendError::Disconnected(_)) => return,
+                    Err(TrySendError::Disconnected(_)) => {
+                        state.stdout_finished.store(true, Ordering::Release);
+                        return;
+                    }
                     Err(TrySendError::Full(pending)) => event = pending,
                 }
                 if state.stopped.load(Ordering::Acquire) {
+                    state.stdout_finished.store(true, Ordering::Release);
                     return;
                 }
                 if Instant::now() >= deadline {
                     state.fail(ProcessError::StdoutBackpressure);
+                    state.stdout_finished.store(true, Ordering::Release);
                     return;
                 }
                 thread::sleep(Duration::from_millis(1));

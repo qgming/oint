@@ -28,7 +28,7 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
                  key TEXT PRIMARY KEY NOT NULL,
                  value TEXT NOT NULL
              );
-             INSERT INTO meta(key, value) VALUES ('schema_version', '3');
+             INSERT INTO meta(key, value) VALUES ('schema_version', '4');
              INSERT INTO meta(key, value) VALUES ('revision', '0');
              CREATE TABLE projects (
                  id TEXT PRIMARY KEY NOT NULL,
@@ -41,7 +41,7 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
                  id TEXT PRIMARY KEY NOT NULL,
                  project_id TEXT REFERENCES projects(id),
                  title TEXT NOT NULL,
-                 backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+                 backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'omp', 'fixture')),
                  model TEXT NOT NULL,
                  reasoning_effort TEXT NOT NULL DEFAULT '',
                  permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
@@ -60,7 +60,7 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
                  command_id TEXT NOT NULL,
                  input TEXT NOT NULL,
                  input_hash TEXT NOT NULL,
-                 backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+                 backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'omp', 'fixture')),
                  model TEXT NOT NULL,
                  reasoning_effort TEXT NOT NULL DEFAULT '',
                  permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
@@ -115,7 +115,7 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
                  value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) <= 16384)
              );
              CREATE TABLE backend_settings (
-                 id TEXT PRIMARY KEY NOT NULL CHECK(id IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+                 id TEXT PRIMARY KEY NOT NULL CHECK(id IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'omp', 'fixture')),
                  ordinal INTEGER NOT NULL UNIQUE,
                  enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
                  configured_path TEXT NOT NULL,
@@ -129,10 +129,11 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
                  ('pi', 2, 1, '', ''),
                  ('antigravity', 3, 1, '', ''),
                  ('opencode', 4, 1, '', ''),
-                 ('fixture', 5, 1, '', '');
+                 ('omp', 5, 1, '', ''),
+                 ('fixture', 6, 1, '', '');
              CREATE TABLE agent_defaults (
                  id INTEGER PRIMARY KEY CHECK(id = 1),
-                 default_backend TEXT NOT NULL CHECK(default_backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'fixture')),
+                 default_backend TEXT NOT NULL CHECK(default_backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'omp', 'fixture')),
                  default_permission_mode TEXT NOT NULL CHECK(default_permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access'))
              );
              INSERT INTO agent_defaults(id, default_backend, default_permission_mode)
@@ -168,8 +169,12 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
     if parsed == 1 {
         migrate_schema_v1_to_v2(connection)?;
         migrate_schema_v2_to_v3(connection)?;
+        migrate_schema_v3_to_v4(connection)?;
     } else if parsed == 2 {
         migrate_schema_v2_to_v3(connection)?;
+        migrate_schema_v3_to_v4(connection)?;
+    } else if parsed == 3 {
+        migrate_schema_v3_to_v4(connection)?;
     } else if parsed != SCHEMA_VERSION {
         return Err(Error::SchemaMismatch {
             expected: SCHEMA_VERSION,
@@ -254,6 +259,110 @@ fn migrate_schema_v2_to_v3(connection: &Connection) -> Result<()> {
         )?;
     }
     transaction.execute_batch("UPDATE meta SET value = '3' WHERE key = 'schema_version';")?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn migrate_schema_v3_to_v4(connection: &Connection) -> Result<()> {
+    let has_omp_setting: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM backend_settings WHERE id = 'omp')",
+        [],
+        |row| row.get(0),
+    )?;
+    let backend_settings_migration = if has_omp_setting {
+        ""
+    } else {
+        "UPDATE backend_settings SET ordinal = -ordinal - 1000 WHERE ordinal >= 5;
+         UPDATE backend_settings SET ordinal = -ordinal - 999 WHERE ordinal < -1000;
+         INSERT INTO backend_settings(id, ordinal, enabled, configured_path, default_model)
+             VALUES ('omp', 5, 1, '', '');"
+    };
+    connection.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute_batch(&format!(
+        "CREATE TABLE sessions_v4 (
+             id TEXT PRIMARY KEY NOT NULL,
+             project_id TEXT REFERENCES projects(id),
+             title TEXT NOT NULL,
+             backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'omp', 'fixture')),
+             model TEXT NOT NULL,
+             reasoning_effort TEXT NOT NULL DEFAULT '',
+             permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
+             execution_mode TEXT NOT NULL CHECK(execution_mode = CASE WHEN backend = 'fixture' THEN 'fixture' ELSE 'native' END),
+             session_mode TEXT NOT NULL DEFAULT 'default' CHECK(session_mode IN ('default', 'persistent')),
+             native_context TEXT,
+             status TEXT NOT NULL CHECK(status IN ('idle', 'running', 'awaitingApproval', 'interrupted')),
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL,
+             archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1))
+         );
+         INSERT INTO sessions_v4 SELECT id, project_id, title, backend, model, reasoning_effort, permission_mode, execution_mode, session_mode, native_context, status, created_at, updated_at, archived FROM sessions;
+         DROP INDEX sessions_project_idx;
+         DROP TABLE sessions;
+         ALTER TABLE sessions_v4 RENAME TO sessions;
+         CREATE INDEX sessions_project_idx ON sessions(project_id, created_at, id);
+
+         CREATE TABLE turns_v4 (
+             id TEXT PRIMARY KEY NOT NULL,
+             session_id TEXT NOT NULL REFERENCES sessions(id),
+             command_id TEXT NOT NULL,
+             input TEXT NOT NULL,
+             input_hash TEXT NOT NULL,
+             backend TEXT NOT NULL CHECK(backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'omp', 'fixture')),
+             model TEXT NOT NULL,
+             reasoning_effort TEXT NOT NULL DEFAULT '',
+             permission_mode TEXT NOT NULL CHECK(permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access')),
+             execution_mode TEXT NOT NULL CHECK(execution_mode = CASE WHEN backend = 'fixture' THEN 'fixture' ELSE 'native' END),
+             session_mode TEXT NOT NULL DEFAULT 'default' CHECK(session_mode IN ('default', 'persistent')),
+             status TEXT NOT NULL CHECK(status IN ('running', 'awaitingApproval', 'completed', 'failed', 'cancelled', 'interrupted')),
+             assistant_message_id TEXT,
+             started_at INTEGER NOT NULL,
+             finished_at INTEGER,
+             UNIQUE(command_id)
+         );
+         INSERT INTO turns_v4 SELECT id, session_id, command_id, input, input_hash, backend, model, reasoning_effort, permission_mode, execution_mode, session_mode, status, assistant_message_id, started_at, finished_at FROM turns;
+         DROP INDEX turns_one_active_idx;
+         DROP INDEX turns_session_state_idx;
+         DROP TABLE turns;
+         ALTER TABLE turns_v4 RENAME TO turns;
+         CREATE UNIQUE INDEX turns_one_active_idx ON turns(session_id)
+             WHERE status IN ('running', 'awaitingApproval');
+         CREATE INDEX turns_session_state_idx ON turns(session_id, status, started_at);
+
+         CREATE TABLE backend_settings_v4 (
+             id TEXT PRIMARY KEY NOT NULL CHECK(id IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'omp', 'fixture')),
+             ordinal INTEGER NOT NULL UNIQUE,
+             enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+             configured_path TEXT NOT NULL,
+             default_model TEXT NOT NULL,
+             launch_mode TEXT NOT NULL DEFAULT 'direct' CHECK(launch_mode IN ('direct', 'magpie')),
+             magpie_executable TEXT NOT NULL DEFAULT ''
+         );
+         INSERT INTO backend_settings_v4 SELECT id, ordinal, enabled, configured_path, default_model, launch_mode, magpie_executable FROM backend_settings;
+         DROP TABLE backend_settings;
+         ALTER TABLE backend_settings_v4 RENAME TO backend_settings;
+         {backend_settings_migration}
+
+         CREATE TABLE agent_defaults_v4 (
+             id INTEGER PRIMARY KEY CHECK(id = 1),
+             default_backend TEXT NOT NULL CHECK(default_backend IN ('claude', 'codex', 'pi', 'antigravity', 'opencode', 'omp', 'fixture')),
+             default_permission_mode TEXT NOT NULL CHECK(default_permission_mode IN ('ask-for-approval', 'auto-edit', 'full-access'))
+         );
+         INSERT INTO agent_defaults_v4 SELECT id, default_backend, default_permission_mode FROM agent_defaults;
+         DROP TABLE agent_defaults;
+         ALTER TABLE agent_defaults_v4 RENAME TO agent_defaults;
+         UPDATE meta SET value = '4' WHERE key = 'schema_version';",
+    ))?;
+    let violation: Option<(String, Option<i64>, String, i64)> = transaction
+        .query_row("PRAGMA foreign_key_check", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()?;
+    if let Some((table, rowid, parent, foreign_key)) = violation {
+        return Err(Error::Integrity(format!(
+            "schema migration found a foreign key violation in {table} row {rowid:?} referencing {parent} constraint {foreign_key}"
+        )));
+    }
     transaction.commit()?;
     Ok(())
 }
