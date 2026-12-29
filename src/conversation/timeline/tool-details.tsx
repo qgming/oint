@@ -5,7 +5,7 @@ import type { CollaborationState } from "../../collaboration/types";
 import { t } from "../../i18n";
 import type { Message } from "../../workbench";
 import { useMessageBody } from "./message-body";
-import { presentTool, safeUrl } from "./tool-presentation";
+import { presentTool, safeUrl, toolWithBody } from "./tool-presentation";
 import { DiffCards, ImageGallery, ReadFileCard } from "./tools/file-cards";
 import { GenericToolCard } from "./tools/generic-card";
 import { KanbanCard } from "./tools/kanban-card";
@@ -39,8 +39,7 @@ export function ToolDetails(props: {
       || Boolean(base.delegateList);
   };
   const output = useMessageBody(() => props.message, false, autoLoadOutput);
-  const presentation = computed(() => presentTool({ ...props.message, toolInput: input.text(), text: output.text(), textTruncated: output.remaining() }));
-  const detail = () => presentation();
+  const detail = computed(() => presentTool(toolWithBody(props.message, input.text(), output.text(), output.remaining())));
   const openReference = (url: string) => { const target = safeUrl(url); if (target) void openUrl(target); };
   const imageItems = () => detail().images.length ? detail().images : detail().imagePath ? [{ source: "", name: detail().imagePath! }] : [];
   const formattedInput = computed(() => {
@@ -81,12 +80,12 @@ export function ToolDetails(props: {
 
   return (
     <View class="min-w-0 gap-2">
-      {detail().shell && <ShellCard id={props.message.id} shell={detail().shell!} />}
-      {detail().clock && <ClockCard id={props.message.id} clock={detail().clock!} />}
-      {detail().sleep && <SleepCard id={props.message.id} sleep={detail().sleep!} errorText={errorText()} />}
-      {detail().checkpoint && <CheckpointCard id={props.message.id} checkpoint={detail().checkpoint!} errorText={errorText()} />}
-      {detail().capabilities && <CapabilitiesCard id={props.message.id} capabilities={detail().capabilities!} />}
-      {detail().delegateList && <DelegateListCard id={props.message.id} list={detail().delegateList!} onInspectAgent={props.onInspectAgent} />}
+      <If when={detail().shell}>{(value) => <ShellCard id={props.message.id} shell={value()} />}</If>
+      <If when={detail().clock}>{(value) => <ClockCard id={props.message.id} clock={value()} />}</If>
+      <If when={detail().sleep}>{(value) => <SleepCard id={props.message.id} sleep={value()} errorText={errorText()} />}</If>
+      <If when={detail().checkpoint}>{(value) => <CheckpointCard id={props.message.id} checkpoint={value()} errorText={errorText()} />}</If>
+      <If when={detail().capabilities}>{(value) => <CapabilitiesCard id={props.message.id} capabilities={value()} />}</If>
+      <If when={detail().delegateList}>{(value) => <DelegateListCard id={props.message.id} list={value()} onInspectAgent={props.onInspectAgent} />}</If>
       {detail().swarm && detail().kind === "swarm" && (
         <SwarmCard id={props.message.id} swarm={detail().swarm!} errorText={errorText()} onInspectAgent={props.onInspectAgent} />
       )}
@@ -95,8 +94,8 @@ export function ToolDetails(props: {
           ? <BoardPostCard id={props.message.id} board={detail().board!} errorText={errorText()} />
           : <BoardReadCard id={props.message.id} board={detail().board!} errorText={errorText()} />
       )}
-      {detail().kanban && <KanbanCard id={props.message.id} kanban={detail().kanban!} errorText={errorText()} />}
-      {detail().codeIndex && <CodeIndexCard id={props.message.id} codeIndex={detail().codeIndex!} />}
+      <If when={detail().kanban}>{(value) => <KanbanCard id={props.message.id} kanban={value()} errorText={errorText()} />}</If>
+      <If when={detail().codeIndex}>{(value) => <CodeIndexCard id={props.message.id} codeIndex={value()} />}</If>
       {detail().kind === "read" && (!!detail().readMeta || !!detail().outputText) && (
         <ReadFileCard id={props.message.id} meta={detail().readMeta} title={detail().title} outputText={detail().outputText} language={outputLanguage(input.text())} />
       )}

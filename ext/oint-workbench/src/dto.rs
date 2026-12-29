@@ -352,6 +352,7 @@ pub struct ChangeStamp {
     pub sequence: u32,
     pub workspace_sequence: u32,
     pub catalog_sequence: u32,
+    pub index_sequence: u32,
     pub global_sequence: u32,
     pub session_sequences: Vec<SessionChangeStamp>,
 }

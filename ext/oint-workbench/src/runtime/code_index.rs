@@ -2,18 +2,22 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use notify::{
+    Config, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind,
+};
 use oint_core::{ProjectIndexConfigRecord, Workbench};
+use oint_index::store::{has_index, may_affect_index, sync_if_stale};
 use oint_index::{
-    ExploreParams, FileLineRange, GrepParams, IndexProgress, IndexRunReport, ProjectIndexConfig,
-    SearchParams, clear_project_index, count_stale_files, format_batch_symbols_compact,
+    ExploreParams, FileLineRange, GrepParams, IndexProgress, ProjectIndexConfig, SearchParams,
+    clear_project_index, count_stale_files, format_batch_symbols_compact,
     format_call_graph_compact, format_explore_compact, format_grep_compact, format_impact_compact,
     format_outline_compact, format_overview_compact, format_search_compact, format_symbol_compact,
     is_schema_current, project_db_path, query_batch_symbols, query_call_graph, query_explore,
@@ -22,7 +26,7 @@ use oint_index::{
 };
 use serde_json::Value;
 
-use super::ActorWake;
+use super::{ActorWake, Reply};
 use crate::code_index_dto::*;
 
 const DEFAULT_AGENT_MAX_CHARS: usize = 6000;
@@ -31,11 +35,104 @@ const DEFAULT_EXPLORE_MAX_CHARS: usize = 12_000;
 const DEFAULT_BATCH_MAX_CHARS: usize = 20_000;
 const MAX_AGENT_MAX_CHARS: usize = 32_000;
 
+const SAVE_DELAY: Duration = Duration::from_millis(650);
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(300);
+const POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+// Manual, automatic and agent writes must serialize their discovery scans too.
+// Otherwise an older scan could commit after a newer one and undo a deletion.
+pub(super) struct IndexAccess {
+    db: PathBuf,
+    writer: Mutex<()>,
+    retired: AtomicBool,
+    delete_on_drop: AtomicBool,
+    agent_updated: AtomicBool,
+}
+
+impl IndexAccess {
+    fn write(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        let guard = self.writer.lock().map_err(|_| "索引写入线程异常退出")?;
+        if self.retired.load(Ordering::Acquire) {
+            return Err("索引任务已取消".into());
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for IndexAccess {
+    fn drop(&mut self) {
+        if self.delete_on_drop.load(Ordering::Acquire) {
+            let _ = clear_project_index(&self.db);
+        }
+    }
+}
+
+struct AutoSync {
+    due: Instant,
+    dirty: Arc<AtomicBool>,
+    watcher: Arc<OnceLock<RecommendedWatcher>>,
+}
+
+impl Default for AutoSync {
+    fn default() -> Self {
+        Self {
+            due: Instant::now(),
+            dirty: Arc::default(),
+            watcher: Arc::default(),
+        }
+    }
+}
+
+fn watch_project(
+    root: &Path,
+    index_dir: &Path,
+    dirty: Arc<AtomicBool>,
+    wake: Arc<ActorWake>,
+) -> notify::Result<RecommendedWatcher> {
+    let base = root.to_owned();
+    let index_dir = index_dir.to_owned();
+    let config = Config::default()
+        .with_follow_symlinks(false)
+        .with_event_kinds(EventKindMask::CORE);
+    let mut watcher = RecommendedWatcher::new(
+        move |result: notify::Result<notify::Event>| {
+            if let Ok(event) = result {
+                // Windows can report directory renames and removals without a file type.
+                let structural = matches!(
+                    event.kind,
+                    EventKind::Remove(_)
+                        | EventKind::Create(_)
+                        | EventKind::Modify(ModifyKind::Name(_))
+                );
+                if !event.need_rescan()
+                    && !event.paths.is_empty()
+                    && !event.paths.iter().any(|path| {
+                        if path.starts_with(&index_dir) {
+                            return false;
+                        }
+                        let relative = path.strip_prefix(&base).unwrap_or(path);
+                        may_affect_index(relative, structural)
+                    })
+                {
+                    return;
+                }
+            }
+            if !dirty.swap(true, Ordering::Release) {
+                wake.wake();
+            }
+        },
+        config,
+    )?;
+    watcher.watch(root, RecursiveMode::Recursive)?;
+    Ok(watcher)
+}
+
 struct ActiveIndexJob {
     cancel: Arc<AtomicBool>,
-    progress: IndexProgress,
+    background: bool,
+    progress: Option<IndexProgress>,
     progress_rx: mpsc::Receiver<IndexProgress>,
-    result_rx: mpsc::Receiver<Result<IndexRunReport, String>>,
+    result_rx: mpsc::Receiver<Result<bool, String>>,
 }
 
 pub(super) struct CodeIndexRuntime {
@@ -43,6 +140,8 @@ pub(super) struct CodeIndexRuntime {
     wake: Arc<ActorWake>,
     jobs: HashMap<String, ActiveIndexJob>,
     errors: HashMap<String, String>,
+    access: HashMap<String, Arc<IndexAccess>>,
+    sync: HashMap<String, AutoSync>,
 }
 
 fn to_index_config(record: &ProjectIndexConfigRecord) -> ProjectIndexConfig {
@@ -66,7 +165,20 @@ fn progress_to_view(p: &IndexProgress) -> IndexProgressView {
 
 impl CodeIndexRuntime {
     pub(super) fn new(data_home: PathBuf, wake: Arc<ActorWake>) -> Self {
+        let mut sync = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir(data_home.join("code-index")) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "db")
+                    && let Some(id) = path.file_stem().and_then(|name| name.to_str())
+                {
+                    sync.insert(id.to_owned(), AutoSync::default());
+                }
+            }
+        }
         Self {
+            sync,
+            access: HashMap::new(),
             data_home,
             wake,
             jobs: HashMap::new(),
@@ -78,11 +190,32 @@ impl CodeIndexRuntime {
         project_db_path(&self.data_home, project_id)
     }
 
+    pub(super) fn access(&mut self, id: &str) -> Result<Arc<IndexAccess>, String> {
+        let db = self.db_path(id)?;
+        Ok(self
+            .access
+            .entry(id.to_owned())
+            .or_insert_with(|| {
+                Arc::new(IndexAccess {
+                    db,
+                    writer: Mutex::new(()),
+                    retired: AtomicBool::new(false),
+                    delete_on_drop: AtomicBool::new(false),
+                    agent_updated: AtomicBool::new(false),
+                })
+            })
+            .clone())
+    }
+
     pub(super) fn has_active_jobs(&self) -> bool {
         !self.jobs.is_empty()
     }
 
     pub(super) fn cancel_all(&mut self) {
+        self.sync.clear();
+        for access in self.access.values() {
+            access.retired.store(true, Ordering::Release);
+        }
         for job in self.jobs.values() {
             job.cancel.store(true, Ordering::Relaxed);
         }
@@ -101,24 +234,35 @@ impl CodeIndexRuntime {
         self.cancel(project_id);
         self.jobs.remove(project_id);
         self.errors.remove(project_id);
-        if let Ok(db) = self.db_path(project_id) {
+        self.sync.remove(project_id);
+        if let Some(access) = self.access.remove(project_id) {
+            // Delete after the final worker closes SQLite, including on Windows.
+            access.delete_on_drop.store(true, Ordering::Release);
+            access.retired.store(true, Ordering::Release);
+        } else if let Ok(db) = self.db_path(project_id) {
             let _ = clear_project_index(&db);
         }
     }
 
-    pub(super) fn pump(&mut self) -> bool {
+    pub(super) fn pump(&mut self, store: &Workbench) -> bool {
         let mut changed = false;
+        for (id, access) in &self.access {
+            if access.agent_updated.swap(false, Ordering::Acquire) {
+                self.sync.entry(id.clone()).or_default();
+                changed = true;
+            }
+        }
         let mut finished = Vec::new();
 
         for (project_id, job) in &mut self.jobs {
             while let Ok(progress) = job.progress_rx.try_recv() {
-                job.progress = progress;
+                job.progress = Some(progress);
                 changed = true;
             }
             match job.result_rx.try_recv() {
                 Ok(outcome) => {
+                    changed |= job.progress.is_some() || !matches!(outcome, Ok(false));
                     finished.push((project_id.clone(), outcome));
-                    changed = true;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     finished.push((project_id.clone(), Err("索引线程意外中止".into())));
@@ -129,9 +273,20 @@ impl CodeIndexRuntime {
         }
 
         for (project_id, outcome) in finished {
-            self.jobs.remove(&project_id);
+            let job = self.jobs.remove(&project_id).unwrap();
+            if job.background
+                && let Some(sync) = self.sync.get_mut(&project_id)
+            {
+                if job.cancel.load(Ordering::Relaxed) {
+                    sync.due = Instant::now() + RECONCILE_INTERVAL;
+                } else if sync.watcher.get().is_none() || outcome.is_err() {
+                    sync.due = sync.due.min(Instant::now() + POLL_INTERVAL);
+                }
+            }
             match outcome {
-                Ok(_) => {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.sync.entry(project_id.clone()).or_default();
                     self.errors.remove(&project_id);
                 }
                 Err(err) => {
@@ -143,22 +298,74 @@ impl CodeIndexRuntime {
                 }
             }
         }
+        let now = Instant::now();
+        for sync in self.sync.values_mut() {
+            if sync.dirty.swap(false, Ordering::Acquire) {
+                // Bound latency even if a formatter keeps saving continuously.
+                sync.due = sync.due.min(now + SAVE_DELAY);
+            }
+        }
+        if !self.jobs.values().any(|job| job.background)
+            && let Some((id, _)) = self
+                .sync
+                .iter()
+                .filter(|(id, sync)| sync.due <= now && !self.jobs.contains_key(*id))
+                .min_by_key(|(_, sync)| sync.due)
+        {
+            let id = id.clone();
+            if let Err(error) = self.spawn(store, &id, false, true) {
+                self.sync.remove(&id);
+                self.errors.insert(id, error);
+                changed = true;
+            }
+        }
         changed
     }
 
-    pub(super) fn status(
+    pub(super) fn request_status(
+        &self,
+        store: &Workbench,
+        id: &str,
+        check_stale: bool,
+        reply: Reply<ProjectIndexStatusView>,
+    ) {
+        let result = self.status(store, id);
+        if check_stale
+            && result
+                .as_ref()
+                .is_ok_and(|view| view.indexed && view.progress.is_none())
+        {
+            let mut view = result.unwrap();
+            let root = store.project_path(id);
+            let config = store.project_index_config(id);
+            let db = self.db_path(id);
+            // Never traverse a project on the actor's command / approval thread.
+            thread::spawn(move || {
+                let result = (|| {
+                    let root = root.map_err(|e| e.to_string())?;
+                    let config = config.map_err(|e| e.to_string())?;
+                    view.stale_files = count_stale_files(&root, &db?, &to_index_config(&config))?;
+                    Ok(view)
+                })();
+                let _ = reply.send(result);
+            });
+        } else {
+            let _ = reply.send(result);
+        }
+    }
+
+    fn status(
         &self,
         store: &Workbench,
         project_id: &str,
-        check_stale: bool,
     ) -> Result<ProjectIndexStatusView, String> {
-        let root = store.project_path(project_id).map_err(|e| e.to_string())?;
-        let record = store
-            .project_index_config(project_id)
-            .map_err(|e| e.to_string())?;
+        store.project_path(project_id).map_err(|e| e.to_string())?;
         let db = self.db_path(project_id)?;
         let summary = read_summary(&db).unwrap_or_default();
-        let active = self.jobs.get(project_id);
+        let active = self
+            .jobs
+            .get(project_id)
+            .and_then(|job| job.progress.as_ref());
         let error = self.errors.get(project_id).cloned().unwrap_or_default();
 
         let state = if active.is_some() {
@@ -171,13 +378,6 @@ impl CodeIndexRuntime {
             "idle".to_owned()
         };
 
-        let stale_files = if check_stale && active.is_none() && summary.indexed {
-            let cfg = to_index_config(&record);
-            count_stale_files(&root, &db, &cfg).unwrap_or(0)
-        } else {
-            0
-        };
-
         Ok(ProjectIndexStatusView {
             project_id: project_id.to_owned(),
             state,
@@ -187,11 +387,11 @@ impl CodeIndexRuntime {
             total_edges: summary.total_edges,
             total_lines: summary.total_lines,
             db_bytes: summary.db_bytes,
-            stale_files,
+            stale_files: 0,
             last_indexed_at: summary.last_indexed_at.unwrap_or(0).max(0) as u64,
             last_duration_ms: summary.last_duration_ms.unwrap_or(0),
             error,
-            progress: active.map(|job| progress_to_view(&job.progress)),
+            progress: active.map(progress_to_view),
             languages: summary
                 .languages
                 .into_iter()
@@ -211,15 +411,40 @@ impl CodeIndexRuntime {
         project_id: &str,
         full: bool,
     ) -> Result<ProjectIndexStatusView, String> {
-        if self.jobs.contains_key(project_id) {
-            return self.status(store, project_id, false);
+        if let Some(job) = self.jobs.get(project_id) {
+            if !job.background || job.progress.is_some() {
+                return self.status(store, project_id);
+            }
+            job.cancel.store(true, Ordering::Relaxed);
         }
-        let root = store.project_path(project_id).map_err(|e| e.to_string())?;
+        self.spawn(store, project_id, full, false)?;
+        self.status(store, project_id)
+    }
+
+    fn spawn(
+        &mut self,
+        store: &Workbench,
+        project_id: &str,
+        full: bool,
+        background: bool,
+    ) -> Result<(), String> {
         let record = store
             .project_index_config(project_id)
             .map_err(|e| e.to_string())?;
-        let db = self.db_path(project_id)?;
         let cfg = to_index_config(&record);
+        let access = self.access(project_id)?;
+        let watch = if background {
+            if !cfg.enabled || !cfg.auto_sync || !has_index(&access.db) {
+                self.sync.remove(project_id);
+                return Ok(());
+            }
+            let sync = self.sync.get_mut(project_id).unwrap();
+            sync.due = Instant::now() + RECONCILE_INTERVAL;
+            Some((sync.watcher.clone(), sync.dirty.clone()))
+        } else {
+            None
+        };
+        let root = store.project_path(project_id).map_err(|e| e.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = cancel.clone();
         let wake = self.wake.clone();
@@ -234,30 +459,55 @@ impl CodeIndexRuntime {
             skipped_files: 0,
         };
 
-        let wake_progress = wake.clone();
         thread::Builder::new()
             .name(format!("oint-index-{project_id}"))
             .spawn(move || {
-                let outcome = run_index(&root, &db, &cfg, full, &cancel_worker, |p| {
-                    let _ = progress_tx.send(p);
-                    wake_progress.wake();
-                });
+                let outcome = (|| {
+                    if let Some((watcher, dirty)) = watch
+                        && watcher.get().is_none()
+                        && let Some(index_dir) = access.db.parent()
+                        && let Ok(handle) = watch_project(&root, index_dir, dirty, wake.clone())
+                    {
+                        let _ = watcher.set(handle);
+                    }
+                    let _guard = access.write()?;
+                    if cancel_worker.load(Ordering::Relaxed) || (background && !access.db.is_file())
+                    {
+                        return Ok(false);
+                    }
+                    let started = Instant::now();
+                    let report = |p| {
+                        if !background || started.elapsed() >= Duration::from_millis(300) {
+                            let _ = progress_tx.send(p);
+                            wake.wake();
+                        }
+                    };
+                    if background {
+                        sync_if_stale(&root, &access.db, &cfg, &cancel_worker, report)
+                    } else {
+                        run_index(&root, &access.db, &cfg, full, &cancel_worker, report)
+                            .map(|_| true)
+                    }
+                })();
                 let _ = result_tx.send(outcome);
                 wake.wake();
             })
             .map_err(|e| format!("无法启动代码索引线程：{e}"))?;
 
-        self.errors.remove(project_id);
+        if !background {
+            self.errors.remove(project_id);
+        }
         self.jobs.insert(
             project_id.to_owned(),
             ActiveIndexJob {
                 cancel,
-                progress: initial_progress,
+                background,
+                progress: (!background).then_some(initial_progress),
                 progress_rx,
                 result_rx,
             },
         );
-        self.status(store, project_id, false)
+        Ok(())
     }
 
     pub(super) fn clear(
@@ -265,13 +515,25 @@ impl CodeIndexRuntime {
         store: &Workbench,
         project_id: &str,
     ) -> Result<ProjectIndexStatusView, String> {
-        if self.jobs.contains_key(project_id) {
-            return Err("该项目正在建立索引，请先取消后再清空。".into());
+        store.project_path(project_id).map_err(|e| e.to_string())?;
+        let busy = "该项目正在建立索引，请先取消后再清空。";
+        if self
+            .jobs
+            .get(project_id)
+            .is_some_and(|job| job.progress.is_some())
+        {
+            return Err(busy.into());
         }
-        let db = self.db_path(project_id)?;
-        clear_project_index(&db)?;
+        let access = self.access(project_id)?;
+        let _guard = access.writer.try_lock().map_err(|_| busy)?;
+        clear_project_index(&access.db)?;
+        self.cancel(project_id);
+        self.jobs.remove(project_id);
+        self.sync.remove(project_id);
+        self.access.remove(project_id);
+        access.retired.store(true, Ordering::Release);
         self.errors.remove(project_id);
-        self.status(store, project_id, false)
+        self.status(store, project_id)
     }
 
     pub(super) fn prompt_prefix(&self, store: &Workbench, session_id: &str) -> Option<String> {
@@ -363,11 +625,12 @@ fn parse_ranges(value: Option<&Value>) -> Vec<FileLineRange> {
 /// Runs an `oint_code_index` tool invocation on a dedicated worker thread.
 pub(super) fn execute_agent_tool(
     root: &Path,
-    db_path: &Path,
+    access: &IndexAccess,
     config: &ProjectIndexConfig,
     input: Value,
     default_max_chars: usize,
 ) -> Result<String, String> {
+    let db_path = &access.db;
     if !config.enabled {
         return Err("该项目的代码索引已在项目设置中禁用。".into());
     }
@@ -422,11 +685,13 @@ pub(super) fn execute_agent_tool(
             | "grep"
             | "impact"
     ) && config.auto_sync
-        && (!db_path.is_file() || !is_schema_current(db_path))
+        && (!is_schema_current(db_path) || !has_index(db_path))
     {
-        let cancel = AtomicBool::new(false);
-        let needs_full = db_path.is_file() && !is_schema_current(db_path);
-        run_index(root, db_path, config, needs_full, &cancel, |_| {})?;
+        let _guard = access.write()?;
+        if !is_schema_current(db_path) || !has_index(db_path) {
+            run_index(root, db_path, config, false, &access.retired, |_| {})?;
+            access.agent_updated.store(true, Ordering::Release);
+        }
     }
 
     match action {
@@ -479,8 +744,9 @@ pub(super) fn execute_agent_tool(
         }
         "reindex" => {
             let full = input.get("full").and_then(Value::as_bool).unwrap_or(false);
-            let cancel = AtomicBool::new(false);
-            let report = run_index(root, db_path, config, full, &cancel, |_| {})?;
+            let _guard = access.write()?;
+            let report = run_index(root, db_path, config, full, &access.retired, |_| {})?;
+            access.agent_updated.store(true, Ordering::Release);
             Ok(format!(
                 "Code Index {} completed in {} ms: {} total files ({} indexed, {} unchanged, {} removed, {} skipped), {} symbols, {} resolved / {} total edges.",
                 if full {

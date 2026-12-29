@@ -5,6 +5,7 @@ import { NavigationSidebar } from "./src/navigation/navigation-sidebar";
 import { ConversationComposer } from "./src/conversation/conversation-composer";
 import { ApprovalPanel } from "./src/conversation/approval-panel";
 import { ConversationMessageRow } from "./src/conversation/message-row";
+import { ConversationFiles } from "./src/conversation/timeline/markdown-view";
 import { createConversationRows, type ConversationRow } from "./src/conversation/conversation-rows";
 import { InspectorPanel } from "./src/inspector/inspector-panel";
 import { currentLanguage, t } from "./src/i18n";
@@ -86,6 +87,13 @@ function App() {
     inspectorOpen, setInspectorOpen, panel, surfaces, showSurface, openProjectFiles,
     directory, preview, fileBusy, fileError, openFiles, selectFile,
   } = inspector;
+  const conversationFiles = {
+    root: () => currentProject()?.path ?? "",
+    open(path: string, line?: number) {
+      const project = currentProject();
+      if (project) inspector.openProjectFile(project.id, path, line);
+    },
+  };
   const resetMessageScroll = () => {
     lastMessageScroll = undefined;
     draggingMessages = false;
@@ -275,6 +283,7 @@ function App() {
 
   return <Window id="main" title="Oint" titleBar={{ style: "hidden", height: TITLE_HEIGHT, controlsOffset: { x: 8, y: imageLightboxOpen() || drawingBoardOpen() ? 12 : 3 }, controls: imageLightboxOpen() || drawingBoardOpen() ? "app" : "system" }}>
     <View class="min-w-0 flex-1 bg-background text-foreground">
+      <ConversationFiles.Provider value={conversationFiles}>
       <AnimatedWorkbenchPanels
         sidebarOpen={sidebarOpen()}
         sidebarSize={sizes().sidebar}
@@ -355,7 +364,7 @@ function App() {
             onOpenDirectory={openFiles}
             onOpenFile={selectFile}
             onOpenInExplorer={(projectId) => { void openProjectFolderInShell(projectId); }}
-            onClearPreview={() => preview.set(null)}
+            onClearPreview={inspector.clearPreview}
             onOpenAgentTab={openAgentDetailTab}
             onOpenNativeAgentTab={openNativeAgentTab}
             kanbanBoards={() => kanbanBoards()}
@@ -523,6 +532,7 @@ function App() {
           </If>
         </View>
       </AnimatedWorkbenchPanels>
+      </ConversationFiles.Provider>
 
       {!!error() && <View class="absolute bottom-24 left-1/2 z-10 max-w-3/4 -translate-x-1/2 rounded-lg border border-destructive/40 bg-background px-4 py-2 shadow-lg" accessibilityLiveRegion="polite"><Text class="text-sm text-destructive">{error()}</Text></View>}
 

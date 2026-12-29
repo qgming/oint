@@ -1366,6 +1366,12 @@ function statusFor(message: Message, output: unknown, shell?: ToolPresentation["
 type ToolSnapshot = Pick<Message, "toolName" | "toolInput" | "text" | "textTruncated" | "role" | "toolStatus" | "turnStatus" | "toolCallId" | "toolCompletedAt" | "toolMeta"> & { presentation: ToolPresentation; locale: string };
 const presentations = new WeakMap<Message, ToolSnapshot>();
 
+// Keep the message identity (and its cached presentation) until a chunk is loaded.
+export function toolWithBody(message: Message, toolInput: string, text: string, textTruncated: boolean): Message {
+  if (message.toolInput === toolInput && message.text === text && message.textTruncated === textTruncated) return message;
+  return { ...message, toolInput, text, textTruncated };
+}
+
 export function presentTool(message: Message): ToolPresentation {
   const { toolName, toolInput, text, textTruncated, role, toolStatus, turnStatus, toolCallId, toolCompletedAt, toolMeta } = message;
   const language = locale();

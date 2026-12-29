@@ -312,7 +312,7 @@ impl Actor {
                     return;
                 }
             };
-            let db_path = match self.code_index.db_path(&project_id) {
+            let access = match self.code_index.access(&project_id) {
                 Ok(path) => path,
                 Err(error) => {
                     self.complete_native_tool(session, &request_id, reply, Err(error));
@@ -335,7 +335,7 @@ impl Actor {
                 .spawn(move || {
                     let out = super::code_index::execute_agent_tool(
                         &root,
-                        &db_path,
+                        &access,
                         &config,
                         input,
                         default_max_chars,

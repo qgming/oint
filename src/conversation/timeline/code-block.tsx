@@ -3,6 +3,7 @@ import { Button, TextView } from "nsh/base";
 import { FOCUS } from "../../design/controls";
 import { Icon } from "../../design/icons";
 import type { ToolDiff } from "./tool-presentation";
+import { ConversationFileText } from "./markdown-view";
 import { Hint } from "../../design/hint";
 import { t } from "../../i18n";
 
@@ -131,9 +132,7 @@ export function DiffCodeBlock(props: { diff: ToolDiff; testID?: string }) {
     >
       <View class="flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="edit" size={13} class="text-muted-foreground" />
-        <Text class="min-w-0 flex-1 truncate font-mono text-xs font-medium text-foreground">
-          {props.diff.path || t("timeline.detail.output")}
-        </Text>
+        <ConversationFileText testID={props.testID + "-file"} path={props.diff.path} label={props.diff.path || t("timeline.detail.output")} />
         <View class="shrink-0 flex-row items-center gap-1.5">
           <Text class="text-[11px] font-medium tabular-nums text-[#157347] dark:text-[#3fb950]">+{props.diff.additions}</Text>
           <Text class="text-[11px] font-medium tabular-nums text-[#cf222e] dark:text-[#f85149]">−{props.diff.deletions}</Text>

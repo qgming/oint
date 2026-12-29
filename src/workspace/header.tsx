@@ -101,7 +101,7 @@ export function WorkbenchHeader(props: {
   statusActions?: Omit<SessionStatusProps, "session" | "status" | "open">;
 }) {
   const overflow = createTabOverflow({ buttonFootprint: 34 });
-  const tabReveal = createTabReveal();
+  const tabReveal = createTabReveal(overflow.overflowing);
 
   effect(() => {
     if (props.tabs.length === 0) overflow.clearContent();

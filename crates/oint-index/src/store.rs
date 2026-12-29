@@ -7,7 +7,9 @@ use std::{
 };
 
 use ignore::{WalkBuilder, overrides::OverrideBuilder};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -64,6 +66,12 @@ pub fn now_millis() -> i64 {
 }
 
 pub fn open_db(db_path: &Path) -> Result<Connection, String> {
+    let conn = open_writer(db_path)?;
+    ensure_schema(&conn)?;
+    Ok(conn)
+}
+
+fn open_writer(db_path: &Path) -> Result<Connection, String> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("无法创建索引目录：{e}"))?;
     }
@@ -75,7 +83,6 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
          PRAGMA busy_timeout = 5000;",
     )
     .map_err(|e| format!("无法初始化索引数据库参数：{e}"))?;
-    ensure_schema(&conn)?;
     Ok(conn)
 }
 
@@ -83,7 +90,8 @@ pub fn open_existing_db_readonly(db_path: &Path) -> Result<Option<Connection>, S
     if !db_path.is_file() {
         return Ok(None);
     }
-    let conn = Connection::open(db_path).map_err(|e| format!("无法打开索引数据库：{e}"))?;
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("无法打开索引数据库：{e}"))?;
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;",
@@ -226,10 +234,25 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// A failed or cancelled initial build can leave an empty SQLite file behind.
+pub fn has_index(db_path: &Path) -> bool {
+    let Ok(Some(conn)) = open_existing_db_readonly(db_path) else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'last_indexed_at') OR EXISTS(SELECT 1 FROM files)",
+        [], |row| row.get(0),
+    ).unwrap_or(false)
+}
+
 pub fn read_summary(db_path: &Path) -> Result<IndexSummary, String> {
-    let Some(conn) = open_existing_db_readonly(db_path)? else {
+    let Some(mut database) = open_existing_db_readonly(db_path)? else {
         return Ok(IndexSummary::default());
     };
+    // Keep every counter on one snapshot if a worker commits during this read.
+    let conn = database
+        .transaction()
+        .map_err(|e| format!("读取索引快照失败：{e}"))?;
     let has_files: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'files'",
@@ -528,6 +551,50 @@ fn build_walker(root: &Path, config: &ProjectIndexConfig) -> WalkBuilder {
     builder
 }
 
+/// Cheap event filter. The walker remains authoritative for project ignore rules.
+pub fn may_affect_index(relative: &Path, directory_change: bool) -> bool {
+    if relative
+        .iter()
+        .take(
+            relative
+                .components()
+                .count()
+                .saturating_sub(usize::from(directory_change)),
+        )
+        .any(|part| {
+            part.to_str()
+                .is_some_and(|name| DEFAULT_IGNORED_DIRS.contains(&name))
+        })
+    {
+        return false;
+    }
+    let Some(name) = relative.file_name().and_then(|n| n.to_str()) else {
+        return true;
+    };
+    directory_change
+        || (!DEFAULT_IGNORED_FILES.contains(&name)
+            && (matches!(name, ".gitignore" | ".ignore" | ".gitmodules")
+                || relative.extension().is_none()
+                || detect_language(name).is_some()))
+}
+
+#[cfg(test)]
+mod watcher_filter_tests {
+    use super::may_affect_index;
+    use std::path::Path;
+
+    #[test]
+    fn structural_events_reconcile_ignored_file_names_as_directories() {
+        assert!(may_affect_index(Path::new("Cargo.lock"), true));
+        assert!(may_affect_index(Path::new("Cargo.lock/src/main.rs"), true));
+        assert!(!may_affect_index(Path::new("src/Cargo.lock"), false));
+        assert!(!may_affect_index(
+            Path::new("node_modules/pkg/index.ts"),
+            true
+        ));
+    }
+}
+
 struct DiscoveredFile {
     abs_path: PathBuf,
     rel_path: String,
@@ -550,19 +617,29 @@ fn normalize_rel_path(root: &Path, abs: &Path) -> Option<String> {
     }
 }
 
-fn file_mtime_secs(meta: &fs::Metadata) -> i64 {
+fn file_mtime_nanos(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
+        .map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+struct FileScan {
+    started: Instant,
+    files: Vec<DiscoveredFile>,
+    skipped: u64,
 }
 
 fn discover_files(
     root: &Path,
     config: &ProjectIndexConfig,
     cancel: &AtomicBool,
-) -> Result<(Vec<DiscoveredFile>, u64), String> {
+) -> Result<FileScan, String> {
+    let started = Instant::now();
+    if !root.is_dir() {
+        return Err(format!("项目目录不存在：{}", root.display()));
+    }
     let mut files = Vec::new();
     let mut skipped = 0u64;
     let walker = build_walker(root, config).build();
@@ -603,7 +680,7 @@ fn discover_files(
             abs_path: path.to_path_buf(),
             rel_path,
             language,
-            mtime: file_mtime_secs(&meta),
+            mtime: file_mtime_nanos(&meta),
             bytes,
         });
         if files.len() >= MAX_INDEXED_FILES {
@@ -611,7 +688,11 @@ fn discover_files(
         }
     }
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    Ok((files, skipped))
+    Ok(FileScan {
+        started,
+        files,
+        skipped,
+    })
 }
 
 /// Fast metadata-only staleness check (no file content reads).
@@ -620,6 +701,14 @@ pub fn count_stale_files(
     db_path: &Path,
     config: &ProjectIndexConfig,
 ) -> Result<u64, String> {
+    if !db_path.is_file() {
+        return Ok(0);
+    }
+    let scan = discover_files(root, config, &AtomicBool::new(false))?;
+    stale_count(db_path, &scan.files)
+}
+
+fn stale_count(db_path: &Path, files: &[DiscoveredFile]) -> Result<u64, String> {
     let Some(conn) = open_existing_db_readonly(db_path)? else {
         return Ok(0);
     };
@@ -655,23 +744,13 @@ pub fn count_stale_files(
         existing.insert(path, (mtime, bytes));
     }
 
-    let cancel = AtomicBool::new(false);
-    let (discovered, _) = discover_files(root, config, &cancel)?;
     let mut stale = 0u64;
-    let mut seen = HashSet::with_capacity(discovered.len());
-    for file in &discovered {
-        seen.insert(file.rel_path.as_str());
-        match existing.get(&file.rel_path) {
-            Some(&(mtime, bytes)) if mtime == file.mtime && bytes == file.bytes => {}
-            _ => stale += 1,
-        }
-    }
-    for path in existing.keys() {
-        if !seen.contains(path.as_str()) {
+    for file in files {
+        if existing.remove(&file.rel_path) != Some((file.mtime, file.bytes)) {
             stale += 1;
         }
     }
-    Ok(stale)
+    Ok(stale + existing.len() as u64)
 }
 
 #[derive(Clone)]
@@ -693,11 +772,6 @@ pub fn run_index<F>(
 where
     F: FnMut(IndexProgress),
 {
-    let started = Instant::now();
-    if !root.is_dir() {
-        return Err(format!("项目目录不存在：{}", root.display()));
-    }
-
     on_progress(IndexProgress {
         phase: "scanning".into(),
         scanned_files: 0,
@@ -706,16 +780,56 @@ where
         skipped_files: 0,
     });
 
-    let (discovered, mut skipped_files) = discover_files(root, config, cancel)?;
+    let scan = discover_files(root, config, cancel)?;
+    apply_scan(root, db_path, config, full, cancel, on_progress, scan)
+}
+
+/// A reconciliation reuses its metadata scan and leaves an up-to-date index untouched.
+pub fn sync_if_stale(
+    root: &Path,
+    db_path: &Path,
+    config: &ProjectIndexConfig,
+    cancel: &AtomicBool,
+    on_progress: impl FnMut(IndexProgress),
+) -> Result<bool, String> {
+    let scan = discover_files(root, config, cancel)?;
+    if stale_count(db_path, &scan.files)? == 0 {
+        return Ok(false);
+    }
+    apply_scan(root, db_path, config, false, cancel, on_progress, scan)?;
+    Ok(true)
+}
+
+fn apply_scan(
+    root: &Path,
+    db_path: &Path,
+    config: &ProjectIndexConfig,
+    full: bool,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(IndexProgress),
+    scan: FileScan,
+) -> Result<IndexRunReport, String> {
+    let FileScan {
+        started,
+        files: discovered,
+        skipped: mut skipped_files,
+    } = scan;
     let total_files = discovered.len() as u64;
 
-    if full && db_path.is_file() {
-        let _ = fs::remove_file(db_path);
-        let _ = fs::remove_file(db_path.with_extension("db-wal"));
-        let _ = fs::remove_file(db_path.with_extension("db-shm"));
+    if cancel.load(Ordering::Relaxed) {
+        return Err("索引任务已取消".into());
     }
-
-    let mut conn = open_db(db_path)?;
+    // Publish files, references and summary together. WAL readers keep seeing
+    // the last completed index, including during rebuilds and cancellation.
+    let mut database = open_writer(db_path)?;
+    let conn = database
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("开启索引事务失败：{e}"))?;
+    ensure_schema(&conn)?;
+    if full {
+        conn.execute_batch("DELETE FROM chunks_fts; DELETE FROM files;")
+            .map_err(|e| format!("重置索引文件失败：{e}"))?;
+    }
 
     let mut existing_map = HashMap::<String, ExistingFile>::new();
     {
@@ -747,16 +861,9 @@ where
         .filter(|(path, _)| !discovered_paths.contains(path.as_str()))
         .map(|(_, info)| info.id)
         .collect();
-    let removed_files = removed_ids.len() as u64;
-
-    if !removed_ids.is_empty() {
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("开启清理事务失败：{e}"))?;
-        for file_id in &removed_ids {
-            delete_file_records(&tx, *file_id)?;
-        }
-        tx.commit().map_err(|e| format!("提交清理事务失败：{e}"))?;
+    let mut removed_files = removed_ids.len() as u64;
+    for file_id in &removed_ids {
+        delete_file_records(&conn, *file_id)?;
     }
 
     let mut indexed_files = 0u64;
@@ -776,10 +883,6 @@ where
         if cancel.load(Ordering::Relaxed) {
             return Err("索引任务已取消".into());
         }
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("开启索引事务失败：{e}"))?;
-
         for file in chunk {
             if cancel.load(Ordering::Relaxed) {
                 return Err("索引任务已取消".into());
@@ -802,17 +905,16 @@ where
                     continue;
                 }
             };
-            // Skip binary files
             let check_len = raw_bytes.len().min(8192);
-            if raw_bytes[..check_len].contains(&0) {
+            let content = (!raw_bytes[..check_len].contains(&0))
+                .then(|| String::from_utf8(raw_bytes).ok())
+                .flatten();
+            let Some(content) = content else {
                 skipped_files += 1;
                 if let Some(prev) = prev {
-                    delete_file_records(&tx, prev.id)?;
+                    delete_file_records(&conn, prev.id)?;
+                    removed_files += 1;
                 }
-                continue;
-            }
-            let Ok(content) = String::from_utf8(raw_bytes) else {
-                skipped_files += 1;
                 continue;
             };
 
@@ -821,7 +923,7 @@ where
                 && let Some(prev) = prev
                 && prev.sha256 == sha256
             {
-                tx.execute(
+                conn.execute(
                     "UPDATE files SET mtime = ?1, bytes = ?2 WHERE id = ?3",
                     params![file.mtime, file.bytes as i64, prev.id],
                 )
@@ -831,14 +933,12 @@ where
             }
 
             if let Some(prev) = prev {
-                delete_file_records(&tx, prev.id)?;
+                delete_file_records(&conn, prev.id)?;
             }
 
-            index_single_file(&tx, file, &sha256, &content)?;
+            index_single_file(&conn, file, &sha256, &content)?;
             indexed_files += 1;
         }
-
-        tx.commit().map_err(|e| format!("提交索引批次失败：{e}"))?;
 
         if last_report.elapsed().as_millis() >= 120 || scanned_files == total_files {
             on_progress(IndexProgress {
@@ -865,7 +965,7 @@ where
     });
 
     if indexed_files > 0 || removed_files > 0 || full {
-        resolve_call_edges(&mut conn, root)?;
+        resolve_call_edges(&conn, root)?;
     }
 
     let (excluded_submodules, excluded_dirs) = collect_excluded_entries(root, config);
@@ -909,6 +1009,11 @@ where
         )
         .unwrap_or(0);
 
+    if cancel.load(Ordering::Relaxed) {
+        return Err("索引任务已取消".into());
+    }
+    conn.commit()
+        .map_err(|e| format!("提交索引事务失败：{e}"))?;
     on_progress(IndexProgress {
         phase: "done".into(),
         scanned_files,
@@ -1513,7 +1618,7 @@ fn contains_ident_token(haystack: &str, needle: &str) -> bool {
 /// Resolves `edges` to concrete `dst_symbol_id` targets with disambiguation by
 /// receiver/qualifier, Go module paths, TS relative imports, JSX renders, callbacks,
 /// cross-language HTTP route synthesis, and symbol PageRank computation.
-fn resolve_call_edges(conn: &mut Connection, root: &Path) -> Result<(), String> {
+fn resolve_call_edges(conn: &Transaction<'_>, root: &Path) -> Result<(), String> {
     // Clear previous synthesized route/dispatch edges before re-linking
     conn.execute("DELETE FROM edges WHERE kind IN ('route', 'dispatch')", [])
         .map_err(|e| format!("清理旧路由边失败：{e}"))?;
@@ -1792,14 +1897,11 @@ fn resolve_call_edges(conn: &mut Connection, root: &Path) -> Result<(), String> 
 
     let importer_counts = compute_file_importer_counts(&files, &file_imports, &go_modules);
 
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("开启调用链关联事务失败：{e}"))?;
     {
-        let mut update_stmt = tx
+        let mut update_stmt = conn
             .prepare("UPDATE edges SET dst_symbol_id = ?1, confidence = ?2 WHERE id = ?3")
             .map_err(|e| format!("准备调用边更新失败：{e}"))?;
-        let mut update_kind_stmt = tx
+        let mut update_kind_stmt = conn
             .prepare(
                 "UPDATE edges SET dst_symbol_id = ?1, confidence = ?2, kind = ?3 WHERE id = ?4",
             )
@@ -1817,7 +1919,7 @@ fn resolve_call_edges(conn: &mut Connection, root: &Path) -> Result<(), String> 
         }
     }
     {
-        let mut imp_stmt = tx
+        let mut imp_stmt = conn
             .prepare("UPDATE files SET importer_count = ?1 WHERE id = ?2")
             .map_err(|e| format!("准备更新文件被导入计数失败：{e}"))?;
         for (&file_id, &count) in &importer_counts {
@@ -1826,10 +1928,8 @@ fn resolve_call_edges(conn: &mut Connection, root: &Path) -> Result<(), String> 
                 .map_err(|e| format!("更新文件被导入计数失败：{e}"))?;
         }
     }
-    synthesize_route_edges(&tx, &files, &symbols, &by_name)?;
-    compute_symbol_pagerank(&tx)?;
-    tx.commit()
-        .map_err(|e| format!("提交调用链关联失败：{e}"))?;
+    synthesize_route_edges(conn, &files, &symbols, &by_name)?;
+    compute_symbol_pagerank(conn)?;
     Ok(())
 }
 

@@ -37,6 +37,108 @@ impl Drop for TempDir {
 }
 
 #[test]
+fn code_index_reconciles_offline_edits_then_watches_saves_and_deletions() {
+    let temp = TempDir::new();
+    let home = temp.path.join("home");
+    let root = temp.path.join("project");
+    fs::create_dir(&root).unwrap();
+    let store = Workbench::open(&home).unwrap();
+    let id = store
+        .add_project(root.to_str().unwrap(), "watched")
+        .unwrap()
+        .id;
+    let db = oint_index::project_db_path(&home, &id).unwrap();
+    let src = root.join("entry.rs");
+    fs::write(&src, "fn old() {}").unwrap();
+    let config = oint_index::ProjectIndexConfig::default();
+    oint_index::index_project_sync(&root, &db, &config, false, &AtomicBool::new(false)).unwrap();
+    fs::write(&src, "fn offline() {}").unwrap();
+
+    let wake = Arc::new(ActorWake::default());
+    let mut index = code_index::CodeIndexRuntime::new(home.clone(), wake.clone());
+    let wait_for_sync = |index: &mut code_index::CodeIndexRuntime| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            index.pump(&store);
+            if !index.has_active_jobs()
+                && oint_index::count_stale_files(&root, &db, &config).unwrap() == 0
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "background sync did not complete"
+            );
+            wake.wait(Duration::from_millis(100));
+        }
+    };
+    wait_for_sync(&mut index);
+    let symbol = || {
+        oint_index::query_outline(&db, "entry.rs").unwrap().symbols[0]
+            .name
+            .clone()
+    };
+    assert_eq!(symbol(), "offline");
+    let other = root.join("other.rs");
+    fs::write(&other, "fn added() {}").unwrap();
+    fs::write(&src, "fn in_progress() {}").unwrap();
+    fs::write(&src, "fn saved() {}").unwrap();
+    wait_for_sync(&mut index);
+    assert_eq!(symbol(), "saved");
+    assert_eq!(oint_index::read_summary(&db).unwrap().total_files, 2);
+    fs::remove_file(&other).unwrap();
+    wait_for_sync(&mut index);
+    assert_eq!(oint_index::read_summary(&db).unwrap().total_files, 1);
+
+    // Clearing must invalidate a queued notification and any late tool writer.
+    let access = index.access(&id).unwrap();
+    fs::write(&src, "fn queued() {}").unwrap();
+    index.pump(&store);
+    assert!(!index.clear(&store, &id).unwrap().indexed);
+    assert!(
+        code_index::execute_agent_tool(
+            &root,
+            &access,
+            &config,
+            serde_json::json!({"action":"reindex"}),
+            6000
+        )
+        .is_err()
+    );
+    index.pump(&store);
+    assert!(!index.has_active_jobs());
+    assert!(!db.exists());
+
+    // A tool's initial build should subscribe without ever mounting the sidebar.
+    let access = index.access(&id).unwrap();
+    code_index::execute_agent_tool(
+        &root,
+        &access,
+        &config,
+        serde_json::json!({"action":"overview"}),
+        6000,
+    )
+    .unwrap();
+    assert!(index.pump(&store));
+    wait_for_sync(&mut index);
+    fs::write(&src, "fn after_tool() {}").unwrap();
+    wait_for_sync(&mut index);
+    assert_eq!(symbol(), "after_tool");
+    index.cancel_all();
+    store
+        .set_project_index_config(&id, true, false, &[], config.max_file_bytes)
+        .unwrap();
+    fs::write(&src, "fn manual_only() {}").unwrap();
+    let mut reopened = code_index::CodeIndexRuntime::new(home, wake.clone());
+    reopened.pump(&store);
+    assert!(!reopened.has_active_jobs());
+    assert_eq!(symbol(), "after_tool");
+    reopened.start(&store, &id, false).unwrap();
+    wait_for_sync(&mut reopened);
+    assert_eq!(symbol(), "manual_only");
+}
+
+#[test]
 fn parallel_fixtures_use_distinct_temporary_directories() {
     let barrier = Arc::new(std::sync::Barrier::new(16));
     let workers: Vec<_> = (0..16)
@@ -116,6 +218,7 @@ fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         sequence: 1,
         workspace_sequence: 1,
         catalog_sequence: 1,
+        index_sequence: 1,
         global_sequence: 1,
         session_sequences: vec![],
     });

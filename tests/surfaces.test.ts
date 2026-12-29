@@ -1,4 +1,5 @@
 import { expect, test } from "nsh/test";
+import { projectFileLink } from "../src/conversation/timeline/markdown-view";
 import { panelSizes } from "../src/design/layout";
 import { PALETTES, STYLES, type ThemeMode } from "../src/design/theme";
 import { createProjectAndSession, openApp } from "./workbench";
@@ -132,6 +133,45 @@ test("focused inputs and their containers use subtle borders in every theme and 
   }
 });
 
+test("project links resolve source locations and stay within the session project", () => {
+  const root = "C:\\fixture\\project";
+  expect(projectFileLink(root, "C:\\fixture\\project\\src\\main.rs:21:4")).toEqual({ path: "src/main.rs", line: 21 });
+  expect(projectFileLink(root, "file:///c:/fixture/project/a%20b.md#L9-L12")).toEqual({ path: "a b.md", line: 9 });
+  expect(projectFileLink(root, "./src/main.rs:7")?.line).toBe(7);
+  expect(projectFileLink("/repo", "/repo/src/main.rs#L4")?.path).toBe("src/main.rs");
+  for (const url of ["https://example.org", "file://server/share/a", "C:/fixture/project-other/src", "../secret", "%2e%2e/secret", "#heading", "%xx", "javascript:alert(1)"]) {
+    expect(projectFileLink(root, url)).toBeNull();
+  }
+});
+
+test("assistant Markdown links open project files in a closed inspector and keep web links external", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  model.files.set("project-1:src/main.rs", Array.from({ length: 100 }, (_, index) => `source line number ${index + 1}`).join("\n"));
+  await app.press("id:inspector-choose-terminal");
+  await app.waitFor("id:inspector-tab-terminal-t-1");
+  await app.press("id:toggle-inspector");
+  await app.type("id:message-input", "Links\n\n[Source file](/C:/fixture/project/src/main.rs:50)\n\n[Picture](screenshot.png)\n\n[Website](https://example.org/docs)");
+  await app.press("id:send-message");
+  await app.waitFor("text:Source file");
+  const position = { x: 12, y: 10 };
+  await app.press("text:Source file", { position });
+  await app.waitFor("text:source line number 50");
+  const preview = app.layout("id:inspector-file-preview")!;
+  const targetLine = app.layout("text:source line number 50")!;
+  expect(targetLine.y).toBeGreaterThanOrEqual(preview.y);
+  expect(targetLine.y).toBeLessThan(preview.y + 48);
+  expect(app.shows("id:inspector-tab-files")).toBe(true);
+  await app.press("id:inspector-tab-terminal-t-1");
+  await app.press("text:Picture", { position });
+  await app.waitFor("id:inspector-file-image");
+  expect(model.fileReads).toBe(1);
+  await app.press("id:inspector-preview-back");
+  await app.waitFor("id:inspector-file-README.md");
+  await app.press("text:Website", { position });
+  expect(app.openedUrls()).toEqual(["https://example.org/docs"]);
+});
+
 test("Markdown switches without I/O and refreshes in place in the active inspector surface", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
@@ -195,7 +235,7 @@ test("panel widths respect desktop bounds and leave room for the conversation", 
 });
 
 test("inspector code index surface renders single-page overview without tabs or agent hint", async () => {
-  const { app } = await openApp();
+  const { app, model, changed } = await openApp();
   await createProjectAndSession(app);
   expect(app.shows("id:inspector-choose-index")).toBe(true);
   await app.press("id:inspector-choose-index");
@@ -211,6 +251,16 @@ test("inspector code index surface renders single-page overview without tabs or 
   expect(app.shows("id:code-index-stat-files")).toBe(true);
   expect(app.shows("id:code-index-stat-symbols")).toBe(true);
   expect(app.texts().some((line) => line.includes("已接入"))).toBe(false);
+  const ready = model.codeIndexes.get("project-1")!;
+  model.codeIndexes.set(ready.projectId, { ...ready, staleFiles: 2 });
+  changed("index");
+  await app.waitFor("id:code-index-update-now");
+  const button = app.layout("id:code-index-update-now")!;
+  const label = app.layout("id:code-index-update-label")!;
+  expect(Math.abs(button.y + button.height / 2 - label.y - label.height / 2)).toBeLessThan(1);
+  await app.press("id:code-index-update-now");
+  await app.waitFor("text:已就绪");
+  expect(app.shows("id:code-index-update-now")).toBe(false);
 });
 
 test("global session search modal opens centered near the top, reveals matches only after typing, and opens the chosen session", async () => {

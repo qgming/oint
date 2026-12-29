@@ -5,6 +5,7 @@ import { Hint } from "../../../design/hint";
 import { Icon } from "../../../design/icons";
 import { locale, t } from "../../../i18n";
 import { CodeBlockContent, CopyButton } from "../code-block";
+import { ConversationFileText } from "../markdown-view";
 import { safeUrl, type ToolCodeIndexPresentation, type ToolFetch, type ToolSearchFile, type ToolSearchResult } from "../tool-presentation";
 import { Trace, TraceCollapsible, TraceDescription, TraceIcon, TraceTitle } from "../trace";
 import { detailOpen, lineCount } from "./shared";
@@ -277,7 +278,7 @@ export function SearchDetails(props: {
               <View class="min-w-0 gap-0.5 rounded-md bg-muted/30 px-2 py-1">
                 <View class="flex-row items-center gap-1.5">
                   <Icon name="fileText" size={13} class="text-muted-foreground" />
-                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{file.path}</Text>
+                  <ConversationFileText path={file.path} label={file.path} />
                 </View>
                 {!!file.snippet && (
                   <Text class="pl-[18px] font-mono text-[11px] leading-[17px] text-muted-foreground">{file.snippet}</Text>

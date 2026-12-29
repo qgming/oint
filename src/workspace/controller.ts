@@ -480,7 +480,7 @@ export function createWorkspace() {
     initialize().then(async (initial) => {
       if (disposed) return;
       batch(() => { state.set(initial); ready.set(true); });
-      let lastStamp: ChangeStamp = { runtimeId: initial.runtimeId, sequence: initial.sequence, workspaceSequence: initial.workspaceSequence, catalogSequence: 0, globalSequence: 0, sessionSequences: [] };
+      let lastStamp: ChangeStamp = { runtimeId: initial.runtimeId, sequence: initial.sequence, workspaceSequence: initial.workspaceSequence, catalogSequence: 0, indexSequence: 0, globalSequence: 0, sessionSequences: [] };
       try { lastStamp = { ...await Promise.resolve(changeStamp()), runtimeId: initial.runtimeId, workspaceSequence: initial.workspaceSequence }; } catch {}
       if (disposed) return;
       stop = watch((stamp) => {

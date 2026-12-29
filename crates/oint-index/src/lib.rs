@@ -90,6 +90,55 @@ mod tests {
     }
 
     #[test]
+    fn same_second_edits_and_cancelled_rebuilds_preserve_the_last_commit() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let root = temp_dir("fast-edit");
+        let db = root.join(".index.db");
+        let file = root.join("fast.rs");
+        let config = ProjectIndexConfig::default();
+        let cancel = AtomicBool::new(false);
+        let write = |name: &str, millis: u64| {
+            fs::write(&file, format!("fn {name}() {{}}\n")).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_millis(1_700_000_000_000 + millis))
+                .unwrap();
+        };
+        write("first", 100);
+        index_project_sync(&root, &db, &config, false, &cancel).unwrap();
+        write("later", 200);
+        assert_eq!(count_stale_files(&root, &db, &config).unwrap(), 1);
+        for full in [false, true] {
+            cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+            let result = run_index(&root, &db, &config, full, &cancel, |p| {
+                if p.phase == "linking" {
+                    assert_eq!(
+                        query_outline(&db, "fast.rs").unwrap().symbols[0].name,
+                        "first"
+                    );
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+            assert!(result.is_err());
+            assert_eq!(
+                query_outline(&db, "fast.rs").unwrap().symbols[0].name,
+                "first"
+            );
+        }
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        let report = index_project_sync(&root, &db, &config, false, &cancel).unwrap();
+        assert_eq!(report.indexed_files, 1);
+        assert_eq!(
+            query_outline(&db, "fast.rs").unwrap().symbols[0].name,
+            "later"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn end_to_end_index_incremental_and_queries() {
         let root = temp_dir("e2e-repo");
         let data = temp_dir("e2e-data");

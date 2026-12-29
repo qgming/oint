@@ -4,12 +4,13 @@ import { QUIET_BUTTON } from "../../design/controls";
 import { AgentIcon, Icon, type IconName } from "../../design/icons";
 import type { CollaborationState } from "../../collaboration/types";
 import type { Message } from "../../workbench";
+import { reuseRows, sameItems } from "../../records";
 import type { ConversationMessage, ConversationRow } from "../conversation-rows";
 import { FULL_BODY_AUTO_BYTES, useMessageBody } from "./message-body";
 import { CopyButton } from "./code-block";
 import { MarkdownView } from "./markdown-view";
 import { ToolDetails } from "./tool-details";
-import { presentTool } from "./tool-presentation";
+import { presentTool, toolWithBody } from "./tool-presentation";
 import { SubagentStepBody } from "./tools/subagent-cards";
 import { BoardReadCard, SwarmSpawnBody } from "./tools/swarm-cards";
 import { agentDisplayName } from "../../collaboration/agent-name";
@@ -143,9 +144,7 @@ function ToolStep(props: {
 }) {
   const input = useMessageBody(() => props.message, true, () => false, false);
   const output = useMessageBody(() => props.message, false, () => false, false);
-  const toolMessage = computed(() => ({
-    ...props.message, toolInput: input.text(), text: output.text(), textTruncated: output.remaining(),
-  }));
+  const toolMessage = computed(() => toolWithBody(props.message, input.text(), output.text(), output.remaining()));
   const details = computed(() => presentTool(toolMessage()));
   const baseStatus = () => details().statusLabel ? { label: details().statusLabel, status: details().status } : toolStatus(props.message, props.streaming);
   const agentId = () => props.message.collaborationAgentId || details().agent?.childSessionId;
@@ -489,13 +488,18 @@ function ToolGroup(props: {
 }) {
   const first = () => props.tools[0]!;
   const expanded = rowExpansion(`tool-group-${first().id}`);
-  const open = () => expanded() ?? false;
+  const grouped = computed(() => props.tools.length > 1);
+  // Sample the single row only when it becomes a group. Closing a child later
+  // must not collapse its parent while the user is inspecting another call.
+  const initiallyOpen = computed(() => grouped() && untracked(() => rowExpansion(`trace-step-${first().id}`)() === true));
+  const open = () => expanded() ?? initiallyOpen();
   const running = () => props.streaming && props.tools.some((item) => toolStatus(item, true).status === "running");
   const title = () => (presentTool(first()).discovery ? "oint_tools · " : "") + t("timeline.toolCalls", { count: props.tools.length });
 
   return (
     <TraceCollapsible
       testID={`tool-group-${first().id}`}
+      inline={!grouped()}
       open={open()}
       onToggle={() => expanded.set(!open())}
       accessibilityLabel={title()}
@@ -533,8 +537,19 @@ function ToolGroup(props: {
 type TimelineGroup =
   | { kind: "reasoning"; messages: ConversationMessage[]; isLast: boolean }
   | { kind: "tools"; messages: ConversationMessage[] }
-  | { kind: "output"; message: ConversationMessage }
-  | { kind: "single"; message: ConversationMessage };
+  | { kind: "output"; message: ConversationMessage };
+
+function groupKey(group: TimelineGroup) {
+  return group.kind + ":" + (group.kind === "output" ? group.message.id : group.messages[0]!.id);
+}
+
+function sameGroup(previous: TimelineGroup, next: TimelineGroup) {
+  if (previous.kind === "output" || next.kind === "output") {
+    return previous.kind === "output" && next.kind === "output" && previous.message === next.message;
+  }
+  if (previous.kind === "reasoning" && next.kind === "reasoning" && previous.isLast !== next.isLast) return false;
+  return previous.kind === next.kind && sameItems(previous.messages, next.messages);
+}
 
 function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
   const groups: TimelineGroup[] = [];
@@ -560,7 +575,7 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
       return ["image", "agent", "message", "compaction", "swarm"].includes(info.kind);
     };
     if (isStandalone(step)) {
-      groups.push({ kind: "single", message: step });
+      groups.push({ kind: "tools", messages: [step] });
       continue;
     }
     const tools: ConversationMessage[] = [step];
@@ -575,8 +590,7 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
     ) {
       tools.push(visibleSteps[++index]!);
     }
-    if (tools.length > 1) groups.push({ kind: "tools", messages: tools });
-    else groups.push({ kind: "single", message: step });
+    groups.push({ kind: "tools", messages: tools });
   }
   return groups;
 }
@@ -617,21 +631,19 @@ function TimelineSteps(props: {
   collaboration?: CollaborationState | null;
   onInspectAgent?(id: string): void;
 }) {
-  const groups = computed(() => groupTimeline(props.steps));
+  const groups = computed<TimelineGroup[]>((previous) => reuseRows(previous ?? [], groupTimeline(props.steps), groupKey, sameGroup));
   return (
     <Trace class="gap-3">
-      <Each of={groups()} key={(group) => group.kind + ":" + (group.kind === "reasoning" || group.kind === "tools" ? group.messages[0]!.id : group.message.id)}>{(group, index) => {
+      <Each of={groups()} key={groupKey}>{(group, index) => {
         const reasoning = () => { const current = group(); return current.kind === "reasoning" ? current : null; };
         const nextGroup = () => groups()[index() + 1];
         const reasoningCollapseAfterContent = () => !!nextGroup() || !!props.followingAnswer;
         const tools = () => { const current = group(); return current.kind === "tools" ? current : null; };
         const output = () => { const current = group(); return current.kind === "output" ? current : null; };
-        const single = () => { const current = group(); return current.kind === "single" ? current : null; };
         return <>
           <If when={reasoning()}>{(current) => <ReasoningStep messages={current().messages} streaming={props.streaming && current().isLast} turnActive={props.turnActive} collapseAfterContent={reasoningCollapseAfterContent()} />}</If>
           <If when={tools()}>{(current) => <ToolGroup tools={current().messages} streaming={props.streaming} sessionId={props.sessionId} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
           <If when={output()}>{(current) => <OutputStep message={current().message} streaming={props.streaming && index() === groups().length - 1} />}</If>
-          <If when={single()}>{(current) => <ToolStep message={current().message} streaming={props.streaming} sessionId={props.sessionId} projectId={props.projectId} projectPath={props.projectPath} collaboration={props.collaboration} onInspectAgent={props.onInspectAgent} />}</If>
         </>;
       }}</Each>
     </Trace>

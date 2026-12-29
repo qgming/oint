@@ -105,6 +105,7 @@ export function TraceCollapsible(props: {
   accessibilityDescription?: string;
   status?: TraceLineStatus;
   borderless?: boolean;
+  inline?: boolean;
   contentClass?: string;
   trigger: JSX.Element;
   trailing?: JSX.Element;
@@ -116,36 +117,38 @@ export function TraceCollapsible(props: {
       ? "text-muted-foreground opacity-60 hover:text-foreground"
       : "text-muted-foreground hover:text-foreground";
 
-  const contentWrapClass = () => props.borderless
+  const contentWrapClass = () => props.inline ? "min-w-0" : props.borderless
     ? `mt-2 mb-1 ml-0 min-w-0 pl-0 text-foreground ${props.contentClass ?? ""}`
     : `mt-2 mb-1 ml-[7px] min-w-0 border-l border-border pr-1 pl-4 text-muted-foreground ${props.contentClass ?? ""}`;
 
   return (
     <Collapsible
-      open={props.open}
-      reveal
+      open={props.inline || props.open}
+      reveal={!props.inline}
       revealSpring={COLLAPSIBLE_SPRING}
       class="w-full min-w-0"
       content={<View testID={props.contentTestID} class={contentWrapClass()}>{props.children}</View>}
     >
-      <View class="min-w-0 flex-row items-center gap-1">
-        <Button
-          testID={props.testID}
-          accessibilityLabel={props.accessibilityLabel}
-          accessibilityDescription={props.accessibilityDescription}
-          accessibilityState={{ expanded: props.open }}
-          class={`group max-w-full min-w-0 shrink flex-row items-center gap-1 rounded-md text-left transition-colors ${triggerTone()} ${FOCUS}`}
-          onPress={props.onToggle}
-        >
-          <View class="min-w-0 shrink flex-row items-center gap-2">
-            {props.trigger}
-          </View>
-          <View class="h-4 w-4 shrink-0 items-center justify-center" style={chevronStyle(props.open)}>
-            <Icon name="chevronRight" size={15} />
-          </View>
-        </Button>
-        {props.trailing}
-      </View>
+      <If when={!props.inline}>
+        <View class="min-w-0 flex-row items-center gap-1">
+          <Button
+            testID={props.testID}
+            accessibilityLabel={props.accessibilityLabel}
+            accessibilityDescription={props.accessibilityDescription}
+            accessibilityState={{ expanded: props.open }}
+            class={`group max-w-full min-w-0 shrink flex-row items-center gap-1 rounded-md text-left transition-colors ${triggerTone()} ${FOCUS}`}
+            onPress={props.onToggle}
+          >
+            <View class="min-w-0 shrink flex-row items-center gap-2">
+              {props.trigger}
+            </View>
+            <View class="h-4 w-4 shrink-0 items-center justify-center" style={chevronStyle(props.open)}>
+              <Icon name="chevronRight" size={15} />
+            </View>
+          </Button>
+          {props.trailing}
+        </View>
+      </If>
     </Collapsible>
   );
 }

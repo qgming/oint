@@ -4,7 +4,11 @@ import type { ChangeStamp } from "../src/workbench";
 import { fakeWorkbench } from "./workbench";
 
 test("change scopes preserve workspace updates across coalesced catalog and preference notifications", () => {
-  const initial: ChangeStamp = { runtimeId: "runtime", sequence: 1, workspaceSequence: 1, catalogSequence: 1, globalSequence: 1, sessionSequences: [] };
+  const initial: ChangeStamp = { runtimeId: "runtime", sequence: 1, workspaceSequence: 1, catalogSequence: 1, indexSequence: 1, globalSequence: 1, sessionSequences: [] };
+  const index = { ...initial, sequence: 2, indexSequence: 2 };
+  expect(hasWorkbenchChange(index, initial, "index")).toBe(true);
+  expect(hasWorkbenchChange(index, initial, "workspace")).toBe(false);
+  expect(hasWorkbenchChange(index, initial, { sessionId: "first" })).toBe(false);
   const preferences = { ...initial, sequence: 2 };
   const catalog = { ...preferences, sequence: 3, catalogSequence: 2 };
   const workspace = { ...catalog, sequence: 4, workspaceSequence: 2 };
@@ -47,7 +51,7 @@ test("native watchers share one subscription and filter unrelated changes", asyn
 });
 
 test("session scopes retain coalesced changes and respect global fallback and runtime restarts", () => {
-  const initial: ChangeStamp = { runtimeId: "runtime", sequence: 1, workspaceSequence: 1, catalogSequence: 1, globalSequence: 1, sessionSequences: [] };
+  const initial: ChangeStamp = { runtimeId: "runtime", sequence: 1, workspaceSequence: 1, catalogSequence: 1, indexSequence: 1, globalSequence: 1, sessionSequences: [] };
   const first: ChangeStamp = { ...initial, sequence: 2, workspaceSequence: 2, sessionSequences: [{ sessionId: "first", sequence: 2 }] };
   const coalesced: ChangeStamp = { ...first, sequence: 4, workspaceSequence: 3, catalogSequence: 2, sessionSequences: [...first.sessionSequences, { sessionId: "second", sequence: 3 }] };
   expect(hasWorkbenchChange(first, initial, { sessionId: "first" })).toBe(true);

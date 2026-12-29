@@ -1,4 +1,4 @@
-import { cleanup, effect, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { cleanup, effect, linkedSignal, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button, Menu, Tab, Tabs, TitleBar } from "nsh/base";
 import { Icon, type IconName } from "../design/icons";
 import { IconButton, ICON_BUTTON, MENU as MENU_POPUP } from "../design/controls";
@@ -6,7 +6,8 @@ import { ActionMenuItem } from "../design/action-menu";
 import { createTabOverflow, createTabReveal, TabOverflowMenu } from "../design/tab-overflow-menu";
 import type { CollaborationAgent } from "../collaboration/types";
 import type { NativeAgent } from "../collaboration/native/types";
-import type { DirectoryPage, FilePreview, KanbanBoard, Project, Session } from "../workbench";
+import type { DirectoryPage, KanbanBoard, Project, Session } from "../workbench";
+import type { InspectorPreview } from "./controller";
 import { GitSurface } from "./git/git-surface";
 import { FilesSurface } from "./files-surface";
 import { CodeIndexSurface } from "./code-index-surface";
@@ -56,12 +57,12 @@ export interface InspectorPanelProps {
   onDeleteKanbanBoard?: (board: KanbanBoard) => void;
 
   directory: () => DirectoryPage | null;
-  preview: () => FilePreview | null;
+  preview: () => InspectorPreview | null;
   fileBusy: () => boolean;
   /** An inline file-specific error; errors must be caught by the read callbacks. */
   fileError?: () => string | null | undefined;
   onOpenDirectory: (projectId: string, relativePath: string) => void;
-  onOpenFile: (projectId: string, relativePath: string) => void;
+  onOpenFile: (projectId: string, relativePath: string, line?: number) => void;
   onOpenInExplorer?: (projectId: string) => void;
   onClearPreview: () => void;
 }
@@ -154,7 +155,10 @@ function InspectorTabItem(props: {
 export function InspectorPanel(props: InspectorPanelProps) {
   const text = () => COPY[props.language?.() ?? "zh"];
   const terminals = signal<TerminalTab[]>([]);
-  const activeTerminal = signal<string | null>(null);
+  const activeTerminal = linkedSignal<string | null>(() => {
+    props.panel();
+    return null;
+  });
   let terminalSequence = 0;
 
   const opened = (): InspectorView[] => {
@@ -168,7 +172,6 @@ export function InspectorPanel(props: InspectorPanelProps) {
 
   const choose = (surface: InspectorView) => {
     if (!supported(surface)) return;
-    activeTerminal.set(null);
     const next = opened();
     if (!next.includes(surface)) next.push(surface);
     props.onSurfacesChange(next);
@@ -229,7 +232,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
   const viewingTerminal = () => activeTerminal() !== null && terminals().some((item) => item.id === activeTerminal());
   const sessionProject = () => props.projects?.().find((p) => p.id === props.session()?.projectId) ?? props.project();
   const overflow = createTabOverflow({ buttonFootprint: 32, reservedWidth: 32 });
-  const tabReveal = createTabReveal(props.open);
+  const tabReveal = createTabReveal(() => props.open() && overflow.overflowing());
 
   const activeInspectorTabId = (): string | null => {
     const term = activeTerminal();

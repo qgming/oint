@@ -34,6 +34,7 @@ export function fakeWorkbench() {
   let sequence = 1;
   let workspaceSequence = 1;
   let catalogSequence = 1;
+  let indexSequence = 1;
   let globalSequence = 1;
   const sessionSequences = new Map<string, number>();
   let nextId = 1;
@@ -124,8 +125,8 @@ export function fakeWorkbench() {
     defaultChanges: [] as { backend: string; permissionMode: string }[],
     sessionChanges: [] as { sessionId: string; backend: string; model: string; permissionMode: string; reasoningEffort: string; sessionMode: string }[],
   };
-  const stamp = (): ChangeStamp => ({ runtimeId: model.overview.runtimeId, sequence, workspaceSequence, catalogSequence, globalSequence, sessionSequences: [...sessionSequences].map(([sessionId, sequence]) => ({ sessionId, sequence })) });
-  const changed = (scope: "workspace" | "catalog" | "preferences" = "workspace", sessionId?: string) => {
+  const stamp = (): ChangeStamp => ({ runtimeId: model.overview.runtimeId, sequence, workspaceSequence, catalogSequence, indexSequence, globalSequence, sessionSequences: [...sessionSequences].map(([sessionId, sequence]) => ({ sessionId, sequence })) });
+  const changed = (scope: "workspace" | "catalog" | "index" | "preferences" = "workspace", sessionId?: string) => {
     sequence += 1;
     if (scope === "workspace") {
       workspaceSequence += 1;
@@ -133,6 +134,7 @@ export function fakeWorkbench() {
       else globalSequence += 1;
     }
     if (scope === "catalog") catalogSequence += 1;
+    if (scope === "index") indexSequence += 1;
     model.overview.sequence = sequence;
     model.overview.workspaceSequence = workspaceSequence;
     model.overview.revision += 1;
@@ -773,7 +775,7 @@ export function fakeWorkbench() {
           languages: [{ language: "rust", files: 8, symbols: 32, lines: 700 }],
         };
         model.codeIndexes.set(projectId, next);
-        changed();
+        changed("index");
         return next;
       },
       "Workbench.cancelProjectIndex": async (_projectId: string): Promise<boolean> => true,
@@ -795,7 +797,7 @@ export function fakeWorkbench() {
           languages: [],
         };
         model.codeIndexes.set(projectId, next);
-        changed();
+        changed("index");
         return next;
       },
     },

@@ -458,6 +458,7 @@ impl Client {
             sequence: 1,
             workspace_sequence: 1,
             catalog_sequence: 1,
+            index_sequence: 1,
             global_sequence: 1,
             session_sequences: vec![],
         });
@@ -681,6 +682,7 @@ mod shutdown_tests {
                 sequence: 1,
                 workspace_sequence: 1,
                 catalog_sequence: 1,
+                index_sequence: 1,
                 global_sequence: 1,
                 session_sequences: vec![],
             })
@@ -798,6 +800,13 @@ impl Actor {
 
     fn catalog_changed(&self) {
         self.publish_change(false, true);
+    }
+
+    fn index_changed(&self) {
+        self.changes.send_modify(|stamp| {
+            stamp.sequence = stamp.sequence.wrapping_add(1);
+            stamp.index_sequence = stamp.index_sequence.wrapping_add(1);
+        });
     }
 
     fn record_dirty_sequences(&mut self, session: &str, sequences: &[i64]) {
@@ -919,8 +928,8 @@ impl Actor {
                     self.kanban.active_board_ids().len()
                 );
             }
-            if self.code_index.pump() {
-                self.changed();
+            if self.code_index.pump(&self.store) {
+                self.index_changed();
             }
             self.pump_native_tools();
             let tick_elapsed = started.elapsed();
@@ -1536,10 +1545,8 @@ impl Actor {
                 check_stale,
                 reply,
             } => {
-                let _ = reply.send(
-                    self.code_index
-                        .status(&self.store, &project_id, check_stale),
-                );
+                self.code_index
+                    .request_status(&self.store, &project_id, check_stale, reply);
             }
             Command::CodeIndexStart {
                 project_id,
@@ -1548,21 +1555,21 @@ impl Actor {
             } => {
                 let result = self.code_index.start(&self.store, &project_id, full);
                 if result.is_ok() {
-                    self.changed();
+                    self.index_changed();
                 }
                 let _ = reply.send(result);
             }
             Command::CodeIndexCancel { project_id, reply } => {
                 let cancelled = self.code_index.cancel(&project_id);
                 if cancelled {
-                    self.changed();
+                    self.index_changed();
                 }
                 let _ = reply.send(Ok(cancelled));
             }
             Command::CodeIndexClear { project_id, reply } => {
                 let result = self.code_index.clear(&self.store, &project_id);
                 if result.is_ok() {
-                    self.changed();
+                    self.index_changed();
                 }
                 let _ = reply.send(result);
             }

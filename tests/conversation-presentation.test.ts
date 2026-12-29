@@ -413,6 +413,37 @@ test("reasoning collapses automatically when the next tool starts", async () => 
   expect(app.shows("id:trace-content-auto-reasoning")).toBe(false);
 });
 
+test("an expanded live tool stays visible as a second call arrives and its output streams", async () => {
+  const { app, model, changed } = await openApp();
+  await createProjectAndSession(app);
+  model.turnBehavior = "wait";
+  await app.type("id:message-input", "run commands");
+  await app.press("id:send-message");
+  await app.waitFor("id:cancel-turn");
+  const messages = model.messages.get("session-2")!;
+  const turnId = model.turns.get("session-2")!.activeTurnId!;
+  const toolInput = JSON.stringify({ command: "cargo check" });
+  const call = { turnId, turnStartedAt: Date.now(), turnFinishedAt: null, turnStatus: "running", toolName: "Bash", toolStatus: "running", toolInput, toolInputBytes: toolInput.length };
+  messages.push(msg("live-first", 2, "tool", "checking", call));
+  changed();
+  await app.waitFor("id:trace-step-live-first");
+  await app.press("id:trace-step-live-first");
+  await app.waitFor("id:tool-command-live-first");
+  messages.push(msg("live-second", 3, "tool", "starting", call));
+  changed();
+  await app.waitFor("id:tool-group-live-first");
+  expect(app.shows("id:tool-command-live-first")).toBe(true);
+  expect(app.accessibility("id:tool-group-live-first")?.expanded).toBe(true);
+  messages[2] = { ...messages[2]!, text: "finished", contentVersion: 2, toolStatus: "completed" };
+  changed();
+  await app.waitFor("id:trace-step-live-second");
+  expect(app.accessibility("id:trace-step-live-first")?.expanded).toBe(true);
+  await app.press("id:trace-step-live-first");
+  expect(app.accessibility("id:tool-group-live-first")?.expanded).toBe(true);
+  await app.press("id:tool-group-live-first");
+  expect(app.accessibility("id:tool-group-live-first")?.expanded).toBe(false);
+});
+
 test("built-in web search and fetch tools render dedicated result cards", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
@@ -527,9 +558,19 @@ test("FinalProcess renders clean duration trigger without a left vertical border
   expect(app.texts()).toContain("+2");
   expect(app.texts()).toContain("−1");
 
+  // Read-file cards route to the same project-file preview as diff cards.
+  model.files.set("project-1:README.md", "# Project README\n\nThis file opened from the read card.");
+  await app.press("id:trace-step-t1");
+  await app.waitFor("id:tool-read-t1");
+  await app.press("id:tool-read-t1-file");
+  await app.waitFor("text:# Project README");
+
   // Expanding the edit tool shows the diff block.
   await app.press("id:trace-step-t2");
   await app.waitFor("id:tool-diff-t2-0");
+  model.files.set("project-1:src/app.ts", "const updated = true;");
+  await app.press("id:tool-diff-t2-0-file");
+  await app.waitFor("text:const updated = true;");
 });
 
 test("completed turns fold intermediate assistant and error blocks above the final response", async () => {

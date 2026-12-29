@@ -1,20 +1,16 @@
-import { cleanup, effect, Image, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, Image, linkedSignal, Scroll, signal, Text, View } from "nsh";
 import { Button, Collapsible, Editor, TextView } from "nsh/base";
 import { Icon } from "../design/icons";
 import { ICON_BUTTON, IconButton, ROW } from "../design/controls";
 import { openImageLightbox } from "../design/image-lightbox-state";
-import type { ImageUrlLease } from "../design/image-urls";
+import { isImageFile } from "./controller";
 import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
 import { CopyButton } from "../conversation/timeline/code-block";
 import type { SurfaceProps } from "./inspector-panel";
-import { listDirectory, openLocalImage, readImage, type FileEntryView } from "../workbench";
+import { listDirectory, openLocalImage, type FileEntryView } from "../workbench";
 import { Hint } from "../design/hint";
 import { t as translate } from "../i18n";
 import { InspectorEmptyState } from "./empty-state";
-
-function isImageFile(path: string) {
-  return /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i.test(path);
-}
 
 function isMarkdownFile(path: string) {
   return /[.](md|markdown|mdown|mkd|mkdn)$/i.test(path);
@@ -140,42 +136,25 @@ function FileTreeNode(props: TreeBranchProps) {
 export function FilesSurface(props: SurfaceProps) {
   const p = props.inspector;
   const t = props.text;
-  const rendered = signal(false);
-  const refreshTick = signal(0);
-  const imagePath = signal("");
-  const imageSource = signal("");
-  const imageError = signal("");
-  const imageBusy = signal(false);
-  let imageRequest = 0;
-  let imageLease: ImageUrlLease | undefined;
-  const releaseImage = () => { imageLease?.release(); imageLease = undefined; };
-  cleanup(() => { imageRequest += 1; releaseImage(); });
-  let imageProject = p.project()?.id ?? "";
-  effect(() => {
-    const projectId = p.project()?.id ?? "";
-    if (projectId === imageProject) return;
-    imageProject = projectId;
-    imageRequest += 1;
-    queueMicrotask(() => {
-      releaseImage();
-      imagePath.set("");
-      imageSource.set("");
-      imageError.set("");
-      imageBusy.set(false);
-    });
+  const previewPath = computed(() => p.preview()?.path);
+  const previewLine = computed(() => p.preview()?.line);
+  const rendered = linkedSignal(() => {
+    previewPath();
+    previewLine();
+    return false;
   });
-
-  const markdown = () => p.preview()?.kind === "text" && isMarkdownFile(p.preview()!.path);
+  const refreshTick = signal(0);
+  const file = () => p.preview()?.file;
+  const image = () => p.preview()?.image;
+  const markdown = () => file()?.kind === "text" && isMarkdownFile(file()!.path);
   const directoryPath = () => p.directory()?.path ?? "";
   const openDirectory = (projectId: string, path: string) => p.onOpenDirectory(projectId, path);
-  const readFile = (projectId: string, path: string) => p.onOpenFile(projectId, path);
   const refresh = () => {
     const project = p.project();
     if (!project) return;
     refreshTick.update((n) => n + 1);
-    if (imagePath()) { void loadImage(project.id, imagePath()); return; }
     const preview = p.preview();
-    if (preview) readFile(project.id, preview.path);
+    if (preview) p.onOpenFile(project.id, preview.path, preview.line);
     else openDirectory(project.id, directoryPath());
   };
   const goParent = () => {
@@ -184,46 +163,11 @@ export function FilesSurface(props: SurfaceProps) {
     const path = directoryPath();
     openDirectory(project.id, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
   };
-  const clearImage = () => {
-    imageRequest += 1;
-    releaseImage();
-    imagePath.set("");
-    imageSource.set("");
-    imageError.set("");
-    imageBusy.set(false);
-  };
-  const loadImage = async (projectId: string, path: string) => {
-    const request = ++imageRequest;
-    releaseImage();
-    imagePath.set(path);
-    imageSource.set("");
-    imageError.set("");
-    imageBusy.set(true);
-    try {
-      const lease = await readImage(projectId, path);
-      if (request === imageRequest) {
-        imageLease = lease;
-        imageSource.set(lease.source);
-      } else lease.release();
-    } catch (reason) {
-      if (request === imageRequest) imageError.set(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (request === imageRequest) imageBusy.set(false);
-    }
-  };
   const selectFilePath = (path: string) => {
     const project = p.project();
-    if (!project) return;
-    if (isImageFile(path)) {
-      p.onClearPreview();
-      void loadImage(project.id, path);
-    } else {
-      clearImage();
-      readFile(project.id, path);
-    }
+    if (project) p.onOpenFile(project.id, path);
   };
-
-  const activeFilePath = () => imagePath() || p.preview()?.path || "";
+  const activeFilePath = () => p.preview()?.path ?? "";
 
   return <View testID="inspector-files" class="min-h-0 min-w-0 flex-1">
     {!!activeFilePath() && <View class="min-h-10 min-w-0 flex-row items-center gap-1 border-b border-border px-2">
@@ -232,8 +176,8 @@ export function FilesSurface(props: SurfaceProps) {
         class={ICON_BUTTON}
         accessibilityLabel={t().backToFiles}
         tooltip={<Hint text={t().backToFiles} />}
-        disabled={p.fileBusy() || imageBusy()}
-        onPress={() => { clearImage(); p.onClearPreview(); }}
+        disabled={p.fileBusy()}
+        onPress={p.onClearPreview}
       >
         <Icon name="arrowLeft" size={15} />
       </Button>
@@ -244,16 +188,16 @@ export function FilesSurface(props: SurfaceProps) {
         <IconButton testID="file-raw" label={t().raw} icon="codeXml" selected={!rendered()} onPress={() => rendered.set(false)} />
         <IconButton testID="file-rendered" label={t().rendered} icon="eye" selected={rendered()} onPress={() => rendered.set(true)} />
       </>}
-      {p.preview()?.kind === "text" && !!p.preview()?.text && (
-        <CopyButton value={p.preview()!.text} label={translate("inspector.files.copyContent")} size="sm" />
+      {file()?.kind === "text" && !!file()?.text && (
+        <CopyButton value={file()!.text} label={translate("inspector.files.copyContent")} size="sm" />
       )}
-      <Button testID="inspector-files-refresh" class={ICON_BUTTON} accessibilityLabel={t().refresh} tooltip={<Hint text={t().refresh} />} disabled={!p.project() || p.fileBusy() || imageBusy()} onPress={refresh}>
+      <Button testID="inspector-files-refresh" class={ICON_BUTTON} accessibilityLabel={t().refresh} tooltip={<Hint text={t().refresh} />} disabled={!p.project() || p.fileBusy()} onPress={refresh}>
         <Icon name="refresh" size={15} />
       </Button>
     </View>}
     {!activeFilePath() && p.project() && <View class="min-h-10 min-w-0 shrink-0 flex-row items-center gap-1 border-b border-border px-2">
       {!!directoryPath() && (
-        <Button testID="inspector-files-parent" class={ICON_BUTTON} accessibilityLabel={t().parent} tooltip={<Hint text={t().parent} />} disabled={p.fileBusy() || imageBusy()} onPress={goParent}>
+        <Button testID="inspector-files-parent" class={ICON_BUTTON} accessibilityLabel={t().parent} tooltip={<Hint text={t().parent} />} disabled={p.fileBusy()} onPress={goParent}>
           <Icon name="chevronLeft" size={16} />
         </Button>
       )}
@@ -281,52 +225,51 @@ export function FilesSurface(props: SurfaceProps) {
           const project = p.project();
           if (!project) return;
           const preview = p.preview();
-          if (preview) readFile(project.id, preview.path);
+          if (preview) p.onOpenFile(project.id, preview.path, preview.line);
           else openDirectory(project.id, directoryPath());
         }}>{t().retry}</Button>
       </View>}
       {p.fileBusy() && <View accessibilityLiveRegion="polite" class="shrink-0 flex-row items-center gap-2 px-3 py-2"><Icon name="loader" size={14} class="animate-spin text-muted-foreground" /><Text class="text-xs text-muted-foreground">{t().reading}</Text></View>}
       {activeFilePath() ? (
         <View class="min-h-0 min-w-0 flex-1">
-          {p.preview()?.truncated && <Text testID="inspector-preview-truncated" class="border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">{t().previewTruncated}</Text>}
-          {imagePath() ? (
+          {file()?.truncated && <Text testID="inspector-preview-truncated" class="border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">{t().previewTruncated}</Text>}
+          {image() ? (
             <Scroll testID="inspector-file-preview" accessibilityLabel={t().filePreview} class="min-h-0 min-w-0 flex-1" contentClass="grow items-center justify-center p-3">
-              {imageSource() ? (
-                <>
-                  <Button
-                    testID="inspector-file-image"
-                    class="max-h-full max-w-full overflow-hidden rounded-lg border border-border bg-muted hover:border-muted-foreground"
-                    style={{ cursor: "zoom-in" }}
-                    accessibilityLabel={translate("inspector.files.viewOriginal", { path: imagePath() })}
-                    tooltip={<Hint text={translate("inspector.files.clickFullscreen")} />}
-                    onPress={() => {
-                      const projectId = p.project()!.id;
-                      const path = imagePath();
-                      openImageLightbox({
-                        src: imageSource(), label: fileBasename(path), filePath: path, lease: imageLease,
-                        onOpenExternal: () => { void openLocalImage(projectId, path).catch(() => {}); },
-                      });
-                    }}
-                  >
-                    <Image src={imageSource()} accessibilityLabel={imagePath()} class="max-h-96 max-w-full object-contain" />
-                  </Button>
-                </>
-              ) : (
-                <Text class={imageError() ? "text-xs text-destructive" : "text-xs text-muted-foreground"} accessibilityLiveRegion="polite">
-                  {imageError() || (imageBusy() ? t().reading : t().unknownFile)}
-                </Text>
-              )}
+              <Button
+                testID="inspector-file-image"
+                class="max-h-full max-w-full overflow-hidden rounded-lg border border-border bg-muted hover:border-muted-foreground"
+                style={{ cursor: "zoom-in" }}
+                accessibilityLabel={translate("inspector.files.viewOriginal", { path: activeFilePath() })}
+                tooltip={<Hint text={translate("inspector.files.clickFullscreen")} />}
+                onPress={() => {
+                  const projectId = p.project()!.id;
+                  const path = activeFilePath();
+                  openImageLightbox({
+                    src: image()!.source, label: fileBasename(path), filePath: path, lease: image(),
+                    onOpenExternal: () => { void openLocalImage(projectId, path).catch(() => {}); },
+                  });
+                }}
+              >
+                <Image src={image()!.source} accessibilityLabel={activeFilePath()} class="max-h-96 max-w-full object-contain" />
+              </Button>
             </Scroll>
-          ) : markdown() && rendered() ? (
+          ) : !file() ? null : markdown() && rendered() ? (
             <Scroll testID="inspector-file-preview" accessibilityLabel={t().filePreview} class="min-h-0 min-w-0 flex-1" contentClass="p-3">
-              <TextView testID="markdown-preview" markdown={p.preview()!.text || t().emptyFile} selectable links="open" class="text-[13px] leading-5" />
+              <TextView testID="markdown-preview" markdown={file()!.text || t().emptyFile} selectable links="open" class="text-[13px] leading-5" />
             </Scroll>
-          ) : p.preview()?.kind === "text" ? (
+          ) : file()?.kind === "text" ? (
             <View testID="inspector-file-preview" accessibilityLabel={t().filePreview} class="min-h-0 min-w-0 flex-1">
-              {p.preview()!.text ? (
+              {file()!.text ? (
                 <Editor
-                  value={p.preview()!.text}
-                  language={p.preview()!.path}
+                  ref={(editor) => {
+                    const line = previewLine();
+                    if (line) {
+                      const last = file()!.text.match(/\n/g)?.length ?? 0;
+                      editor.revealLineAtTop(Math.min(line - 1, last));
+                    }
+                  }}
+                  value={file()!.text}
+                  language={file()!.path}
                   readOnly
                   lineNumbers
                   softWrap={false}
@@ -342,7 +285,7 @@ export function FilesSurface(props: SurfaceProps) {
             </View>
           ) : (
             <Scroll testID="inspector-file-preview" accessibilityLabel={t().filePreview} class="min-h-0 min-w-0 flex-1" contentClass="p-3">
-              <Text class="text-xs leading-5 text-muted-foreground">{p.preview()?.kind === "binary" ? t().binary : t().unknownFile}</Text>
+              <Text class="text-xs leading-5 text-muted-foreground">{file()?.kind === "binary" ? t().binary : t().unknownFile}</Text>
             </Scroll>
           )}
         </View>

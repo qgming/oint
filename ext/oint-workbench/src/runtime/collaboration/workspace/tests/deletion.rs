@@ -13,6 +13,7 @@ fn make_actor(data: &Path) -> Actor {
         sequence: 1,
         workspace_sequence: 1,
         catalog_sequence: 1,
+        index_sequence: 1,
         global_sequence: 1,
         session_sequences: vec![],
     });

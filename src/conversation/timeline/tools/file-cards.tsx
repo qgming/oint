@@ -8,6 +8,7 @@ import type { ImageUrlLease } from "../../../design/image-urls";
 import { t } from "../../../i18n";
 import { openLocalImage, readLocalImage } from "../../../workbench";
 import { CodeBlockContent, CopyButton, DiffCodeBlock } from "../code-block";
+import { ConversationFileText } from "../markdown-view";
 import type { ToolDiff, ToolImage, ToolReadMeta } from "../tool-presentation";
 import { lineCount } from "./shared";
 
@@ -134,7 +135,7 @@ export function ReadFileCard(props: { id: string; meta?: ToolReadMeta; title: st
     <View testID={`tool-read-${props.id}`} class="w-full min-w-0 overflow-hidden rounded-lg border border-input bg-card/60 dark:bg-input/30">
       <View class="min-w-0 flex-row items-center gap-2 border-b border-border/50 px-2.5 py-1.5">
         <Icon name="fileText" size={13} class="text-muted-foreground" />
-        <Text class="min-w-0 flex-1 truncate font-mono text-xs font-medium text-foreground">{path()}</Text>
+        <ConversationFileText testID={`tool-read-${props.id}-file`} path={props.meta?.path} line={props.meta?.offset} label={path()} />
         {!!rangeLabel() && (
           <Text class="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-3.5 text-muted-foreground">{rangeLabel()}</Text>
         )}

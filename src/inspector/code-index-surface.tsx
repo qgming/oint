@@ -1,5 +1,5 @@
-import { cleanup, computed, effect, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, computed, resource, Scroll, signal, Text, View } from "nsh";
+import { Button, Progress } from "nsh/base";
 import { ICON_BUTTON, OUTLINE_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
 import { Icon } from "../design/icons";
@@ -95,110 +95,63 @@ function statusPillMeta(
 }
 
 export function CodeIndexSurface(props: { project?: Project | null }) {
-  const status = signal<ProjectIndexStatusView | null>(null);
-  const loading = signal(false);
+  return (
+    <If when={props.project} else={<InspectorEmptyState
+      testID="inspector-code-index-empty"
+      icon="inspectorIndex"
+      message={t("inspector.codeIndex.noProject")}
+    />}>
+      <Each of={props.project ? [props.project] : []} key={(project) => project.id}>
+        {(project) => <ProjectIndex project={project()} />}
+      </Each>
+    </If>
+  );
+}
+
+function ProjectIndex(props: { project: Project }) {
+  const pid = props.project.id;
+  const refresh = signal(0);
+  const status = resource(refresh, (_, info) => projectIndexStatus(pid, !info.refetching), { initialValue: null as ProjectIndexStatusView | null });
+  const loading = () => status.loading() && !status();
   const actionBusy = signal(false);
-  const error = signal("");
-
-  const projectId = () => props.project?.id ?? "";
-
-  let statusRequest = 0;
-  let disposed = false;
-
-  const refreshStatus = async (pid: string, checkStale: boolean) => {
-    const req = ++statusRequest;
-    if (!status() || status()?.projectId !== pid) loading.set(true);
-    error.set("");
-    try {
-      const next = await projectIndexStatus(pid, checkStale);
-      if (disposed || req !== statusRequest) return;
-      status.set(next);
-    } catch (reason) {
-      if (!disposed && req === statusRequest) {
-        error.set(reason instanceof Error ? reason.message : String(reason));
-      }
-    } finally {
-      if (!disposed && req === statusRequest) loading.set(false);
-    }
+  const actionError = signal("");
+  const error = () => {
+    const reason = status.error();
+    return actionError() || (reason instanceof Error ? reason.message : String(reason ?? ""));
   };
 
-  effect(() => {
-    const pid = projectId();
-    queueMicrotask(() => {
-      if (disposed) return;
-      if (!pid) {
-        status.set(null);
-        return;
-      }
-      void refreshStatus(pid, true);
-    });
-  });
-
-  // Live refresh whenever backend workspace state changes (progress ticks, agent reindex, completion)
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   const unwatch = watch(() => {
-    const pid = projectId();
-    if (!pid || disposed) return;
-    if (refreshTimer) clearTimeout(refreshTimer);
+    if (refreshTimer) return;
     refreshTimer = setTimeout(() => {
-      if (!disposed) {
-        const current = projectId();
-        if (current) void refreshStatus(current, false);
-      }
+      refreshTimer = undefined;
+      status.refetch();
     }, 120);
-  }, "workspace", false);
+  }, "index", false);
 
+  let disposed = false;
   cleanup(() => {
     disposed = true;
-    statusRequest += 1;
     if (refreshTimer) clearTimeout(refreshTimer);
     unwatch();
   });
 
-  const handleStart = async (full: boolean) => {
-    const pid = projectId();
-    if (!pid || actionBusy()) return;
+  const runAction = async (action: () => Promise<ProjectIndexStatusView | boolean>) => {
+    if (actionBusy()) return;
     actionBusy.set(true);
-    error.set("");
+    actionError.set("");
     try {
-      const next = await startProjectIndex(pid, full);
-      if (!disposed) status.set(next);
+      const next = await action();
+      if (disposed) return;
+      if (typeof next === "boolean") status.refetch();
+      else status.mutate(next);
     } catch (reason) {
-      if (!disposed) error.set(reason instanceof Error ? reason.message : String(reason));
+      if (!disposed) actionError.set(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (!disposed) actionBusy.set(false);
     }
   };
-
-  const handleCancel = async () => {
-    const pid = projectId();
-    if (!pid || actionBusy()) return;
-    actionBusy.set(true);
-    error.set("");
-    try {
-      await cancelProjectIndex(pid);
-      if (!disposed) void refreshStatus(pid, false);
-    } catch (reason) {
-      if (!disposed) error.set(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
-
-  const handleClear = async () => {
-    const pid = projectId();
-    if (!pid || actionBusy()) return;
-    actionBusy.set(true);
-    error.set("");
-    try {
-      const next = await clearProjectIndex(pid);
-      if (!disposed) status.set(next);
-    } catch (reason) {
-      if (!disposed) error.set(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
-  };
+  const handleStart = (full: boolean) => runAction(() => startProjectIndex(pid, full));
 
   const progressRatio = computed(() => {
     const p = status()?.progress;
@@ -211,16 +164,6 @@ export function CodeIndexSurface(props: { project?: Project | null }) {
   const staleCount = () => status()?.staleFiles ?? 0;
   const pill = () => statusPillMeta(status());
   const topLangFiles = computed(() => Math.max(1, status()?.totalFiles ?? 1));
-
-  if (!props.project) {
-    return (
-      <InspectorEmptyState
-        testID="inspector-code-index-empty"
-        icon="inspectorIndex"
-        message={t("inspector.codeIndex.noProject")}
-      />
-    );
-  }
 
   return (
     <View testID="inspector-code-index" class="min-h-0 min-w-0 flex-1 flex-col">
@@ -249,7 +192,7 @@ export function CodeIndexSurface(props: { project?: Project | null }) {
               class={`${ICON_BUTTON} h-6 w-6 hover:text-destructive`}
               accessibilityLabel={t("inspector.codeIndex.cancel")}
               tooltip={<Hint text={t("inspector.codeIndex.cancel")} />}
-              onPress={() => { void handleCancel(); }}
+              onPress={() => { void runAction(() => cancelProjectIndex(pid)); }}
             >
               <Icon name="stop" size={12} />
             </Button>
@@ -286,8 +229,8 @@ export function CodeIndexSurface(props: { project?: Project | null }) {
                 accessibilityLabel={t("inspector.codeIndex.refresh")}
                 tooltip={<Hint text={t("inspector.codeIndex.refresh")} />}
                 onPress={() => {
-                  const pid = projectId();
-                  if (pid) void refreshStatus(pid, true);
+                  actionError.set("");
+                  refresh.set(refresh() + 1);
                 }}
               >
                 <Icon name="refresh" size={12} class={loading() ? "animate-spin" : ""} />
@@ -299,7 +242,7 @@ export function CodeIndexSurface(props: { project?: Project | null }) {
                   class={`${ICON_BUTTON} h-6 w-6 hover:text-destructive`}
                   accessibilityLabel={t("inspector.codeIndex.clear")}
                   tooltip={<Hint text={t("inspector.codeIndex.clear")} />}
-                  onPress={() => { void handleClear(); }}
+                  onPress={() => { void runAction(() => clearProjectIndex(pid)); }}
                 >
                   <Icon name="trash" size={12} />
                 </Button>
@@ -331,9 +274,13 @@ export function CodeIndexSurface(props: { project?: Project | null }) {
               })}
             </Text>
           </View>
-          <View class="h-1 w-full overflow-hidden rounded-full bg-muted">
-            <View class="h-full rounded-full bg-primary" style={{ width: `${progressRatio()}%` }} />
-          </View>
+          <Progress
+            value={progressRatio()}
+            indeterminate={!status()?.progress?.totalFiles}
+            accessibilityLabel={phaseLabel(status()!.progress!.phase)}
+            trackClass="h-1 w-full overflow-hidden rounded-full bg-muted"
+            indicatorClass={status()?.progress?.totalFiles ? "h-full rounded-full bg-primary" : "h-full w-1/3 rounded-full bg-primary"}
+          />
         </View>
       )}
 
@@ -345,11 +292,12 @@ export function CodeIndexSurface(props: { project?: Project | null }) {
             {t("inspector.codeIndex.staleFiles", { count: staleCount() })}
           </Text>
           <Button
-            class="h-6 shrink-0 rounded border border-amber-500/30 bg-background/80 px-2 text-[10px] font-medium text-amber-700 hover:bg-background dark:text-amber-300"
+            testID="code-index-update-now"
+            class="h-6 shrink-0 flex-row items-center justify-center rounded border border-amber-500/30 bg-background/80 px-2 text-[10px] font-medium text-amber-700 hover:bg-background dark:text-amber-300"
             disabled={actionBusy()}
             onPress={() => { void handleStart(false); }}
           >
-            <Text class="text-[10px]">{t("inspector.codeIndex.updateNow")}</Text>
+            <Text testID="code-index-update-label" class="text-[10px] leading-4">{t("inspector.codeIndex.updateNow")}</Text>
           </Button>
         </View>
       )}
@@ -431,22 +379,24 @@ export function CodeIndexSurface(props: { project?: Project | null }) {
                 {t("inspector.codeIndex.languages")}
               </Text>
               <View class="gap-1.5 rounded-md border border-border/60 bg-background/60 p-2.5">
-                {status()!.languages.slice(0, 8).map((lang) => {
-                  const pct = Math.max(4, Math.min(100, Math.round((lang.files / topLangFiles()) * 100)));
-                  return (
+                <Each of={status()?.languages.slice(0, 8) ?? []} key={(lang) => lang.language}>
+                  {(lang) => (
                     <View class="gap-1">
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-[11px] font-medium text-foreground">{lang.language}</Text>
+                        <Text class="text-[11px] font-medium text-foreground">{lang().language}</Text>
                         <Text class="font-mono text-[10px] text-muted-foreground">
-                          {lang.files} · {lang.symbols.toLocaleString()} {t("inspector.codeIndex.symbols")}
+                          {lang().files} · {lang().symbols.toLocaleString()} {t("inspector.codeIndex.symbols")}
                         </Text>
                       </View>
-                      <View class="h-1 w-full overflow-hidden rounded-full bg-muted">
-                        <View class="h-full rounded-full bg-primary/70" style={{ width: `${pct}%` }} />
-                      </View>
+                      <Progress
+                        value={lang().files / topLangFiles() * 100}
+                        accessibilityLabel={lang().language}
+                        trackClass="h-1 w-full overflow-hidden rounded-full bg-muted"
+                        indicatorClass="h-full rounded-full bg-primary/70"
+                      />
                     </View>
-                  );
-                })}
+                  )}
+                </Each>
               </View>
             </View>
           )}
