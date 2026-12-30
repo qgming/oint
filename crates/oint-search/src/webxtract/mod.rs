@@ -517,9 +517,9 @@ fn restore_prose(f: &PageFeaturesData, selected: &mut Vec<usize>, scores: &[f64]
         }
         let parent_id = parent.unwrap();
         let mut gap = Vec::new();
-        for k in (lo + 1)..hi {
+        for (k, &score) in scores.iter().enumerate().take(hi).skip(lo + 1) {
             let mid = &f.blocks[k];
-            if scores[k] < 0.35 || mid.text.encode_utf16().count() < 80 || !is_prose(mid) {
+            if score < 0.35 || mid.text.encode_utf16().count() < 80 || !is_prose(mid) {
                 break;
             }
             let path = f.root.ancestors(mid.element);

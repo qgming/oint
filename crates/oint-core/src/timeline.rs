@@ -389,18 +389,21 @@ fn apply_tool_tx(
     let incoming_meta = update.meta.filter(|value| !value.trim().is_empty());
     let stamp_completed = update.status.is_some_and(is_terminal_tool_status);
     let now = now_millis();
-    let existing: Option<(String, i64)> = transaction
+    let existing: Option<(String, i64, String)> = transaction
         .prepare_cached(
-            "SELECT mt.message_id, m.sequence
+            "SELECT mt.message_id, m.sequence, mt.status
              FROM message_tools mt
              JOIN messages m ON m.id = mt.message_id
              WHERE mt.turn_id = ?1 AND mt.call_id = ?2",
         )?
         .query_row(params![turn_id, update.call_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })
         .optional()?;
-    let (id, sequence, existed) = if let Some((id, sequence)) = existing {
+    let (id, sequence, existed) = if let Some((id, sequence, current_status)) = existing {
+        let status = update.status.filter(|status| {
+            !(status.eq_ignore_ascii_case("running") && is_terminal_tool_status(&current_status))
+        });
         let merged_meta: Option<String> = if let Some(meta) = incoming_meta {
             let current_meta: String = transaction
                 .prepare_cached("SELECT meta_json FROM message_tools WHERE message_id = ?1")?
@@ -422,13 +425,13 @@ fn apply_tool_tx(
         transaction
             .prepare_cached(
                 "UPDATE message_tools SET name = COALESCE(?2, name), input = COALESCE(?3, input),
-                    status = CASE WHEN status != 'running' AND ?4 = 'running' THEN status ELSE COALESCE(?4, status) END,
+                    status = COALESCE(?4, status),
                     completed_at = CASE WHEN ?6 THEN ?7 ELSE completed_at END,
                     meta_json = COALESCE(?8, meta_json),
                     version = version + CASE
                         WHEN ?5
                           OR (?3 IS NOT NULL AND ?3 != input)
-                          OR (?4 IS NOT NULL AND ?4 != status AND NOT (status != 'running' AND ?4 = 'running'))
+                          OR (?4 IS NOT NULL AND ?4 != status)
                           OR (?8 IS NOT NULL AND ?8 != meta_json)
                         THEN 1 ELSE 0 END
                  WHERE message_id = ?1",
@@ -437,7 +440,7 @@ fn apply_tool_tx(
                 id,
                 name,
                 update.input,
-                update.status,
+                status,
                 update.output.is_some(),
                 stamp_completed,
                 now,

@@ -61,3 +61,46 @@ test("invalid UI values reject and failed migrations can retry", async () => {
   expect(value.storage.get(UI_PREFERENCE_MIGRATION_KEY)).toBe("1");
   expect(value.storage.get(UI_PREFERENCE_PREFIX + "sidebarWidth")).toBe("260");
 });
+
+test("fresh reads observe writes while an earlier snapshot waits for UI storage", async () => {
+  const key = "builtinTool.oint_search";
+  const storage = new Map<string, string>([[UI_PREFERENCE_MIGRATION_KEY, "1"]]);
+  const runtimeValues = new Map([[key, "true"]]);
+  let runtimeReads = 0;
+  let blockStorage = true;
+  let enteredStorage = () => {};
+  let releaseStorage = () => {};
+  const storageEntered = new Promise<void>((resolve) => { enteredStorage = resolve; });
+  const storageGate = new Promise<void>((resolve) => { releaseStorage = resolve; });
+  const store = createPreferenceStore({
+    getItem: async (name) => {
+      if (name === UI_PREFERENCE_PREFIX + "appearance" && blockStorage) {
+        blockStorage = false;
+        enteredStorage();
+        await storageGate;
+      }
+      return storage.get(name) ?? null;
+    },
+    setItem: async (name, value) => { storage.set(name, value); },
+  }, {
+    read: async () => {
+      runtimeReads++;
+      return [...runtimeValues].map(([name, value]) => ({ key: name, value }));
+    },
+    write: async (name, value) => { runtimeValues.set(name, value); return true; },
+  });
+
+  const earlier = store.read();
+  await storageEntered;
+  try {
+    expect(store.read()).toBe(earlier);
+    expect(await store.write(key, "false")).toBe(true);
+    const latest = await store.read(true);
+    expect(latest.find((entry) => entry.key === key)?.value).toBe("false");
+    expect(runtimeReads).toBe(2);
+  } finally {
+    releaseStorage();
+  }
+  expect((await earlier).find((entry) => entry.key === key)?.value).toBe("true");
+  expect((await store.read()).find((entry) => entry.key === key)?.value).toBe("false");
+});

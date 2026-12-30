@@ -2,7 +2,7 @@
   "_version": 2,
   "settings": {
     "title": { "en": "Settings", "zh-CN": "设置" },
-    "description": { "en": "General, Agent CLI, built-in tools, archive, and about.", "zh-CN": "通用、Agent CLI、内置工具、归档与关于。" },
+    "description": { "en": "General, Agent CLI, skills, built-in tools, archive, and about.", "zh-CN": "通用、Agent CLI、技能、内置工具、归档与关于。" },
     "tabsLabel": { "en": "Settings pages", "zh-CN": "设置页面" },
     "close": { "en": "Close settings", "zh-CN": "关闭设置" },
     "saving": { "en": "Saving…", "zh-CN": "正在保存…" },
@@ -12,10 +12,12 @@
     "discardPrompt": { "en": "Discard unsaved changes?", "zh-CN": "放弃未保存的修改？" },
     "keepEditing": { "en": "Keep editing", "zh-CN": "继续编辑" },
     "discardClose": { "en": "Discard and close", "zh-CN": "放弃并关闭" },
+    "discardContinue": { "en": "Discard and continue", "zh-CN": "放弃并继续" },
     "reload": { "en": "Reload", "zh-CN": "重新读取" },
     "page": {
       "general": { "en": "General", "zh-CN": "通用" },
       "cli": { "en": "Agent CLI", "zh-CN": "Agent CLI" },
+      "skills": { "en": "Skills", "zh-CN": "技能" },
       "tools": { "en": "Built-in tools", "zh-CN": "内置工具" },
       "archive": { "en": "Archive", "zh-CN": "归档" },
       "about": { "en": "About", "zh-CN": "关于" }
@@ -39,6 +41,56 @@
       "zh": { "en": "简体中文", "zh-CN": "简体中文" },
       "en": { "en": "English", "zh-CN": "English" }
     },
+    "skills": {
+      "heading": { "en": "A shared library for every project", "zh-CN": "所有项目共用的技能库" },
+      "description": { "en": "Built-in skills and your reusable workflows. Select one in the conversation with / or let the agent discover it from its name and summary.", "zh-CN": "管理内置技能和可复用流程。在会话中用 / 选择，也可以让 Agent 根据名称和简介发现技能。" },
+      "builtin": { "en": "Built-in", "zh-CN": "内置" },
+      "yours": { "en": "Your skills", "zh-CN": "我的技能" },
+      "builtinTag": { "en": "Built-in", "zh-CN": "内置" },
+      "userTag": { "en": "Personal", "zh-CN": "自定义" },
+      "active": { "en": "Enabled", "zh-CN": "已启用" },
+      "inactive": { "en": "Disabled", "zh-CN": "已停用" },
+      "enable": { "en": "Enable", "zh-CN": "启用" },
+      "disable": { "en": "Disable", "zh-CN": "停用" },
+      "enableLabel": { "en": "Enable %{name}", "zh-CN": "启用 %{name}" },
+      "disableLabel": { "en": "Disable %{name}", "zh-CN": "停用 %{name}" },
+      "selectLabel": { "en": "Read %{name}", "zh-CN": "查看 %{name}" },
+      "view": { "en": "View", "zh-CN": "查看详情" },
+      "details": { "en": "Skill details", "zh-CN": "技能详情" },
+      "back": { "en": "Back to skills", "zh-CN": "返回技能列表" },
+      "empty": { "en": "No skills are available.", "zh-CN": "当前没有可用技能。" },
+      "emptyUser": { "en": "Share the skill instructions with your agent to add a skill.", "zh-CN": "把技能资料发给 Agent，由 Agent 创建技能。" },
+      "loading": { "en": "Reading your skills…", "zh-CN": "正在读取技能…" },
+      "loadingDocument": { "en": "Choose a skill file to read.", "zh-CN": "选择技能文件以查看内容。" },
+      "import": { "en": "Import folder", "zh-CN": "导入文件夹" },
+      "importing": { "en": "Importing…", "zh-CN": "正在导入…" },
+      "importPickerTitle": { "en": "Choose a skill folder", "zh-CN": "选择技能文件夹" },
+      "importPickerButton": { "en": "Import skill", "zh-CN": "导入技能" },
+      "imported": { "en": "Imported %{name}", "zh-CN": "已导入 %{name}" },
+      "create": { "en": "New skill", "zh-CN": "新建技能" },
+      "created": { "en": "Created %{name}", "zh-CN": "已创建 %{name}" },
+      "saved": { "en": "Saved %{name}", "zh-CN": "已保存 %{name}" },
+      "enabled": { "en": "Enabled %{name}", "zh-CN": "已启用 %{name}" },
+      "disabled": { "en": "Disabled %{name}", "zh-CN": "已停用 %{name}" },
+      "edit": { "en": "Edit", "zh-CN": "编辑" },
+      "copy": { "en": "Make a copy", "zh-CN": "复制为自定义技能" },
+      "editTitle": { "en": "Edit skill", "zh-CN": "编辑技能" },
+      "createTitle": { "en": "Create a skill", "zh-CN": "创建技能" },
+      "editorHint": { "en": "The name, summary, and instructions are saved to the shared skill library.", "zh-CN": "名称、简介和说明会保存到全局技能库。" },
+      "name": { "en": "Name", "zh-CN": "名称" },
+      "namePlaceholder": { "en": "for example, release-checklist", "zh-CN": "例如 release-checklist" },
+      "summary": { "en": "Summary", "zh-CN": "简介" },
+      "summaryPlaceholder": { "en": "When should the agent use this skill?", "zh-CN": "描述 Agent 何时应该使用此技能" },
+      "instructions": { "en": "Instructions", "zh-CN": "技能说明" },
+      "instructionsPlaceholder": { "en": "Write the reusable process and relevant guidance…", "zh-CN": "编写可复用流程和相关指导…" },
+      "save": { "en": "Save changes", "zh-CN": "保存修改" },
+      "cancel": { "en": "Cancel", "zh-CN": "取消" },
+      "delete": { "en": "Delete", "zh-CN": "删除" },
+      "deleted": { "en": "Deleted %{name}", "zh-CN": "已删除 %{name}" },
+      "deleteTitle": { "en": "Delete this skill?", "zh-CN": "删除此技能？" },
+      "deleteHint": { "en": "This permanently removes %{name} and its imported files from the shared library.", "zh-CN": "这会从全局技能库中永久删除 %{name} 及其导入文件。" },
+      "deleteFailed": { "en": "The skill could not be deleted. Try again.", "zh-CN": "无法删除此技能，请重试。" }
+    },
     "cli": {
       "defaultCli": { "en": "Default CLI", "zh-CN": "默认 CLI" },
       "defaultCliHint": { "en": "The Agent CLI selected by default when creating a new conversation.", "zh-CN": "新建会话时默认选用的 Agent CLI。" },
@@ -58,6 +110,12 @@
       "allDetected": { "en": "Every supported CLI has been detected.", "zh-CN": "所有已支持的 CLI 均已完成检测。" }
     },
     "tools": {
+      "definition": { "en": "Tool definition", "zh-CN": "工具定义" },
+      "configuration": { "en": "Configuration", "zh-CN": "配置" },
+      "loadingDefinition": { "en": "Loading tool definition…", "zh-CN": "正在读取工具定义…" },
+      "definitionFailed": { "en": "Unable to load tool definition.", "zh-CN": "无法读取工具定义。" },
+      "copyDefinition": { "en": "Copy definition", "zh-CN": "复制定义" },
+      "skills": { "label": { "en": "Skills", "zh-CN": "技能" } },
       "configure": { "en": "Configure %{name}", "zh-CN": "设置 %{name}" },
       "done": { "en": "Done", "zh-CN": "完成" },
       "capabilities": { "en": "Capabilities", "zh-CN": "工具能力" },
@@ -77,13 +135,17 @@
       "listSeparator": { "en": ", ", "zh-CN": "、" },
       "retry": { "en": "Retry", "zh-CN": "重试" },
       "group": {
+        "collaboration": { "en": "Collaboration", "zh-CN": "协作" },
+        "resources": { "en": "Resources", "zh-CN": "资料" },
+        "progress": { "en": "Tasks & progress", "zh-CN": "任务与进度" },
+        "runtime": { "en": "Runtime", "zh-CN": "运行" },
         "swarm": { "en": "Swarm mode", "zh-CN": "蜂群模式" },
         "search": { "en": "Web search", "zh-CN": "网络搜索" },
         "persistent": { "en": "Persistent mode", "zh-CN": "持续模式" },
         "other": { "en": "Other", "zh-CN": "其他" }
       },
       "delegate": {
-        "label": { "en": "Subagent collaboration", "zh-CN": "子智能体协作" },
+        "label": { "en": "Delegate", "zh-CN": "委派" },
         "summary": { "en": "Lets the Agent hand independent tasks to other CLI agents and track their progress and results.", "zh-CN": "让 Agent 将独立任务派发给其他 CLI 智能体，并跟踪任务进度与结果。" },
         "capability1": { "en": "Dispatch independent subagents and keep sending tasks", "zh-CN": "派遣独立子智能体并继续发送任务" },
         "capability2": { "en": "View, wait for, or cancel dispatched tasks", "zh-CN": "查看、等待或取消派遣任务" },
@@ -91,7 +153,7 @@
         "capability4": { "en": "Reuse the current session's permission policy", "zh-CN": "复用当前会话的权限策略" }
       },
       "swarm": {
-        "label": { "en": "Swarm coordination", "zh-CN": "蜂群协同管理" },
+        "label": { "en": "Team", "zh-CN": "协作团队" },
         "summary": { "en": "Manage a native cross-CLI swarm: spawn workers/verifiers/reviewers with each CLI's default model, toggle coordinator mode, and track shared tasks.", "zh-CN": "管理原生跨 CLI 蜂群：按各 CLI 默认模型批量创建执行/验证/审查成员，切换协调者模式，并维护共享任务看板。" },
         "capability1": { "en": "Spawn single or batch cross-CLI members with worker, verifier, or reviewer roles", "zh-CN": "按执行、验证、审查角色单个或批量创建跨 CLI 成员" },
         "capability2": { "en": "Always uses each CLI's default model; switch models manually in a member session if needed", "zh-CN": "始终使用各 CLI 默认模型，如需切换可进入成员会话手动更改" },
@@ -99,21 +161,21 @@
         "capability4": { "en": "Maintain the shared task board with dependencies and progress updates", "zh-CN": "维护带依赖关系与进度的共享任务看板" }
       },
       "boardPost": {
-        "label": { "en": "Swarm shared board post", "zh-CN": "蜂群公告板发布" },
+        "label": { "en": "Post message", "zh-CN": "发送消息" },
         "summary": { "en": "Post messages, briefs, or verification verdicts to the append-only shared #seq board and wake target agents via @mentions.", "zh-CN": "向只追加共享 #seq 公告板发布消息、任务简报或验证结论，并通过 @提及 原生唤醒目标成员。" },
         "capability1": { "en": "Assigns a monotonic #seq number and optional #channel to every post", "zh-CN": "为每条公告自动分配单调递增的 #seq 编号与可选 #channel 频道" },
         "capability2": { "en": "Wakes parked cross-CLI members via @name, @group, @all, or @coordinator", "zh-CN": "通过 @成员、@分组、@all 或 @coordinator 零 token 原生唤醒待命成员" },
         "capability3": { "en": "Supports non-waking 'fyi @name' references and structured post kinds", "zh-CN": "支持不唤醒的 fyi @成员 抄送与多种结构化公告类型" }
       },
       "boardRead": {
-        "label": { "en": "Swarm shared board read", "zh-CN": "蜂群公告板读取" },
+        "label": { "en": "Read messages", "zh-CN": "读取消息" },
         "summary": { "en": "Read shared #seq board posts incrementally from the caller's read cursor or filter by channel, author, and kind.", "zh-CN": "按调用方的阅读游标增量读取共享 #seq 公告板，支持按频道、作者和类型筛选。" },
         "capability1": { "en": "Defaults to reading only unread posts since the agent's last #seq cursor", "zh-CN": "默认仅增量读取上次已读游标之后的新公告" },
         "capability2": { "en": "Filters by #channel, author, kind, or explicit sinceSeq", "zh-CN": "支持按 #channel、发布者、类型或指定 #seq 位置筛选" },
         "capability3": { "en": "Advances the caller's read cursor automatically for accurate sync tracking", "zh-CN": "自动推进调用方阅读游标，便于准确追踪同步状态" }
       },
       "search": {
-        "label": { "en": "Web search", "zh-CN": "网络搜索" },
+        "label": { "en": "Search", "zh-CN": "搜索" },
         "summary": { "en": "Queries free sources such as Bing, Baidu, Sogou, and 360 plus optional API services through Oint's built-in search package, returning summaries with source links.", "zh-CN": "通过 Oint 内置搜索包查询 Bing、百度、搜狗、360 等免费来源及可选 API 服务，返回带来源链接的摘要。" },
         "capability1": { "en": "Four free built-in sources: Bing, Baidu, Sogou, and 360", "zh-CN": "内置 Bing、百度、搜狗、360 搜索四个免费来源" },
         "capability2": { "en": "Optionally add AnySearch or Tavily API keys for more results", "zh-CN": "可选配置 AnySearch、Tavily API Key 扩展搜索" },
@@ -122,7 +184,7 @@
         "capability5": { "en": "Does not fetch the full text of result pages", "zh-CN": "不抓取结果页面正文" }
       },
       "fetch": {
-        "label": { "en": "Web page reader", "zh-CN": "网页内容读取" },
+        "label": { "en": "Fetch", "zh-CN": "网页" },
         "summary": { "en": "Uses the built-in Rust version of Webxtract to read public pages as Markdown or plain text.", "zh-CN": "使用内置的纯 Rust 版 Webxtract 读取公开网页，默认返回 Markdown，也支持纯文本。" },
         "capability1": { "en": "Only accesses public HTTP/HTTPS pages", "zh-CN": "仅访问公网 HTTP/HTTPS 网页" },
         "capability2": { "en": "Preserves headings, links, code blocks and tables in Markdown and extracts available metadata", "zh-CN": "在 Markdown 中保留标题、链接、代码块和表格，并提取作者、日期等元数据" },
@@ -130,14 +192,14 @@
         "capability4": { "en": "Checks each redirect and never runs page scripts", "zh-CN": "逐次校验重定向地址，不执行页面脚本" }
       },
       "clock": {
-        "label": { "en": "Persistent clock", "zh-CN": "持续时钟" },
+        "label": { "en": "Clock", "zh-CN": "时间" },
         "summary": { "en": "Gives the Agent accurate wall-clock UTC time, elapsed duration, and remaining 24-hour budget in Persistent Mode.", "zh-CN": "在持续模式下为 Agent 提供准确的 UTC 时间、已运行耗时以及 24 小时剩余预算。" },
         "capability1": { "en": "Available automatically when Persistent Mode is enabled", "zh-CN": "开启持续模式后自动提供给所有 CLI" },
         "capability2": { "en": "Reports current UTC timestamp and elapsed session/turn time", "zh-CN": "返回当前 UTC 时间与会话/当前轮已运行耗时" },
         "capability3": { "en": "Tracks remaining 24-hour budget and compaction count", "zh-CN": "追踪 24 小时剩余运行预算与上下文压缩次数" }
       },
       "sleep": {
-        "label": { "en": "Preemptible sleep", "zh-CN": "可中断等待" },
+        "label": { "en": "Wait", "zh-CN": "等待" },
         "summary": { "en": "Lets the Agent pause between long-running polling intervals (up to 1 hour per call) without blocking cancellation.", "zh-CN": "让 Agent 在长时轮询间隔之间安全等待（单次最长 1 小时），且随时可被停止或取消中断。" },
         "capability1": { "en": "Available automatically when Persistent Mode is enabled", "zh-CN": "开启持续模式后自动提供给所有 CLI" },
         "capability2": { "en": "Supports 1 to 3600 seconds per wait with an optional reason", "zh-CN": "单次支持 1 至 3600 秒定时等待并可记录等待原因" },
@@ -151,21 +213,21 @@
         "capability3": { "en": "Turning this off does not delete the session to-do list", "zh-CN": "关闭自动检查点不会删除会话待办清单" }
       },
       "todo": {
-        "label": { "en": "Session to-do list", "zh-CN": "会话待办清单" },
+        "label": { "en": "Progress", "zh-CN": "进度" },
         "summary": { "en": "The agent maintains one to-do list per session. View progress in Conversation Status in both regular and persistent modes.", "zh-CN": "Agent 为每个会话维护一份待办清单。在普通模式和持续模式下，都可从会话状态面板查看进度。" },
         "capability1": { "en": "Keeps tasks and their status when switching modes", "zh-CN": "切换模式时保留待办事项及其状态" },
         "capability2": { "en": "Tracks pending, in-progress, and completed task items", "zh-CN": "支持待处理、进行中、已完成三种待办状态" },
         "capability3": { "en": "Persists to SQLite and displays in the Conversation Status popover", "zh-CN": "持久化存储在本地数据库，并实时显示在会话状态面板中" }
       },
       "kanban": {
-        "label": { "en": "Kanban pipeline orchestration", "zh-CN": "看板流水线编排" },
+        "label": { "en": "Kanban", "zh-CN": "看板" },
         "summary": { "en": "Available in any project session alongside Swarm: lets the Agent decompose multi-stage work into sequential stages and parallel independent-CLI modules with isolated Git worktrees.", "zh-CN": "与蜂群并列的会话级多阶段编排能力：任意项目会话中的 Agent 都可按阶段拆解复杂任务、调度独立 CLI 模块并行开发并自动合并。" },
         "capability1": { "en": "Auto-attaches a Kanban pipeline to the current session, viewable in the right sidebar or expanded as a tab", "zh-CN": "可直接在当前会话挂载看板，在右侧栏实时查看与确认计划，也可一键展开为宽屏标签页" },
         "capability2": { "en": "Each module runs an independent CLI session & Git worktree and can natively launch its own Swarm or subagents", "zh-CN": "每个模块拥有独立 CLI 上下文与 Git Worktree，并可按需在内部启用蜂群或子智能体" },
         "capability3": { "en": "Stage-level auto-merge and handoff briefs advance the pipeline with Plan Gate & red-light pauses", "zh-CN": "支持启动前计划确认门禁、按阶段自动 squash 合并与交接简报，遇冲突或失败自动红灯暂停" }
       },
       "codeIndex": {
-        "label": { "en": "Project code index", "zh-CN": "项目代码索引" },
+        "label": { "en": "Code index", "zh-CN": "代码索引" },
         "summary": { "en": "Lets the Agent query each project's local Tree-sitter AST, cross-language call/route graph, and full-text index to locate and read code in 1-3 calls with far fewer tokens.", "zh-CN": "让 Agent 查询每个项目的本地 Tree-sitter AST、跨语言调用/路由图与全文索引，以 1–3 次调用和更少 Token 精准定位与读取代码。" },
         "capability1": { "en": "Per-project isolated SQLite + FTS5 + Tree-sitter AST index managed in the right sidebar", "zh-CN": "每个项目独立 SQLite + FTS5 + Tree-sitter AST 索引库，可在右侧栏可视化管理索引状态" },
         "capability2": { "en": "One-shot explore (search + cross-language flow + code slices), AST-attributed grep, batch_symbols, impact analysis, outline, and call_graph", "zh-CN": "支持一步 explore（检索 + 跨语言链路 + 源码切片）、带 AST 归属的 grep、批量 batch_symbols、影响面 impact、大纲与调用图" },

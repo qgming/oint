@@ -645,7 +645,7 @@ pub(super) fn parse_sleep_request(input: &Value) -> Result<(Duration, String), S
     let seconds = input["seconds"]
         .as_f64()
         .ok_or_else(|| "oint_sleep 缺少有效的 seconds 参数".to_owned())?;
-    if !seconds.is_finite() || seconds < MIN_SLEEP_SECONDS || seconds > MAX_SLEEP_SECONDS {
+    if !seconds.is_finite() || !(MIN_SLEEP_SECONDS..=MAX_SLEEP_SECONDS).contains(&seconds) {
         return Err(format!(
             "oint_sleep seconds 必须在 {MIN_SLEEP_SECONDS} 到 {MAX_SLEEP_SECONDS} 之间"
         ));

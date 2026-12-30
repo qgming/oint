@@ -1,87 +1,67 @@
-import { cleanup, locale, signal, Text, View } from "nsh";
-import { Button, Input, Select, Switch } from "nsh/base";
+import { batch, cleanup, effect, locale, Scroll, signal, Text, View, type JSX } from "nsh";
+import { Button, Input, Select, Switch, Tab, Tabs, TextView } from "nsh/base";
+import { Window } from "nsh/desktop";
 import { Icon, type IconName } from "../design/icons";
-import { FIELD, ICON_BUTTON, MENU, MENU_ITEM, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../design/controls";
-import { ModalDialog } from "../design/modal-dialog";
+import { FIELD, MENU, MENU_ITEM, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../design/controls";
+import { WindowPage } from "../design/modal-dialog";
+import { CopyButton } from "../conversation/timeline/code-block";
 import { t, type TranslationKey } from "../i18n";
-import type { Preferences } from "../workbench";
+import { watch, type ChangeStamp, type Preferences } from "../workbench";
 import { message, TOGGLE, TOGGLE_THUMB, TOGGLE_TRACK } from "./fields";
 import type { SettingsDialogActions } from "./settings-dialog";
 
-type ToolGroupId = "swarm" | "search" | "persistent" | "other";
+type ToolGroupId = "collaboration" | "resources" | "progress" | "runtime";
 
 const TOOLS = [
   {
-    id: "oint_swarm", group: "swarm" as const, label: "settings.tools.swarm.label", icon: "inspectorTeam" as const,
-    summary: "settings.tools.swarm.summary",
-    capabilities: ["settings.tools.swarm.capability1", "settings.tools.swarm.capability2", "settings.tools.swarm.capability3", "settings.tools.swarm.capability4"],
+    id: "oint_swarm", group: "collaboration", label: "settings.tools.swarm.label", icon: "inspectorTeam",
   },
   {
-    id: "oint_board_post", group: "swarm" as const, label: "settings.tools.boardPost.label", icon: "messageSquare" as const,
-    summary: "settings.tools.boardPost.summary",
-    capabilities: ["settings.tools.boardPost.capability1", "settings.tools.boardPost.capability2", "settings.tools.boardPost.capability3"],
+    id: "oint_delegate", group: "collaboration", label: "settings.tools.delegate.label", icon: "inspectorAgents",
   },
   {
-    id: "oint_board_read", group: "swarm" as const, label: "settings.tools.boardRead.label", icon: "fileText" as const,
-    summary: "settings.tools.boardRead.summary",
-    capabilities: ["settings.tools.boardRead.capability1", "settings.tools.boardRead.capability2", "settings.tools.boardRead.capability3"],
+    id: "oint_board_post", group: "collaboration", label: "settings.tools.boardPost.label", icon: "messageSquare",
   },
   {
-    id: "oint_search", group: "search" as const, label: "settings.tools.search.label", icon: "webSearch" as const,
-    summary: "settings.tools.search.summary",
-    capabilities: ["settings.tools.search.capability1", "settings.tools.search.capability2", "settings.tools.search.capability3", "settings.tools.search.capability4", "settings.tools.search.capability5"],
+    id: "oint_board_read", group: "collaboration", label: "settings.tools.boardRead.label", icon: "fileText",
   },
   {
-    id: "oint_fetch", group: "search" as const, label: "settings.tools.fetch.label", icon: "webFetch" as const,
-    summary: "settings.tools.fetch.summary",
-    capabilities: ["settings.tools.fetch.capability1", "settings.tools.fetch.capability2", "settings.tools.fetch.capability3", "settings.tools.fetch.capability4"],
+    id: "oint_skills", group: "resources", label: "settings.tools.skills.label", icon: "bookOpen",
   },
   {
-    id: "oint_clock", group: "persistent" as const, label: "settings.tools.clock.label", icon: "clock" as const,
-    summary: "settings.tools.clock.summary",
-    capabilities: ["settings.tools.clock.capability1", "settings.tools.clock.capability2", "settings.tools.clock.capability3"],
+    id: "oint_code_index", group: "resources", label: "settings.tools.codeIndex.label", icon: "inspectorIndex",
   },
   {
-    id: "oint_sleep", group: "persistent" as const, label: "settings.tools.sleep.label", icon: "clock3" as const,
-    summary: "settings.tools.sleep.summary",
-    capabilities: ["settings.tools.sleep.capability1", "settings.tools.sleep.capability2", "settings.tools.sleep.capability3"],
+    id: "oint_search", group: "resources", label: "settings.tools.search.label", icon: "webSearch",
   },
   {
-    id: "oint_checkpoint", group: "persistent" as const, label: "settings.tools.checkpoint.label", icon: "notebook" as const,
-    summary: "settings.tools.checkpoint.summary",
-    capabilities: ["settings.tools.checkpoint.capability1", "settings.tools.checkpoint.capability2", "settings.tools.checkpoint.capability3"],
+    id: "oint_fetch", group: "resources", label: "settings.tools.fetch.label", icon: "webFetch",
   },
   {
-    id: "oint_delegate", group: "other" as const, label: "settings.tools.delegate.label", icon: "inspectorAgents" as const,
-    summary: "settings.tools.delegate.summary",
-    capabilities: ["settings.tools.delegate.capability1", "settings.tools.delegate.capability2", "settings.tools.delegate.capability3", "settings.tools.delegate.capability4"],
+    id: "oint_kanban", group: "progress", label: "settings.tools.kanban.label", icon: "kanban",
   },
   {
-    id: "oint_todo", group: "other" as const, label: "settings.tools.todo.label", icon: "plan" as const,
-    summary: "settings.tools.todo.summary",
-    capabilities: ["settings.tools.todo.capability1", "settings.tools.todo.capability2", "settings.tools.todo.capability3"],
+    id: "oint_todo", group: "progress", label: "settings.tools.todo.label", icon: "plan",
   },
   {
-    id: "oint_kanban", group: "other" as const, label: "settings.tools.kanban.label", icon: "kanban" as const,
-    summary: "settings.tools.kanban.summary",
-    capabilities: ["settings.tools.kanban.capability1", "settings.tools.kanban.capability2", "settings.tools.kanban.capability3"],
+    id: "oint_clock", group: "runtime", label: "settings.tools.clock.label", icon: "clock",
   },
   {
-    id: "oint_code_index", group: "other" as const, label: "settings.tools.codeIndex.label", icon: "inspectorIndex" as const,
-    summary: "settings.tools.codeIndex.summary",
-    capabilities: ["settings.tools.codeIndex.capability1", "settings.tools.codeIndex.capability2", "settings.tools.codeIndex.capability3", "settings.tools.codeIndex.capability4"],
+    id: "oint_sleep", group: "runtime", label: "settings.tools.sleep.label", icon: "clock3",
   },
-] as const satisfies readonly { id: string; group: ToolGroupId; label: TranslationKey; icon: IconName; summary: TranslationKey; capabilities: readonly TranslationKey[] }[];
+] as const satisfies readonly { id: string; group: ToolGroupId; label: TranslationKey; icon: IconName }[];
 
 const TOOL_GROUPS: readonly { id: ToolGroupId; label: TranslationKey }[] = [
-  { id: "swarm", label: "settings.tools.group.swarm" },
-  { id: "search", label: "settings.tools.group.search" },
-  { id: "persistent", label: "settings.tools.group.persistent" },
-  { id: "other", label: "settings.tools.group.other" },
+  { id: "collaboration", label: "settings.tools.group.collaboration" },
+  { id: "resources", label: "settings.tools.group.resources" },
+  { id: "progress", label: "settings.tools.group.progress" },
+  { id: "runtime", label: "settings.tools.group.runtime" },
 ];
 
-type ToolId = typeof TOOLS[number]["id"];
-type States = Record<ToolId, boolean>;
+export type BuiltinToolId = typeof TOOLS[number]["id"];
+type ToolId = BuiltinToolId;
+type ToolSettingId = ToolId | "oint_checkpoint";
+type States = Record<ToolSettingId, boolean>;
 type SearchSource = "bing" | "baidu" | "sogou" | "360";
 type PaidSourceId = "anysearch" | "tavily";
 type SearchSourceId = SearchSource | PaidSourceId;
@@ -111,22 +91,33 @@ const defaults: States = {
   oint_fetch: true,
   oint_clock: true,
   oint_sleep: true,
+  oint_skills: true,
   oint_checkpoint: true,
   oint_delegate: true,
   oint_todo: true,
   oint_kanban: true,
   oint_code_index: true,
 };
-const preferenceKey = (tool: ToolId) => `builtinTool.${tool}`;
+const preferenceKey = (tool: ToolSettingId) => `builtinTool.${tool}`;
 const searchPreferenceKey = (setting: keyof SearchSettings) => `builtinTool.oint_search.${setting === "timeoutSeconds" ? "timeoutSeconds" : setting}`;
 const fetchPreferenceKey = (setting: keyof FetchSettings) => `builtinTool.oint_fetch.${setting}`;
 const codeIndexPreferenceKey = (setting: keyof CodeIndexSettings) => `builtinTool.oint_code_index.${setting}`;
 
-export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "preferences" | "setPreference" | "searchCredentialConfigured" | "setSearchCredential" | "removeSearchCredential"> }) {
+type BuiltinToolActions = Pick<SettingsDialogActions, "preferences" | "setPreference" | "searchCredentialConfigured" | "setSearchCredential" | "removeSearchCredential" | "builtinToolDefinition">;
+
+export interface BuiltinToolsProps {
+  actions: BuiltinToolActions;
+  onOpenToolDetails?: (toolId: BuiltinToolId) => void;
+  detailToolId?: ToolId;
+  onBack?: () => void;
+  onClose?: () => void;
+}
+
+export function BuiltinTools(props: BuiltinToolsProps) {
   const states = signal<States>({ ...defaults });
   const loading = signal(true);
   const ready = signal(false);
-  const saving = signal<ToolId | "">("");
+  const saving = signal<ToolSettingId | "">("");
   const error = signal("");
   const editing = signal<ToolId | "">("");
   const searchSettings = signal<SearchSettings>({ ...DEFAULT_SEARCH_SETTINGS });
@@ -135,9 +126,61 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
   const credentialDrafts = signal<Record<PaidSourceId, string>>({ anysearch: "", tavily: "" });
   const fetchSettings = signal<FetchSettings>({ ...DEFAULT_FETCH_SETTINGS });
   const codeIndexSettings = signal<CodeIndexSettings>({ ...DEFAULT_CODE_INDEX_SETTINGS });
+  const preferencesPending = signal(false);
   let request = 0;
+  let preferenceRequest = 0;
+  let preferencesRefreshing = false;
+  let lastStamp: ChangeStamp | undefined;
   let disposed = false;
-  cleanup(() => { disposed = true; request++; });
+
+  const applyPreferences = (saved: Preferences) => batch(() => {
+    states.set(readStates(saved));
+    searchSettings.set(readSearchSettings(saved));
+    fetchSettings.set(readFetchSettings(saved));
+    codeIndexSettings.set(readCodeIndexSettings(saved));
+  });
+
+  const refreshPreferences = async () => {
+    if (disposed || preferencesRefreshing || loading() || saving() || !preferencesPending()) return;
+    preferencesPending.set(false);
+    preferencesRefreshing = true;
+    const token = ++preferenceRequest;
+    try {
+      const saved = await props.actions.preferences(true);
+      if (disposed || token !== preferenceRequest) return;
+      if (loading() || saving()) { preferencesPending.set(true); return; }
+      applyPreferences(saved);
+    } catch (reason) {
+      if (!disposed && token === preferenceRequest) error.set(message(reason));
+    } finally {
+      preferencesRefreshing = false;
+      if (!disposed && preferencesPending()) void refreshPreferences();
+    }
+  };
+
+  const queuePreferenceRefresh = () => {
+    preferenceRequest++;
+    preferencesPending.set(true);
+    void refreshPreferences();
+  };
+  const beginSaving = (tool: ToolSettingId) => {
+    saving.set(tool);
+    queuePreferenceRefresh();
+  };
+  const stop = watch((stamp) => {
+    const previous = lastStamp;
+    lastStamp = stamp;
+    if (!previous) return;
+    // Preference writes advance the general sequence without a workspace,
+    // catalog or index change. Avoid reading preferences on streaming events.
+    const scopedChanges = stamp.workspaceSequence - previous.workspaceSequence
+      + stamp.catalogSequence - previous.catalogSequence + stamp.indexSequence - previous.indexSequence;
+    if (stamp.runtimeId !== previous.runtimeId || stamp.sequence - previous.sequence !== scopedChanges) queuePreferenceRefresh();
+  }, "all");
+  cleanup(() => { disposed = true; request++; preferenceRequest++; stop(); });
+  effect(() => {
+    if (preferencesPending() && !loading() && !saving()) queueMicrotask(() => { void refreshPreferences(); });
+  });
 
   const load = async () => {
     const current = ++request;
@@ -157,12 +200,9 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
         })),
       ]);
       if (disposed || current !== request) return;
-      states.set(readStates(saved));
-      searchSettings.set(readSearchSettings(saved));
+      applyPreferences(saved);
       credentials.set(Object.fromEntries(configured) as CredentialState);
       credentialWarning.set(credentialFailures.length ? t("settings.tools.credentialWarning", { names: credentialFailures.join(t("settings.tools.listSeparator")) }) : "");
-      fetchSettings.set(readFetchSettings(saved));
-      codeIndexSettings.set(readCodeIndexSettings(saved));
       ready.set(true);
     } catch (reason) {
       if (!disposed && current === request) {
@@ -174,6 +214,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
           oint_fetch: false,
           oint_clock: false,
           oint_sleep: false,
+          oint_skills: false,
           oint_checkpoint: false,
           oint_delegate: false,
           oint_todo: false,
@@ -189,11 +230,11 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
   };
   void load();
 
-  const toggle = async (tool: ToolId, enabled: boolean) => {
+  const toggle = async (tool: ToolSettingId, enabled: boolean) => {
     if (!ready() || loading() || saving()) return;
     const previous = states()[tool];
     states.update((current) => ({ ...current, [tool]: enabled }));
-    saving.set(tool);
+    beginSaving(tool);
     error.set("");
     try {
       if (!await props.actions.setPreference(preferenceKey(tool), String(enabled))) throw new Error(t("settings.tools.saveFailed"));
@@ -215,7 +256,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
       ? [...SEARCH_SOURCES.map(({ id }) => id), ...PAID_SEARCH_SOURCES.map(({ id }) => id)].filter((source) => (value as SearchSourceId[]).includes(source)).join(",")
       : String(value);
     searchSettings.set(next);
-    saving.set("oint_search");
+    beginSaving("oint_search");
     error.set("");
     try {
       if (!await props.actions.setPreference(searchPreferenceKey(setting), encoded)) throw new Error(t("settings.tools.searchSaveFailed"));
@@ -233,7 +274,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
     if (!ready() || loading() || saving()) return;
     const previous = fetchSettings()[setting];
     fetchSettings.update((current) => ({ ...current, [setting]: value }));
-    saving.set("oint_fetch");
+    beginSaving("oint_fetch");
     error.set("");
     try {
       if (!await props.actions.setPreference(fetchPreferenceKey(setting), String(value))) throw new Error(t("settings.tools.fetchSaveFailed"));
@@ -251,7 +292,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
     if (!ready() || loading() || saving()) return;
     const previous = codeIndexSettings()[setting];
     codeIndexSettings.update((current) => ({ ...current, [setting]: value }));
-    saving.set("oint_code_index");
+    beginSaving("oint_code_index");
     error.set("");
     try {
       if (!await props.actions.setPreference(codeIndexPreferenceKey(setting), String(value))) throw new Error(t("settings.tools.codeIndexSaveFailed"));
@@ -268,7 +309,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
   const saveCredential = async (provider: PaidSourceId) => {
     const value = credentialDrafts()[provider];
     if (!ready() || saving() || !value) return;
-    saving.set("oint_search");
+    beginSaving("oint_search");
     error.set("");
     try {
       if (!await props.actions.setSearchCredential(provider, value)) throw new Error(t("settings.tools.credentialSaveFailed"));
@@ -283,7 +324,7 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
 
   const removeCredential = async (provider: PaidSourceId) => {
     if (!ready() || saving()) return;
-    saving.set("oint_search");
+    beginSaving("oint_search");
     error.set("");
     try {
       const remaining = searchSettings().sources.filter((source) => source !== provider);
@@ -302,110 +343,206 @@ export function BuiltinTools(props: { actions: Pick<SettingsDialogActions, "pref
     }
   };
 
-  return <View class="flex-col">
-    {TOOL_GROUPS.map((group, groupIndex) => {
-      const groupTools = TOOLS.filter((tool) => tool.group === group.id);
-      return <View testID={`builtin-tool-group-${group.id}`} class="flex-col">
-        <Text testID={`settings-tools-group-${group.id}`} class={groupIndex === 0 ? "mb-1.5 text-xs text-muted-foreground" : "mb-1.5 mt-5 text-xs text-muted-foreground"}>{t(group.label)}</Text>
-        <View class="gap-2.5">
-          {groupTools.map((tool) => <View testID={`builtin-tool-${tool.id}`} class="flex-row items-center gap-3 rounded-xl bg-card px-4 py-4">
-            <Icon name={tool.icon} size={19} class="text-muted-foreground" />
-            <View class="min-w-0 flex-1"><Text class="text-[13px] font-medium">{t(tool.label)}</Text></View>
-            <Button testID={`settings-builtin-tool-${tool.id}`} class={ICON_BUTTON} accessibilityLabel={t("settings.tools.configure", { name: t(tool.label) })} disabled={!ready() || loading()} onPress={() => { error.set(""); editing.set(tool.id); }}>
-              <Icon name="settings" size={16} />
-            </Button>
-            <Switch testID={`toggle-builtin-tool-${tool.id}`} accessibilityLabel={t("settings.tools.toggleLabel", { name: t(tool.label) })} accessibilityHint={t("settings.tools.toggleHint")} checked={states()[tool.id]} disabled={!ready() || loading() || !!saving()} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={({ checked }) => { void toggle(tool.id, checked); }} />
-            <ModalDialog open={() => editing() === tool.id} title={() => t("settings.tools.configure", { name: t(tool.label) })} description={() => t(tool.summary)}
-              testID={`builtin-tool-settings-${tool.id}`} state={{ saving: () => saving() === tool.id, error }} onClose={() => { editing.set(""); error.set(""); }}
-              confirmLabel={() => t("settings.tools.done")} onConfirm={() => { editing.set(""); error.set(""); }}>
-              <Text class="text-xs leading-5 text-muted-foreground">{t(tool.summary)}</Text>
-              <View class="gap-2 rounded-lg border border-border bg-muted-surface p-3">
-                <Text class="text-xs font-medium">{t("settings.tools.capabilities")}</Text>
-                {tool.capabilities.map((capability) => <View class="flex-row items-start gap-2"><Text class="text-xs text-primary">•</Text><Text class="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">{t(capability)}</Text></View>)}
-              </View>
-              {tool.id === "oint_search" && <View testID="builtin-tool-search-options" class="gap-3 rounded-lg border border-border p-3">
-                {!!credentialWarning() && <Text role="alert" class="text-xs leading-5 text-destructive">{credentialWarning()}</Text>}
-                <View class="gap-1">
-                  <Text class="text-xs font-medium">{t("settings.tools.searchSources")}</Text>
-                  <Text class="text-xs leading-5 text-muted-foreground">{t("settings.tools.searchSourcesHint")}</Text>
-                </View>
-                {SEARCH_SOURCES.map((source) => <View class="flex-row items-center gap-3">
-                  <View class="min-w-0 flex-1 gap-1"><Text class="text-xs font-medium">{t(source.label)}</Text><Text class="text-[11px] text-muted-foreground">{t(source.description)}</Text></View>
-                  <Switch testID={`toggle-search-source-${source.id}`} accessibilityLabel={t("settings.tools.useSource", { name: t(source.label) })} checked={searchSettings().sources.includes(source.id)} disabled={!ready() || loading() || !!saving() || (searchSettings().sources.length === 1 && searchSettings().sources.includes(source.id))} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={({ checked }) => {
-                    const sources = checked ? [...searchSettings().sources, source.id] : searchSettings().sources.filter((id) => id !== source.id);
-                    if (sources.length) void updateSearchSetting("sources", sources);
-                  }} />
-                </View>)}
-                <Text class="pt-1 text-xs font-medium">{t("settings.tools.paidSources")}</Text>
-                {PAID_SEARCH_SOURCES.map((source) => <View class="gap-2 rounded-md border border-border p-2.5">
-                  <View class="flex-row items-center gap-3">
-                    <View class="min-w-0 flex-1 gap-1"><Text class="text-xs font-medium">{source.label}</Text><Text class="text-[11px] leading-4 text-muted-foreground">{t(source.description)}</Text></View>
-                    <Switch testID={`toggle-search-source-${source.id}`} accessibilityLabel={t("settings.tools.useSource", { name: source.label })} checked={searchSettings().sources.includes(source.id)} disabled={!credentials()[source.id] || !ready() || loading() || !!saving() || (searchSettings().sources.length === 1 && searchSettings().sources.includes(source.id))} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={({ checked }) => {
-                      const sources = checked ? [...searchSettings().sources, source.id] : searchSettings().sources.filter((id) => id !== source.id);
-                      if (sources.length) void updateSearchSetting("sources", sources);
-                    }} />
-                  </View>
-                  <View class="flex-row items-center gap-2">
-                    <Input testID={`search-key-${source.id}`} accessibilityLabel={t("settings.tools.apiKeyLabel", { name: source.label })} autoCorrect={false} class={`${FIELD} min-w-0 flex-1`} placeholder={credentials()[source.id] ? t("settings.tools.apiKeySavedPlaceholder") : t("settings.tools.apiKeyPlaceholder")} value={credentialDrafts()[source.id]} masked onChange={({ value }) => credentialDrafts.update((current) => ({ ...current, [source.id]: value }))} disabled={!ready() || loading() || !!saving()} />
-                    <Button testID={`save-search-key-${source.id}`} class={PRIMARY_BUTTON} disabled={!credentialDrafts()[source.id].trim() || !ready() || !!saving()} onPress={() => { void saveCredential(source.id); }}>{t("settings.tools.save")}</Button>
-                    {credentials()[source.id] && <Button testID={`remove-search-key-${source.id}`} class={OUTLINE_BUTTON} disabled={!ready() || !!saving()} onPress={() => { void removeCredential(source.id); }}>{t("settings.tools.delete")}</Button>}
-                  </View>
-                  <Text class="text-[10px] text-muted-foreground">{credentials()[source.id] ? t("settings.tools.keyStored") : t("settings.tools.keyMissing")}</Text>
-                </View>)}
-                <View class="flex-row flex-wrap gap-3">
-                  <View class="min-w-40 flex-1 gap-1">
-                    <Text class="text-xs font-medium">{t("settings.tools.searchLanguage")}</Text>
-                    <Select accessibilityLabel={t("settings.tools.searchLanguageLabel")} value={searchSettings().language} items={[{ value: "en", title: t("settings.tools.english") }, { value: "zh", title: t("settings.tools.chinese") }]} disabled={!ready() || loading() || !!saving()}
-                      onChange={({ value }) => { if (value === "en" || value === "zh") void updateSearchSetting("language", value); }}
-                      trigger={<View testID="search-language" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{searchSettings().language === "zh" ? t("settings.tools.chinese") : t("settings.tools.english")}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
-                  </View>
-                  <View class="min-w-40 flex-1 gap-1">
-                    <Text class="text-xs font-medium">{t("settings.tools.searchTimeout")}</Text>
-                    <Select testID="search-timeout" accessibilityLabel={t("settings.tools.searchTimeoutLabel")} value={searchSettings().timeoutSeconds} items={["5", "10", "15", "20"].map((value) => ({ value, title: t("settings.tools.seconds", { value }) }))} disabled={!ready() || loading() || !!saving()}
-                      onChange={({ value }) => { if (value === "5" || value === "10" || value === "15" || value === "20") void updateSearchSetting("timeoutSeconds", value); }}
-                      trigger={<View testID="search-timeout" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{t("settings.tools.seconds", { value: searchSettings().timeoutSeconds })}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
-                  </View>
-                </View>
-              </View>}
-              {tool.id === "oint_fetch" && <View testID="builtin-tool-fetch-options" class="gap-3 rounded-lg border border-border p-3">
-                  <Text class="text-xs leading-5 text-muted-foreground">{t("settings.tools.fetchHint")}</Text>
-                <View class="flex-row flex-wrap gap-3">
-                  <View class="min-w-40 flex-1 gap-1">
-                    <Text class="text-xs font-medium">{t("settings.tools.fetchTimeout")}</Text>
-                    <Select testID="fetch-timeout" accessibilityLabel={t("settings.tools.fetchTimeoutLabel")} value={fetchSettings().timeoutSeconds} items={["5", "10", "15", "20"].map((value) => ({ value, title: t("settings.tools.seconds", { value }) }))} disabled={!ready() || loading() || !!saving()}
-                      onChange={({ value }) => { if (value === "5" || value === "10" || value === "15" || value === "20") void updateFetchSetting("timeoutSeconds", value); }}
-                      trigger={<View testID="fetch-timeout" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{t("settings.tools.seconds", { value: fetchSettings().timeoutSeconds })}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
-                  </View>
-                  <View class="min-w-40 flex-1 gap-1">
-                    <Text class="text-xs font-medium">{t("settings.tools.maxChars")}</Text>
-                    <Select testID="fetch-max-chars" accessibilityLabel={t("settings.tools.maxCharsLabel")} value={fetchSettings().maxChars} items={["4000", "8000", "12000", "20000"].map((value) => ({ value, title: t("settings.tools.characters", { value: Number(value).toLocaleString(locale()) }) }))} disabled={!ready() || loading() || !!saving()}
-                      onChange={({ value }) => { if (value === "4000" || value === "8000" || value === "12000" || value === "20000") void updateFetchSetting("maxChars", value); }}
-                      trigger={<View testID="fetch-max-chars" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{t("settings.tools.characters", { value: Number(fetchSettings().maxChars).toLocaleString(locale()) })}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
-                  </View>
-                </View>
-              </View>}
-              {tool.id === "oint_code_index" && <View testID="builtin-tool-code-index-options" class="gap-3 rounded-lg border border-border p-3">
-                <Text class="text-xs leading-5 text-muted-foreground">{t("settings.tools.codeIndexHint")}</Text>
-                <View class="min-w-40 gap-1">
-                  <Text class="text-xs font-medium">{t("settings.tools.codeIndexMaxChars")}</Text>
-                  <Select testID="code-index-max-chars" accessibilityLabel={t("settings.tools.codeIndexMaxCharsLabel")} value={codeIndexSettings().maxChars} items={["4000", "6000", "10000", "16000", "24000", "30000"].map((value) => ({ value, title: t("settings.tools.characters", { value: Number(value).toLocaleString(locale()) }) }))} disabled={!ready() || loading() || !!saving()}
-                    onChange={({ value }) => { if (value === "4000" || value === "6000" || value === "10000" || value === "16000" || value === "24000" || value === "30000") void updateCodeIndexSetting("maxChars", value); }}
-                    trigger={<View testID="code-index-max-chars" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{t("settings.tools.characters", { value: Number(codeIndexSettings().maxChars).toLocaleString(locale()) })}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
-                </View>
-              </View>}
-              <View class="gap-1 rounded-lg border border-border p-3">
-                <View class="flex-row items-center gap-3">
-                  <View class="min-w-0 flex-1 gap-1"><Text class="text-xs font-medium">{t("settings.tools.autoCall")}</Text><Text class="text-xs leading-5 text-muted-foreground">{t("settings.tools.autoCallHint")}</Text></View>
-                  <Switch testID={`toggle-builtin-tool-settings-${tool.id}`} accessibilityLabel={t("settings.tools.autoCallLabel", { name: t(tool.label) })} checked={states()[tool.id]} disabled={!ready() || loading() || !!saving()} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={({ checked }) => { void toggle(tool.id, checked); }} />
-                </View>
-              </View>
-            </ModalDialog>
-          </View>)}
+  if (props.detailToolId) return <ToolDefinitionPage toolId={props.detailToolId} actions={props.actions}>
+    <View class="gap-4">
+      {(props.detailToolId === "oint_search" || props.detailToolId === "oint_fetch" || props.detailToolId === "oint_code_index") && <View testID="builtin-tool-parameters" class="gap-3">
+      {props.detailToolId === "oint_search" && <View testID="builtin-tool-search-options" class="gap-3 rounded-lg border border-border p-3">
+        {!!credentialWarning() && <Text role="alert" class="text-xs leading-5 text-destructive">{credentialWarning()}</Text>}
+        <View class="gap-1">
+          <Text class="text-[13px] font-medium">{t("settings.tools.searchSources")}</Text>
+          <Text class="text-xs leading-5 text-muted-foreground">{t("settings.tools.searchSourcesHint")}</Text>
         </View>
-      </View>;
-    })}
-    {!!error() && <View class="mt-3 flex-row items-center gap-2"><Text role="alert" class="min-w-0 flex-1 text-xs text-destructive">{error()}</Text><Button class={OUTLINE_BUTTON} disabled={loading() || !!saving()} onPress={() => { void load(); }}>{t("settings.tools.retry")}</Button></View>}
+        {SEARCH_SOURCES.map((source) => <View class="flex-row items-center gap-3">
+          <View class="min-w-0 flex-1 gap-1"><Text class="text-[13px] font-medium">{t(source.label)}</Text><Text class="text-xs text-muted-foreground">{t(source.description)}</Text></View>
+          <Switch testID={`toggle-search-source-${source.id}`} accessibilityLabel={t("settings.tools.useSource", { name: t(source.label) })} checked={searchSettings().sources.includes(source.id)} disabled={!ready() || loading() || !!saving() || (searchSettings().sources.length === 1 && searchSettings().sources.includes(source.id))} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={({ checked }) => {
+            const sources = checked ? [...searchSettings().sources, source.id] : searchSettings().sources.filter((id) => id !== source.id);
+            if (sources.length) void updateSearchSetting("sources", sources);
+          }} />
+        </View>)}
+        <Text class="pt-1 text-[13px] font-medium">{t("settings.tools.paidSources")}</Text>
+        {PAID_SEARCH_SOURCES.map((source) => <View class="gap-2 rounded-md border border-border p-2.5">
+          <View class="flex-row items-center gap-3">
+            <View class="min-w-0 flex-1 gap-1"><Text class="text-[13px] font-medium">{source.label}</Text><Text class="text-xs leading-4 text-muted-foreground">{t(source.description)}</Text></View>
+            <Switch testID={`toggle-search-source-${source.id}`} accessibilityLabel={t("settings.tools.useSource", { name: source.label })} checked={searchSettings().sources.includes(source.id)} disabled={!credentials()[source.id] || !ready() || loading() || !!saving() || (searchSettings().sources.length === 1 && searchSettings().sources.includes(source.id))} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={({ checked }) => {
+              const sources = checked ? [...searchSettings().sources, source.id] : searchSettings().sources.filter((id) => id !== source.id);
+              if (sources.length) void updateSearchSetting("sources", sources);
+            }} />
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Input testID={`search-key-${source.id}`} accessibilityLabel={t("settings.tools.apiKeyLabel", { name: source.label })} autoCorrect={false} class={`${FIELD} min-w-0 flex-1`} placeholder={credentials()[source.id] ? t("settings.tools.apiKeySavedPlaceholder") : t("settings.tools.apiKeyPlaceholder")} value={credentialDrafts()[source.id]} masked onChange={({ value }) => credentialDrafts.update((current) => ({ ...current, [source.id]: value }))} disabled={!ready() || loading() || !!saving()} />
+            <Button testID={`save-search-key-${source.id}`} class={PRIMARY_BUTTON} disabled={!credentialDrafts()[source.id].trim() || !ready() || !!saving()} onPress={() => { void saveCredential(source.id); }}>{t("settings.tools.save")}</Button>
+            {credentials()[source.id] && <Button testID={`remove-search-key-${source.id}`} class={OUTLINE_BUTTON} disabled={!ready() || !!saving()} onPress={() => { void removeCredential(source.id); }}>{t("settings.tools.delete")}</Button>}
+          </View>
+          <Text class="text-xs text-muted-foreground">{credentials()[source.id] ? t("settings.tools.keyStored") : t("settings.tools.keyMissing")}</Text>
+        </View>)}
+        <View class="flex-row flex-wrap gap-3">
+          <View class="min-w-40 flex-1 gap-1">
+            <Text class="text-[13px] font-medium">{t("settings.tools.searchLanguage")}</Text>
+            <Select accessibilityLabel={t("settings.tools.searchLanguageLabel")} value={searchSettings().language} items={[{ value: "en", title: t("settings.tools.english") }, { value: "zh", title: t("settings.tools.chinese") }]} disabled={!ready() || loading() || !!saving()}
+              onChange={({ value }) => { if (value === "en" || value === "zh") void updateSearchSetting("language", value); }}
+              trigger={<View testID="search-language" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{searchSettings().language === "zh" ? t("settings.tools.chinese") : t("settings.tools.english")}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
+          </View>
+          <View class="min-w-40 flex-1 gap-1">
+            <Text class="text-[13px] font-medium">{t("settings.tools.searchTimeout")}</Text>
+            <Select testID="search-timeout" accessibilityLabel={t("settings.tools.searchTimeoutLabel")} value={searchSettings().timeoutSeconds} items={["5", "10", "15", "20"].map((value) => ({ value, title: t("settings.tools.seconds", { value }) }))} disabled={!ready() || loading() || !!saving()}
+              onChange={({ value }) => { if (value === "5" || value === "10" || value === "15" || value === "20") void updateSearchSetting("timeoutSeconds", value); }}
+              trigger={<View testID="search-timeout" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{t("settings.tools.seconds", { value: searchSettings().timeoutSeconds })}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
+          </View>
+        </View>
+      </View>}
+      {props.detailToolId === "oint_fetch" && <View testID="builtin-tool-fetch-options" class="gap-3 rounded-lg border border-border p-3">
+          <Text class="text-xs leading-5 text-muted-foreground">{t("settings.tools.fetchHint")}</Text>
+        <View class="flex-row flex-wrap gap-3">
+          <View class="min-w-40 flex-1 gap-1">
+            <Text class="text-[13px] font-medium">{t("settings.tools.fetchTimeout")}</Text>
+            <Select testID="fetch-timeout" accessibilityLabel={t("settings.tools.fetchTimeoutLabel")} value={fetchSettings().timeoutSeconds} items={["5", "10", "15", "20"].map((value) => ({ value, title: t("settings.tools.seconds", { value }) }))} disabled={!ready() || loading() || !!saving()}
+              onChange={({ value }) => { if (value === "5" || value === "10" || value === "15" || value === "20") void updateFetchSetting("timeoutSeconds", value); }}
+              trigger={<View testID="fetch-timeout" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{t("settings.tools.seconds", { value: fetchSettings().timeoutSeconds })}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
+          </View>
+          <View class="min-w-40 flex-1 gap-1">
+            <Text class="text-[13px] font-medium">{t("settings.tools.maxChars")}</Text>
+            <Select testID="fetch-max-chars" accessibilityLabel={t("settings.tools.maxCharsLabel")} value={fetchSettings().maxChars} items={["4000", "8000", "12000", "20000"].map((value) => ({ value, title: t("settings.tools.characters", { value: Number(value).toLocaleString(locale()) }) }))} disabled={!ready() || loading() || !!saving()}
+              onChange={({ value }) => { if (value === "4000" || value === "8000" || value === "12000" || value === "20000") void updateFetchSetting("maxChars", value); }}
+              trigger={<View testID="fetch-max-chars" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{t("settings.tools.characters", { value: Number(fetchSettings().maxChars).toLocaleString(locale()) })}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
+          </View>
+        </View>
+      </View>}
+      {props.detailToolId === "oint_code_index" && <View testID="builtin-tool-code-index-options" class="gap-3 rounded-lg border border-border p-3">
+        <Text class="text-xs leading-5 text-muted-foreground">{t("settings.tools.codeIndexHint")}</Text>
+        <View class="min-w-40 gap-1">
+          <Text class="text-[13px] font-medium">{t("settings.tools.codeIndexMaxChars")}</Text>
+          <Select testID="code-index-max-chars" accessibilityLabel={t("settings.tools.codeIndexMaxCharsLabel")} value={codeIndexSettings().maxChars} items={["4000", "6000", "10000", "16000", "24000", "30000"].map((value) => ({ value, title: t("settings.tools.characters", { value: Number(value).toLocaleString(locale()) }) }))} disabled={!ready() || loading() || !!saving()}
+            onChange={({ value }) => { if (value === "4000" || value === "6000" || value === "10000" || value === "16000" || value === "24000" || value === "30000") void updateCodeIndexSetting("maxChars", value); }}
+            trigger={<View testID="code-index-max-chars" class={FIELD + " flex-row items-center gap-2"}><Text class="flex-1 text-[13px]">{t("settings.tools.characters", { value: Number(codeIndexSettings().maxChars).toLocaleString(locale()) })}</Text><Icon name="chevronDown" size={13} /></View>} popupClass={MENU} itemClass={MENU_ITEM} />
+        </View>
+      </View>}
+      </View>}
+      {props.detailToolId === "oint_todo" && <View testID="builtin-tool-checkpoint-options" class="flex-row items-center gap-4 rounded-lg border border-border p-4">
+        <Text class="min-w-0 flex-1 text-sm font-medium">{t("settings.tools.checkpoint.label")}</Text>
+        <Switch testID="toggle-builtin-tool-oint_checkpoint" accessibilityLabel={t("settings.tools.checkpoint.label")}
+          checked={states().oint_checkpoint} disabled={!ready() || loading() || !!saving()}
+          class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB}
+          onChange={({ checked }) => { void toggle("oint_checkpoint", checked); }} />
+      </View>}
+      {!!error() && <Text role="alert" class="text-sm leading-6 text-destructive">{error()}</Text>}
+    </View>
+  </ToolDefinitionPage>;
+
+  return <View class="gap-5">
+    {TOOL_GROUPS.map((group) => <View testID={"builtin-tool-group-" + group.id} class="gap-2">
+      <Text testID={"settings-tools-group-" + group.id} class="text-xs text-muted-foreground">{t(group.label)}</Text>
+      <View class="gap-2.5">
+        {TOOLS.filter((tool) => tool.group === group.id).map((tool) => <View
+          testID={"builtin-tool-" + tool.id} role="button" focusable
+          accessibilityLabel={t(tool.label)}
+          class="flex-row items-center gap-3 rounded-xl bg-card px-4 py-3 hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring/60"
+          onPress={() => {
+            if (props.onOpenToolDetails) props.onOpenToolDetails(tool.id);
+            else { editing.set(tool.id); Window.get("builtin-tool-details-local")?.show(); Window.get("builtin-tool-details-local")?.focus(); }
+          }}>
+          <Icon name={tool.icon} size={22} class="text-muted-foreground" />
+          <View class="min-w-0 flex-1 gap-1">
+            <Text class="text-sm font-medium">{t(tool.label)}</Text>
+            <Text testID={"builtin-tool-name-" + tool.id} class="text-xs text-muted-foreground">{tool.id}</Text>
+          </View>
+          <View onTouchStart={(event) => event.stopPropagation()}>
+            <Switch testID={"toggle-builtin-tool-" + tool.id}
+              accessibilityLabel={t("settings.tools.toggleLabel", { name: t(tool.label) })}
+              accessibilityHint={t("settings.tools.toggleHint")} checked={states()[tool.id]}
+              disabled={!ready() || loading() || !!saving()} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB}
+              onChange={({ checked }) => { void toggle(tool.id, checked); }} />
+          </View>
+        </View>)}
+      </View>
+    </View>)}
+    {!!error() && <View class="flex-row items-center gap-2"><Text role="alert" class="min-w-0 flex-1 text-sm text-destructive">{error()}</Text><Button class={OUTLINE_BUTTON} disabled={loading() || !!saving()} onPress={() => { void load(); }}>{t("settings.tools.retry")}</Button></View>}
+    {!props.onOpenToolDetails && <Window id="builtin-tool-details-local" title={editing()}
+      kind="normal" open={!!editing()} defaultSize={{ width: 960, height: 720 }} minSize={{ width: 680, height: 500 }}
+      defaultPosition="parentCenter" restoreBounds titleBar={{ style: "hidden", height: 44, controls: "app" }}
+      onClosePress={() => editing.set("")} onOpenChange={({ open }) => { if (!open) editing.set(""); }}>
+      {!!editing() && <BuiltinToolDetailsPage toolId={editing() as ToolId} actions={props.actions} />}
+    </Window>}
   </View>;
+}
+
+export function BuiltinToolDetailsPage(props: {
+  toolId: BuiltinToolId;
+  actions: BuiltinToolActions;
+  onBack?: () => void;
+  onClose?: () => void;
+}) {
+  return <BuiltinTools actions={props.actions} detailToolId={props.toolId} />;
+}
+
+function ToolDefinitionPage(props: {
+  toolId: BuiltinToolId;
+  actions: Pick<BuiltinToolActions, "builtinToolDefinition">;
+  children?: JSX.Element;
+}) {
+  const definition = signal<Record<string, unknown> | null>(null);
+  const loading = signal(true);
+  const error = signal("");
+  const tab = signal<"definition" | "configuration">("definition");
+  let request = 0;
+  let disposed = false;
+  cleanup(() => { disposed = true; request++; });
+
+  const load = async (toolId: BuiltinToolId, token: number) => {
+    loading.set(true);
+    definition.set(null);
+    error.set("");
+    try {
+      const value = await props.actions.builtinToolDefinition(toolId);
+      if (disposed || token !== request) return;
+      if (!value || typeof value !== "object" || value.name !== toolId) throw new Error(t("settings.tools.definitionFailed"));
+      definition.set(value);
+    } catch (reason) {
+      if (!disposed && token === request) error.set(message(reason));
+    } finally {
+      if (!disposed && token === request) loading.set(false);
+    }
+  };
+
+  effect(() => {
+    const toolId = props.toolId;
+    const token = ++request;
+    queueMicrotask(() => {
+      if (disposed || token !== request) return;
+      tab.set("definition");
+      void load(toolId, token);
+    });
+  });
+
+  const label = () => {
+    const tool = TOOLS.find(({ id }) => id === props.toolId);
+    return tool ? t(tool.label) : props.toolId;
+  };
+  const hasConfiguration = () => props.toolId === "oint_search" || props.toolId === "oint_fetch" || props.toolId === "oint_code_index" || props.toolId === "oint_todo";
+  const raw = () => definition() ? JSON.stringify(definition(), null, 2) : "";
+  const document = () => ({ blocks: [{ type: "codeBlock" as const, language: "json", code: raw(), wrap: true }] });
+
+  return <WindowPage testID="builtin-tool-details-page" title={label()} windowControls>
+    <View class="h-10 shrink-0 flex-row items-center gap-3 border-b border-border px-4">
+      <Tabs class="min-w-0 flex-1 flex-row gap-1" accessibilityLabel={label()}>
+        <Tab testID="builtin-tool-tab-definition" selected={tab() === "definition"} onPress={() => tab.set("definition")}
+          class="h-8 items-center justify-center rounded-md px-3 text-[13px] text-muted-foreground hover:bg-hover selected:bg-card selected:text-foreground"><Text class="text-[13px]">{t("settings.tools.definition")}</Text></Tab>
+        {hasConfiguration() && <Tab testID="builtin-tool-tab-configuration" selected={tab() === "configuration"} onPress={() => tab.set("configuration")}
+          class="h-8 items-center justify-center rounded-md px-3 text-[13px] text-muted-foreground hover:bg-hover selected:bg-card selected:text-foreground"><Text class="text-[13px]">{t("settings.tools.configuration")}</Text></Tab>}
+      </Tabs>
+      {tab() === "definition" && <CopyButton testID="builtin-tool-copy-definition" value={raw()} size="sm" />}
+    </View>
+    <If when={tab() === "definition"} else={<Scroll testID="builtin-tool-configuration" class="min-h-0 flex-1" contentClass="p-4">{props.children}</Scroll>}>
+      <Scroll testID="builtin-tool-definition" class="min-h-0 flex-1" contentClass="px-5 py-4">
+        <If when={loading()} else={<If when={!!error()} else={<TextView testID="builtin-tool-definition-content"
+          document={document()} selectable codeBlockLanguageLabel={false}
+          classes={{ root: "gap-0", codeBlock: "border-0 bg-transparent p-0", codeBlockCode: "font-mono text-[13px] leading-6 text-foreground" }} />}>
+          <View class="items-start gap-3"><Text role="alert" class="text-sm leading-6 text-destructive">{error()}</Text><Button testID="builtin-tool-definition-retry" class={OUTLINE_BUTTON} onPress={() => { void load(props.toolId, ++request); }}>{t("settings.tools.retry")}</Button></View>
+        </If>}>
+          <Text class="text-sm text-muted-foreground">{t("settings.tools.loadingDefinition")}</Text>
+        </If>
+      </Scroll>
+    </If>
+  </WindowPage>;
 }
 
 function readStates(preferences: Preferences): States {
@@ -418,6 +555,7 @@ function readStates(preferences: Preferences): States {
     oint_fetch: values.get(preferenceKey("oint_fetch")) !== "false",
     oint_clock: values.get(preferenceKey("oint_clock")) !== "false",
     oint_sleep: values.get(preferenceKey("oint_sleep")) !== "false",
+    oint_skills: values.get(preferenceKey("oint_skills")) !== "false",
     oint_checkpoint: values.get(preferenceKey("oint_checkpoint")) !== "false",
     oint_delegate: values.get(preferenceKey("oint_delegate")) !== "false",
     oint_todo: values.get(preferenceKey("oint_todo")) !== "false",

@@ -1231,15 +1231,27 @@ function kindFor(name: string, input: unknown, output: unknown, shell: ToolPrese
   return "tool";
 }
 
+function retryStateLabel(status: ToolStatus): string {
+  return status === "completed" ? t("timeline.connectionRetry.resumed")
+    : status === "error" ? t("timeline.connectionRetry.failed")
+      : status === "stopped" ? t("timeline.connectionRetry.cancelled")
+        : status === "running" ? t("timeline.connectionRetry.running")
+          : t("timeline.connectionRetry.waiting");
+}
+
 function titleFor(kind: ToolKind, name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, agentTask: string, rawPath: string, status: ToolStatus, agentMeta?: Record<string, unknown>, structured?: { capabilities?: ToolCapabilities; delegateList?: ToolDelegateList; swarm?: ToolSwarmPresentation; kanban?: ToolKanbanPresentation }): string {
   const item = record(input);
   const file = field(item, "file_path", "filePath", "target_file", "notebook_path", "path", "file");
   const simple = (value: string) => (value.split(/\r?\n/, 1)[0] ?? "").trim().slice(0, 240);
   if (kind === "connection") {
     const attempt = numberField(item, "attempt");
+    const maximum = numberField(item, "maxAttempts") ?? 5;
     const delay = numberField(item, "delaySeconds");
-    const state = status === "completed" ? t("timeline.connectionRetry.resumed") : status === "error" ? t("timeline.connectionRetry.failed") : status === "stopped" ? t("timeline.connectionRetry.cancelled") : t("timeline.connectionRetry.waiting");
-    return simple(text(output)) || [state, attempt ? t("timeline.connectionRetry.attempt", { count: attempt }) : "", delay ? t("timeline.connectionRetry.delay", { seconds: delay }) : ""].filter(Boolean).join(" · ");
+    return [
+      retryStateLabel(status),
+      attempt && attempt > 0 ? t("timeline.connectionRetry.attempt", { count: attempt, max: maximum }) : "",
+      status === "pending" && delay && delay > 0 ? t("timeline.connectionRetry.delay", { seconds: delay }) : "",
+    ].filter(Boolean).join(" · ");
   }
   if (kind === "compaction") return status === "completed" ? t("timeline.compaction.completed") : status === "error" ? t("timeline.compaction.failed") : status === "stopped" ? t("timeline.compaction.stopped") : t("timeline.compaction.running");
   if (kind === "capabilities") {
@@ -1426,7 +1438,10 @@ function createToolPresentation(message: Message): ToolPresentation {
     ? rawPath
     : undefined;
   const kind = kindFor(message.toolName, input, output, shell, diffs, planResult, search, fetch, images, imagePath, toolMeta);
-  const status = statusFor(message, output, shell);
+  // Retry output contains the original failure. Its text must not override the
+  // host's actual pending/running/completed state.
+  const status = statusFor(message, kind === "connection" ? undefined : output, shell);
+  if (kind === "connection") status.label = retryStateLabel(status.status);
   const managed = managedTool(message.toolName);
   const agentValue = managed ? managedOutput(output) : record(resultFields?.tool_use_result) ?? resultFields;
   const member = record(agentValue?.member) ?? (Array.isArray(agentValue?.members) ? record(agentValue.members[0]) : undefined);

@@ -408,3 +408,27 @@ fn codex_dynamic_oint_tools_request_is_forwarded_to_the_host() {
             && input["input"]["action"] == "explore"
     )));
 }
+
+#[test]
+fn codex_oint_skills_request_is_forwarded_to_the_host() {
+    let mut native = protocol_with_bridge();
+    let turn_id = native.turn_id().map(str::to_owned);
+    let output = native
+        .ingest(json!({
+            "id": "skill-call-1",
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "root",
+                "turnId": turn_id,
+                "tool": "oint_skills",
+                "arguments": {"action": "list"}
+            }
+        }))
+        .unwrap();
+
+    assert!(output.events.iter().any(|event| matches!(
+        event,
+        NativeEvent::HostToolRequested { name, input, .. }
+            if name == "oint_skills" && input["action"] == "list"
+    )));
+}

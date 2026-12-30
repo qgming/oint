@@ -49,6 +49,7 @@ impl Protocol {
             || !matches!(
                 name,
                 "oint_tools"
+                    | "oint_skills"
                     | "oint_code_index"
                     | "oint_delegate"
                     | "oint_swarm"

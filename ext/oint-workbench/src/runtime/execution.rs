@@ -5,8 +5,8 @@ const MAX_ATTACHMENT_TEXT_BYTES: usize = oint_core::MAX_MESSAGE_ATTACHMENT_BYTES
 const MAX_TOOL_JSON_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TOOL_JSON_WRAPPERS: usize = 6;
 
-struct TurnPrompt<'a> {
-    text: &'a str,
+struct TurnPrompt {
+    text: String,
     progress: Option<oint_core::SessionProgress>,
     prefix: Option<String>,
 }
@@ -19,6 +19,20 @@ fn parse_swarm_slash_command(text: &str) -> Option<&str> {
         return Some(rest.trim());
     }
     None
+}
+
+fn parse_skill_slash_command(text: &str) -> Option<(&str, &str)> {
+    let command = text.trim().strip_prefix('/')?;
+    let end = command.find(char::is_whitespace).unwrap_or(command.len());
+    let name = &command[..end];
+    if name.is_empty()
+        || !name.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+    {
+        return None;
+    }
+    Some((name, command[end..].trim()))
 }
 
 fn swarm_title_from_task(task: &str) -> Option<String> {
@@ -196,12 +210,12 @@ impl Actor {
         }
     }
 
-    fn turn_prompt<'a>(
+    fn turn_prompt(
         &mut self,
         session: &str,
-        text: &'a str,
+        text: &str,
         before_turn: Option<&str>,
-    ) -> Result<TurnPrompt<'a>, String> {
+    ) -> Result<TurnPrompt, String> {
         let connection = self.connections.get_mut(session).ok_or("会话连接不存在")?;
         connection.recover_output_limit_context(&self.store, session, before_turn)?;
         let access = connection.access.clone();
@@ -210,20 +224,66 @@ impl Actor {
             .then(|| self.store.load_progress(session))
             .transpose()
             .map_err(|error| error.to_string())?;
-        let task = parse_swarm_slash_command(text);
-        let text = if let Some(task) = task {
+        let skills = super::skills::SkillLibrary::open(self.store.data_dir())
+            .map_err(|error| format!("无法读取全局技能库：{error}"))?;
+        let enabled_skills = skills
+            .list_enabled()
+            .map_err(|error| format!("无法枚举全局技能：{error}"))?;
+        let invoked_skill = parse_skill_slash_command(text).and_then(|(name, task)| {
+            enabled_skills
+                .iter()
+                .find(|skill| skill.name.eq_ignore_ascii_case(name))
+                .map(|skill| (skill.name.clone(), task.to_owned()))
+        });
+        let task = invoked_skill
+            .is_none()
+            .then(|| parse_swarm_slash_command(text))
+            .flatten();
+        let mut prompt_text = if let Some(task) = task {
             if !access.enabled("oint_swarm") || self.groups.root_of(session) != session {
                 return Err("当前会话不能启动蜂群，请检查工具开关和协调者权限。".into());
             }
             self.activate_swarm_coordinator(session, swarm_title_from_task(task).as_deref())?;
             if task.is_empty() {
-                "已通过 /swarm 启用蜂群协调。请确认就绪，等待具体任务。"
+                "已通过 /swarm 启用蜂群协调。请确认就绪，等待具体任务。".to_owned()
             } else {
-                task
+                task.to_owned()
             }
         } else {
-            text
+            text.to_owned()
         };
+        let invoked_skill_prefix = if let Some((name, skill_task)) = &invoked_skill {
+            let document = skills
+                .read(name)
+                .map_err(|error| format!("无法加载技能「{name}」：{error}"))?;
+            prompt_text = if skill_task.is_empty() {
+                "结合当前会话上下文继续工作。".into()
+            } else {
+                skill_task.clone()
+            };
+            Some(format!(
+                "[Oint 全局技能：{}]\n\n{}\n\n[配套资源]\n{}\n\n用户已明确选择此技能。请按照技能内容处理用户任务，需要配套文件时使用 oint_tools 的 skills 组读取。",
+                document.skill.name,
+                document.content,
+                if document.skill.files.is_empty() {
+                    "无配套文件。".to_owned()
+                } else {
+                    document.skill.files.join("\n")
+                }
+            ))
+        } else {
+            None
+        };
+        let discovery = (!enabled_skills.is_empty()).then(|| {
+            let entries = enabled_skills
+                .iter()
+                .map(|skill| format!("- {}: {}", skill.name, skill.description))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "<oint_skills>以下全局技能可用于当前会话。根据任务选择相关技能，并通过 oint_tools 的 skills 组读取 SKILL.md 与需要的配套文件。用户也可以通过 /技能名 明确指定。\n{entries}</oint_skills>"
+            )
+        });
         let index = access
             .enabled("oint_code_index")
             .then(|| self.code_index.prompt_prefix(&self.store, session))
@@ -233,18 +293,25 @@ impl Actor {
             .then(|| self.kanban_prompt_prefix(session))
             .flatten();
         let swarm = self.swarm_prompt_prefix(session, &access);
-        let recommendation = if task.is_none() {
-            access.recommend(text, index.is_some())
+        let recommendation = if task.is_none() && invoked_skill.is_none() {
+            access.recommend(&prompt_text, index.is_some())
         } else {
             None
         };
-        let prefix = [kanban, swarm, index, recommendation]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let prefix = [
+            kanban,
+            swarm,
+            index,
+            discovery,
+            invoked_skill_prefix,
+            recommendation,
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n\n");
         Ok(TurnPrompt {
-            text,
+            text: prompt_text,
             progress,
             prefix: (!prefix.is_empty()).then_some(prefix),
         })
@@ -280,7 +347,7 @@ impl Actor {
             .get(session)
             .ok_or("附件准备连接不存在")?
             .validate_prompt(
-                prompt.text,
+                &prompt.text,
                 prompt_attachments,
                 prompt.progress.as_ref(),
                 prompt.prefix.as_deref(),
@@ -307,7 +374,7 @@ impl Actor {
             .ok_or("附件准备连接不存在")?
             .begin(
                 &turn.id,
-                prompt.text,
+                &prompt.text,
                 prompt_attachments,
                 prompt.progress.as_ref(),
                 prompt.prefix.as_deref(),
@@ -367,7 +434,7 @@ impl Actor {
                 .ok_or("会话连接不存在")?
                 .begin(
                     &id,
-                    prompt.text,
+                    &prompt.text,
                     &[],
                     prompt.progress.as_ref(),
                     prompt.prefix.as_deref(),
@@ -508,6 +575,13 @@ impl Actor {
             let mut buffered = Vec::new();
             let mut failure = None;
             for frame_index in 0..64 {
+                if self
+                    .connections
+                    .get(&session)
+                    .is_some_and(|connection| connection.retry_deadline().is_some())
+                {
+                    break;
+                }
                 if frame_index > 0 && started.elapsed() >= Duration::from_millis(2) {
                     break;
                 }
@@ -548,7 +622,16 @@ impl Actor {
                 match event {
                     Ok(ProcessEvent::Frame(value)) => {
                         if let Err(error) = self.frame(&session, value, &mut buffered) {
-                            if self.connections[&session].retrying() {
+                            if !buffered.is_empty()
+                                && let Err(store_error) =
+                                    self.events(&session, std::mem::take(&mut buffered))
+                            {
+                                failure = Some(store_error);
+                            } else if !self.has_active_native_tools(&session)
+                                && connection::retry::is_retryable_failure(&error)
+                                && (self.connections[&session].retrying()
+                                    || self.connections[&session].can_recover_active_turn())
+                            {
                                 self.retry_failed_connection(&session, &error);
                             } else {
                                 failure = Some(error);
@@ -557,9 +640,28 @@ impl Actor {
                         }
                     }
                     Ok(ProcessEvent::Exited { .. } | ProcessEvent::StdoutClosed) => {
-                        if self.connections[&session].retrying() {
-                            let diagnostic = self.connections[&session].process.stderr_tail();
+                        if !buffered.is_empty()
+                            && let Err(error) = self.events(&session, std::mem::take(&mut buffered))
+                        {
+                            failure = Some(error);
+                            break;
+                        }
+                        let diagnostic = self.connections[&session].process.stderr_tail();
+                        if self.connections[&session].retrying()
+                            && !self.has_active_native_tools(&session)
+                        {
                             self.retry_failed_connection(&session, &diagnostic);
+                            break;
+                        }
+                        if self.connections[&session].can_recover_active_turn()
+                            && !self.has_active_native_tools(&session)
+                        {
+                            let detail = if diagnostic.trim().is_empty() {
+                                "CLI 连接意外关闭，正在恢复原 Agent 会话。"
+                            } else {
+                                &diagnostic
+                            };
+                            self.retry_failed_connection(&session, detail);
                             break;
                         }
                         if let Err(error) = self
@@ -570,19 +672,6 @@ impl Actor {
                             .dispose()
                         {
                             failure = Some(format!("CLI 连接关闭，回收进程失败：{error}"));
-                            break;
-                        }
-                        let diagnostic = self.connections[&session].process.stderr_tail();
-                        if let Some(connection) = self.connections.get_mut(&session)
-                            && connection.can_recover_active_turn()
-                            && let Some(attempt) = connection.schedule_retry(Instant::now())
-                        {
-                            let _ = connection;
-                            self.start_retry_tool(
-                                &session,
-                                &attempt,
-                                "连接中断，等待后恢复原 Agent 会话。",
-                            );
                             break;
                         }
                         match self
@@ -635,35 +724,55 @@ impl Actor {
     }
 
     pub(in crate::runtime) fn retry_failed_connection(&mut self, session: &str, detail: &str) {
+        if let Err(error) = self.recover_connection(session, detail) {
+            self.fail(session, error);
+        }
+    }
+
+    fn recover_connection(&mut self, session: &str, detail: &str) -> Result<(), String> {
+        if connection::retry::is_permanent_failure(detail) {
+            return Err(detail.to_owned());
+        }
+        if self.has_active_native_tools(session) {
+            return Err(format!(
+                "{detail}；存在结果尚未确认的工具调用，未自动重放。"
+            ));
+        }
         let attempt = self
             .connections
             .get(session)
             .and_then(Connection::current_retry_attempt);
-        let Some(attempt) = attempt else {
-            self.fail(session, detail.to_owned());
-            return;
-        };
-        let Some(connection) = self.connections.get_mut(session) else {
-            return;
-        };
+        if let Some(attempt) = attempt {
+            self.update_retry_tool(session, &attempt.call_id, "error", detail)?;
+        }
+        let connection = self.connections.get_mut(session).ok_or("重试连接不存在")?;
         connection.pending = None;
         connection.deadline = None;
-        if let Err(error) = connection.process.dispose() {
-            self.fail(session, format!("{detail}，进程回收失败：{error}"));
-            return;
+        connection
+            .process
+            .dispose()
+            .map_err(|error| format!("{detail}，进程回收失败：{error}"))?;
+        connection.broken = true;
+        if let Some(bridge) = &mut connection.bridge {
+            bridge.close();
         }
         let next = connection.schedule_retry(Instant::now());
         let _ = connection;
-        self.update_retry_tool(session, &attempt.call_id, "error", detail);
         if let Some(next) = next {
             let output = format!(
-                "第 {} 次恢复未完成。{} 秒后再次尝试。",
-                attempt.number,
-                next.delay.as_secs()
+                "第 {}/{} 次自动重试将在 {} 秒后恢复原 Agent 会话。详情：{}",
+                next.number,
+                connection::retry::MAX_ATTEMPTS,
+                next.delay.as_secs(),
+                detail
             );
-            self.start_retry_tool(session, &next, &output);
+            self.start_retry_tool(session, &next, &output)?;
+            Ok(())
         } else {
-            self.fail(session, format!("自动恢复失败，已尝试 5 次。{detail}"));
+            Err(format!(
+                "自动恢复失败，已尝试 {} 次。{detail}",
+                connection::retry::MAX_ATTEMPTS
+            ))
         }
     }
 
@@ -683,39 +792,36 @@ impl Actor {
         else {
             return;
         };
+        let output = format!(
+            "正在恢复 Agent 会话，第 {}/{} 次尝试。",
+            attempt.number,
+            connection::retry::MAX_ATTEMPTS
+        );
+        if let Err(error) = self.update_retry_tool(session, &attempt.call_id, "running", &output) {
+            self.fail(session, error);
+            return;
+        }
         let result = self
             .connections
             .get_mut(session)
             .ok_or_else(|| "重试连接不存在".to_owned())
             .and_then(Connection::restart_native_and_continue);
         if let Err(error) = result {
-            let retry = self
-                .connections
-                .get_mut(session)
-                .and_then(|connection| connection.schedule_retry(Instant::now()));
-            if let Some(next) = retry {
-                let output = format!(
-                    "第 {} 次连接尝试未能启动。{} 秒后重试。详情：{}",
-                    attempt.number,
-                    next.delay.as_secs(),
-                    error
-                );
-                self.update_retry_tool(session, &attempt.call_id, "error", &error);
-                self.start_retry_tool(session, &next, &output);
-            } else {
-                self.update_retry_tool(session, &attempt.call_id, "error", &error);
-                self.fail(session, format!("自动恢复失败，已尝试 5 次。{error}"));
-            }
+            self.retry_failed_connection(session, &error);
         } else {
             if let Some(connection) = self.connections.get(session) {
                 self.track_process(&connection.process);
             }
-            let output = format!("正在恢复 Agent 会话，第 {} 次尝试。", attempt.number);
-            self.update_retry_tool(session, &attempt.call_id, "running", &output);
         }
     }
 
-    fn update_retry_tool(&mut self, session: &str, call_id: &str, status: &str, output: &str) {
+    fn update_retry_tool(
+        &mut self,
+        session: &str,
+        call_id: &str,
+        status: &str,
+        output: &str,
+    ) -> Result<(), String> {
         let event = NativeEvent::ToolUpdate {
             call_id: call_id.to_owned(),
             name: Some("connection_retry".into()),
@@ -725,7 +831,8 @@ impl Actor {
             append_output: false,
             meta: None,
         };
-        let _ = self.events(session, vec![event]);
+        self.events(session, vec![event])
+            .map_err(|error| format!("保存自动重试状态失败：{error}"))
     }
 
     fn start_retry_tool(
@@ -733,17 +840,18 @@ impl Actor {
         session: &str,
         attempt: &connection::retry::RetryAttempt,
         output: &str,
-    ) {
+    ) -> Result<(), String> {
         let event = NativeEvent::ToolUpdate {
             call_id: attempt.call_id.clone(),
             name: Some("connection_retry".into()),
-            input: Some(serde_json::json!({"attempt":attempt.number,"delaySeconds":attempt.delay.as_secs()}).to_string()),
+            input: Some(serde_json::json!({"attempt":attempt.number,"maxAttempts":connection::retry::MAX_ATTEMPTS,"delaySeconds":attempt.delay.as_secs()}).to_string()),
             output: Some(output.to_owned()),
-            status: "running".into(),
+            status: "pending".into(),
             append_output: false,
             meta: None,
         };
-        let _ = self.events(session, vec![event]);
+        self.events(session, vec![event])
+            .map_err(|error| format!("保存自动重试状态失败：{error}"))
     }
     fn frame(
         &mut self,
@@ -796,21 +904,6 @@ impl Actor {
             .get_mut(session)
             .ok_or("会话连接已关闭")?
             .dispatch_pending()?;
-        let retry_completion = self
-            .connections
-            .get_mut(session)
-            .and_then(Connection::take_retry_completion);
-        if let Some(attempt) = retry_completion {
-            self.update_retry_tool(
-                session,
-                &attempt.call_id,
-                "completed",
-                &format!(
-                    "已恢复原 Agent 会话并继续执行（第 {} 次尝试）。",
-                    attempt.number
-                ),
-            );
-        }
         // Sending the pending prompt succeeded; boundary cleanup is retried by
         // later frames if the store is temporarily unavailable.
         let _ = self.complete_context_handoff(session);
@@ -989,6 +1082,28 @@ fn synthesize_managed_tool_meta(
 
 impl Actor {
     pub(super) fn events(&mut self, session: &str, events: Vec<NativeEvent>) -> Result<(), String> {
+        if !self.has_active_native_tools(session)
+            && self.connections.get(session).is_some_and(Connection::can_recover_active_turn)
+            && let Some(index) = events.iter().position(|event| matches!(event,
+                NativeEvent::TurnCompleted { status: oint_cli::TurnStatus::Error | oint_cli::TurnStatus::Interrupted, detail: Some(detail) }
+                    if connection::retry::is_retryable_failure(detail)
+            ))
+        {
+            let mut preceding = events;
+            let terminal = preceding.split_off(index);
+            // Keep text and completed tools that arrived before the failure.
+            // Approval/host-tool events can also change recovery eligibility.
+            self.events(session, preceding)?;
+            if self.has_active_native_tools(session) || !self.connections.get(session).is_some_and(Connection::can_recover_active_turn) {
+                return self.events(session, terminal);
+            }
+            let NativeEvent::TurnCompleted { detail: Some(detail), .. } = &terminal[0] else {
+                unreachable!("retry candidate was matched above")
+            };
+            // Do not finish the workbench turn or publish a final error while
+            // there is another bounded recovery attempt available.
+            return self.recover_connection(session, detail);
+        }
         let events = super::stream::coalesce(events);
         let (events, host_tools) = super::native_tools::take_host_tools(events);
         let connection = self.connections.get_mut(session).ok_or("连接不存在")?;
@@ -1302,6 +1417,35 @@ impl Actor {
                         }
                         NativeEvent::TurnCompleted { status, detail } => {
                             use oint_cli::TurnStatus as NativeStatus;
+                            if let Some(attempt) = connection.current_retry_attempt() {
+                                let (tool_status, output) = match status {
+                                    NativeStatus::Completed => {
+                                        ("completed", "原 Agent 会话已恢复，任务已继续完成。")
+                                    }
+                                    NativeStatus::Cancelled => ("stopped", "用户取消了自动恢复。"),
+                                    _ => (
+                                        "error",
+                                        detail.as_deref().unwrap_or("恢复后的 Agent 执行失败。"),
+                                    ),
+                                };
+                                let updated = self
+                                    .store
+                                    .apply_timeline_events_tracking(
+                                        turn?,
+                                        &[oint_core::TimelineEvent::Tool(oint_core::ToolUpdate {
+                                            call_id: &attempt.call_id,
+                                            name: Some("connection_retry"),
+                                            input: None,
+                                            output: Some(output),
+                                            status: Some(tool_status),
+                                            append_output: false,
+                                            meta: None,
+                                        })],
+                                    )
+                                    .map_err(|error| format!("保存自动重试状态失败：{error}"))?;
+                                mutated_sequences.extend(updated);
+                                content_changed = true;
+                            }
                             let terminal = match status {
                                 NativeStatus::Completed => TurnStatus::Completed,
                                 NativeStatus::Cancelled => TurnStatus::Cancelled,
@@ -1318,6 +1462,7 @@ impl Actor {
                             self.store
                                 .finish_turn(turn?, terminal)
                                 .map_err(|error| error.to_string())?;
+                            connection.finish_retry();
                             if matches!(terminal, TurnStatus::Failed | TurnStatus::Interrupted) {
                                 self.failures.insert(
                                     session.into(),
@@ -1370,12 +1515,21 @@ impl Actor {
         Ok(())
     }
     pub(super) fn fail(&mut self, session: &str, mut error: String) {
+        if let Some(attempt) = self
+            .connections
+            .get(session)
+            .and_then(Connection::current_retry_attempt)
+            && let Err(reason) = self.update_retry_tool(session, &attempt.call_id, "error", &error)
+        {
+            error.push_str(&format!("；{reason}"));
+        }
         self.wake_session_tools(session, "interrupted");
         self.fail_attachment_start(session, "CLI 连接失败，附件尚未发送");
         if let Err(reason) = self.groups.interrupt_native(&self.store, session) {
             error.push_str(&format!("；保存原生子智能体状态失败: {reason}"));
         }
         let turn = if let Some(connection) = self.connections.get_mut(session) {
+            connection.finish_retry();
             connection.broken = true;
             connection.finish_output_speed();
             self.telemetry
@@ -1427,6 +1581,22 @@ impl Actor {
         let mut errors = Vec::new();
         let sessions: Vec<_> = self.connections.keys().cloned().collect();
         for session in &sessions {
+            if let Some(attempt) = self
+                .connections
+                .get(session)
+                .and_then(Connection::current_retry_attempt)
+                && let Err(error) = self.update_retry_tool(
+                    session,
+                    &attempt.call_id,
+                    "stopped",
+                    "工作台已关闭，自动恢复已停止。",
+                )
+            {
+                errors.push(error);
+            }
+            if let Some(connection) = self.connections.get_mut(session) {
+                connection.finish_retry();
+            }
             self.fail_attachment_start(session, "工作台已关闭，附件尚未发送");
             let turn = self
                 .connections

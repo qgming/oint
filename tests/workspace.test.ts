@@ -104,14 +104,16 @@ test("built-in agent tools group cards under section headings and persist indepe
   await app.press("id:navigation-settings");
   await app.press("id:settings-tab-tools");
   await app.waitFor("id:toggle-builtin-tool-oint_swarm");
-  expect(app.shows("id:settings-tools-group-swarm")).toBe(true);
-  expect(app.shows("id:settings-tools-group-search")).toBe(true);
-  expect(app.shows("id:settings-tools-group-persistent")).toBe(true);
-  expect(app.shows("id:settings-tools-group-other")).toBe(true);
-  expect(app.texts()).toContain("蜂群模式");
-  expect(app.texts()).toContain("网络搜索");
-  expect(app.texts()).toContain("持续模式");
-  expect(app.texts()).toContain("其他");
+  expect(app.shows("id:settings-tools-group-collaboration")).toBe(true);
+  expect(app.shows("id:settings-tools-group-resources")).toBe(true);
+  expect(app.shows("id:settings-tools-group-progress")).toBe(true);
+  expect(app.shows("id:settings-tools-group-runtime")).toBe(true);
+  expect(app.texts()).toContain("协作");
+  expect(app.texts()).toContain("资料");
+  expect(app.texts()).toContain("任务与进度");
+  expect(app.texts()).toContain("运行");
+  expect(app.texts()).toContain("oint_swarm");
+  expect(app.texts()).toContain("oint_skills");
   expect(app.accessibility("id:toggle-builtin-tool-oint_swarm")?.checked).toBe("true");
   expect(app.accessibility("id:toggle-builtin-tool-oint_board_post")?.checked).toBe("true");
   expect(app.accessibility("id:toggle-builtin-tool-oint_board_read")?.checked).toBe("true");
@@ -121,29 +123,55 @@ test("built-in agent tools group cards under section headings and persist indepe
   await app.waitUntil(() => model.preferences.get("builtinTool.oint_delegate") === "false");
   expect(app.accessibility("id:toggle-builtin-tool-oint_delegate")?.checked).toBe("false");
   expect(model.preferences.get("builtinTool.oint_swarm")).toBeUndefined();
+  expect(app.window("builtin-tool-details").state()).toBe(null);
+  await app.press("id:toggle-builtin-tool-oint_skills");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_skills") === "false");
+  expect(app.window("builtin-tool-details").state()).toBe(null);
 });
 
-test("built-in tool settings show details and edit automatic-call switches", async () => {
+test("built-in tool cards open a separate detail window", async () => {
   const { app, model } = await openApp();
   await app.press("id:navigation-settings");
   await app.press("id:settings-tab-tools");
-  await app.press("id:settings-builtin-tool-oint_delegate");
-  await app.waitFor("id:builtin-tool-settings-oint_delegate");
-  expect(app.texts()).toContain("派遣独立子智能体并继续发送任务");
-  expect(app.texts()).toContain("允许 Agent 自动调用");
-  await app.press("id:toggle-builtin-tool-settings-oint_delegate");
-  await app.waitUntil(() => model.preferences.get("builtinTool.oint_delegate") === "false");
-  expect(app.accessibility("id:toggle-builtin-tool-oint_delegate")?.checked).toBe("false");
+  await app.press("id:builtin-tool-oint_delegate");
+  await app.waitFor("id:builtin-tool-details-page");
+  expect(app.windowIds()).toContain("builtin-tool-details");
+  await app.waitFor("id:builtin-tool-definition-content");
+  expect(model.toolDefinitionRequests).toContain("oint_delegate");
+  const displayed = app.texts().join("\n");
+  expect(displayed).toContain("Original Agent definition for oint_delegate.");
+  expect(displayed).toContain("inputSchema");
+  expect(displayed).toContain("oint_tools");
+  expect(app.layout("id:builtin-tool-definition")!.height).toBeGreaterThan(200);
+  await app.window("builtin-tool-details").pressClose();
+  await app.waitUntil(() => app.window("builtin-tool-details").state() === null);
+  expect(app.window("settings").state()).not.toBe(null);
+});
+
+test("built-in tool switches refresh external preference changes without opening a detail window", async () => {
+  const { app, model, changed } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-tools");
+  await app.waitUntil(() => app.accessibility("id:toggle-builtin-tool-oint_skills")?.disabled === false);
+  model.preferences.set("builtinTool.oint_skills", "false");
+  changed("preferences");
+  await app.waitUntil(() => app.accessibility("id:toggle-builtin-tool-oint_skills")?.checked === "false");
+  expect(app.window("builtin-tool-details").state()).toBe(null);
+  await app.press("id:toggle-builtin-tool-oint_skills");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_skills") === "true");
+  expect(app.accessibility("id:toggle-builtin-tool-oint_skills")?.checked).toBe("true");
 });
 
 test("built-in web search settings persist free sources, language and timeout", async () => {
   const { app, model } = await openApp();
   await app.press("id:navigation-settings");
   await app.press("id:settings-tab-tools");
-  await app.waitFor("id:settings-builtin-tool-oint_search");
+  await app.waitFor("id:builtin-tool-oint_search");
   expect(app.accessibility("id:toggle-builtin-tool-oint_search")?.checked).toBe("true");
-  await app.press("id:settings-builtin-tool-oint_search");
-  await app.waitFor("id:builtin-tool-settings-oint_search");
+  await app.press("id:builtin-tool-oint_search");
+  await app.waitFor("id:builtin-tool-details-page");
+  await app.press("id:builtin-tool-tab-configuration");
+  await app.waitFor("id:builtin-tool-parameters");
   expect(app.texts().some((text) => text.includes("API 来源默认不启用"))).toBe(true);
   expect(app.accessibility("id:toggle-search-source-bing")?.checked).toBe("true");
   expect(app.accessibility("id:toggle-search-source-baidu")?.checked).toBe("true");
@@ -161,12 +189,51 @@ test("built-in web search settings persist free sources, language and timeout", 
   await app.waitUntil(() => model.preferences.get("builtinTool.oint_search.timeoutSeconds") === "15");
 });
 
+test("tool definitions retry failures and refresh when a detail window is reused", async () => {
+  const { app, model } = await openApp((model) => { model.toolDefinitionError = "Definition is temporarily unavailable."; });
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-tools");
+  await app.press("id:builtin-tool-oint_skills");
+  await app.waitFor("id:builtin-tool-definition-retry");
+  expect(app.texts().join("\n")).toContain("Definition is temporarily unavailable.");
+  model.toolDefinitionError = "";
+  await app.press("id:builtin-tool-definition-retry");
+  await app.waitFor("id:builtin-tool-definition-content");
+  expect(app.texts("id:builtin-tool-definition-content").join("\n")).toContain("Original Agent definition for oint_skills.");
+
+  await app.press("id:builtin-tool-oint_search");
+  await app.waitUntil(() => app.texts("id:builtin-tool-definition-content").join("\n").includes("Original Agent definition for oint_search."));
+  await app.press("id:builtin-tool-tab-configuration");
+  await app.waitFor("id:builtin-tool-search-options");
+  await app.press("id:builtin-tool-oint_fetch");
+  await app.waitUntil(() => app.texts("id:builtin-tool-definition-content").join("\n").includes("Original Agent definition for oint_fetch."));
+  expect(app.texts("id:builtin-tool-definition-content").join("\n")).not.toContain("Original Agent definition for oint_search.");
+  await app.press("id:builtin-tool-tab-configuration");
+  await app.waitFor("id:builtin-tool-fetch-options");
+  expect(app.shows("id:builtin-tool-search-options")).toBe(false);
+});
+
+test("progress tool keeps the automatic checkpoint setting and refreshes its definition", async () => {
+  const { app, model } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-tools");
+  expect(app.shows("id:builtin-tool-oint_checkpoint")).toBe(false);
+  await app.press("id:builtin-tool-oint_todo");
+  await app.waitFor("id:builtin-tool-definition-content");
+  await app.press("id:builtin-tool-tab-configuration");
+  await app.waitFor("id:toggle-builtin-tool-oint_checkpoint");
+  await app.press("id:toggle-builtin-tool-oint_checkpoint");
+  await app.waitUntil(() => model.preferences.get("builtinTool.oint_checkpoint") === "false");
+  expect(app.accessibility("id:toggle-builtin-tool-oint_checkpoint")?.checked).toBe("false");
+});
+
 test("paid web search sources stay off until a key is saved and can be removed", async () => {
   const { app, model } = await openApp();
   await app.press("id:navigation-settings");
   await app.press("id:settings-tab-tools");
-  await app.press("id:settings-builtin-tool-oint_search");
-  await app.waitFor("id:builtin-tool-settings-oint_search");
+  await app.press("id:builtin-tool-oint_search");
+  await app.waitFor("id:builtin-tool-details-page");
+  await app.press("id:builtin-tool-tab-configuration");
   expect(app.accessibility("id:toggle-search-source-tavily")?.checked).toBe("false");
   expect(app.accessibility("id:toggle-search-source-anysearch")?.checked).toBe("false");
   await app.type("id:search-key-tavily", "fixture-tavily-key");
@@ -186,10 +253,12 @@ test("built-in web fetch settings persist timeout and content limit", async () =
   const { app, model } = await openApp();
   await app.press("id:navigation-settings");
   await app.press("id:settings-tab-tools");
-  await app.waitFor("id:settings-builtin-tool-oint_fetch");
+  await app.waitFor("id:builtin-tool-oint_fetch");
   expect(app.accessibility("id:toggle-builtin-tool-oint_fetch")?.checked).toBe("true");
-  await app.press("id:settings-builtin-tool-oint_fetch");
-  await app.waitFor("id:builtin-tool-settings-oint_fetch");
+  await app.press("id:builtin-tool-oint_fetch");
+  await app.waitFor("id:builtin-tool-details-page");
+  await app.press("id:builtin-tool-tab-configuration");
+  await app.waitFor("id:builtin-tool-parameters");
   expect(app.texts().some((text) => text.includes("最多跟随 5 次重定向"))).toBe(true);
   await app.press("id:fetch-timeout");
   await app.waitFor("text:15 秒");
@@ -418,7 +487,7 @@ test("attachment menu labels follow language changes without remounting the comp
   await app.press("id:settings-language");
   await app.press("text:English");
   await app.waitUntil(() => model.uiPreferences.get("language") === "en");
-  await app.press("id:settings-close");
+  await app.window("settings").pressClose();
   await app.press("id:composer-attach");
   expect(app.texts()).toContain("Add files");
   expect(app.texts()).toContain("Add images");
@@ -889,7 +958,7 @@ test("CLI settings save default selections and new sessions inherit backend with
   await app.press("id:default-backend");
   await app.press("id:default-backend-option-codex");
   await app.waitUntil(() => model.defaultChanges.length === 1);
-  await app.press("id:settings-close");
+  await app.window("settings").pressClose();
   await createProjectAndSession(app);
   expect(model.overview.sessions[0]).toMatchObject({ backend: "codex", model: "", permissionMode: "ask-for-approval", sessionMode: "default", executionMode: "native" });
   expect(app.texts()).toContain("fixture-model");
@@ -936,7 +1005,7 @@ test("backend path model and enablement edits survive refresh and settings reope
   expect(app.value("id:backend-path-claude")).toBe("C:/fixture/claude.cmd");
   await app.press("id:edit-backend-dialog-claude-cancel");
   expect(model.backendChanges.at(-1)).toEqual({ backend: "claude", enabled: true, path: "C:/fixture/claude.cmd", model: "" });
-  await app.press("id:settings-close");
+  await app.window("settings").pressClose();
   await openCliSettings(app);
   await app.press("id:edit-backend-claude");
   await app.waitFor("id:edit-backend-dialog-claude");
@@ -1081,7 +1150,7 @@ test("selected session configuration remains visible and is never silently rerou
   await openCliSettings(app);
   await app.press("id:refresh-agents");
   await app.waitUntil(() => app.enabled("id:refresh-agents"));
-  await app.press("id:settings-close");
+  await app.window("settings").pressClose();
   expect(model.overview.sessions[0].backend).toBe("codex");
   expect(model.sessionChanges).toHaveLength(changesBeforeRediscovery);
   await app.press("id:session-model");

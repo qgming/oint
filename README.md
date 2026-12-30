@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 1.3.1" src="https://img.shields.io/badge/version-1.3.1-171717?style=flat-square" />
+  <img alt="Version 1.3.2" src="https://img.shields.io/badge/version-1.3.2-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -47,17 +47,18 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 | 对话与模型 | 展示消息、思考、工具执行及错误；从 CLI 查询真实模型、思考选项与 `/` 指令 |
 | Agent CLI | 接入 Claude Code、Codex、Pi、Antigravity、OpenCode 和 Oh My Pi 的原生或 ACP 协议 |
 | 工具与审批 | 关联真实工具调用、权限请求、表单输入和处理结果 |
+| 全局技能 | 默认内置 `grilling` 与 `domain-modeling`；通过 `/` 指定或由 Agent 按需读取，AgentCLI 可用 `oint_skills` 创建和管理用户技能 |
 | 图片与画板 | 全屏预览、复制图片；空白画板和原图标注，导出 PNG 为新附件 |
 | 子智能体与团队 | 展示 CLI 子会话、委派、团队任务与成员消息 |
 | 网络搜索 | 内置 `oint_search`，自研搜索包支持 Bing、百度、搜狗、360 免费来源及 AnySearch、Tavily API 来源 |
 | 网页内容 | 内置 `oint_fetch`，以纯 Rust 版 Webxtract 提取公开网页的 Markdown、纯文本和元数据 |
 | 代码索引 | 内置 `oint_code_index`，基于 SQLite FTS5 与 Tree-sitter AST 为项目提供本地符号检索、大纲、调用图与影响分析 |
 | 文件与 Git | 浏览项目文件、查看 Git 状态与差异（支持并排/统一视图与变更块跳转） |
-| Windows 工作台 | 原生可调整面板、主题、设置及 PTY 终端 |
+| Windows 工作台 | 原生可调整面板、主题、PTY 终端；设置、技能详情与工具详情使用独立窗口及统一自绘标题栏 |
 
 具体 CLI 能力受各 CLI 的当前协议、安装版本和本机认证状态限制。桌面端更新由 NSH 从 GitHub Releases 检查和安装；发布包通过 `v<major>.<minor>.<patch>` tag 构建并发布。普通用户始终检查稳定版。
 
-内置网络搜索与网页读取由 Oint 的 `oint-search` 包实现。默认启用 Bing、百度、搜狗、360 搜索四个免费来源；设置中还可配置 AnySearch、Tavily 等需自行提供 Key 的来源，API 来源默认关闭，并且必须先配置 Key 再手动启用。Key 存入 Windows 凭据管理器，不进入普通偏好设置；具体费用、免费额度、限流和服务条款由上游决定。可在 **设置 → 内置工具 → 网络搜索 → 设置** 中管理来源、选择语言及 5–20 秒超时。搜索返回最多 10 条标题、摘要、链接及来源。
+内置网络搜索与网页读取由 Oint 的 `oint-search` 包实现。默认启用 Bing、百度、搜狗、360 搜索四个免费来源；设置中还可配置 AnySearch、Tavily 等需自行提供 Key 的来源，API 来源默认关闭，并且必须先配置 Key 再手动启用。Key 存入 Windows 凭据管理器，不进入普通偏好设置；具体费用、免费额度、限流和服务条款由上游决定。可在 **设置 → 内置工具** 点击搜索卡片，在详情的**配置**页管理来源、选择语言及 5–20 秒超时。搜索返回最多 10 条标题、摘要、链接及来源。
 
 **网页内容读取**：`oint_fetch` 使用内置的纯 Rust 版 [Webxtract](https://github.com/taehnkim/webxtract) 提取 HTML 正文，无需 Node.js。默认返回 Markdown，可用 `format: "text"` 获取纯文本，或用 `frontmatter: true` 为 Markdown 添加 YAML 元数据。原始纯文本与 Markdown 响应直接读取。仅允许公网 HTTP(S)，最多跟随 5 次重定向，每次都重新校验地址，拒绝本地、内网、保留 IP 和带凭据的 URL。响应上限为 5 MiB，超时和正文长度可在设置中调整。读取时不使用 HTTP 代理；代理网络用户需要 VPN TUN/全局模式。
 
@@ -65,13 +66,15 @@ Oint 是一个面向 Windows 的本地 Agent CLI 工作台。当前新版以 **N
 
 Oint 只有**默认**和**持续**两种会话模式。两者共享 `oint_tools`，按需查看工具参数，不在启动时发送所有详细定义。持续模式额外提供 `oint_clock`（时间与剩余预算）和 `oint_sleep`（可中断等待）。关闭的能力不会列入新连接的工具清单；如果所有公共能力均不可用，公共入口也不发布。
 
-`oint_tools` 支持六组能力：`code`（项目索引）、`web`（搜索与网页读取）、`delegate`（委派）、`swarm`（蜂群与共享消息板）、`kanban`（项目看板）和 `progress`（会话待办）。例如，以下每行都是一次独立调用的参数：
+`oint_tools` 支持七组能力：`code`（项目索引）、`web`（搜索与网页读取）、`skills`（全局技能）、`delegate`（委派）、`swarm`（蜂群与共享消息板）、`kanban`（项目看板）和 `progress`（会话待办）。例如，以下每行都是一次独立调用的参数：
 
 ```jsonl
 {"op":"list"}
 {"op":"describe","group":"swarm"}
+{"op":"describe","group":"skills"}
 {"op":"describe","tool":"oint_code_index","action":"explore"}
 {"op":"call","tool":"oint_code_index","input":{"action":"explore","query":"session lifecycle"}}
+{"op":"call","tool":"oint_skills","input":{"action":"list"}}
 {"op":"call","tool":"oint_todo","input":{"action":"write","items":[{"id":"inspect","content":"检查实现","status":"in_progress"}]}}
 ```
 
@@ -80,6 +83,16 @@ Oint 只有**默认**和**持续**两种会话模式。两者共享 `oint_tools`
 两种模式共用同一份 `oint_todo`。`write` 用 `items` 替换清单（最多 128 项，建议保留原有 ID），`read` 读取进度，`clear` 只清待办。持续模式开启待办和自动检查点时，写入会同步保存恢复快照；可同次传入 `checkpoint` 的 `goal`、`status`、`notes`，也可只更新这些字段。`clear_checkpoint` 只清恢复信息，不删除待办。上下文压缩或重连后按当前清单恢复，不从过期快照还原旧任务。
 
 若升级时旧检查点和待办不一致，先在会话状态面板选择保留哪份清单，再更新进度。只有 Oint 尚无进度记录时，面板才回退到 CLI 原生待办；主动清空后不会重新显示旧计划。
+
+执行中的原生会话发生可恢复的连接中断、网络超时、限流或临时服务错误时，Oint 会先尝试恢复原 Agent 会话。每轮最多自动重试 5 次，等待间隔为 1、2、4、8、16 秒；时间线逐次显示第 N/5 次及真实的等待、执行和完成状态，重试耗尽后才显示最终失败提示。点击停止可取消等待和恢复。权限、鉴权或配置错误，以及存在未决审批或宿主工具的情况不会自动重放。
+
+### 技能与设置
+
+全局技能库跨项目和会话共用，默认启用 `grilling` 和 `domain-modeling`。用户在会话中把技能内容或制作要求交给 AgentCLI，由它通过 `oint_tools` 的 `skills` 组调用 `oint_skills` 新增技能；同一工具还支持列出、读取、更新、启停和删除用户技能。每次读取都访问当前技能库，修改后会刷新已打开的设置页和 `/` 浮层。
+
+**设置 → 技能** 按“内置”和“我的技能”展示卡片，右侧开关控制启停，点击整张卡片打开独立详情窗口。技能详情左侧显示文件目录，右侧渲染 Markdown 文档或查看配套文件；用户技能的 `SKILL.md` 可编辑并保存，内置技能保持只读。
+
+**设置 → 内置工具** 按能力分组显示卡片，名称下方保留 `oint_skills`、`oint_swarm` 等实际调用名称。点击卡片打开独立详情窗口，直接查看提供给 Agent 的原始定义，包括说明、参数 schema 和发现路由，并可复制 JSON；搜索、网页读取与代码索引等已有配置保留在配置页。设置与详情窗口共用自绘标题栏，支持最小化、最大化/还原及关闭。
 
 ## 快速开始
 
@@ -175,8 +188,8 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
 将要发布的代码提交并推送到 GitHub 后，推送一个新的 SemVer Tag：
 
 ```powershell
-git tag -a v1.3.1 -m "Oint 1.3.1"
-git push origin v1.3.1
+git tag -a v1.3.2 -m "Oint 1.3.2"
+git push origin v1.3.2
 ```
 
 `.github/workflows/release.yml` 在 Windows runner 上固定使用 Rust 1.97.0 与 NSH 0.11.1，通过发布准备与打包脚本回归后构建 Windows x64 应用并创建 GitHub Release；完整 Rust 与 NSH 检查由发布前验证和独立 CI 负责：
@@ -214,7 +227,8 @@ NSH updater 根据当前安装版本与清单中的可用基线选择增量补�
 
 ### CLI `/` 指令
 
-- 在消息框开头输入 `/`，打开当前会话 CLI 的指令浮层；支持名称和说明筛选、↑/↓ 选择、Tab/Enter 填入、Esc 关闭，并在中文等组合输入期间暂时隐藏。普通正文和文件路径不会触发。
+- 在消息框开头输入 `/`，打开 Oint 技能与当前会话 CLI 的指令浮层；支持名称和说明筛选、↑/↓ 选择、Tab/Enter 填入、Esc 关闭，并在中文等组合输入期间暂时隐藏。普通正文和文件路径不会触发。
+- 已启用的 Oint 内置技能置顶，之后依次为用户技能、`/swarm` 和 CLI 原生指令。发送 `/grilling 任务` 或 `/domain-modeling 任务` 时，Oint 加载相应技能正文；平常会话提供技能名称与简介，由 Agent 按任务通过 `oint_skills` 读取正文和需要的配套文件。
 - 点击指令只填入草稿，不自动发送；“立即执行”明确发送到当前 CLI 的真实会话执行路径。需要参数的指令先填入，运行中的会话可以将指令排队，不能从浮层中直接打断当前回复。
 - Claude 从初始化与 `commands_changed` 读取目录；Pi 使用 `get_commands`；OpenCode/Antigravity 使用 ACP `available_commands_update`。仅显示协议真实公布的可执行内容，不虚构终端专用指令。
 - Codex 从 `skills/list` 读取技能，在浮层中显示 `/技能名`，实际填入 CLI 原生的 `$技能名`；不将 Codex 终端专用 `/` 命令作为 app-server 指令执行。Magpie 未提供可枚举的指令目录时明确提示限制。

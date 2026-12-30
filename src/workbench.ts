@@ -29,6 +29,8 @@ import {
   type PersistentStatusView,
   type ProjectIndexStatusView,
   type SessionTodoItemView,
+  type SkillView as NativeSkillView,
+  type SkillFileView as NativeSkillFileView,
   type ProjectView,
   type SessionPage as NativeSessionPage,
   type SessionView,
@@ -72,6 +74,8 @@ export type Preferences = PreferenceView[];
 export type PersistentCheckpoint = PersistentCheckpointView;
 export type PersistentStatus = PersistentStatusView;
 export type SessionTodoItem = SessionTodoItemView;
+export type SkillView = NativeSkillView;
+export type SkillFileView = NativeSkillFileView;
 export type KanbanBoard = KanbanBoardView;
 export type KanbanStage = KanbanStageView;
 export type KanbanModule = KanbanModuleView;
@@ -136,6 +140,17 @@ export function backendModels(projectId: string, backend: string, model = "", re
 export function sessionCommands(sessionId: string, refresh = false): Promise<CommandCatalog> {
   return Workbench.sessionCommands(sessionId, refresh);
 }
+export function skills(): Promise<SkillView[]> { return Workbench.skills(); }
+export async function builtinToolDefinition(name: string): Promise<Record<string, unknown>> {
+  return JSON.parse(await Workbench.builtinToolDefinition(name));
+}
+export function readSkill(id: string, path?: string): Promise<SkillFileView> { return Workbench.readSkill(id, path ?? null); }
+export function importSkill(path: string): Promise<SkillView> { return Workbench.importSkill(path); }
+export function createSkill(name: string, description: string, content: string): Promise<SkillView> { return Workbench.createSkill(name, description, content); }
+export function copySkill(id: string, name: string, description: string, content: string): Promise<SkillView> { return Workbench.copySkill(id, name, description, content); }
+export function updateSkill(id: string, name: string, description: string, content: string): Promise<SkillView> { return Workbench.updateSkill(id, name, description, content); }
+export function deleteSkill(id: string): Promise<boolean> { return Workbench.deleteSkill(id); }
+export function setSkillEnabled(id: string, enabled: boolean): Promise<SkillView> { return Workbench.setSkillEnabled(id, enabled); }
 export function configureBackend(backend: string, enabled: boolean, path: string, model: string, launchMode: string, magpieExecutable: string): Promise<AgentCatalog> {
   return Workbench.configureBackend(backend, enabled, path, model, launchMode, magpieExecutable);
 }
@@ -294,8 +309,8 @@ export function renameSession(sessionId: string, title: string): Promise<Session
 export function archiveSession(sessionId: string, archived: boolean): Promise<Session> {
   return Workbench.archiveSession(sessionId, archived);
 }
-export function preferences(): Promise<Preferences> {
-  return preferenceStore.read();
+export function preferences(fresh = false): Promise<Preferences> {
+  return preferenceStore.read(fresh);
 }
 export function setPreference(key: string, value: string): Promise<boolean> {
   return preferenceStore.write(key, value);

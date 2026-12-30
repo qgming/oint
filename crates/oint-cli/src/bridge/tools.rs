@@ -141,6 +141,22 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
             }
         }),
         json!({
+            "name":"oint_skills",
+            "description":"Manage Oint's global skill library. list shows built-in and user skills; read returns SKILL.md or a companion file; create and update write a skill body with a name and description; enable/disable controls availability; delete removes a user skill.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "action":{"type":"string","enum":["list","read","create","update","delete","enable","disable"]},
+                    "id":{"type":"string","minLength":1,"maxLength":64},
+                    "path":{"type":"string","maxLength":1024},
+                    "name":{"type":"string","minLength":1,"maxLength":64},
+                    "description":{"type":"string","minLength":1,"maxLength":1024},
+                    "content":{"type":"string","minLength":1,"maxLength":131072},
+                },
+                "additionalProperties":false
+            }
+        }),
+        json!({
             "name":"oint_delegate",
             "description":delegate_desc,
             "inputSchema":{
@@ -340,6 +356,7 @@ pub fn group_for(tool: &str) -> Option<&'static str> {
         "oint_swarm" | "oint_board_post" | "oint_board_read" => Some("swarm"),
         "oint_kanban" => Some("kanban"),
         "oint_todo" => Some("progress"),
+        "oint_skills" => Some("skills"),
         _ => None,
     }
 }
@@ -418,9 +435,58 @@ pub fn definitions_for_backends(persistent: bool, enabled_backends: &[String]) -
     items
 }
 
+/// The unabridged definitions used by discovery and publication, for the
+/// settings inspector. Disabled tools remain inspectable here.
+pub fn documentation(name: &str, enabled_backends: &[String]) -> Result<Value, String> {
+    let catalog = catalog(true, enabled_backends, &[]);
+    let published = published(true, enabled_backends, &[]);
+    if group_for(name).is_some() {
+        let mut discovery = discover(&catalog, &json!({"op":"describe", "tool":name}))?;
+        let mut entry = discovery["tools"][0].take();
+        entry["router"] = published
+            .into_iter()
+            .find(|tool| tool["name"] == "oint_tools")
+            .ok_or("Oint tool router is unavailable")?;
+        return Ok(entry);
+    }
+    published
+        .into_iter()
+        .find(|tool| tool["name"] == name)
+        .ok_or_else(|| format!("Unknown built-in tool: {name}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_documentation_matches_agent_discovery_and_router() {
+        let backends = vec!["codex".to_owned()];
+        let catalog = catalog(true, &backends, &[]);
+        let published = published(true, &backends, &[]);
+        for definition in &catalog {
+            let name = definition["name"].as_str().unwrap();
+            let inspected = documentation(name, &backends).unwrap();
+            let discovered = discover(&catalog, &json!({"op":"describe","tool":name})).unwrap();
+            assert_eq!(
+                inspected["description"],
+                discovered["tools"][0]["description"]
+            );
+            assert_eq!(inspected["inputSchema"], definition["inputSchema"]);
+            assert_eq!(inspected["example"], discovered["tools"][0]["example"]);
+            assert_eq!(inspected["router"], published[0]);
+        }
+        assert_eq!(
+            documentation("oint_clock", &backends).unwrap(),
+            published[1]
+        );
+        assert_eq!(
+            documentation("oint_sleep", &backends).unwrap(),
+            published[2]
+        );
+        assert!(documentation("missing", &backends).is_err());
+        assert!(documentation("oint_checkpoint", &backends).is_err());
+    }
 
     #[test]
     fn definitions_for_backends_restricts_enums_to_enabled_clis() {
@@ -476,6 +542,7 @@ mod tests {
                 "oint_fetch",
                 "oint_search",
                 "oint_code_index",
+                "oint_skills",
                 "oint_delegate",
                 "oint_swarm",
                 "oint_board_post",
@@ -496,6 +563,7 @@ mod tests {
                 "oint_fetch",
                 "oint_search",
                 "oint_code_index",
+                "oint_skills",
                 "oint_delegate",
                 "oint_swarm",
                 "oint_board_post",

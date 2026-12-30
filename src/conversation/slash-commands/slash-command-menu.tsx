@@ -49,9 +49,12 @@ export function SlashCommandMenu(props: SlashCommandMenuProps) {
         itemClass="group mx-1 rounded-md px-2 py-2 focus:bg-accent hover:bg-hover disabled:opacity-40"
         renderItem={(entry) => {
           const command = () => byName().get(entry.id);
+          const skill = () => command()?.source === "oint-skill";
           return <View testID={"slash-command-" + entry.id} class="min-w-0 gap-0.5">
             <View class="min-w-0 flex-row items-center gap-2">
+              {skill() && <Icon name="sparkles" size={12} class="text-primary" />}
               <Text class="shrink-0 text-xs font-medium">{entry.label}</Text>
+              {skill() && <Text class="rounded bg-primary/10 px-1.5 py-0.5 text-[9px] text-primary">{t("conversation.slash.skill")}</Text>}
               {!!command()?.argumentHint && <Text class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">{command()?.argumentHint}</Text>}
             </View>
             {!!command()?.description && <Text class="line-clamp-2 text-[11px] leading-4 text-muted-foreground">{command()?.description}</Text>}

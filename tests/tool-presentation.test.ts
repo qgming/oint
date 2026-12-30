@@ -719,11 +719,21 @@ test("presents persistent-mode built-in tools across bare and MCP names", () => 
   });
 });
 
-test("presents connection retries with localized attempt and delay details", () => {
-  const waiting = presentTool(tool("connection_retry", { attempt: 3, delaySeconds: 4 }, "网络断开，正在等待重连。", { toolStatus: "running" }));
-  expect(waiting).toMatchObject({ kind: "connection", displayLabel: "连接恢复", title: "网络断开，正在等待重连。", status: "running" });
-  const resumed = presentTool(tool("connection_retry", { attempt: 3, delaySeconds: 4 }, "会话已恢复", { toolStatus: "completed" }));
-  expect(resumed.title).toBe("会话已恢复");
+test("connection retry titles retain attempt limits and actual state while preserving error details", () => {
+  const input = { attempt: 3, maxAttempts: 5, delaySeconds: 4 };
+  const failure = "Temporary error: connection reset; permission denied by upstream proxy.";
+  const waiting = presentTool(tool("connection_retry", input, failure, { toolStatus: "pending" }));
+  expect(waiting).toMatchObject({ kind: "connection", displayLabel: "自动重试", title: "等待自动重试 · 第 3/5 次 · 重试间隔 4 秒", status: "pending", statusLabel: "等待自动重试", outputText: failure });
+  const running = presentTool(tool("connection_retry", input, failure, { toolStatus: "running" }));
+  expect(running).toMatchObject({ title: "正在自动重试 · 第 3/5 次", status: "running", outputText: failure });
+  const resumed = presentTool(tool("connection_retry", input, "会话已恢复", { toolStatus: "completed" }));
+  expect(resumed).toMatchObject({ title: "Agent 会话已恢复 · 第 3/5 次", status: "completed", outputText: "会话已恢复" });
+  const failed = presentTool(tool("connection_retry", input, failure, { toolStatus: "error" }));
+  expect(failed).toMatchObject({ title: "本次重试未完成 · 第 3/5 次", status: "error", outputText: failure });
+  const cancelled = presentTool(tool("connection_retry", input, failure, { toolStatus: "stopped" }));
+  expect(cancelled).toMatchObject({ title: "已取消连接恢复 · 第 3/5 次", status: "stopped" });
+  const legacy = presentTool(tool("connection_retry", { attempt: 1, delaySeconds: 1 }, "正在恢复会话。", { toolStatus: "running" }));
+  expect(legacy.title).toBe("正在自动重试 · 第 1/5 次");
 });
 
 test("presentTool consumes structured ToolMeta for compaction, swarm controls, board fallback, and delivery degradation", () => {

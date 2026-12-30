@@ -106,22 +106,23 @@
       "cliDefault": { "en": "CLI default: %{value}", "zh-CN": "CLI 默认：%{value}" }
     },
     "slash": {
-      "title": { "en": "%{backend} commands", "zh-CN": "%{backend} 指令" },
-      "refreshLabel": { "en": "Refresh CLI commands", "zh-CN": "刷新 CLI 指令" },
-      "refreshHint": { "en": "Reload CLI commands", "zh-CN": "重新读取 CLI 指令" },
-      "closeLabel": { "en": "Close CLI commands", "zh-CN": "关闭 CLI 指令" },
+      "title": { "en": "Skills and %{backend} commands", "zh-CN": "技能与 %{backend} 指令" },
+      "refreshLabel": { "en": "Refresh skills and commands", "zh-CN": "刷新技能与指令" },
+      "refreshHint": { "en": "Reload skills and CLI commands", "zh-CN": "重新读取技能和 CLI 指令" },
+      "closeLabel": { "en": "Close skills and commands", "zh-CN": "关闭技能与指令" },
       "closeHint": { "en": "Close (Esc)", "zh-CN": "关闭（Esc）" },
-      "loading": { "en": "Loading CLI commands…", "zh-CN": "正在读取 CLI 指令…" },
-      "listLabel": { "en": "Commands the current CLI can run", "zh-CN": "当前 CLI 可执行的指令" },
+      "loading": { "en": "Loading skills and commands…", "zh-CN": "正在读取技能和指令…" },
+      "listLabel": { "en": "Skills and commands available in this conversation", "zh-CN": "此会话可用的技能与指令" },
       "error": { "en": "Click refresh to retry, or press Esc to keep editing.", "zh-CN": "点击刷新重试，或按 Esc 继续编辑。" },
       "notReady": { "en": "Enable and configure the current CLI first.", "zh-CN": "请先启用并配置当前 CLI。" },
-      "noMatches": { "en": "No matching commands", "zh-CN": "没有匹配的指令" },
+      "noMatches": { "en": "No matching skills or commands", "zh-CN": "没有匹配的技能或指令" },
       "unsupported": { "en": "The current CLI does not provide a command catalog", "zh-CN": "当前 CLI 未提供可执行的指令目录" },
       "hint": { "en": "Click or press Enter to insert; ↑ ↓ to select; Esc to close", "zh-CN": "点击或 Enter 填入；↑ ↓ 选择；Esc 关闭" },
-      "executeLabel": { "en": "Run the selected CLI command now", "zh-CN": "立即执行所选 CLI 指令" },
+      "executeLabel": { "en": "Run the selected skill or CLI command now", "zh-CN": "立即运行所选技能或 CLI 指令" },
       "executeHint": { "en": "Send to the current CLI now (fill in required arguments first)", "zh-CN": "立即发送给当前 CLI（需要参数的指令请先填入）" },
       "execute": { "en": "Run now", "zh-CN": "立即执行" },
-      "busy": { "en": "CLI commands are loading. Try again shortly.", "zh-CN": "CLI 指令正在读取，请稍后重试。" }
+      "skill": { "en": "Skill", "zh-CN": "技能" },
+      "busy": { "en": "Skills and commands are loading. Try again shortly.", "zh-CN": "技能和指令正在读取，请稍后重试。" }
     },
     "validation": {
       "required": { "en": "Required", "zh-CN": "必填" },

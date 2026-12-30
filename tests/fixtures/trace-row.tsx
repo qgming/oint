@@ -6,7 +6,7 @@ import { TraceRow } from "../../src/conversation/timeline/trace-row";
 import type { Message } from "../../src/workbench";
 import { longToolMessage } from "./long-tool-data";
 
-type TraceRowSample = "collaboration" | "classification" | "process" | "recycled" | "native" | "output-limit";
+type TraceRowSample = "collaboration" | "classification" | "process" | "recycled" | "native" | "output-limit" | "retry";
 
 const outputLimitError = "Incomplete response returned, reason: max_output_tokens";
 
@@ -91,6 +91,11 @@ function sampleRow(sample: TraceRowSample): ConversationRow {
       ...outputLimitMailbox.map(receipt),
     ]
     : sample === "classification" ? [message("classified-tool", 1, "tool", "Initial tool result.", { toolName: "lookup_metadata", toolStatus: "completed" })]
+    : sample === "retry" ? [
+      message("before-retry-tool", 1, "tool", "Earlier tool completed.", { toolName: "lookup_metadata", toolStatus: "completed" }),
+      message("retry-attempt-1", 2, "tool", "First retry failed: connection reset.", { toolName: "connection_retry", toolStatus: "error", toolInput: JSON.stringify({ attempt: 1, maxAttempts: 5, delaySeconds: 1 }) }),
+      message("retry-attempt-2", 3, "tool", "Temporary error: upstream permission denied; retry remains scheduled.", { toolName: "connection_retry", toolStatus: "pending", toolInput: JSON.stringify({ attempt: 2, maxAttempts: 5, delaySeconds: 2 }) }),
+    ]
     : sample === "native" ? [nativeTool()]
     : [{ ...longToolMessage("native"), toolStatus: "error" }];
   return {
@@ -106,6 +111,18 @@ mount(() => {
   const state = signal(collaboration());
   const replaceNativeTool = (tool: ConversationMessage) => row.update((current) => ({ ...current, process: [tool], timeline: [tool] }));
   const advance = () => {
+    if (sample() === "retry") {
+      row.update((current) => {
+        const process = current.process.map((step) => {
+          if (step.id !== "retry-attempt-2") return step;
+          const status = step.toolStatus === "pending" ? "running" : "completed";
+          const text = status === "running" ? "Resuming existing Agent session." : "Agent connection restored.";
+          return { ...step, toolStatus: status, text, textBytes: text.length, contentVersion: step.contentVersion + 1 };
+        });
+        return { ...current, process, timeline: process };
+      });
+      return;
+    }
     if (sample() === "native") {
       state.update((current) => ({ ...current, nativeAgents: current.nativeAgents?.map((agent) => ({ ...agent, updatedAt: agent.updatedAt + 1 })) }));
       return;
@@ -147,7 +164,7 @@ mount(() => {
   };
   return <View class="h-full w-full gap-3 bg-background p-4">
     <View class="flex-row gap-2">
-      {(["collaboration", "classification", "process", "recycled", "native", "output-limit"] as TraceRowSample[]).map((choice) => <Button testID={`trace-select-${choice}`} onPress={() => { sample.set(choice); state.set(choice === "native" ? nativeCollaboration() : choice === "output-limit" ? { ...collaboration(), tasks: outputLimitTasks, mailbox: outputLimitMailbox } : collaboration()); row.set(sampleRow(choice)); }}>{choice}</Button>)}
+      {(["collaboration", "classification", "process", "recycled", "native", "output-limit", "retry"] as TraceRowSample[]).map((choice) => <Button testID={`trace-select-${choice}`} onPress={() => { sample.set(choice); state.set(choice === "native" ? nativeCollaboration() : choice === "output-limit" ? { ...collaboration(), tasks: outputLimitTasks, mailbox: outputLimitMailbox } : collaboration()); row.set(sampleRow(choice)); }}>{choice}</Button>)}
       <Button testID="trace-advance" onPress={advance}>Advance</Button>
       {sample() === "native" && <Button testID="trace-native-switch" onPress={() => { state.set(nativeCollaboration("second-native-reviewer")); replaceNativeTool(nativeTool("second-native-reviewer")); }}>Switch</Button>}
       {sample() === "native" && <Button testID="trace-native-inline" onPress={() => replaceNativeTool(nativeTool(state().nativeAgents![0]!.id, { prompt: "Inline event task takes priority." }))}>Inline task</Button>}

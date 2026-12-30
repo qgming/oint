@@ -108,7 +108,6 @@ impl Case {
             pi_startup,
             startup_notice: None,
             retry: None,
-            retry_completed: None,
             native_options: Some(options),
             native_dir,
             native_defaults: None,
@@ -434,6 +433,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         .expect("first retry is scheduled");
     assert_eq!(attempt.number, 1);
     assert!(case.connection.retry_due(Instant::now()));
+    assert!(!case.connection.can_recover_active_turn());
     assert_eq!(
         case.connection.take_due_retry(Instant::now()),
         Some(attempt.clone())
@@ -472,6 +472,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
     assert!(completed, "resumed prompt did not complete");
     assert!(case.connection.pending.is_none());
+    assert_eq!(case.connection.current_retry_attempt(), Some(attempt));
+    assert!(case.connection.can_recover_active_turn());
 
     let prompts: Vec<_> = case
         .recorded("inputs.jsonl")

@@ -1,8 +1,138 @@
 use std::time::{Duration, Instant};
 
-pub(super) const MAX_ATTEMPTS: u8 = 5;
+pub(in crate::runtime) const MAX_ATTEMPTS: u8 = 5;
 
 const INITIAL_DELAY: Duration = Duration::from_secs(1);
+
+pub(in crate::runtime) fn is_retryable_failure(detail: &str) -> bool {
+    let text = detail.to_ascii_lowercase();
+    if is_permanent_failure(detail) {
+        return false;
+    }
+    let statuses: Vec<_> = text
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .collect();
+    statuses.iter().any(|status| {
+        matches!(
+            *status,
+            "408" | "425" | "429" | "500" | "502" | "503" | "504"
+        )
+    }) || [
+        "timeout",
+        "timed out",
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "overloaded",
+        "overload",
+        "temporarily unavailable",
+        "temporary failure",
+        "service unavailable",
+        "bad gateway",
+        "gateway timeout",
+        "internal server error",
+        "network error",
+        "network failure",
+        "network connection",
+        "connection reset",
+        "connection closed",
+        "connection aborted",
+        "connection refused",
+        "disconnected",
+        "socket hang up",
+        "fetch failed",
+        "econnreset",
+        "econnrefused",
+        "etimedout",
+        "stream disconnected",
+        "stream interrupted",
+        "stream closed",
+        "max_output_tokens",
+        "超时",
+        "网络中断",
+        "网络错误",
+        "连接中断",
+        "连接关闭",
+        "连接重置",
+        "服务过载",
+        "服务暂时不可用",
+        "请求过多",
+        "限流",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+pub(in crate::runtime) fn is_permanent_failure(detail: &str) -> bool {
+    let text = detail.to_ascii_lowercase();
+    if text.starts_with("自动恢复失败")
+        || text.starts_with("保存自动重试状态失败")
+        || text.contains("进程回收失败")
+    {
+        return true;
+    }
+    // An explicit denial always wins over an incidental timeout or status code
+    // in the same message. Unknown failures are left for the user to inspect.
+    if [
+        "cancelled",
+        "canceled",
+        "user abort",
+        "permission",
+        "denied",
+        "unauthorized",
+        "forbidden",
+        "authentication",
+        "authenticate",
+        "login",
+        "log in",
+        "sign in",
+        "api key",
+        "api_key",
+        "invalid key",
+        "insufficient",
+        "quota exceeded",
+        "insufficient_quota",
+        "billing",
+        "credit",
+        "balance",
+        "payment",
+        "invalid parameter",
+        "invalid argument",
+        "invalid request",
+        "bad request",
+        "unsupported",
+        "not supported",
+        "取消",
+        "拒绝",
+        "权限",
+        "登录",
+        "认证",
+        "密钥",
+        "余额",
+        "配额",
+        "额度",
+        "参数无效",
+        "无效参数",
+        "不支持",
+        "未声明会话恢复能力",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+    {
+        return true;
+    }
+    let statuses: Vec<_> = text
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .collect();
+    statuses.iter().any(|status| {
+        matches!(
+            *status,
+            "400" | "401" | "402" | "403" | "404" | "405" | "422"
+        )
+    })
+}
 
 pub(super) fn resume_prompt_payload() -> String {
     serde_json::json!({
@@ -205,6 +335,54 @@ mod tests {
             }
             .allows_retry()
         );
+    }
+
+    #[test]
+    fn retries_only_transient_failures_and_permanent_errors_take_priority() {
+        for detail in [
+            "HTTP 429: Too many requests",
+            "HTTP status 503",
+            "network error: ECONNRESET",
+            "request timed out",
+            "stream disconnected before completion",
+            "服务暂时不可用，请稍后重试",
+            "Incomplete response returned, reason: max_output_tokens",
+        ] {
+            assert!(is_retryable_failure(detail), "should retry: {detail}");
+        }
+        for detail in [
+            "HTTP 401: request timed out",
+            "403 Forbidden",
+            "authentication required",
+            "429 insufficient_quota",
+            "rate limit: billing balance exhausted",
+            "permission gate timed out",
+            "用户取消",
+            "需要登录，请先在终端登录后重试",
+            "invalid argument: timeout",
+            "CLI 未声明会话恢复能力，请新建会话。",
+            "Malformed protocol event",
+            "model returned an unknown error",
+            "自动恢复失败，已尝试 5 次。HTTP 503",
+        ] {
+            assert!(!is_retryable_failure(detail), "must not retry: {detail}");
+        }
+        assert!(!is_permanent_failure(""));
+        assert!(!is_permanent_failure("process crashed unexpectedly"));
+        assert!(is_permanent_failure("403 permission denied after timeout"));
+    }
+
+    #[test]
+    fn finishing_an_attempt_does_not_restore_the_turn_retry_budget() {
+        let mut state = RetryState::new("bounded-turn");
+        for expected in 1..=MAX_ATTEMPTS {
+            assert_eq!(
+                state.schedule_next(Instant::now()).unwrap().number,
+                expected
+            );
+            state.finish_attempt();
+        }
+        assert!(state.schedule_next(Instant::now()).is_none());
     }
 
     #[test]

@@ -164,7 +164,7 @@ fn ordinary(mode: PermissionMode, root: &Path, title: &str, request: &Value) -> 
                     })
                     || !matches!(
                         oint_cli::bridge::tools::group_for(target),
-                        Some("code" | "delegate" | "swarm" | "progress")
+                        Some("code" | "delegate" | "swarm" | "progress" | "skills")
                     )
                 {
                     return false;
@@ -238,6 +238,7 @@ fn ordinary(mode: PermissionMode, root: &Path, title: &str, request: &Value) -> 
         | "oint_swarm"
         | "oint_board_post"
         | "oint_board_read"
+        | "oint_skills"
         | "mcp__oint__oint_clock"
         | "mcp__oint__oint_sleep"
         | "mcp__oint__oint_checkpoint"
@@ -247,6 +248,7 @@ fn ordinary(mode: PermissionMode, root: &Path, title: &str, request: &Value) -> 
         | "mcp__oint__oint_swarm"
         | "mcp__oint__oint_board_post"
         | "mcp__oint__oint_board_read"
+        | "mcp__oint__oint_skills"
         | "oint__oint_clock"
         | "oint__oint_sleep"
         | "oint__oint_checkpoint"
@@ -255,7 +257,8 @@ fn ordinary(mode: PermissionMode, root: &Path, title: &str, request: &Value) -> 
         | "oint__oint_delegate"
         | "oint__oint_swarm"
         | "oint__oint_board_post"
-        | "oint__oint_board_read" => true,
+        | "oint__oint_board_read"
+        | "oint__oint_skills" => true,
         _ if matches!(kind, "read" | "search") => true,
         _ if auto && !paths.is_empty() => {
             kind == "edit"

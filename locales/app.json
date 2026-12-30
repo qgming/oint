@@ -4,6 +4,8 @@
     "cancel": { "en": "Cancel", "zh-CN": "取消" },
     "save": { "en": "Save", "zh-CN": "保存" },
     "close": { "en": "Close", "zh-CN": "关闭" },
+    "minimize": { "en": "Minimize", "zh-CN": "最小化" },
+    "maximize": { "en": "Maximize or restore", "zh-CN": "最大化或还原" },
     "processing": { "en": "Working…", "zh-CN": "处理中…" },
     "permission": {
       "askForApproval": { "en": "Ask for approval", "zh-CN": "请求批准" },

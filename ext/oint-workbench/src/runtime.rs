@@ -42,6 +42,8 @@ mod native_tools;
 mod persistent;
 #[path = "runtime/policy.rs"]
 mod policy;
+#[path = "runtime/skills.rs"]
+pub(crate) mod skills;
 #[path = "runtime/stream.rs"]
 mod stream;
 #[path = "runtime/toolbox.rs"]
@@ -177,6 +179,10 @@ pub(crate) enum Command {
         reply: Reply<SessionView>,
     },
     Preferences(Reply<Vec<PreferenceView>>),
+    BuiltinToolDefinition {
+        name: String,
+        reply: Reply<String>,
+    },
     SetPreference {
         key: String,
         value: String,
@@ -384,6 +390,45 @@ pub(crate) enum Command {
         project_id: String,
         reply: Reply<ProjectIndexStatusView>,
     },
+    Skills(Reply<Vec<crate::dto::SkillView>>),
+    ReadSkill {
+        id: String,
+        path: Option<String>,
+        reply: Reply<crate::dto::SkillFileView>,
+    },
+    ImportSkill {
+        source_path: String,
+        reply: Reply<crate::dto::SkillView>,
+    },
+    CreateSkill {
+        name: String,
+        description: String,
+        content: String,
+        reply: Reply<crate::dto::SkillView>,
+    },
+    CopySkill {
+        id: String,
+        name: String,
+        description: String,
+        content: String,
+        reply: Reply<crate::dto::SkillView>,
+    },
+    UpdateSkill {
+        id: String,
+        name: String,
+        description: String,
+        content: String,
+        reply: Reply<crate::dto::SkillView>,
+    },
+    SetSkillEnabled {
+        id: String,
+        enabled: bool,
+        reply: Reply<crate::dto::SkillView>,
+    },
+    DeleteSkill {
+        id: String,
+        reply: Reply<bool>,
+    },
 }
 
 /// Event-driven wakeup signal for the actor thread so idle dispatch latency
@@ -440,6 +485,7 @@ impl Client {
     pub(crate) fn open(home: PathBuf) -> Result<Arc<Self>, String> {
         let user_home = user_home_directory()?;
         let store = Workbench::open(&home).map_err(|e| e.to_string())?;
+        let skills = skills::SkillLibrary::open(store.data_dir())?;
         let model_cache = Arc::new(crate::model_catalog::CatalogCache::open(&home));
         let (normal, rx) = mpsc::sync_channel(32);
         let (control, controls) = mpsc::sync_channel(16);
@@ -468,6 +514,7 @@ impl Client {
         let mut actor = Actor {
             store,
             user_home: user_home.clone(),
+            skills,
             #[cfg(test)]
             fixture: None,
             connections: HashMap::new(),
@@ -716,6 +763,7 @@ mod shutdown_tests {
 struct Actor {
     store: Workbench,
     user_home: PathBuf,
+    skills: skills::SkillLibrary,
     #[cfg(test)]
     fixture: Option<PathBuf>,
     connections: HashMap<String, Connection>,
@@ -1261,6 +1309,18 @@ impl Actor {
                     .map_err(|e| e.to_string());
                 let _ = reply.send(result);
             }
+            Command::BuiltinToolDefinition { name, reply } => {
+                let result = self.agent_catalog().and_then(|catalog| {
+                    let backends = connection::enabled_collaboration_backends(Some(&catalog));
+                    oint_cli::bridge::tools::documentation(&name, &backends).and_then(
+                        |definition| {
+                            serde_json::to_string_pretty(&definition)
+                                .map_err(|error| error.to_string())
+                        },
+                    )
+                });
+                let _ = reply.send(result);
+            }
             Command::SetPreference { key, value, reply } => {
                 let result = self
                     .store
@@ -1580,6 +1640,85 @@ impl Actor {
                 let result = self.code_index.clear(&self.store, &project_id);
                 if result.is_ok() {
                     self.index_changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::Skills(reply) => {
+                let result = self
+                    .skills
+                    .list()
+                    .map(|skills| skills.into_iter().map(Into::into).collect());
+                let _ = reply.send(result);
+            }
+            Command::ReadSkill { id, path, reply } => {
+                let result = self.skills.read_file(&id, path.as_deref()).map(Into::into);
+                let _ = reply.send(result);
+            }
+            Command::ImportSkill { source_path, reply } => {
+                let result = self.skills.import(Path::new(&source_path)).map(Into::into);
+                if result.is_ok() {
+                    self.catalog_changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::CreateSkill {
+                name,
+                description,
+                content,
+                reply,
+            } => {
+                let result = self
+                    .skills
+                    .create(&name, &description, &content)
+                    .map(Into::into);
+                if result.is_ok() {
+                    self.catalog_changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::CopySkill {
+                id,
+                name,
+                description,
+                content,
+                reply,
+            } => {
+                let result = self
+                    .skills
+                    .copy_builtin(&id, &name, &description, &content)
+                    .map(Into::into);
+                if result.is_ok() {
+                    self.catalog_changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::UpdateSkill {
+                id,
+                name,
+                description,
+                content,
+                reply,
+            } => {
+                let result = self
+                    .skills
+                    .update(&id, &name, &description, &content)
+                    .map(Into::into);
+                if result.is_ok() {
+                    self.catalog_changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::SetSkillEnabled { id, enabled, reply } => {
+                let result = self.skills.set_enabled(&id, enabled).map(Into::into);
+                if result.is_ok() {
+                    self.catalog_changed();
+                }
+                let _ = reply.send(result);
+            }
+            Command::DeleteSkill { id, reply } => {
+                let result = self.skills.delete(&id);
+                if result.is_ok() {
+                    self.catalog_changed();
                 }
                 let _ = reply.send(result);
             }

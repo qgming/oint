@@ -62,6 +62,8 @@ function nativeStatusPhase(status?: string) {
 }
 
 function toolStatus(message: Message, streaming: boolean): { label: string; status: TraceStatus } {
+  const presented = presentTool(message);
+  if (presented.kind === "connection") return { label: presented.statusLabel, status: presented.status };
   const raw = `${message.toolStatus} ${message.text}`.toLowerCase();
   if (message.role === "error" || /approval.*denied|permission.*denied|\bdenied\b/.test(raw)) return { label: t("timeline.status.rejected"), status: "error" };
   if (["error", "failed", "errored"].includes(message.toolStatus) || message.role === "tool" && /\b(error|failed|failure)\b/.test(raw)) return { label: t("timeline.status.failed"), status: "error" };
@@ -383,7 +385,7 @@ function ToolStep(props: {
     return info.title || props.message.toolName || t("timeline.agent.toolCall");
   };
 
-  const open = () => expanded() ?? false;
+  const open = () => expanded() ?? (details().kind === "connection" && ["pending", "running"].includes(details().status));
   const status = () => traceStatus();
   const badge = () => statusBadgeIcon(status().status);
   const hasDiffCounts = () => details().kind === "edit" && details().additions !== undefined && details().deletions !== undefined;
@@ -572,7 +574,7 @@ function groupTimeline(steps: ConversationMessage[]): TimelineGroup[] {
       if (item.collaborationKind) return true;
       const info = presentTool(item);
       if (info.delegateList) return false;
-      return ["image", "agent", "message", "compaction", "swarm"].includes(info.kind);
+      return ["image", "agent", "message", "compaction", "swarm", "connection"].includes(info.kind);
     };
     if (isStandalone(step)) {
       groups.push({ kind: "tools", messages: [step] });

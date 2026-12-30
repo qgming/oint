@@ -39,6 +39,9 @@ fn working_directory_text(path: &Path) -> String {
 }
 
 #[cfg(all(test, windows))]
+#[path = "connection/retry_tests.rs"]
+mod retry_tests;
+#[cfg(all(test, windows))]
 #[path = "connection/tests.rs"]
 mod tests;
 
@@ -99,7 +102,6 @@ pub(super) struct Connection {
     pi_startup: Option<PiStartup>,
     pub startup_notice: Option<String>,
     retry: Option<retry::RetryState>,
-    retry_completed: Option<retry::RetryAttempt>,
     native_options: Option<ProtocolOptions>,
     native_dir: PathBuf,
     pub native_defaults: Option<(Option<String>, Option<String>)>,
@@ -286,7 +288,6 @@ impl Connection {
             pi_startup,
             startup_notice: None,
             retry: None,
-            retry_completed: None,
             native_options,
             native_dir,
             native_defaults: None,
@@ -470,12 +471,6 @@ impl Connection {
                     if let Some(state) = &mut self.persistent {
                         state.mark_dispatched();
                     }
-                    if let Some(retry) = &mut self.retry
-                        && let Some(attempt) = retry.current_attempt().cloned()
-                    {
-                        self.retry_completed = Some(attempt);
-                        retry.finish_attempt();
-                    }
                     self.deadline = None;
                 }
             }
@@ -504,7 +499,14 @@ impl Connection {
                     &value,
                     protocol.session_id(),
                 );
-                let output = protocol.ingest(value).map_err(|error| error.to_string())?;
+                let output = protocol.ingest(value).map_err(|error| match &error {
+                    oint_cli::ProtocolError::Remote {
+                        code: Some(code), ..
+                    } => {
+                        format!("CLI 远端错误 {code}：{error}")
+                    }
+                    _ => error.to_string(),
+                })?;
                 let ready = output.events.iter().any(|event| {
                     matches!(
                         event,
@@ -570,6 +572,9 @@ impl Connection {
             self.pending = None;
             self.deadline = None;
             self.process.dispose().map_err(|error| error.to_string())?;
+            if let Some(retry) = &mut self.retry {
+                retry.finish_attempt();
+            }
             events.push(NativeEvent::ToolUpdate {
                 call_id: attempt.call_id,
                 name: Some("connection_retry".into()),
@@ -748,6 +753,8 @@ impl Connection {
         }
         .allows_retry()
             && self.pending.is_none()
+            && !self.broken
+            && self.retry_deadline().is_none()
     }
 
     pub(super) fn retry_due(&self, now: Instant) -> bool {
@@ -781,8 +788,10 @@ impl Connection {
         self.retry.as_mut()?.take_due(now)
     }
 
-    pub(super) fn take_retry_completion(&mut self) -> Option<retry::RetryAttempt> {
-        self.retry_completed.take()
+    pub(super) fn finish_retry(&mut self) {
+        if let Some(retry) = &mut self.retry {
+            retry.finish_attempt();
+        }
     }
 
     pub fn restart_native_and_continue(&mut self) -> Result<(), String> {

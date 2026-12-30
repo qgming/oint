@@ -74,7 +74,9 @@ export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "
   let runtimeRequest: Promise<PreferenceView[]> | undefined;
   let migration: Promise<void> | undefined;
 
-  const readRuntime = () => runtimeRequest ??= runtime.read().finally(() => { runtimeRequest = undefined; });
+  const readRuntime = (fresh = false) => fresh
+    ? runtime.read()
+    : runtimeRequest ??= runtime.read().finally(() => { runtimeRequest = undefined; });
   const migrate = (saved?: PreferenceView[]): Promise<void> => {
     if (migration) return migration;
     migration = (async () => {
@@ -90,8 +92,8 @@ export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "
     })().catch((error) => { migration = undefined; throw error; });
     return migration;
   };
-  const readAll = async (): Promise<PreferenceView[]> => {
-    const saved = await readRuntime();
+  const readAll = async (fresh = false): Promise<PreferenceView[]> => {
+    const saved = await readRuntime(fresh);
     await migrate(saved);
     const uiPreferences = await Promise.all(UI_PREFERENCE_KEYS.map(async (key): Promise<PreferenceView | undefined> => {
       const value = await storage.getItem(UI_PREFERENCE_PREFIX + key);
@@ -102,7 +104,11 @@ export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "
     return [...saved.filter(({ key }) => !isUiPreference(key)), ...uiPreferences.filter((entry): entry is PreferenceView => entry !== undefined)];
   };
   return {
-    read: (): Promise<PreferenceView[]> => request ??= readAll().finally(() => { request = undefined; }),
+    // Change notifications must read after the write they announce, even if an
+    // earlier snapshot is still waiting for UI storage. Ordinary reads coalesce.
+    read: (fresh = false): Promise<PreferenceView[]> => fresh
+      ? readAll(true)
+      : request ??= readAll().finally(() => { request = undefined; }),
     write: async (key: string, value: string): Promise<boolean> => {
       if (!isUiPreference(key)) return runtime.write(key, value);
       validateUiPreference(key, value);

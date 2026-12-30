@@ -1,5 +1,6 @@
 import { batch, cleanup, effect, Scroll, setColorScheme, signal, Text, untracked, View, type ScrollRef } from "nsh";
-import { Button, Dialog, Input, Select, Tab, Tabs } from "nsh/base";
+import { Window } from "nsh/desktop";
+import { Button, Input, Select, Tab, Tabs } from "nsh/base";
 import { backendChoices, backendLabel, permissionIcon, permissionLabel, PERMISSION_MODES } from "../configuration";
 import { AgentIcon, Icon, type IconName } from "../design/icons";
 import { isActive, visibleSessions } from "../navigation/navigation";
@@ -10,12 +11,15 @@ import { applyTheme, readTheme, type ThemeMode, type ThemeSelection, type ThemeS
 import { message, SettingRow } from "./fields";
 import { BackendEditor } from "./backend-editor";
 import { ThemePicker } from "./theme-picker";
-import { BuiltinTools } from "./builtin-tools";
+import { BuiltinTools, type BuiltinToolId } from "./builtin-tools";
+import { WindowChromeControls } from "../design/modal-dialog";
 import { AboutSection } from "./about-section";
+import { SkillsLibrary } from "./skills-library";
+import type { SkillView } from "../workbench";
 import type { UpdateController } from "./update-controller";
 import { applyLanguage, LANGUAGE_PREFERENCE, t, type LanguagePreference, type TranslationKey } from "../i18n";
 
-export type SettingsPage = "general" | "cli" | "tools" | "archive" | "about";
+export type SettingsPage = "general" | "cli" | "skills" | "tools" | "archive" | "about";
 export type SettingsAppearance = "system" | "light" | "dark";
 
 export interface SettingsDialogActions {
@@ -24,11 +28,20 @@ export interface SettingsDialogActions {
   refreshAgents: () => Promise<AgentCatalog>;
   configureBackend: (backend: string, enabled: boolean, path: string, model: string, launchMode: string, magpieExecutable: string) => Promise<AgentCatalog>;
   setDefaults: (backend: string, permissionMode: string) => Promise<AgentCatalog>;
-  preferences: () => Promise<Preferences>;
+  preferences: (fresh?: boolean) => Promise<Preferences>;
   setPreference: (key: string, value: string) => Promise<boolean>;
   searchCredentialConfigured: (provider: string) => Promise<boolean>;
   setSearchCredential: (provider: string, value: string) => Promise<boolean>;
   removeSearchCredential: (provider: string) => Promise<boolean>;
+  builtinToolDefinition: (name: string) => Promise<Record<string, unknown>>;
+  listSkills: () => Promise<SkillView[]>;
+  readSkill: (id: string, path?: string) => Promise<{ skill: SkillView; path: string; content: string }>;
+  importSkill: (sourcePath: string) => Promise<SkillView>;
+  createSkill: (name: string, description: string, content: string) => Promise<SkillView>;
+  copySkill: (id: string, name: string, description: string, content: string) => Promise<SkillView>;
+  updateSkill: (id: string, name: string, description: string, content: string) => Promise<SkillView>;
+  deleteSkill: (id: string) => Promise<boolean>;
+  setSkillEnabled: (id: string, enabled: boolean) => Promise<SkillView>;
 }
 
 export interface SettingsDialogProps {
@@ -48,6 +61,8 @@ export interface SettingsDialogProps {
   onRestoreSession?: (sessionId: string) => Promise<unknown>;
   /** Optional host navigation; the host decides whether to close the dialog. */
   onOpenSession?: (sessionId: string) => void;
+  onOpenSkillDetails?: (skillId: string) => void;
+  onOpenToolDetails?: (toolId: BuiltinToolId) => void;
   /** Host's actual NSH build version. */
   version?: string;
   updater?: UpdateController;
@@ -59,6 +74,7 @@ const EMPTY_CATALOG: AgentCatalog = {
 const PAGES = [
   { id: "general", label: "settings.page.general", icon: "settings" },
   { id: "cli", label: "settings.page.cli", icon: "terminal" },
+  { id: "skills", label: "settings.page.skills", icon: "bookOpen" },
   { id: "tools", label: "settings.page.tools", icon: "code" },
   { id: "archive", label: "settings.page.archive", icon: "archive" },
   { id: "about", label: "settings.page.about", icon: "file" },
@@ -215,11 +231,6 @@ export function SettingsDialog(props: SettingsDialogProps) {
     discardPrompt.set(false);
     body?.scrollTo({ y: 0, animated: false });
   };
-  const close = () => {
-    if (working()) return;
-    if (dirty()) discardPrompt.set(true);
-    else props.onOpenChange(false);
-  };
   const saveDefaults = async (backend = backendDraft(), permission = permissionDraft()) => {
     if (catalogBusy() || !catalogReady()) return;
     saving.set("defaults");
@@ -299,6 +310,11 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const disabledCli = () => catalog().backends.filter((backend) => !backend.enabled && backend.available);
   const supportedCli = () => catalog().backends.filter((backend) => !backend.available);
   const archived = () => visibleSessions(props.sessions ?? [], archiveSearch(), true, props.projects ?? []);
+  const close = () => {
+    if (working()) return;
+    if (dirty()) { discardPrompt.set(true); return; }
+    Window.get("settings")?.close();
+  };
   const restore = async (id: string) => {
     if (!props.onRestoreSession || restoring()) return;
     restoring.set(id);
@@ -314,15 +330,15 @@ export function SettingsDialog(props: SettingsDialogProps) {
     }
   };
 
-  return <Dialog testID="settings-dialog" open={props.open} animation="fade" accessibilityLabel={t("settings.title")}
-    accessibilityDescription={t("settings.description")}
-    closeOnEscape={!dirty() && !working()} closeOnBackdropPress={!dirty() && !working()}
-    closeOnSwipe={!dirty() && !working()} onCancel={() => { if (dirty() && !working()) discardPrompt.set(true); }}
-    onOpenChange={({ open }) => props.onOpenChange(open)} backdropClass="bg-black/30"
-    class="m-auto h-[86%] max-h-[640px] w-[92%] max-w-[880px] overflow-hidden rounded-2xl border border-border bg-settings-surface text-foreground shadow-xl">
-    <View class="min-h-0 flex-1 flex-row">
-      <View testID="settings-sidebar" class="w-[200px] shrink-0 border-r border-border bg-sidebar text-sidebar-foreground max-md:w-[156px]">
-        <View class="h-[60px] justify-center px-5"><Text role="header" class="text-[17px] font-semibold">{t("settings.title")}</Text></View>
+  return <Window id="settings" title={t("settings.title")} kind="normal" open={props.open}
+    defaultSize={{ width: 1040, height: 720 }} minSize={{ width: 760, height: 540 }} defaultPosition="parentCenter" restoreBounds
+    closeOnPress={false} closeOnEscape={false}
+    onClosePress={close}
+    onOpenChange={({ open }) => props.onOpenChange(open)}
+    titleBar={{ style: "hidden", height: 44, controls: "app" }}>
+    <View testID="settings-dialog" accessibilityLabel={t("settings.title")} class="h-full min-h-0 min-w-0 w-full flex-1 flex-row overflow-hidden bg-settings-surface text-foreground">
+      <View testID="settings-sidebar" class="min-h-0 w-[184px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground max-md:w-[156px]">
+        <View desktop={{ windowDrag: true }} class="h-11 shrink-0 justify-center px-4"><Text role="header" class="text-[15px] font-semibold">{t("settings.title")}</Text></View>
         <Scroll class="min-h-0 flex-1" contentClass="px-2 pb-3">
           <Tabs orientation="vertical" accessibilityLabel={t("settings.tabsLabel")} class="gap-0.5">
             {PAGES.map((item) => <Tab testID={`settings-tab-${item.id}`} accessibilityLabel={t(item.label)} selected={page() === item.id}
@@ -332,10 +348,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
         </Scroll>
         <Text class="px-5 pb-4 text-[11px] text-muted-foreground">Oint</Text>
       </View>
-      <View testID="settings-content" class="min-h-0 min-w-0 flex-1 bg-settings-surface">
-        <View class="h-[60px] shrink-0 flex-row items-center gap-3 px-5">
-          <Text role="header" class="flex-1 text-[17px] font-semibold">{t(PAGES.find((item) => item.id === page())!.label)}</Text>
-          <Button testID="settings-close" accessibilityLabel={t("settings.close")} disabled={working()} class={`h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground disabled:opacity-40 ${FOCUS}`} onPress={close}><Icon name="close" size={16} /></Button>
+      <View testID="settings-content" class="min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-settings-surface">
+        <View desktop={{ windowDrag: true }} class="h-11 shrink-0 flex-row items-center pl-5 pr-2">
+          <Text role="header" class="min-w-0 flex-1 text-[15px] font-semibold">{t(PAGES.find((item) => item.id === page())!.label)}</Text>
+          <WindowChromeControls testIDPrefix="settings-window" />
         </View>
         <Scroll ref={body} testID="settings-body" class="min-h-0 flex-1" contentClass="px-5 pb-6">
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.general")} testID="settings-page-general" style={{ display: page() === "general" ? "flex" : "none" }}>
@@ -433,8 +449,11 @@ export function SettingsDialog(props: SettingsDialogProps) {
               />
             </>}
           </View>
+          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.skills")} testID="settings-page-skills" style={{ display: page() === "skills" ? "flex" : "none" }}>
+            <SkillsLibrary actions={props.actions} active={props.open && page() === "skills"} onOpenSkillDetails={props.onOpenSkillDetails} />
+          </View>
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.tools")} testID="settings-page-tools" style={{ display: page() === "tools" ? "flex" : "none" }}>
-            <BuiltinTools actions={props.actions} />
+            <BuiltinTools actions={props.actions} onOpenToolDetails={props.onOpenToolDetails} />
           </View>
           <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.archive")} testID="settings-page-archive" style={{ display: page() === "archive" ? "flex" : "none" }}>
             {props.sessions === undefined ? <EmptyState icon="archive" title={t("settings.archive.unavailable")} /> : <>
@@ -469,7 +488,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
         </View>}
       </View>
     </View>
-  </Dialog>;
+  </Window>;
 }
 
 function PreferenceFeedback(props: { error: string; onRetry: () => void }) {

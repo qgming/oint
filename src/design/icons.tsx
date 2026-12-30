@@ -3,7 +3,7 @@ import { Icon as NativeIcon } from "nsh-icon";
 import {
   Activity, Archive, ArchiveRestore, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ArrowUpFromLine, ArrowUpRight, Bell, BookOpen, Bot, Brain, BriefcaseBusiness, Check, ChevronDown, ChevronLeft, ChevronRight,
   Circle, CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, CircleStop, CircleX, Code, CodeXml, Columns3, Copy, Cpu, Database, Download, ExternalLink, Eye, File, FileDiff, FilePlus2, FilePenLine, Files, FileText, Folder, FolderKanban, FolderOpen, FolderPlus, FolderSearch, FolderTree, GitBranch, GitMerge, Glasses, Globe, History,
-  Image as ImageIcon, ImageOff, Images, Inbox, Info, Layers, Link, ListChecks, LoaderCircle, Maximize2, Megaphone, MessageSquare, Minus, Monitor, Moon, MoreHorizontal, NotebookPen, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, PanelRightOpen,
+  Image as ImageIcon, ImageOff, Images, Inbox, Info, Layers, Link, ListChecks, LoaderCircle, Maximize2, Megaphone, MessageSquare, Minus, Monitor, Moon, MoreHorizontal, NotebookPen, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, PanelRightOpen, PanelsTopLeft,
   Pause, Pencil, Play, Plug, Plus, Power, Radar, RefreshCw, RotateCcw, ScrollText, Search, SearchCode, Send, Settings, Shield, ShieldCheck, ShieldOff, ShieldQuestion, SquareKanban, SquareMenu, SquarePen, SquareTerminal, Clock, Clock3, Brush, Highlighter, Eraser,
   ListTodo, Mail, Route, Sparkles, Square, Sun, Tag, Terminal, Trash2, TriangleAlert, UserMinus, UserPlus, UsersRound, Wrench, X, ZoomIn, ZoomOut,
 } from "nsh-icon-lucide";
@@ -40,7 +40,7 @@ const controls = {
   pending: CircleMinus, interrupted: CircleStop, paused: CirclePause, circle: Circle, circleDot: CircleDot, clock: Clock, clock3: Clock3,
   write: FilePlus2, edit: FilePenLine, plan: ListTodo, mail: Mail, sparkles: Sparkles, route: Route,
   completed: CircleCheck, denied: CircleX,
-  codeXml: CodeXml, eye: Eye, download: Download, minus: Minus, zoomIn: ZoomIn, zoomOut: ZoomOut, maximize: Maximize2, rotateCcw: RotateCcw,
+  codeXml: CodeXml, eye: Eye, download: Download, minus: Minus, zoomIn: ZoomIn, zoomOut: ZoomOut, maximize: Maximize2, restoreWindow: PanelsTopLeft, rotateCcw: RotateCcw,
   tag: Tag, pull: ArrowDownToLine, push: ArrowUpFromLine, folderTree: FolderTree,
   kanban: SquareKanban, columns3: Columns3, folderKanban: FolderKanban, play: Play, pause: Pause, gitMerge: GitMerge, layers: Layers, activity: Activity,
   brush: Brush, highlighter: Highlighter, eraser: Eraser,

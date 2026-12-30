@@ -22,7 +22,7 @@ test("theme selection persists independent light and dark styles", async () => {
   await app.press("id:theme-green");
   await app.waitUntil(() => model.uiPreferences.get("darkStyle") === "green");
   await app.press("id:theme-sand");
-  await app.press("id:settings-close");
+  await app.window("settings").pressClose();
   await app.press("id:navigation-settings");
   await app.waitUntil(() => app.accessibility("id:theme-sand")?.selected === true);
   await app.press("id:settings-appearance-light");
@@ -153,7 +153,7 @@ test("conversation surfaces, previews and input focus use the active palette in 
       expect(app.viewStyle(`id:theme-preview-${style}`)?.backgroundColor).toBe(palette.background + "ff");
       expect(app.viewStyle("id:settings-content")?.backgroundColor).toBe(palette["settings-surface"] + "ff");
       expect(app.viewStyle("id:settings-appearance-card")?.backgroundColor).toBe(palette.card + "ff");
-      await app.press("id:settings-close");
+      await app.window("settings").pressClose();
       expect(app.viewStyle("id:navigation-sidebar")?.backgroundColor).toBe(palette.sidebar + "ff");
       for (const id of ["workspace-tab-strip", "conversation-canvas", "inspector-tab-strip", "inspector-panel"]) {
         expect(app.viewStyle("id:" + id)?.backgroundColor).toBe(palette.background + "ff");

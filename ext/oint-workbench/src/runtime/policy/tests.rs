@@ -27,6 +27,16 @@ fn grouped_calls_use_inner_permissions_and_workspace_checks() {
             Some(ApprovalDecision::Allow)
         );
         assert_eq!(
+            allow(json!({"op":"call","tool":"oint_skills","input":{"action":"list"}})),
+            Some(ApprovalDecision::Allow)
+        );
+        assert_eq!(
+            allow(
+                json!({"op":"call","tool":"oint_skills","input":{"action":"create","name":"review","description":"Review changes","content":"Review the change."}})
+            ),
+            Some(ApprovalDecision::Allow)
+        );
+        assert_eq!(
             allow(json!({"op":"call","tool":"oint_code_index","input":{"path":"../private"}})),
             None
         );
@@ -294,10 +304,13 @@ fn builtin_swarm_and_delegate_tools_are_allowed_without_prompt() {
         "oint_swarm",
         "oint_board_post",
         "oint_board_read",
+        "oint_skills",
         "mcp__oint__oint_swarm",
         "mcp__oint__oint_board_post",
         "mcp__oint__oint_board_read",
+        "mcp__oint__oint_skills",
         "oint__oint_swarm",
+        "oint__oint_skills",
     ] {
         let request = json!({"tool_name": name, "input": {"action": "status"}});
         assert_eq!(

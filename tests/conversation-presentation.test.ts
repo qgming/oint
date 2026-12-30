@@ -89,7 +89,7 @@ test("native structured shell output can retry a failed automatic read and load 
   expect(reads[0]!.offset).toBe(reads[1]!.offset);
 });
 
-async function openTraceRow(sample: "collaboration" | "classification" | "process" | "recycled" | "output-limit") {
+async function openTraceRow(sample: "collaboration" | "classification" | "process" | "recycled" | "output-limit" | "retry") {
   const workbench = fakeWorkbench();
   const reads: number[] = [];
   let failures = 1;
@@ -126,6 +126,33 @@ test("collaboration trace updates status and agent metadata without losing expli
   expect(app.accessibility(step)?.label).toBe("派遣@verified reviewer");
   expect(app.accessibility(step)?.expanded).toBe(true);
   expect(app.shows("label:查看执行: verified reviewer")).toBe(true);
+});
+
+test("automatic retry attempts stay visible outside tool groups and follow real waiting, running, and recovered events", async () => {
+  const { app } = await openTraceRow("retry");
+  const previous = "id:trace-step-retry-attempt-1";
+  const current = "id:trace-step-retry-attempt-2";
+  await app.waitFor(previous);
+  await app.waitFor(current);
+  expect(app.accessibility(previous)?.label).toBe("本次重试未完成 · 第 1/5 次");
+  expect(app.accessibility(current)?.label).toBe("等待自动重试 · 第 2/5 次 · 重试间隔 2 秒");
+  expect(app.accessibility(current)?.description).toBe("等待自动重试");
+  expect(app.accessibility(current)?.expanded).toBe(true);
+  expect(app.texts()).toContain("Temporary error: upstream permission denied; retry remains scheduled.");
+  expect(app.shows("id:tool-group-before-retry-tool")).toBe(false);
+  expect(app.shows("id:tool-group-retry-attempt-1")).toBe(false);
+
+  await app.press("id:trace-advance");
+  await app.waitUntil(() => app.accessibility(current)?.description === "正在自动重试");
+  expect(app.accessibility(current)?.label).toBe("正在自动重试 · 第 2/5 次");
+  expect(app.texts()).toContain("Resuming existing Agent session.");
+  await app.press("id:trace-advance");
+  await app.waitUntil(() => app.accessibility(current)?.description === "Agent 会话已恢复");
+  expect(app.accessibility(current)?.label).toBe("Agent 会话已恢复 · 第 2/5 次");
+  expect(app.accessibility(current)?.expanded).toBe(false);
+  await app.press(current);
+  await app.waitFor("text:Agent connection restored.");
+  expect(app.accessibility(previous)?.label).toBe("本次重试未完成 · 第 1/5 次");
 });
 
 test("max_output_tokens ignores successful dispatch quotes and appears when an expanded dispatch fails", async () => {

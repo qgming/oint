@@ -43,6 +43,10 @@ impl Access {
                 "oint_todo",
                 "progress: track multi-step work without duplicating native plans",
             ),
+            (
+                "oint_skills",
+                "skills: read and manage the global skill library",
+            ),
         ] {
             if self.enabled(name) {
                 lines.push(rule);

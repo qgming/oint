@@ -234,3 +234,128 @@ fn post_turn_tool_update_merges_meta_json_and_tracks_dirty_sequences() {
     assert_eq!(meta["tokensAfter"], 32000);
     assert_eq!(meta["hasSummary"], true);
 }
+
+#[test]
+fn waiting_tools_transition_to_running_and_publish_the_existing_row_as_dirty() {
+    let (_directory, workbench, session) = setup();
+    let turn = workbench
+        .start_turn(&session.id, "waiting-tools", "Recover connection")
+        .unwrap();
+
+    for waiting in ["pending", "queued", "waiting"] {
+        let call_id = format!("connection-retry:{waiting}");
+        workbench
+            .update_tool(
+                &turn.id,
+                ToolUpdate {
+                    call_id: &call_id,
+                    name: Some("connection_retry"),
+                    status: Some(waiting),
+                    input: Some(r#"{"attempt":1,"maxAttempts":5}"#),
+                    output: None,
+                    append_output: false,
+                    meta: None,
+                },
+            )
+            .unwrap();
+        let initial = workbench
+            .read_messages(&session.id, None, 10)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|item| item.tool_call_id == call_id)
+            .unwrap();
+        assert_eq!(initial.tool_status, waiting);
+        assert!(initial.tool_completed_at.is_none());
+
+        let dirty = workbench
+            .apply_timeline_events_tracking(
+                &turn.id,
+                &[TimelineEvent::Tool(ToolUpdate {
+                    call_id: &call_id,
+                    name: None,
+                    status: Some("running"),
+                    input: None,
+                    output: None,
+                    append_output: false,
+                    meta: None,
+                })],
+            )
+            .unwrap();
+        let running = workbench
+            .read_messages(&session.id, None, 10)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|item| item.tool_call_id == call_id)
+            .unwrap();
+        assert_eq!(dirty, vec![initial.sequence]);
+        assert_eq!(running.id, initial.id);
+        assert_eq!(running.sequence, initial.sequence);
+        assert_eq!(running.tool_status, "running");
+        assert_eq!(running.content_version, initial.content_version + 1);
+        assert!(running.tool_completed_at.is_none());
+    }
+}
+
+#[test]
+fn terminal_tools_keep_their_status_and_completion_time_after_late_running_updates() {
+    let (_directory, workbench, session) = setup();
+    let turn = workbench
+        .start_turn(&session.id, "terminal-tools", "Inspect recovery history")
+        .unwrap();
+
+    for terminal in ["completed", "error", "stopped", "denied", "SUCCEEDED"] {
+        let call_id = format!("connection-retry:{terminal}");
+        workbench
+            .update_tool(
+                &turn.id,
+                ToolUpdate {
+                    call_id: &call_id,
+                    name: Some("connection_retry"),
+                    status: Some(terminal),
+                    input: None,
+                    output: Some("Finished attempt"),
+                    append_output: false,
+                    meta: None,
+                },
+            )
+            .unwrap();
+    }
+    workbench
+        .finish_turn(&turn.id, TurnStatus::Completed)
+        .unwrap();
+    let before = workbench
+        .read_messages(&session.id, None, 10)
+        .unwrap()
+        .items;
+    for initial in before.iter().filter(|item| item.role == "tool") {
+        assert!(initial.tool_completed_at.is_some());
+        let sequence = workbench
+            .update_tool_post_turn(
+                &turn.id,
+                ToolUpdate {
+                    call_id: &initial.tool_call_id,
+                    name: None,
+                    status: Some("running"),
+                    input: None,
+                    output: None,
+                    append_output: false,
+                    meta: None,
+                },
+            )
+            .unwrap();
+        let after = workbench
+            .read_messages(&session.id, None, 10)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|item| item.id == initial.id)
+            .unwrap();
+        assert_eq!(sequence, initial.sequence);
+        assert_eq!(after.tool_status, initial.tool_status);
+        assert_eq!(after.content_version, initial.content_version);
+        assert_eq!(after.tool_completed_at, initial.tool_completed_at);
+        assert_eq!(after.text, initial.text);
+    }
+}

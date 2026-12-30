@@ -49,7 +49,13 @@ export function useSlashCommands(props: SlashCommandProps) {
     const query = context()?.query.toLowerCase() ?? "";
     return indexed().filter((entry) => !query || entry.search.includes(query)).map((entry) => entry.command);
   });
-  const chosen = computed(() => commands().find((command) => command.name === highlighted()) ?? commands()[0]);
+  const chosen = computed(() => {
+    const available = commands();
+    const query = context()?.query.toLowerCase() ?? "";
+    return (query ? available.find((command) => command.name.toLowerCase().startsWith(query)) : undefined)
+      ?? available.find((command) => command.name === highlighted())
+      ?? available[0];
+  });
   const canExecute = computed(() => {
     const command = chosen();
     const current = context();

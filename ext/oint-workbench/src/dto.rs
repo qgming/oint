@@ -18,6 +18,46 @@ pub struct CommandCatalogView {
     pub notice: String,
 }
 
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct SkillView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub builtin: bool,
+    pub enabled: bool,
+    pub files: Vec<String>,
+}
+
+impl From<super::runtime::skills::SkillSummary> for SkillView {
+    fn from(value: super::runtime::skills::SkillSummary) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            description: value.description,
+            builtin: value.builtin,
+            enabled: value.enabled,
+            files: value.files,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct SkillFileView {
+    pub skill: SkillView,
+    pub path: String,
+    pub content: String,
+}
+
+impl From<super::runtime::skills::SkillDocument> for SkillFileView {
+    fn from(value: super::runtime::skills::SkillDocument) -> Self {
+        Self {
+            skill: value.skill.into(),
+            path: value.path,
+            content: value.content,
+        }
+    }
+}
+
 impl From<oint_cli::commands::CommandCatalog> for CommandCatalogView {
     fn from(value: oint_cli::commands::CommandCatalog) -> Self {
         Self {

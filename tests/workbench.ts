@@ -1,5 +1,5 @@
 import { open } from "nsh/test";
-import type { Attachment, GitOverview, GitRepoProbe, KanbanBoard, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, PersistentStatus, Project, ProjectIndexStatusView, Session, SessionPage } from "../src/workbench";
+import type { Attachment, GitOverview, GitRepoProbe, KanbanBoard, AgentCatalog, Backend, ChangeStamp, CommandCatalog, Message, ModelCatalog, Overview, PersistentStatus, Project, ProjectIndexStatusView, Session, SessionPage, SkillView } from "../src/workbench";
 import { sessionDefaults } from "../src/configuration";
 import type { CollaborationState } from "../src/collaboration/types";
 import { UI_PREFERENCE_PREFIX } from "../src/preferences";
@@ -105,6 +105,9 @@ export function fakeWorkbench() {
     uiPreferences,
     storage,
     preferenceWrites: [] as { key: string; value: string }[],
+    toolDefinitionRequests: [] as string[],
+    toolDefinitions: new Map<string, Record<string, unknown>>(),
+    toolDefinitionError: "",
     searchCredentials: new Map<string, string>(),
     catalog: { backends: defaultBackends, defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native" } satisfies AgentCatalog,
     catalogGate: undefined as Promise<void> | undefined,
@@ -116,6 +119,16 @@ export function fakeWorkbench() {
     commandCatalogs: new Map<string, CommandCatalog>(),
     commandRequests: [] as { sessionId: string; backend: string; refresh: boolean }[],
     commandError: "",
+    skills: [
+      { id: "builtin-grilling", name: "grilling", description: "Clarify the problem through focused questions.", builtin: true, enabled: true, files: ["SKILL.md"] },
+      { id: "builtin-domain-modeling", name: "domain-modeling", description: "Model domains and record decisions.", builtin: true, enabled: true, files: ["SKILL.md", "references/glossary.md", "assets/adr-template.md"] },
+    ] as SkillView[],
+    skillReads: [] as { id: string; path?: string }[],
+    skillMutations: [] as string[],
+    skillBodies: new Map<string, string>([
+      ["builtin-grilling", "Ask focused questions before proposing a solution."],
+      ["builtin-domain-modeling", "Identify domain concepts and record decisions."],
+    ]),
     turnBehavior: "complete",
     failNextStarts: 0,
     startRequests: [] as { sessionId: string; commandId: string; text: string; attachments: Attachment[] }[],
@@ -290,7 +303,66 @@ export function fakeWorkbench() {
         const catalog = model.commandCatalogs.get(sessionId) ?? model.commandCatalogs.get(session.backend) ?? { commands: [], supported: false, notice: "" };
         const error = model.commandError;
         if (error) throw new Error(error);
-        return catalog;
+        const managedSkills = model.skills.filter((skill) => skill.enabled).sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name)).map((skill) => ({
+          name: skill.name, description: skill.description, argumentHint: "", insertText: "/" + skill.name, source: "oint-skill",
+        }));
+        return { ...catalog, commands: [...managedSkills, ...catalog.commands], supported: catalog.supported || managedSkills.length > 0 };
+      },
+      "Workbench.skills": async () => model.skills,
+      "Workbench.readSkill": async (id: string, path?: string | null) => {
+        model.skillReads.push({ id, path: path ?? undefined });
+        const skill = model.skills.find((entry) => entry.id === id);
+        if (!skill) throw new Error("skill not found");
+        const filePath = path || "SKILL.md";
+        const content = filePath === "SKILL.md" ? model.skillBodies.get(skill.id) ?? `# ${skill.name}\n\n${skill.description}\n\nDetailed guidance for ${skill.name}.` : `# ${filePath}\n\nSupporting material.`;
+        return { skill, path: filePath, content };
+      },
+      "Workbench.importSkill": async (sourcePath: string) => {
+        const id = `skill-${model.skills.length + 1}`;
+        const skill = { id, name: sourcePath.split(/[\\/]/).filter(Boolean).at(-1) ?? "imported-skill", description: "Imported workflow", builtin: false, enabled: true, files: ["SKILL.md", "references/guide.md"] };
+        model.skills.push(skill);
+        model.skillBodies.set(skill.id, "Imported skill instructions.");
+        model.skillMutations.push("import");
+        changed("catalog");
+        return skill;
+      },
+      "Workbench.createSkill": async (name: string, description: string, content: string) => {
+        const skill = { id: `skill-${model.skills.length + 1}`, name, description, builtin: false, enabled: true, files: ["SKILL.md"] };
+        model.skills.push(skill);
+        model.skillBodies.set(skill.id, content);
+        model.skillMutations.push("create");
+        changed("catalog");
+        return skill;
+      },
+      "Workbench.copySkill": async (id: string, name: string, description: string, content: string) => {
+        const skill = { id: `skill-${model.skills.length + 1}`, name, description, builtin: false, enabled: true, files: [...(model.skills.find((entry) => entry.id === id)?.files ?? ["SKILL.md"])] };
+        model.skills.push(skill);
+        model.skillBodies.set(skill.id, content);
+        model.skillMutations.push("copy");
+        changed("catalog");
+        return skill;
+      },
+      "Workbench.updateSkill": async (id: string, name: string, description: string, content: string) => {
+        const skill = model.skills.find((entry) => entry.id === id)!;
+        Object.assign(skill, { name, description });
+        model.skillBodies.set(skill.id, content);
+        model.skillMutations.push("update");
+        changed("catalog");
+        return skill;
+      },
+      "Workbench.deleteSkill": async (id: string) => {
+        model.skills = model.skills.filter((entry) => entry.id !== id);
+        model.skillBodies.delete(id);
+        model.skillMutations.push("delete");
+        changed("catalog");
+        return true;
+      },
+      "Workbench.setSkillEnabled": async (id: string, enabled: boolean) => {
+        const skill = model.skills.find((entry) => entry.id === id)!;
+        skill.enabled = enabled;
+        model.skillMutations.push(enabled ? "enable" : "disable");
+        changed("catalog");
+        return skill;
       },
       "Workbench.configureBackend": async (backendId: string, enabled: boolean, path: string, defaultModel: string, launchMode: string, magpieExecutable: string) => {
         model.backendChanges.push({ backend: backendId, enabled, path, model: defaultModel });
@@ -327,6 +399,19 @@ export function fakeWorkbench() {
         savedPreferences.set(key, value);
         changed("preferences");
         return true;
+      },
+      "Workbench.builtinToolDefinition": async (name: string) => {
+        model.toolDefinitionRequests.push(name);
+        if (model.toolDefinitionError) throw new Error(model.toolDefinitionError);
+        const definition = model.toolDefinitions.get(name) ?? {
+          name,
+          group: name === "oint_skills" ? "skills" : "swarm",
+          description: `Original Agent definition for ${name}.`,
+          inputSchema: { type: "object", properties: { action: { type: "string", enum: ["read", "write"] } }, additionalProperties: false },
+          example: { op: "call", tool: name, input: { action: "read" } },
+          router: { name: "oint_tools", description: "Use Oint tools.", inputSchema: { type: "object", properties: { op: { type: "string", enum: ["list", "describe", "call"] } }, required: ["op"] } },
+        };
+        return JSON.stringify(definition);
       },
       "Workbench.searchCredentialConfigured": async (provider: string) => model.searchCredentials.has(provider),
       "Workbench.setSearchCredential": async (provider: string, value: string) => { model.searchCredentials.set(provider, value); return true; },
@@ -811,10 +896,23 @@ export async function openApp(setup?: (model: ReturnType<typeof fakeWorkbench>["
   const app = await open("../App.tsx", {
     width: 1180,
     height: 780,
+    platform: "windows",
     modules: fake.modules,
   });
   await app.waitFor("id:empty-state");
   return { app, model: fake.model, changed: fake.changed };
+}
+
+export async function openSkillDetailsFixture(skillId = "skill-3") {
+  const fake = fakeWorkbench();
+  const app = await open("./fixtures/skill-details.tsx", {
+    width: 1080,
+    height: 760,
+    platform: "windows",
+    modules: fake.modules,
+  });
+  await app.waitFor("id:skill-details-page");
+  return { app, model: fake.model };
 }
 
 export async function createProjectAndSession(app: Awaited<ReturnType<typeof openApp>>["app"]) {

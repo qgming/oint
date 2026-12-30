@@ -39,7 +39,7 @@ test("the inset borderless composer status leaves the input's bottom corners vis
   for (const mode of ["light", "dark"] as const) {
     await app.press("id:navigation-settings");
     await app.press("id:settings-appearance-" + mode);
-    await app.press("id:settings-close");
+    await app.window("settings").pressClose();
 
     const footer = app.viewStyle("id:composer-workspace-status")!;
     const input = app.viewStyle("id:composer-input-surface")!;

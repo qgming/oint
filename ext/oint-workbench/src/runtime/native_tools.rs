@@ -422,6 +422,24 @@ impl Actor {
             });
             return;
         }
+        if name == "oint_skills" {
+            let action = input
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let result = self.skills.handle_tool(&input);
+            if result.is_ok()
+                && matches!(
+                    action.as_str(),
+                    "create" | "update" | "delete" | "enable" | "disable"
+                )
+            {
+                self.catalog_changed();
+            }
+            self.complete_native_tool(session, &request_id, reply, result);
+            return;
+        }
         if !matches!(
             name.as_str(),
             "oint_delegate" | "oint_swarm" | "oint_board_post" | "oint_board_read"
@@ -467,6 +485,10 @@ impl Actor {
                 .as_secs();
             Some((requested, remaining, sleep.reason.clone()))
         })
+    }
+
+    pub(super) fn has_active_native_tools(&self, session: &str) -> bool {
+        self.native_tools.iter().any(|tool| tool.session == session)
     }
 
     pub(super) fn wake_session_tools(&mut self, session: &str, reason: &'static str) {

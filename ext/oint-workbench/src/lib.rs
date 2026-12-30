@@ -127,6 +127,7 @@ fn validate_preference(key: &str, value: &str) -> Result<(), String> {
         | "builtinTool.oint_search"
         | "builtinTool.oint_fetch"
         | "builtinTool.oint_code_index"
+        | "builtinTool.oint_skills"
         | "builtinTool.oint_clock"
         | "builtinTool.oint_sleep"
         | "builtinTool.oint_checkpoint"
@@ -648,13 +649,38 @@ impl Workbench {
                 .map_err(|_| "读取 CLI 指令失败，请重试。")??
                 .commands?
         };
-        if !catalog
-            .commands
+        let enabled_skills = client.call(false, Command::Skills).await?;
+        let skill_names: std::collections::HashSet<String> = enabled_skills
             .iter()
-            .any(|command| command.name.eq_ignore_ascii_case("swarm"))
-        {
+            .filter(|skill| skill.enabled)
+            .map(|skill| skill.name.to_ascii_lowercase())
+            .collect();
+        catalog
+            .commands
+            .retain(|command| !skill_names.contains(&command.name.to_ascii_lowercase()));
+        let mut skill_commands = enabled_skills
+            .into_iter()
+            .filter(|skill| skill.enabled)
+            .map(|skill| {
+                let name = skill.name;
+                CommandView {
+                    name: name.clone(),
+                    description: skill.description,
+                    argument_hint: String::new(),
+                    insert_text: format!("/{name}"),
+                    source: "oint-skill".into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let skill_count = skill_commands.len();
+        catalog
+            .commands
+            .retain(|command| !command.name.eq_ignore_ascii_case("swarm"));
+        skill_commands.append(&mut catalog.commands);
+        catalog.commands = skill_commands;
+        if !skill_names.contains("swarm") {
             catalog.commands.insert(
-                0,
+                skill_count,
                 CommandView {
                     name: "swarm".into(),
                     description: "将当前会话切换为蜂群协调者，拆解任务并调度多 CLI 成员并行协作"
@@ -664,8 +690,8 @@ impl Workbench {
                     source: "oint".into(),
                 },
             );
-            catalog.supported = true;
         }
+        catalog.supported = true;
         Ok(catalog)
     }
 
@@ -811,6 +837,135 @@ impl Workbench {
     /// Lists runtime preferences and legacy UI entries for Storage migration.
     pub async fn preferences(sys: System) -> Result<Vec<PreferenceView>, String> {
         current(&sys)?.call(false, Command::Preferences).await
+    }
+
+    /// Returns the original Agent tool definition and its discovery router as JSON.
+    pub async fn builtin_tool_definition(sys: System, name: String) -> Result<String, String> {
+        bounded(&name, 64, "工具名称")?;
+        current(&sys)?
+            .call(false, |reply| Command::BuiltinToolDefinition {
+                name,
+                reply,
+            })
+            .await
+    }
+
+    /// Lists the global skills, with built-ins ordered before user skills.
+    pub async fn skills(sys: System) -> Result<Vec<SkillView>, String> {
+        current(&sys)?.call(false, Command::Skills).await
+    }
+
+    /// Reads a skill's SKILL.md or one of its companion files.
+    pub async fn read_skill(
+        sys: System,
+        id: String,
+        path: Option<String>,
+    ) -> Result<SkillFileView, String> {
+        bounded(&id, 64, "技能 ID")?;
+        if let Some(path) = &path {
+            bounded(path, 1024, "技能文件路径")?;
+        }
+        current(&sys)?
+            .call(false, |reply| Command::ReadSkill { id, path, reply })
+            .await
+    }
+
+    /// Imports a local SKILL.md directory into the global skill library.
+    pub async fn import_skill(sys: System, source_path: String) -> Result<SkillView, String> {
+        bounded(&source_path, 4096, "技能目录")?;
+        current(&sys)?
+            .call(false, |reply| Command::ImportSkill { source_path, reply })
+            .await
+    }
+
+    /// Creates a user-owned skill in the global skill library.
+    pub async fn create_skill(
+        sys: System,
+        name: String,
+        description: String,
+        content: String,
+    ) -> Result<SkillView, String> {
+        bounded(&name, 64, "技能名称")?;
+        bounded(&description, 1024, "技能简介")?;
+        bounded(&content, 131072, "技能正文")?;
+        current(&sys)?
+            .call(false, |reply| Command::CreateSkill {
+                name,
+                description,
+                content,
+                reply,
+            })
+            .await
+    }
+
+    /// Copies a built-in skill, including companion files, into a user-owned skill.
+    pub async fn copy_skill(
+        sys: System,
+        id: String,
+        name: String,
+        description: String,
+        content: String,
+    ) -> Result<SkillView, String> {
+        bounded(&id, 64, "技能 ID")?;
+        bounded(&name, 64, "技能名称")?;
+        bounded(&description, 1024, "技能简介")?;
+        bounded(&content, 131072, "技能正文")?;
+        current(&sys)?
+            .call(false, |reply| Command::CopySkill {
+                id,
+                name,
+                description,
+                content,
+                reply,
+            })
+            .await
+    }
+
+    /// Updates a user-owned skill's metadata and SKILL.md body.
+    pub async fn update_skill(
+        sys: System,
+        id: String,
+        name: String,
+        description: String,
+        content: String,
+    ) -> Result<SkillView, String> {
+        bounded(&id, 64, "技能 ID")?;
+        bounded(&name, 64, "技能名称")?;
+        bounded(&description, 1024, "技能简介")?;
+        bounded(&content, 131072, "技能正文")?;
+        current(&sys)?
+            .call(false, |reply| Command::UpdateSkill {
+                id,
+                name,
+                description,
+                content,
+                reply,
+            })
+            .await
+    }
+
+    /// Enables or disables a skill in slash commands and skill discovery.
+    pub async fn set_skill_enabled(
+        sys: System,
+        id: String,
+        enabled: bool,
+    ) -> Result<SkillView, String> {
+        bounded(&id, 64, "技能 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::SetSkillEnabled {
+                id,
+                enabled,
+                reply,
+            })
+            .await
+    }
+
+    /// Deletes a user-owned skill from the global skill library.
+    pub async fn delete_skill(sys: System, id: String) -> Result<bool, String> {
+        bounded(&id, 64, "技能 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::DeleteSkill { id, reply })
+            .await
     }
 
     /// Persists a validated runtime preference; UI preferences belong to Storage.
@@ -1632,6 +1787,7 @@ mod preference_tests {
             ("builtinTool.oint_fetch.timeoutSeconds", "10"),
             ("builtinTool.oint_fetch.maxChars", "12000"),
             ("builtinTool.oint_code_index", "true"),
+            ("builtinTool.oint_skills", "false"),
             ("builtinTool.oint_code_index.maxChars", "4000"),
             ("builtinTool.oint_code_index.maxChars", "24000"),
             ("builtinTool.oint_code_index.maxChars", "30000"),

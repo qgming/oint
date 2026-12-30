@@ -1,6 +1,6 @@
 import { appInfo, cleanup, computed, effect, keymap, List, mount, signal, Text, View, type ScrollEvent } from "nsh";
-import { Button } from "nsh/base";
 import { Window } from "nsh/desktop";
+import { Button, Dialog } from "nsh/base";
 import { NavigationSidebar } from "./src/navigation/navigation-sidebar";
 import { ConversationComposer } from "./src/conversation/conversation-composer";
 import { ApprovalPanel } from "./src/conversation/approval-panel";
@@ -12,8 +12,10 @@ import { currentLanguage, t } from "./src/i18n";
 import { ConfirmationDialog, ProjectEditDialog, SessionRenameDialog } from "./src/navigation/edit-dialogs";
 import { SessionSearchModal } from "./src/navigation/session-search-modal";
 import { SettingsDialog } from "./src/settings/settings-dialog";
+import { SkillDetailsPage } from "./src/settings/skills-library";
+import { BuiltinToolDetailsPage, type BuiltinToolId } from "./src/settings/builtin-tools";
 import { AnimatedWorkbenchPanels } from "./src/design/animated-panels";
-import { FOCUS, QUIET_BUTTON } from "./src/design/controls";
+import { FOCUS, OUTLINE_BUTTON, QUIET_BUTTON } from "./src/design/controls";
 import { Icon } from "./src/design/icons";
 import { SIDEBAR, INSPECTOR, TITLE_HEIGHT } from "./src/design/layout";
 import { scrollerButtonStyle } from "./src/design/motion";
@@ -29,8 +31,8 @@ import { KanbanBoardView } from "./src/kanban/kanban-board-view";
 import { createWorkspace } from "./src/workspace/controller";
 import { createKeyedListSource } from "./src/list-source";
 import {
-  agentCatalog, answerApproval, archiveSession, backendVersion, cancelTurn, configureBackend, preferences,
-  refreshAgents, renameSession, removeSearchCredential, searchCredentialConfigured, setDefaults, setPreference, setSearchCredential, updateProject, type Message,
+  agentCatalog, answerApproval, archiveSession, backendVersion, builtinToolDefinition, cancelTurn, configureBackend, preferences,
+  refreshAgents, renameSession, removeSearchCredential, searchCredentialConfigured, setDefaults, setPreference, setSearchCredential, skills, readSkill, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled, updateProject, type Message,
 } from "./src/workbench";
 import { Hint } from "./src/design/hint";
 import { AppErrorBoundary } from "./src/design/app-error-boundary";
@@ -67,6 +69,11 @@ function App() {
   const expandedAgentTasks = new Map<string, Set<string>>();
   const noticeRevision = signal(0);
   const sessionStatusOpen = signal(false);
+  const skillDetailsId = signal("");
+  const skillDetailsDirty = signal(false);
+  const skillDetailsBusy = signal(false);
+  const pendingSkillDetails = signal<string | null>(null);
+  const toolDetailsId = signal<BuiltinToolId | "">("");
   const sessionNotices = computed(() => {
     noticeRevision();
     return sessionNoticeRegistry.update(sessions(), selectedSession());
@@ -107,7 +114,26 @@ function App() {
   effect(() => { selectedSession(); resetMessageScroll(); });
 
   const imageModalOpen = () => imageLightboxOpen() || drawingBoardOpen();
-  const modalOpen = () => imageModalOpen() || settingsOpen() || searchOpen() || confirmation() || editTarget();
+  const modalOpen = () => imageModalOpen() || settingsOpen() || !!skillDetailsId() || !!toolDetailsId() || searchOpen() || confirmation() || editTarget();
+  const showSettings = () => {
+    settingsOpen.set(true);
+    Window.get("settings")?.show();
+    Window.get("settings")?.focus();
+  };
+  const showSkillDetails = (id: string) => {
+    const current = Window.get("skill-details");
+    if (id !== skillDetailsId() && (skillDetailsBusy() || skillDetailsDirty())) {
+      if (!skillDetailsBusy()) pendingSkillDetails.set(id);
+      current?.show();
+      current?.focus();
+      return;
+    }
+    skillDetailsId.set(id);
+    if (id) {
+      Window.get("skill-details")?.show();
+      Window.get("skill-details")?.focus();
+    }
+  };
   // Ctrl+B / Cmd+B toggles the left navigation sidebar; Ctrl+Shift+B / Cmd+Shift+B toggles the right inspector.
   keymap.bind("mod+b", () => {
     if (modalOpen()) return;
@@ -130,16 +156,16 @@ function App() {
     void addProjectFromPicker();
   }, { when: "notEditing" });
   keymap.bind("mod+shift+f", () => {
-    if (imageModalOpen() || settingsOpen() || confirmation() || editTarget()) return;
+    if (imageModalOpen() || settingsOpen() || skillDetailsId() || toolDetailsId() || confirmation() || editTarget()) return;
     searchOpen.set(!searchOpen());
   }, { when: "notEditing" });
   keymap.bind("mod+k", () => {
-    if (imageModalOpen() || settingsOpen() || confirmation() || editTarget()) return;
+    if (imageModalOpen() || settingsOpen() || skillDetailsId() || toolDetailsId() || confirmation() || editTarget()) return;
     searchOpen.set(!searchOpen());
   }, { when: "notEditing" });
   keymap.bind("mod+,", () => {
-    if (imageModalOpen() || confirmation() || editTarget()) return;
-    settingsOpen.set(true);
+    if (imageModalOpen() || skillDetailsId() || toolDetailsId() || confirmation() || editTarget()) return;
+    showSettings();
   }, { when: "notEditing" });
 
   const resolvedTabs = computed<ResolvedWorkspaceTab[]>(() => {
@@ -322,7 +348,7 @@ function App() {
             archivedView={archivedView()}
             sessionNotices={sessionNotices()}
             updateHint={updateHint()}
-            onUpdatePress={() => { if (appUpdater.status() === "readyOnQuit") settingsOpen.set(true); else if (appUpdater.update()) void appUpdater.download(); }}
+            onUpdatePress={() => { if (appUpdater.status() === "readyOnQuit") showSettings(); else if (appUpdater.update()) void appUpdater.download(); }}
             onAcknowledgeSession={acknowledgeSession}
             onSearchOpenChange={(value) => searchOpen.set(value)}
             onExpandedProjectsChange={(value) => saveExpanded(new Set(value))}
@@ -335,7 +361,7 @@ function App() {
             onNewSession={(id) => { void newSession(id); }}
             onEditProject={openProjectEdit}
             onOpenProjectFolder={openProjectFolderInShell}
-            onOpenSettings={() => settingsOpen.set(true)}
+            onOpenSettings={showSettings}
             onDeleteSession={confirmDelete}
             onRemoveProject={confirmRemove}
             onBrowseProject={openProjectFiles}
@@ -414,7 +440,7 @@ function App() {
               onSearchSessions={() => { searchOpen.set(true); }}
               onToggleSidebar={() => setSidebarOpen(!sidebarOpen())}
               onToggleInspector={() => setInspectorOpen(!inspectorOpen())}
-              onOpenSettings={() => settingsOpen.set(true)}
+              onOpenSettings={showSettings}
             />
           </If>
 
@@ -569,7 +595,7 @@ function App() {
       <SettingsDialog
         open={settingsOpen()}
         onOpenChange={settingsOpen.set}
-        actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference, searchCredentialConfigured, setSearchCredential, removeSearchCredential }}
+        actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference, searchCredentialConfigured, setSearchCredential, removeSearchCredential, builtinToolDefinition, listSkills: skills, readSkill, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled }}
         catalog={catalog()}
         onCatalogChange={acceptCatalog}
         sessions={sessions()}
@@ -577,9 +603,36 @@ function App() {
         onDeleteSession={confirmDelete}
         onRestoreSession={async (id) => { await archiveSession(id, false); await refresh(); }}
         onOpenSession={(id) => { settingsOpen.set(false); chooseSession(id); }}
+        onOpenSkillDetails={showSkillDetails}
+        onOpenToolDetails={(id) => { toolDetailsId.set(id); Window.get("builtin-tool-details")?.show(); Window.get("builtin-tool-details")?.focus(); }}
         version={appInfo().version ?? undefined}
         updater={appUpdater}
       />
+      <Window id="skill-details" title="技能" kind="normal" open={!!skillDetailsId()} defaultSize={{ width: 1080, height: 740 }} minSize={{ width: 720, height: 500 }} defaultPosition="parentCenter" restoreBounds titleBar={{ style: "hidden", height: 44, controls: "app" }}
+        closeOnPress={false} closeOnEscape={false} onClosePress={() => showSkillDetails("")}
+        onOpenChange={({ open }) => { if (!open) { skillDetailsId.set(""); pendingSkillDetails.set(null); } }}>
+        <View class="h-full min-h-0 min-w-0 w-full flex-1">
+          {!!skillDetailsId() && <SkillDetailsPage skillId={skillDetailsId()} actions={{ listSkills: skills, readSkill, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled }} onClose={() => skillDetailsId.set("")} onDirtyChange={skillDetailsDirty.set} onBusyChange={skillDetailsBusy.set} />}
+          <Dialog testID="skill-discard-dialog" open={pendingSkillDetails() !== null} accessibilityLabel={t("settings.discardPrompt")}
+            onOpenChange={({ open }) => { if (!open) pendingSkillDetails.set(null); }}
+            class="m-auto w-[92%] max-w-[420px] gap-4 rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-xl" backdropClass="bg-black/30">
+            <Text role="header" class="text-base font-semibold">{t("settings.discardPrompt")}</Text>
+            <View class="flex-row justify-end gap-2">
+              <Button testID="skill-keep-editing" class={QUIET_BUTTON + " text-sm"} onPress={() => pendingSkillDetails.set(null)}>{t("settings.keepEditing")}</Button>
+              <Button testID="skill-discard" class={OUTLINE_BUTTON + " text-sm"} onPress={() => {
+                const next = pendingSkillDetails();
+                pendingSkillDetails.set(null);
+                skillDetailsDirty.set(false);
+                if (next !== null) skillDetailsId.set(next);
+              }}>{t(pendingSkillDetails() === "" ? "settings.discardClose" : "settings.discardContinue")}</Button>
+            </View>
+          </Dialog>
+        </View>
+      </Window>
+      <Window id="builtin-tool-details" title="内置工具" kind="normal" open={!!toolDetailsId()} defaultSize={{ width: 960, height: 720 }} minSize={{ width: 680, height: 500 }} defaultPosition="parentCenter" restoreBounds titleBar={{ style: "hidden", height: 44, controls: "app" }}
+        onClosePress={() => toolDetailsId.set("")} onOpenChange={({ open }) => { if (!open) toolDetailsId.set(""); }}>
+        {!!toolDetailsId() && <BuiltinToolDetailsPage toolId={toolDetailsId() as BuiltinToolId} actions={{ preferences, setPreference, searchCredentialConfigured, setSearchCredential, removeSearchCredential, builtinToolDefinition }} onBack={() => toolDetailsId.set("")} onClose={() => toolDetailsId.set("")} />}
+      </Window>
       <SessionSearchModal
         open={searchOpen}
         sessions={sessions}

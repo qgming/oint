@@ -239,6 +239,22 @@ test("new reasoning and approval states do not reuse a previous tool activity la
   expect(conversationRunStatus(waiting)).toMatchObject({ label: "等待权限确认", status: "pending" });
 });
 
+test("run status shows the real retry attempt before partial replies and ignores failed retry history", () => {
+  const ongoing = { turnStatus: "running", turnFinishedAt: null };
+  const input = JSON.stringify({ attempt: 2, maxAttempts: 5, delaySeconds: 2 });
+  const failed = message("retry-1", "tool", { ...ongoing, toolName: "connection_retry", toolStatus: "error", toolInput: JSON.stringify({ attempt: 1, maxAttempts: 5 }), text: "Temporary error." });
+  const pending = message("retry-2", "tool", { ...ongoing, toolName: "connection_retry", toolStatus: "pending", toolInput: input, text: "Temporary error: upstream permission denied." });
+  const row = {
+    key: "retry-response", active: true, message: message("partial-reply", "assistant", { ...ongoing, text: "已完成部分工作。" }),
+    process: [failed, pending], timeline: [failed, pending],
+  };
+  expect(conversationRunStatus(row)).toMatchObject({ label: "等待自动重试 · 第 2/5 次 · 重试间隔 2 秒", status: "pending" });
+  const running = { ...pending, toolStatus: "running" };
+  expect(conversationRunStatus({ ...row, process: [failed, running], timeline: [failed, running] })).toMatchObject({ label: "正在自动重试 · 第 2/5 次", status: "running" });
+  const resumed = { ...pending, toolStatus: "completed" };
+  expect(conversationRunStatus({ ...row, process: [failed, resumed], timeline: [failed, resumed] }).label).toBe("正在回复…");
+});
+
 test("synthetic delegation activity preserves the parent turn's approval state", () => {
   const collaboration: CollaborationState = {
     root: "root", agents: [], posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [],

@@ -50,6 +50,33 @@ async function openStandaloneAbout(modules: NonNullable<OpenOptions["modules"]> 
   return app;
 }
 
+async function checkWindowControls(app: Awaited<ReturnType<typeof open>>, windowId: string, prefix: string) {
+  const win = app.window(windowId);
+  const maximize = `id:${prefix}-maximize`;
+  await app.waitUntil(() => win.state()?.mode === "normal");
+  for (const control of ["minimize", "maximize", "close"]) {
+    expect(app.shows(`id:${prefix}-${control}`)).toBe(true);
+    const bounds = app.layout(`id:${prefix}-${control}`)!;
+    expect(bounds.width).toBe(46);
+    expect(bounds.height).toBe(38);
+  }
+  // NSH's main-window Windows caption uses these Segoe glyphs, at 10 pt.
+  expect(app.texts(`id:${prefix}-minimize`)).toEqual(["\uE921"]);
+  expect(app.texts(maximize)).toEqual(["\uE922"]);
+  expect(app.texts(`id:${prefix}-close`)).toEqual(["\uE8BB"]);
+  expect(app.spanStyle(`${maximize} >> text:\uE922`)).toMatchObject({
+    fontFamily: "'Segoe Fluent Icons', 'Segoe MDL2 Assets'", fontSize: 10, fontWeight: 400,
+  });
+
+}
+
+async function expectVisibleContent(app: Awaited<ReturnType<typeof open>>, selector: string) {
+  await app.waitFor(selector);
+  const bounds = app.layout(selector)!;
+  expect(bounds.width).toBeGreaterThan(100);
+  expect(bounds.height).toBeGreaterThan(100);
+}
+
 test("about page checks for updates on startup and opens markdown release notes", async () => {
   const checked: unknown[] = [];
   const app = await openAbout({
@@ -153,9 +180,61 @@ test("opening and closing settings preserves the current conversation", async ()
   await app.press("id:navigation-settings");
   await app.press("id:settings-tab-about");
   await app.waitFor("id:settings-app-version");
-  await app.press("id:settings-close");
-  expect(app.shows("id:settings-dialog")).toBe(false);
+  await app.window("settings").pressClose();
+  await app.waitUntil(() => app.window("settings").state() === null);
   expect(app.shows("id:message-input")).toBe(true);
+});
+
+test("settings opens in its own window with shared caption glyphs and independent close behavior", async () => {
+  const app = await openApplication();
+  await app.press("id:navigation-settings");
+  await app.waitFor("id:settings-dialog");
+
+  expect(app.windowIds()).toContain("main");
+  expect(app.windowIds()).toContain("settings");
+  expect(app.window("settings").state()?.contentBounds.size).toEqual({ width: 1040, height: 720 });
+  await expectVisibleContent(app, "id:settings-content");
+  await checkWindowControls(app, "settings", "settings-window");
+  expect(app.window("main").state()?.mode).toBe("normal");
+  await app.window("settings").pressClose();
+  await app.waitUntil(() => app.window("settings").state() === null);
+  expect(app.shows("id:message-input")).toBe(true);
+});
+
+test("skill and built-in tool details open separate closable windows", async () => {
+  const app = await openApplication();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-skills");
+  await app.waitFor("id:skill-card-builtin-grilling");
+  await app.press("id:skill-card-builtin-grilling");
+  await app.waitFor("id:skill-details-page");
+  expect(app.windowIds()).toContain("skill-details");
+  expect(app.window("skill-details").state()?.contentBounds.size).toEqual({ width: 1080, height: 740 });
+  await expectVisibleContent(app, "id:skill-workspace");
+  await expectVisibleContent(app, "id:skill-file-list");
+  await expectVisibleContent(app, "id:skill-document");
+  expect(app.texts("id:skill-document").join("")).toContain("Ask focused questions before proposing a solution.");
+  await checkWindowControls(app, "skill-details", "window-page");
+  expect(app.window("settings").state()?.mode).toBe("normal");
+  expect(app.window("main").state()?.mode).toBe("normal");
+  await app.window("skill-details").pressClose();
+  await app.waitUntil(() => app.window("skill-details").state() === null);
+  expect(app.window("settings").state()).not.toBe(null);
+
+  await app.press("id:settings-tab-tools");
+  await app.waitFor("id:builtin-tool-oint_delegate");
+  await app.press("id:builtin-tool-oint_delegate");
+  await app.waitFor("id:builtin-tool-details-page");
+  expect(app.windowIds()).toContain("builtin-tool-details");
+  expect(app.window("builtin-tool-details").state()?.contentBounds.size).toEqual({ width: 960, height: 720 });
+  await expectVisibleContent(app, "id:builtin-tool-details-page");
+  await expectVisibleContent(app, "id:builtin-tool-definition");
+  await checkWindowControls(app, "builtin-tool-details", "window-page");
+  expect(app.window("settings").state()?.mode).toBe("normal");
+  await app.window("builtin-tool-details").pressClose();
+  await app.waitUntil(() => app.window("builtin-tool-details").state() === null);
+  expect(app.window("settings").state()).not.toBe(null);
+  expect(app.shows("id:settings-tab-tools")).toBe(true);
 });
 
 test("application startup checks once before settings and reopening settings does not recheck", async () => {
@@ -177,7 +256,7 @@ test("application startup checks once before settings and reopening settings doe
     await app.press("id:settings-tab-general");
     await app.press("id:settings-tab-about");
     expect(checks).toBe(1);
-    await app.press("id:settings-close");
+    await app.window("settings").pressClose();
   }
 });
 

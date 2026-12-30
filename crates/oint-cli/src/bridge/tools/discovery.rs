@@ -90,6 +90,19 @@ fn example_for(name: &str, action: Option<&str>) -> Value {
         },
         "oint_fetch" => json!({"url":"https://example.com"}),
         "oint_search" => json!({"query":"latest official API documentation"}),
+        "oint_skills" => match action.unwrap_or("list") {
+            "read" => json!({"action":"read", "id":"grilling"}),
+            "create" => {
+                json!({"action":"create", "name":"deployment-review", "description":"Review deployment readiness", "content":"Inspect configuration, run checks and summarize release risks."})
+            }
+            "update" => {
+                json!({"action":"update", "id":"deployment-review", "name":"deployment-review", "description":"Review deployment readiness", "content":"Inspect configuration, run checks and summarize release risks."})
+            }
+            "delete" | "enable" | "disable" => {
+                json!({"action":action.unwrap_or("delete"), "id":"deployment-review"})
+            }
+            _ => json!({"action":"list"}),
+        },
         "oint_delegate" => match action.unwrap_or("delegate") {
             "delegate" => {
                 json!({"action":"delegate", "task":"Review the implementation", "mode":"async"})

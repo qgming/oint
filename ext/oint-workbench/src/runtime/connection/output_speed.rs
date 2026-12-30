@@ -49,7 +49,7 @@ impl OutputSpeed {
                 .as_ref()
                 .is_some_and(|response| now - response.last <= SAMPLE_WINDOW)
         });
-        let response = self.response.get_or_insert_with(|| ResponseTiming {
+        let response = self.response.get_or_insert(ResponseTiming {
             first: now,
             last: now,
             units: 0,
