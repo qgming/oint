@@ -489,7 +489,20 @@ impl Protocol {
                 let id = self.request(Request::Start)?;
                 self.start_pending = true;
                 let mut params = json!({"cwd":cwd});
-                if self.options.bridge.is_some() {
+                let sleep_mcp = self.options.bridge.as_ref().filter(|bridge| {
+                    bridge.is_sleep_mcp()
+                        && !self
+                            .options
+                            .disabled_tools
+                            .iter()
+                            .any(|name| name == "oint_sleep")
+                });
+                // Codex restores the original dynamic tools with a saved thread.
+                // A per-thread MCP override supplies wait to both new and saved threads.
+                if let Some(bridge) = sleep_mcp {
+                    params["config"] = crate::bridge::sleep_mcp_config(bridge);
+                }
+                if self.options.bridge.is_some() && self.session_id.is_none() {
                     params["dynamicTools"] = Value::Array(
                         crate::bridge::tools::published(
                             self.options.persistent_mode,
@@ -497,6 +510,7 @@ impl Protocol {
                             &self.options.disabled_tools,
                         )
                         .into_iter()
+                        .filter(|tool| sleep_mcp.is_none() || tool["name"] != "oint_sleep")
                         .map(|mut tool| {
                             tool["type"] = json!("function");
                             tool
@@ -1068,6 +1082,54 @@ mod tests {
         assert_eq!(resume["params"]["approvalPolicy"], "never");
         assert_eq!(resume["params"]["sandbox"], "workspace-write");
         assert!(resume["params"].get("experimentalRawEvents").is_none());
+    }
+
+    #[test]
+    fn codex_configures_wait_for_new_and_existing_threads() {
+        let bridge = crate::bridge::Bridge::bind_sleep_mcp().unwrap();
+        let config = bridge.config();
+        for (session_id, method, disabled) in [
+            (None, "thread/start", false),
+            (Some("existing-thread"), "thread/resume", false),
+            (Some("existing-thread"), "thread/resume", true),
+        ] {
+            let mut protocol = Protocol::new(
+                Backend::Codex,
+                ProtocolOptions {
+                    bridge: Some(config.clone()),
+                    session_id: session_id.map(str::to_owned),
+                    disabled_tools: if disabled {
+                        vec!["oint_sleep".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..ProtocolOptions::default()
+                },
+            );
+            protocol.ready = true;
+            let cwd = std::env::temp_dir();
+            let start = &protocol.start(cwd.to_str().unwrap()).unwrap().outbound[0];
+            assert_eq!(start["method"], method);
+            let params = &start["params"];
+            if let Some(session_id) = session_id {
+                assert_eq!(params["threadId"], session_id);
+                assert!(params.get("dynamicTools").is_none());
+            } else {
+                let tools = params["dynamicTools"].as_array().unwrap();
+                assert!(tools.iter().any(|tool| tool["name"] == "oint_tools"));
+                assert!(!tools.iter().any(|tool| tool["name"] == "oint_sleep"));
+            }
+            if disabled {
+                assert!(params.get("config").is_none());
+            } else {
+                let server = &params["config"]["mcp_servers.oint_native_sleep"];
+                assert_eq!(server["url"], config.endpoint);
+                assert_eq!(server["enabled_tools"], json!(["oint_sleep"]));
+                assert!(server["tool_timeout_sec"].as_u64().unwrap() > 3600);
+                assert_eq!(server["bearer_token_env_var"], "OINT_SLEEP_MCP_TOKEN");
+                assert!(!start.to_string().contains(&config.token));
+            }
+        }
     }
 
     #[test]

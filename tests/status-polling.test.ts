@@ -176,7 +176,7 @@ test("session status descendants sort active native agents and use only their re
   expect(statusElapsed(row, 0)).toBe("1d 1h");
 });
 
-test("session status preserves the same task IDs across modes and only shows checkpoint details in persistent mode", async () => {
+test("session status shows waits and the same tasks across modes and limits checkpoints to persistent mode", async () => {
   const { app, model, changed } = await openApp((m) => {
     m.persistentStatuses.set("session-2", {
       sessionMode: "persistent",
@@ -215,7 +215,11 @@ test("session status preserves the same task IDs across modes and only shows che
   await createProjectAndSession(app);
 
   await app.press("id:session-status");
+  await app.waitFor("id:session-status-sleep");
   await app.waitFor("id:session-status-todo-check");
+  const waitingText = app.texts("id:session-status-sleep").join(" ");
+  expect(waitingText).toContain("约 25s 后唤醒");
+  expect(waitingText).toContain("等待构建队列完成");
   expect(app.shows("id:session-status-persistent")).toBe(false);
   expect(app.shows("id:session-status-todos")).toBe(true);
 
@@ -229,6 +233,7 @@ test("session status preserves the same task IDs across modes and only shows che
   await app.waitFor("id:session-status-persistent");
   expect(model.persistentReads).toContain("session-2");
   expect(app.shows("id:session-status-persistent-badge")).toBe(true);
+  expect(app.shows("id:session-status-sleep")).toBe(false);
   expect(app.shows("id:session-status-persistent-sleep")).toBe(true);
   expect(app.shows("id:session-status-persistent-checkpoint")).toBe(true);
   expect(app.shows("id:session-status-todo-check")).toBe(true);

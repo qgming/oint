@@ -43,6 +43,11 @@ pub(crate) fn install_filtered_mcp(
 ) -> Result<Value, String> {
     let node = node_executable()?;
     std::fs::create_dir_all(directory).map_err(|error| format!("无法创建协作桥接目录：{error}"))?;
+    std::fs::write(
+        directory.join("oint-bridge.cjs"),
+        include_str!("../permissions/bridge.cjs"),
+    )
+    .map_err(|error| format!("无法写入协作工具桥接客户端：{error}"))?;
     let entry = directory.join("oint-tools.cjs");
     std::fs::write(&entry, include_str!("mcp.cjs"))
         .map_err(|error| format!("无法写入协作工具入口：{error}"))?;

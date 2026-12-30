@@ -221,8 +221,7 @@ impl Actor {
                 .connections
                 .get(session)
                 .and_then(|connection| connection.persistent.as_ref())
-                .map(|state| state.snapshot().budget_remaining_seconds)
-                .unwrap_or(super::persistent::DEFAULT_BUDGET_SECONDS);
+                .map(|state| state.snapshot().budget_remaining_seconds);
             let sleep_reason = reason.clone();
             let (waker_tx, waker_rx) = mpsc::channel::<&'static str>();
             let (sender, result) = oneshot::channel();
@@ -236,7 +235,8 @@ impl Actor {
                         Err(mpsc::RecvTimeoutError::Disconnected) => Some("disconnected"),
                     };
                     let elapsed = started.elapsed();
-                    let remaining = budget_remaining.saturating_sub(elapsed.as_secs());
+                    let remaining =
+                        budget_remaining.map(|seconds| seconds.saturating_sub(elapsed.as_secs()));
                     let _ = sender.send(super::persistent::format_sleep_result(
                         woken_by, duration, elapsed, &reason, remaining,
                     ));

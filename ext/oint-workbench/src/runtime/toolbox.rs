@@ -11,7 +11,7 @@ pub(super) struct Access {
 impl Access {
     pub fn enabled(&self, name: &str) -> bool {
         !self.disabled.iter().any(|tool| tool == name)
-            && (self.persistent || !matches!(name, "oint_clock" | "oint_sleep" | "oint_checkpoint"))
+            && (self.persistent || !matches!(name, "oint_clock" | "oint_checkpoint"))
     }
 
     pub fn automatic(&self) -> bool {
@@ -62,14 +62,13 @@ impl Access {
                 lines.join("; ")
             );
         }
+        if self.enabled("oint_sleep") {
+            prompt.push_str("\nUse oint_sleep (or its MCP-qualified name) for interruptible waits on external work.");
+        }
         if self.persistent {
             prompt.push_str("\n<persistent_mode>Work autonomously within the active permission policy until verified or blocked. ");
             if self.enabled("oint_clock") {
                 prompt.push_str("Use oint_clock for time and remaining budget. ");
-            }
-            if self.enabled("oint_sleep") {
-                prompt
-                    .push_str("Use interruptible oint_sleep for external waits, never busy-loop. ");
             }
             if self.automatic() {
                 prompt.push_str("Use oint_tools progress (oint_todo write) at milestones and before long waits or risky changes. Each write saves a recovery snapshot. Include checkpoint {goal, status, notes} for decisions and blockers. Read current items after compaction; do not repeat completed work. ");
@@ -359,6 +358,21 @@ mod tests {
                 .expect("gateway discovery should be accepted");
             assert!(matches!(route, Route::Discovery(_)));
         }
+    }
+
+    #[test]
+    fn default_mode_wait_routes_only_when_enabled() {
+        let mut access = access();
+        let input = json!({"seconds": 1});
+        let resolved = route(&access, &[], "oint_sleep".into(), input.clone()).unwrap();
+        assert!(
+            matches!(resolved, Route::Call(name, params) if name == "oint_sleep" && params == input)
+        );
+        assert!(access.instructions().contains("oint_sleep"));
+
+        access.disabled.push("oint_sleep".into());
+        assert!(route(&access, &[], "oint_sleep".into(), input).is_err());
+        assert!(!access.instructions().contains("oint_sleep"));
     }
 
     #[test]

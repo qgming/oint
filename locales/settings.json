@@ -200,8 +200,8 @@
       },
       "sleep": {
         "label": { "en": "Wait", "zh-CN": "等待" },
-        "summary": { "en": "Lets the Agent pause between long-running polling intervals (up to 1 hour per call) without blocking cancellation.", "zh-CN": "让 Agent 在长时轮询间隔之间安全等待（单次最长 1 小时），且随时可被停止或取消中断。" },
-        "capability1": { "en": "Available automatically when Persistent Mode is enabled", "zh-CN": "开启持续模式后自动提供给所有 CLI" },
+        "summary": { "en": "Lets the Agent wait between checks on a long-running task.", "zh-CN": "让 Agent 在轮询长时间运行的任务时按需等待。" },
+        "capability1": { "en": "Available in both Default and Persistent modes when enabled", "zh-CN": "启用后可在默认和持续两种会话模式中使用" },
         "capability2": { "en": "Supports 1 to 3600 seconds per wait with an optional reason", "zh-CN": "单次支持 1 至 3600 秒定时等待并可记录等待原因" },
         "capability3": { "en": "Wakes immediately when the user stops or cancels the turn", "zh-CN": "用户停止或取消任务时立即唤醒中断" }
       },

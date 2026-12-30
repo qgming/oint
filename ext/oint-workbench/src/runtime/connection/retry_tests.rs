@@ -15,6 +15,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const data = frame.type === "get_state" ? { sessionId: "native-retry" }
       : frame.type === "get_commands" ? { commands: [] } : {};
     process.stdout.write(JSON.stringify({ type: "response", id: frame.id, command: frame.type, success: true, data }) + "\n");
+    if (mode === "sleep" && frame.type === "abort") {
+      process.stdout.write(JSON.stringify({ type: "agent_settled", aborted: true }) + "\n");
+    }
     return;
   }
   appendFileSync("prompts.jsonl", JSON.stringify({ resumed, message: frame.message }) + "\n");
@@ -28,6 +31,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return;
   }
   process.stdout.write(JSON.stringify({ type: "response", id: frame.id, command: frame.type, success: true, data: {} }) + "\n");
+  if (mode === "sleep") return;
   const errorMessage = mode === "auth" ? "HTTP 401: authentication required" : "HTTP 429: Too many requests";
   process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage, content: [] } }) + "\n");
   process.stdout.write(JSON.stringify({ type: "agent_settled" }) + "\n");
@@ -174,6 +178,7 @@ impl RetryActorCase {
                 self.actor.failures
             );
             self.actor.pump();
+            self.actor.pump_native_tools();
             if self.actor.connections[&self.session].retrying()
                 && self.actor.connections[&self.session]
                     .retry_deadline()
@@ -385,6 +390,57 @@ fn actor_recovery_does_not_restart_when_its_visible_tool_cannot_be_persisted() {
         case.actor.connections[&case.session]
             .retry_deadline()
             .is_none()
+    );
+}
+
+#[test]
+fn default_mode_wait_can_complete_or_be_cancelled() {
+    let mut case = RetryActorCase::open("sleep");
+    let (reply, response) = std::sync::mpsc::channel();
+    case.actor.bridge_tool(
+        &case.session,
+        "short-wait".into(),
+        "oint_sleep".into(),
+        json!({"seconds": 1, "reason": "Wait for a build"}),
+        reply,
+    );
+    assert!(
+        case.actor
+            .persistent_status(&case.session)
+            .unwrap()
+            .sleeping
+    );
+    case.pump_until(Duration::from_secs(10), |case| {
+        !case.actor.has_active_native_tools(&case.session)
+    });
+    let response = response.try_recv().unwrap().unwrap();
+    assert_eq!(response["isError"], false);
+    let result: Value =
+        serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["reason"], "Wait for a build");
+    assert!(result.get("budgetRemainingSeconds").is_none());
+
+    let (reply, _response) = std::sync::mpsc::channel();
+    case.actor.bridge_tool(
+        &case.session,
+        "long-wait".into(),
+        "oint_sleep".into(),
+        json!({"seconds": 3600}),
+        reply,
+    );
+    assert!(case.actor.has_active_native_tools(&case.session));
+    assert!(case.actor.cancel(&case.session, &case.turn).unwrap());
+    case.pump_until(Duration::from_secs(10), |case| {
+        !case.actor.has_active_native_tools(&case.session)
+            && case.actor.last.get(&case.session).map(String::as_str) == Some("cancelled")
+    });
+    assert!(
+        !case
+            .actor
+            .persistent_status(&case.session)
+            .unwrap()
+            .sleeping
     );
 }
 

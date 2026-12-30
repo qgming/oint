@@ -282,19 +282,17 @@ fn claude_settings_allows_builtin_oint_tools_and_wires_permission_request_hook()
     let settings_path = &prepared.args[settings_index + 1];
     let settings: Value =
         serde_json::from_str(&std::fs::read_to_string(settings_path).unwrap()).unwrap();
-    let allow = settings["permissions"]["allow"]
-        .as_array()
-        .expect("Claude settings should allow built-in Oint MCP tools");
     assert_eq!(
-        allow.len(),
-        1,
-        "Claude should only expose the current gateway schema"
+        settings["permissions"]["allow"],
+        json!(["mcp__oint__oint_tools", "mcp__oint__oint_sleep"])
     );
-    assert_eq!(allow[0].as_str(), Some("mcp__oint__oint_tools"));
     assert!(settings["hooks"]["PreToolUse"].is_array());
     assert!(settings["hooks"]["PermissionRequest"].is_array());
     let configuration = claude_hook_configuration(&dir);
-    assert_eq!(configuration["publishedTools"], json!(["oint_tools"]));
+    assert_eq!(
+        configuration["publishedTools"],
+        json!(["oint_tools", "oint_sleep"])
+    );
     let available = configuration["availableTools"].as_array().unwrap();
     assert!(available.contains(&json!("oint_todo")));
     assert!(!available.contains(&json!("oint_clock")));

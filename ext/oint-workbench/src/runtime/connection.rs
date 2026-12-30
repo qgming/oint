@@ -26,6 +26,14 @@ pub(super) mod retry;
 use output_speed::{OutputRate, OutputSpeed};
 use pi_startup::PiStartup;
 
+fn bind_bridge(backend: oint_cli::Backend, access: &toolbox::Access) -> Result<Bridge, String> {
+    if backend == oint_cli::Backend::Codex && access.enabled("oint_sleep") {
+        Bridge::bind_sleep_mcp()
+    } else {
+        Bridge::bind()
+    }
+}
+
 fn working_directory_text(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]
@@ -168,7 +176,10 @@ impl Connection {
             .or(home)
             .ok_or("项目不存在")?;
         let cwd_text = working_directory_text(&project_path);
-        let bridge = entry.as_ref().map(|_| Bridge::bind()).transpose()?;
+        let bridge = entry
+            .as_ref()
+            .map(|launcher| bind_bridge(launcher.backend, &access))
+            .transpose()?;
         let mut pi_startup = None;
         let context_history = if entry.is_some() {
             Some(
@@ -814,7 +825,7 @@ impl Connection {
         let restarted = (|| {
             if let Some(bridge) = &mut self.bridge {
                 bridge.close();
-                self.bridge = Some(Bridge::bind()?);
+                self.bridge = Some(bind_bridge(launcher.backend, &self.access)?);
                 options.bridge = self.bridge.as_ref().map(Bridge::config);
             }
             let (process, mut protocol) =

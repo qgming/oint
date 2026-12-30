@@ -663,18 +663,20 @@ pub(super) fn format_sleep_result(
     requested: Duration,
     elapsed: Duration,
     reason: &str,
-    budget_remaining_seconds: u64,
+    budget_remaining_seconds: Option<u64>,
 ) -> Result<String, String> {
     let now_secs = now_unix_secs();
-    let payload = json!({
+    let mut payload = json!({
         "status": if woken_by.is_some() { "woken" } else { "completed" },
         "wokenBy": woken_by,
         "requestedSeconds": (requested.as_secs_f64() * 100.0).round() / 100.0,
         "elapsedSeconds": (elapsed.as_secs_f64() * 100.0).round() / 100.0,
         "reason": if reason.is_empty() { Value::Null } else { json!(reason) },
         "currentTimeUtc": format_utc_iso(now_secs),
-        "budgetRemainingSeconds": budget_remaining_seconds,
     });
+    if let Some(remaining) = budget_remaining_seconds {
+        payload["budgetRemainingSeconds"] = json!(remaining);
+    }
     serde_json::to_string(&payload).map_err(|error| error.to_string())
 }
 
@@ -885,13 +887,14 @@ mod tests {
                 Duration::from_secs(60),
                 Duration::from_secs(2),
                 "waiting",
-                1000,
+                Some(1000),
             )
             .unwrap(),
         )
         .unwrap();
         assert_eq!(woken["status"], json!("woken"));
         assert_eq!(woken["wokenBy"], json!("turn_cancelled"));
+        assert_eq!(woken["budgetRemainingSeconds"], 1000);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

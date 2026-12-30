@@ -277,6 +277,22 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
     ]
 }
 
+pub(super) fn sleep_definition() -> Value {
+    json!({
+        "name":"oint_sleep",
+        "description":"Wait for external work such as a build, CI run, or deployment for 1 to 3600 seconds without busy polling. Stopping or cancelling the current turn interrupts the wait. Returns the elapsed time and wake reason.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "seconds":{"type":"number","minimum":1,"maximum":3600},
+                "reason":{"type":"string","maxLength":512}
+            },
+            "required":["seconds"],
+            "additionalProperties":false
+        }
+    })
+}
+
 pub fn persistent_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -285,19 +301,6 @@ pub fn persistent_definitions() -> Vec<Value> {
             "inputSchema":{
                 "type":"object",
                 "properties":{},
-                "additionalProperties":false
-            }
-        }),
-        json!({
-            "name":"oint_sleep",
-            "description":"Pause low-overhead execution for a bounded interval (1 to 3600 seconds) while waiting for external work (CI runs, deployments, timers, builds, or background processes) instead of busy-looping in a shell. Immediately wakes up if the user sends a new message or cancels the turn, returning the wake reason and current time.",
-            "inputSchema":{
-                "type":"object",
-                "properties":{
-                    "seconds":{"type":"number","minimum":1,"maximum":3600},
-                    "reason":{"type":"string","maxLength":512}
-                },
-                "required":["seconds"],
                 "additionalProperties":false
             }
         }),
@@ -418,6 +421,9 @@ pub fn published(persistent: bool, enabled_backends: &[String], disabled: &[Stri
             item["name"] != "oint_checkpoint" && !disabled.iter().any(|name| item["name"] == *name)
         }));
     }
+    if !disabled.iter().any(|name| name == "oint_sleep") {
+        tools.push(sleep_definition());
+    }
     tools
 }
 
@@ -432,6 +438,7 @@ pub fn definitions_for_backends(persistent: bool, enabled_backends: &[String]) -
     } else {
         items.push(todo_definition());
     }
+    items.push(sleep_definition());
     items
 }
 
@@ -530,6 +537,20 @@ mod tests {
     }
 
     #[test]
+    fn published_sleep_is_available_in_both_modes_unless_disabled() {
+        for persistent in [false, true] {
+            let tools = published(persistent, &[], &[]);
+            assert!(tools.contains(&sleep_definition()));
+            assert_eq!(
+                tools.iter().any(|tool| tool["name"] == "oint_clock"),
+                persistent
+            );
+            let tools = published(persistent, &[], &["oint_sleep".into()]);
+            assert!(!tools.iter().any(|tool| tool["name"] == "oint_sleep"));
+        }
+    }
+
+    #[test]
     fn definitions_for_appends_persistent_tools_only_when_enabled() {
         let base_defs = definitions_for(false);
         let base_names: Vec<&str> = base_defs
@@ -549,6 +570,7 @@ mod tests {
                 "oint_board_read",
                 "oint_kanban",
                 "oint_todo",
+                "oint_sleep",
             ]
         );
 
@@ -570,8 +592,8 @@ mod tests {
                 "oint_board_read",
                 "oint_kanban",
                 "oint_clock",
-                "oint_sleep",
                 "oint_checkpoint",
+                "oint_sleep",
             ]
         );
     }

@@ -46,6 +46,19 @@ function checkpointStatusMeta(status: string): { label: string; tone: string } {
   return { label: t("workspace.status.checkpointStatusInProgress"), tone: "bg-primary/12 text-primary" };
 }
 
+function SleepStatus(props: { testID: string; state: Pick<PersistentStatus, "sleepRemainingSeconds" | "sleepReason"> }) {
+  return (
+    <View testID={props.testID} class="min-w-0 gap-0.5 rounded-md bg-warning/10 px-2 py-1">
+      <Text class="text-[11px] font-medium tabular-nums text-warning">
+        {t("workspace.status.persistentSleepRemaining", { duration: formatCompactDuration(props.state.sleepRemainingSeconds) })}
+      </Text>
+      {!!props.state.sleepReason && (
+        <Text class="text-[11px] leading-4 text-muted-foreground">{props.state.sleepReason}</Text>
+      )}
+    </View>
+  );
+}
+
 function PersistentStatusCard(props: { state: PersistentStatus }) {
   const budgetTotal = () => Math.max(1, props.state.budgetSeconds || 24 * 60 * 60);
   const usedRatio = () => Math.min(100, Math.max(0, Math.round(((budgetTotal() - props.state.budgetRemainingSeconds) / budgetTotal()) * 100)));
@@ -74,16 +87,7 @@ function PersistentStatusCard(props: { state: PersistentStatus }) {
         )}
       </View>
 
-      {props.state.sleeping && (
-        <View testID="session-status-persistent-sleep" class="min-w-0 gap-0.5 rounded-md bg-warning/10 px-2 py-1">
-          <Text class="text-[11px] font-medium tabular-nums text-warning">
-            {t("workspace.status.persistentSleepRemaining", { duration: formatCompactDuration(props.state.sleepRemainingSeconds) })}
-          </Text>
-          {!!props.state.sleepReason && (
-            <Text class="text-[11px] leading-4 text-muted-foreground">{props.state.sleepReason}</Text>
-          )}
-        </View>
-      )}
+      {props.state.sleeping && <SleepStatus testID="session-status-persistent-sleep" state={props.state} />}
 
       {props.state.checkpointEnabled && !props.state.checkpointConflict && (props.state.checkpointStale ? (
         <View testID="session-status-checkpoint-stale" class="min-w-0 gap-1 border-t border-border/60 pt-1.5">
@@ -186,6 +190,10 @@ export function SessionStatus(props: SessionStatusProps) {
     return () => clearInterval(timer);
   });
   const isPersistentMode = computed(() => props.session.sessionMode === "persistent");
+  const defaultSleep = computed(() => {
+    const state = view.persistent();
+    return !isPersistentMode() && state?.sleeping ? state : null;
+  });
   const persistentState = computed<PersistentStatus | null>(() => {
     if (!isPersistentMode()) return null;
     return view.persistent() ?? {
@@ -232,6 +240,7 @@ export function SessionStatus(props: SessionStatusProps) {
     || !!group()?.swarm
     || !!view.groupError()
     || persistentState() != null
+    || defaultSleep() != null
     || view.persistent()?.checkpointConflict
     || todoItems().length > 0
     || agents().length > 0,
@@ -257,6 +266,9 @@ export function SessionStatus(props: SessionStatusProps) {
       <If when={!!props.kanbanBoard && !!props.onOpenKanban}><StatusRow testID="session-status-kanban" icon="kanban" label={props.kanbanBoard!.title || t("navigation.kanban")} value={kanbanStatusMeta(props.kanbanBoard!.status).label} onPress={() => click(props.onOpenKanban!)} /></If>
       <If when={!!group()?.swarm}><StatusRow testID="session-status-team" icon="usersRound" label={text.team} status={group()!.swarm!.status} value={collaborationStatus(group()!.swarm!.status, text)} onPress={() => click(props.onOpenTeam)} /></If>
       <If when={!!view.groupError()}><Text testID="session-status-group-error" class="px-1.5 py-1 text-[11px] leading-4 text-destructive">{view.groupError()}</Text></If>
+      <If when={defaultSleep() != null}><View class="mx-1 mt-1 min-w-0">
+        <SleepStatus testID="session-status-sleep" state={defaultSleep()!} />
+      </View></If>
       <If when={persistentState() != null}><View testID="session-status-persistent-section" class="mt-1">
         <View class="mb-1 min-h-6 flex-row items-center gap-1.5 px-1.5">
           <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground">{t("workspace.status.persistentMode")}</Text>

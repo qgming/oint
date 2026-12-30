@@ -81,7 +81,10 @@ pub(super) fn read_request(stream: &mut TcpStream, stop: &AtomicBool) -> Result<
         }
         headers.push((name.to_owned(), value.to_owned()));
     }
-    let length = length.ok_or("bridge content length missing")?;
+    let length = match method.as_str() {
+        "GET" | "DELETE" => length.unwrap_or(0),
+        _ => length.ok_or("bridge content length missing")?,
+    };
     if length > MAX_BODY {
         return Err("bridge body too large".into());
     }
@@ -131,22 +134,36 @@ fn read(
 }
 
 pub(super) fn respond(stream: &mut TcpStream, result: Result<Value, String>) {
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let status = if result.is_ok() {
         "200 OK"
     } else {
         "400 Bad Request"
     };
-    let body = serde_json::to_vec(&match result {
+    let body = match result {
         Ok(value) => value,
         Err(error) => json!({"error": error}),
-    })
-    .unwrap_or_else(|_| b"{\"error\":\"bridge response failed\"}".to_vec());
+    };
+    respond_with_status(stream, status, "", Some(body));
+}
+
+pub(super) fn respond_with_status(
+    stream: &mut TcpStream,
+    status: &str,
+    headers: &str,
+    body: Option<Value>,
+) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let content_type = if body.is_some() {
+        "Content-Type: application/json\r\n"
+    } else {
+        ""
+    };
+    let body = body.map(|value| value.to_string()).unwrap_or_default();
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\n{headers}{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(&body);
+    let _ = stream.write_all(body.as_bytes());
     let _ = stream.shutdown(Shutdown::Both);
 }

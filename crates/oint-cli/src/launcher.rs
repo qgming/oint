@@ -458,6 +458,9 @@ impl Launcher {
         }
         if let Some(bridge) = options.bridge.as_ref() {
             limits.redact.push(bridge.token.clone());
+            if self.backend == Backend::Codex && bridge.is_sleep_mcp() {
+                environment.push((crate::bridge::SLEEP_MCP_TOKEN_ENV, &bridge.token));
+            }
         }
         if magpie.is_some() {
             limits.stderr_tail_bytes = 0;

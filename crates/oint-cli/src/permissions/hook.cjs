@@ -50,7 +50,7 @@ process.stdin.on("end", async () => {
         throw new Error("Oint tool is unavailable");
       }
     } else if (ointTools.has(payload.tool_name)) {
-      process.stdout.write(JSON.stringify(decision(event, true, "Oint 内置持续工具已自动允许。")));
+      process.stdout.write(JSON.stringify(decision(event, true, "Oint 内置工具已自动允许。")));
       return;
     }
     const result = await request("/permission", {
