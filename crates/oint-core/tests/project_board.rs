@@ -113,11 +113,29 @@ fn bench_board_reads() -> oint_core::Result<()> {
             let tasks = store.project_board_tasks_with_status(&["queued"]).unwrap();
             assert_eq!(tasks.len(), 256);
         });
+        // Reproduce the former Actor::task lookup on the same database and
+        // compare every field consumed by the scheduler (no activity history).
+        let via_board = || {
+            let mut selected = store
+                .project_board(&project)
+                .unwrap()
+                .tasks
+                .into_iter()
+                .find(|task| task.id == "task-128")
+                .unwrap();
+            selected.activities.clear();
+            selected
+        };
+        assert_eq!(via_board(), store.project_board_task(&project, "task-128")?);
+        let scan = median(|| assert_eq!(via_board().number, 128));
         let point = median(|| {
             let task = store.project_board_task(&project, "task-128").unwrap();
             assert_eq!(task.number, 128);
         });
-        println!("256 tasks x {depth} events: board={board:?}, status={status:?}, id={point:?}");
+        println!(
+            "256 tasks x {depth} events: board={board:?}, status={status:?}, scan={scan:?}, id={point:?}, lookup={:.1}x",
+            scan.as_secs_f64() / point.as_secs_f64()
+        );
     }
     Ok(())
 }
