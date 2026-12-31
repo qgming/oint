@@ -134,6 +134,29 @@ pub(super) fn enabled_collaboration_backends(catalog: Option<&AgentCatalog>) -> 
 }
 
 impl Connection {
+    pub(super) fn permission_decision(
+        &self,
+        kind: &str,
+        title: &str,
+        input: &serde_json::Value,
+        options: &[oint_cli::protocol::PermissionOption],
+    ) -> Option<ApprovalDecision> {
+        if self.access.verified_task {
+            return Some(
+                super::policy::automatic_board_edit(&self.cwd, kind, title, input, options)
+                    .unwrap_or(ApprovalDecision::Deny),
+            );
+        }
+        super::policy::automatic(
+            self.configuration.permission_mode,
+            &self.cwd,
+            kind,
+            title,
+            input,
+            options,
+        )
+    }
+
     pub fn open(
         actor: &Actor,
         session: &str,
@@ -141,6 +164,12 @@ impl Connection {
         entry: Option<Launcher>,
         access: toolbox::Access,
     ) -> Result<Self, String> {
+        let task = actor.task_session_cwd(session)?;
+        if access.verified_task
+            && (task.is_none() || configuration.permission_mode != PermissionMode::AskForApproval)
+        {
+            return Err("自动验收任务需要受限的会话权限".into());
+        }
         let native_defaults_identity = actor
             .catalog
             .as_ref()
@@ -161,11 +190,8 @@ impl Connection {
         } else {
             None
         };
-        let project_path = actor
-            .groups
-            .session_cwd(session)
-            .map(PathBuf::from)
-            .or(actor.task_session_cwd(session)?)
+        let project_path = task
+            .or_else(|| actor.groups.session_cwd(session).map(PathBuf::from))
             .or_else(|| {
                 if target.project_id.is_empty() {
                     None

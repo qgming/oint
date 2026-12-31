@@ -31,6 +31,7 @@ pub struct BoardTaskView {
     pub deadline: String,
     pub tags: Vec<String>,
     pub session_id: Option<String>,
+    pub verification: String,
     pub run_status: String,
     pub run_message: String,
     pub worktree_path: String,
@@ -86,6 +87,7 @@ impl From<oint_core::ProjectBoard> for ProjectBoardView {
                     deadline: task.deadline,
                     tags: task.tags,
                     session_id: task.session_id,
+                    verification: task.verification,
                     run_status: task.run_status,
                     run_message: task.run_message,
                     worktree_path: task.worktree_path,
@@ -128,6 +130,7 @@ pub(crate) enum BoardAction {
         agent: Option<String>,
     },
     CreateTask {
+        verification: Option<String>,
         title: String,
         description: Option<String>,
         status_id: Option<String>,
@@ -175,6 +178,10 @@ pub(crate) enum BoardAction {
     },
     RunTask {
         task_id: String,
+    },
+    RunVerified {
+        task_id: String,
+        verification: String,
     },
     StopTask {
         task_id: String,

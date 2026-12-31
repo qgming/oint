@@ -1376,16 +1376,9 @@ impl Actor {
                             kind,
                             options,
                         } => {
-                            // Unified policies are enforced at the native request boundary.  Never
-                            // auto-answer questions: those requests must remain visible to the user.
-                            if let Some(decision) = super::policy::automatic(
-                                connection.configuration.permission_mode,
-                                &connection.cwd,
-                                &kind,
-                                &title,
-                                &input,
-                                &options,
-                            ) {
+                            let decision =
+                                connection.permission_decision(&kind, &title, &input, &options);
+                            if let Some(decision) = decision {
                                 connection
                                     .approve(&request_id, decision)
                                     .map_err(|error| format!("自动权限决策发送失败：{error}"))?;

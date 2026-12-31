@@ -9,6 +9,71 @@ mod tests;
 #[path = "policy/workspace.rs"]
 mod workspace;
 
+/// Only known file tools can operate unattended. Even a seemingly read-only
+/// shell command can run project-specific programs through local configuration.
+pub(super) fn automatic_board_edit(
+    cwd: &str,
+    kind: &str,
+    title: &str,
+    input: &Value,
+    options: &[PermissionOption],
+) -> Option<ApprovalDecision> {
+    if !matches!(kind, "permission" | "tool" | "decision")
+        || !tool_request(kind, title, input)
+        || title == "item/commandExecution/requestApproval"
+        || !input["additionalPermissions"].is_null()
+        || !input["networkApprovalContext"].is_null()
+        || !input["grantRoot"].is_null()
+    {
+        return None;
+    }
+    let (name, args) = if let Some(tool) = input.get("toolCall") {
+        if kind != "decision" || !matches!(tool["kind"].as_str(), Some("read" | "search" | "edit"))
+        {
+            return None;
+        }
+        (tool["name"].as_str()?, &tool["rawInput"])
+    } else if title == "item/fileChange/requestApproval" && kind == "decision" {
+        ("file_change", input)
+    } else {
+        (
+            input["tool_name"].as_str()?,
+            input.get("tool_input").unwrap_or(&input["input"]),
+        )
+    };
+    let scoped = match name.to_ascii_lowercase().as_str() {
+        "glob" | "find" => args.get("pattern").is_none_or(|value| {
+            value.as_str().is_some_and(|pattern| {
+                !pattern.starts_with(['/', '\\', '~'])
+                    && !pattern.contains([':', '\\'])
+                    && !pattern.split('/').any(|part| part == "..")
+            })
+        }),
+        "grep" | "ls" | "list" | "list_directory" => true,
+        "file_change" => args["changes"]
+            .as_array()
+            .is_some_and(|changes| !changes.is_empty()),
+        "apply_patch" | "patch" => args.get("patchText").is_some() || args.get("patch").is_some(),
+        "read" | "read_file" | "readfile" | "write" | "write_file" | "writefile" | "edit"
+        | "edit_file" | "multiedit" | "notebookedit" => workspace::FILE_PATH_FIELDS
+            .iter()
+            .any(|field| args.get(field).is_some()),
+        _ => false,
+    };
+    if !scoped
+        || !args.is_object()
+        || [input, args].iter().any(|value| {
+            ["command", "CommandLine", "command_line"]
+                .iter()
+                .any(|key| value.get(key).is_some())
+        })
+        || !ordinary(PermissionMode::AutoEdit, Path::new(cwd), title, input)
+    {
+        return None;
+    }
+    allow_tool(kind, options, false)
+}
+
 pub(super) fn automatic(
     mode: PermissionMode,
     cwd: &str,
@@ -37,6 +102,14 @@ pub(super) fn automatic(
     {
         return None;
     }
+    allow_tool(kind, options, mode == PermissionMode::FullAccess)
+}
+
+fn allow_tool(
+    kind: &str,
+    options: &[PermissionOption],
+    full_access: bool,
+) -> Option<ApprovalDecision> {
     if kind != "decision" {
         return Some(ApprovalDecision::Allow);
     }
@@ -44,9 +117,9 @@ pub(super) fn automatic(
         .iter()
         .find(|option| option.kind.as_deref() == Some("allow_once"))
         .or_else(|| {
-            options.iter().find(|option| {
-                mode == PermissionMode::FullAccess && option.kind.as_deref() == Some("allow_always")
-            })
+            options
+                .iter()
+                .find(|option| full_access && option.kind.as_deref() == Some("allow_always"))
         })?;
     if selected.id.is_empty()
         || options
@@ -205,7 +278,7 @@ fn ordinary(mode: PermissionMode, root: &Path, title: &str, request: &Value) -> 
                 && paths
                     .iter()
                     .all(|path| workspace::ordinary_path(root, path))
-                && workspace::routine(root, command);
+                && workspace::read_only_command(root, command);
         }
     }
     if paths.len() > 256
