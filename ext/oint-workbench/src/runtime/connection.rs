@@ -164,8 +164,8 @@ impl Connection {
         let project_path = actor
             .groups
             .session_cwd(session)
-            .or_else(|| actor.kanban.session_cwd(session))
             .map(PathBuf::from)
+            .or(actor.task_session_cwd(session)?)
             .or_else(|| {
                 if target.project_id.is_empty() {
                     None

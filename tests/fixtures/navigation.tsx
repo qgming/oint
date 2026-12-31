@@ -30,6 +30,8 @@ function NavigationFixture() {
     </View>
     <NavigationSidebar
       projects={[project]} sessions={sessions()} selectedProjectId={project.id} selectedSessionId={selected()} expandedProjectIds={new Set([project.id])}
+      onOpenProjectBoard={() => action.set("project-board")} projectBoardActive={action() === "project-board"} projectBoardNotice={notice()}
+      sideSessionNotices={notice() ? { [originalSession.id]: notice()! } : {}} onOpenSideConversation={(parentId) => action.set("side:" + parentId)}
       sessionNotices={notice() ? { [originalSession.id]: notice()! } : {}} updateHint={{ version: "0.1.7", status: "downloading" }}
       onCollapse={() => {}} onAddProject={() => {}} onNewSession={(projectId) => action.set(projectId ? `new-session:${projectId}` : "new-session:home")} onEditProject={() => action.set("project-edit")} onBrowseProject={() => action.set("project-browse")}
       onRemoveProject={() => {}} onOpenProjectFolder={() => {}} onOpenSettings={() => {}} onSelectProject={() => {}}

@@ -56,6 +56,7 @@
       "noMatches": { "en": "No matching branches", "zh-CN": "没有匹配的分支" }
     },
     "changeGroup": {
+      "committed": { "en": "Committed · Pending merge", "zh-CN": "已提交 · 待合入" },
       "conflicts": { "en": "Merge conflicts", "zh-CN": "合并冲突" },
       "staged": { "en": "Staged", "zh-CN": "已暂存" },
       "changes": { "en": "Changes", "zh-CN": "更改" },

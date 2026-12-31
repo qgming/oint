@@ -177,6 +177,9 @@ pub struct SessionView {
     pub updated_at: i64,
     pub archived: bool,
     pub collaboration_root_id: Option<String>,
+    pub owner_kind: Option<String>,
+    pub owner_id: Option<String>,
+    pub notice: Option<String>,
 }
 impl From<oint_core::Session> for SessionView {
     fn from(value: oint_core::Session) -> Self {
@@ -195,6 +198,9 @@ impl From<oint_core::Session> for SessionView {
             updated_at: value.updated_at,
             archived: value.archived,
             collaboration_root_id: None,
+            owner_kind: None,
+            owner_id: None,
+            notice: None,
         }
     }
 }
@@ -406,6 +412,8 @@ pub struct OverviewView {
     pub revision: u64,
     pub projects: Vec<ProjectView>,
     pub sessions: Vec<SessionView>,
+    pub owned_sessions: Vec<SessionView>,
+    pub board_notices: Vec<crate::project_board_dto::BoardNoticeView>,
     pub collaboration: Vec<CollaborationMembershipView>,
     pub error: Option<String>,
 }

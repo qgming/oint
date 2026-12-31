@@ -15,8 +15,12 @@ export function isImageFile(path: string) {
   return /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i.test(path);
 }
 
-export function createInspector(persist: (key: string, value: string) => void, onWillToggleOpen?: (open: boolean) => void) {
-  const inspectorOpen = signal(windowSize().width >= DESKTOP_WIDTH);
+export function createInspector(
+  persist: (key: string, value: string) => void,
+  onWillToggleOpen?: (open: boolean) => void,
+  options?: { initialOpen: boolean },
+) {
+  const inspectorOpen = signal(options?.initialOpen ?? windowSize().width >= DESKTOP_WIDTH);
   const inspectorProject = signal("");
   // Reselecting Files while a terminal covers it must also activate the panel.
   const panel = signal<InspectorPanelId>("menu", { equals: false });
@@ -96,6 +100,12 @@ export function createInspector(persist: (key: string, value: string) => void, o
     persist("inspectorOpen", String(value));
     loadIfNeeded();
   };
+  const restoreInspectorOpen = (value: boolean) => {
+    if (inspectorOpen() === value) { loadIfNeeded(); return; }
+    onWillToggleOpen?.(value);
+    inspectorOpen.set(value);
+    loadIfNeeded();
+  };
   const selectPanel = (value: InspectorPanelId) => {
     panel.set(value);
     loadIfNeeded();
@@ -123,7 +133,7 @@ export function createInspector(persist: (key: string, value: string) => void, o
     loadIfNeeded();
   };
   return {
-    inspectorProject, selectFileProject, inspectorOpen, setInspectorOpen, panel, selectPanel, surfaces, showSurface,
+    inspectorProject, selectFileProject, inspectorOpen, setInspectorOpen, restoreInspectorOpen, panel, selectPanel, surfaces, showSurface,
     directory, preview, fileBusy, fileError, openFiles, selectFile, openProjectFiles, openProjectFile, clearPreview,
     selectedAgentId, agentSelectionVersion, inspectAgent,
   };

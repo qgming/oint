@@ -1346,15 +1346,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oint-kanban"
-version = "0.1.0"
-dependencies = [
- "oint-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "oint-search"
 version = "0.1.0"
 dependencies = [
@@ -1392,7 +1383,6 @@ dependencies = [
  "oint-core",
  "oint-git",
  "oint-index",
- "oint-kanban",
  "oint-search",
  "oint-subagent",
  "reqwest",

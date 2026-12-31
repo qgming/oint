@@ -38,7 +38,11 @@ pub use code_index::{
 mod collaboration;
 pub use collaboration::Participant;
 mod kanban;
-pub use kanban::KanbanSessionSpec;
+pub use kanban::{
+    BoardActivity, BoardLane, BoardTask, BoardTaskRunPatch, BoardTaskWorkspace,
+    OwnedSessionBinding, OwnedSessionSpec, ProjectBoard, ProjectBoardAction, ProjectBoardTaskPatch,
+    ProjectBoardTaskSpec,
+};
 mod native_context;
 pub use native_context::{NativeContextHistory, NativeContextMessage};
 mod blobs;
@@ -51,7 +55,7 @@ mod turns;
 
 pub use timeline::{TimelineEvent, ToolUpdate};
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 6;
 const DEFAULT_MODEL: &str = "";
 const DEFAULT_PERMISSION_MODE: PermissionMode = PermissionMode::AskForApproval;
 pub const DEFAULT_SESSION_TITLE: &str = "新会话";
@@ -238,7 +242,8 @@ impl Workbench {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut sessions_stmt = connection.prepare_cached(
             "SELECT id, project_id, title, backend, model, permission_mode, execution_mode, status, created_at, updated_at, archived, reasoning_effort, session_mode
-             FROM sessions ORDER BY created_at ASC, id ASC",
+             FROM sessions WHERE id NOT IN (SELECT session_id FROM internal_session_history)
+             ORDER BY created_at ASC, id ASC",
         )?;
         let sessions = sessions_stmt
             .query_map([], session_from_row)?
@@ -274,6 +279,20 @@ impl Workbench {
                 })
             })
             .optional()?)
+    }
+
+    pub fn latest_turn_for_session(&self, session_id: &str) -> Result<Option<Turn>> {
+        validate_id(session_id, "session id")?;
+        let connection = self.lock_connection()?;
+        let turn_id = connection
+            .prepare_cached(
+                "SELECT turn_id FROM messages
+                 WHERE session_id = ?1 AND role = 'user' AND turn_id IS NOT NULL
+                 ORDER BY sequence DESC LIMIT 1",
+            )?
+            .query_row([session_id], |row| row.get(0))
+            .optional()?;
+        turn_id.map(|id| turn_from_row(&connection, id)).transpose()
     }
 
     pub fn project_path(&self, id: &str) -> Result<PathBuf> {
@@ -557,7 +576,17 @@ impl Workbench {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut session = load_session(&transaction, id)?
             .ok_or_else(|| Error::NotFound(format!("session {id}")))?;
-        let session_mode = requested_session_mode.unwrap_or(session.session_mode);
+        let (permission_mode, session_mode) =
+            if let Some(parent) = kanban::side_parent(&transaction, id)? {
+                let parent = load_session(&transaction, &parent)?
+                    .ok_or_else(|| Error::Integrity(format!("missing parent session {parent}")))?;
+                (parent.permission_mode, SessionMode::Default)
+            } else {
+                (
+                    permission_mode,
+                    requested_session_mode.unwrap_or(session.session_mode),
+                )
+            };
         if session.permission_mode != permission_mode
             && exists(
                 &transaction,
@@ -612,8 +641,12 @@ impl Workbench {
             ],
         )?;
         transaction.execute(
-            "UPDATE sessions SET permission_mode=?2 WHERE id IN
-            (SELECT session_id FROM participants WHERE root_id=?1)",
+            "WITH side AS (SELECT session_id FROM side_sessions WHERE parent_session_id = ?1)
+             UPDATE sessions SET permission_mode = ?2 WHERE id IN (
+                 SELECT session_id FROM side
+                 UNION ALL SELECT session_id FROM participants
+                 WHERE root_id = ?1 OR root_id IN (SELECT session_id FROM side)
+             )",
             params![id, permission_mode.as_str()],
         )?;
         session.backend = backend;
@@ -660,24 +693,26 @@ impl Workbench {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut session = load_session(&transaction, id)?
             .ok_or_else(|| Error::NotFound(format!("session {id}")))?;
+        if kanban::side_parent(&transaction, id)?.is_some() {
+            return Err(Error::InvalidState("侧边会话随主会话归档或恢复".into()));
+        }
         if session.archived == archived {
             transaction.commit()?;
             return Ok(session);
         }
-        if archived
-            && matches!(
-                session.status,
-                SessionStatus::Running | SessionStatus::AwaitingApproval
-            )
-        {
-            return Err(Error::InvalidState(format!(
-                "cannot archive active session {id}"
-            )));
+        let side = kanban::side_child(&transaction, id)?;
+        if archived {
+            ensure_session_inactive(&transaction, &session, "archive")?;
+            if let Some(child) = &side {
+                let child = load_session(&transaction, child)?
+                    .ok_or_else(|| Error::Integrity(format!("missing side session {child}")))?;
+                ensure_session_inactive(&transaction, &child, "archive")?;
+            }
         }
         let timestamp = now_millis();
         transaction.execute(
-            "UPDATE sessions SET archived = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, archived, timestamp],
+            "UPDATE sessions SET archived = ?2, updated_at = ?3 WHERE id = ?1 OR id = ?4",
+            params![id, archived, timestamp, side],
         )?;
         session.archived = archived;
         session.updated_at = timestamp;
@@ -693,10 +728,8 @@ impl Workbench {
         validate_id(id, "session id")?;
         let mut connection = self.lock_connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_session_inactive_for_delete(&transaction, id)?;
         kanban::guard_session_delete(&transaction, id)?;
-        collaboration::delete_participants(&transaction, id)?;
-        delete_session_records(&transaction, id)?;
+        kanban::delete_owned_session_tree(&transaction, id)?;
         bump_revision(&transaction)?;
         transaction.commit()?;
         Ok(())
@@ -901,6 +934,15 @@ fn load_session(connection: &impl Deref<Target = Connection>, id: &str) -> Resul
 fn ensure_session_inactive_for_delete(transaction: &Transaction<'_>, id: &str) -> Result<()> {
     let session =
         load_session(transaction, id)?.ok_or_else(|| Error::NotFound(format!("session {id}")))?;
+    ensure_session_inactive(transaction, &session, "delete")
+}
+
+fn ensure_session_inactive(
+    transaction: &Transaction<'_>,
+    session: &Session,
+    action: &str,
+) -> Result<()> {
+    let id = &session.id;
     // Check both durable states so even an inconsistent session summary cannot
     // let an active turn be erased. The caller holds the immediate transaction.
     if matches!(
@@ -912,7 +954,7 @@ fn ensure_session_inactive_for_delete(transaction: &Transaction<'_>, id: &str) -
         [id],
     )? {
         return Err(Error::InvalidState(format!(
-            "cannot delete active session {id}; stop running or awaiting-approval work first"
+            "cannot {action} active session {id}; stop running or awaiting-approval work first"
         )));
     }
     Ok(())

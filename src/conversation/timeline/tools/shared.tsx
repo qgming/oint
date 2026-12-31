@@ -66,6 +66,9 @@ const BADGE_STATUS_KEYS: Record<string, TranslationKey> = {
   inprogress: "timeline.badgeStatus.in_progress",
   paused: "timeline.badgeStatus.paused",
   merging: "timeline.badgeStatus.merging",
+  waiting_merge: "projectBoard.run.waitingMerge",
+  delivered: "projectBoard.run.delivered",
+  interrupted: "projectBoard.run.interrupted",
   merged: "timeline.badgeStatus.merged",
   merge_conflict: "timeline.badgeStatus.merge_conflict",
   completed: "timeline.badgeStatus.completed",
@@ -91,43 +94,24 @@ const BADGE_STATUS_KEYS: Record<string, TranslationKey> = {
   degraded: "timeline.badgeStatus.degraded",
 };
 
-const KANBAN_ACTION_KEYS: Record<string, TranslationKey> = {
-  create_board: "timeline.kanbanAction.create_board",
-  get_board: "timeline.kanbanAction.get_board",
-  set_plan: "timeline.kanbanAction.set_plan",
-  add_stage: "timeline.kanbanAction.add_stage",
-  add_module: "timeline.kanbanAction.add_module",
-  update_module: "timeline.kanbanAction.update_module",
-  remove_module: "timeline.kanbanAction.remove_module",
-  send_module: "timeline.kanbanAction.send_module",
-  read_module: "timeline.kanbanAction.read_module",
-  set_handoff: "timeline.kanbanAction.set_handoff",
-  pause_board: "timeline.kanbanAction.pause_board",
-  resume_board: "timeline.kanbanAction.resume_board",
-  report_progress: "timeline.kanbanAction.report_progress",
-};
+function normalizeStatus(raw: string): string {
+  return raw.trim().replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().replace(/[\s-]+/g, "_");
+}
 
 export function localizeStatus(raw: string): string {
-  const normalized = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
-  const key = BADGE_STATUS_KEYS[normalized];
+  const key = BADGE_STATUS_KEYS[normalizeStatus(raw)];
   return key ? t(key) : raw;
 }
 
-export function kanbanActionLabel(action: string): string {
-  const normalized = action.trim().toLowerCase();
-  const key = KANBAN_ACTION_KEYS[normalized];
-  return key ? t(key) : action;
-}
-
 export function statusPillTone(status: string): string {
-  const normalized = status.trim().toLowerCase().replace(/[\s-]+/g, "_");
-  if (["completed", "done", "ready", "success", "succeeded", "active", "merged", "ok"].includes(normalized)) {
+  const normalized = normalizeStatus(status);
+  if (["completed", "done", "ready", "success", "succeeded", "active", "merged", "delivered", "ok"].includes(normalized)) {
     return "bg-success/12 text-success";
   }
   if (["error", "failed", "blocked", "unavailable", "denied", "rejected", "merge_conflict"].includes(normalized)) {
     return "bg-destructive/12 text-destructive";
   }
-  if (["paused", "waiting", "queued", "pending", "woken", "degraded", "disabled", "awaiting_confirmation", "awaiting_approval", "awaiting_gate", "planning"].includes(normalized)) {
+  if (["paused", "waiting", "waiting_merge", "interrupted", "queued", "pending", "woken", "degraded", "disabled", "awaiting_confirmation", "awaiting_approval", "awaiting_gate", "planning"].includes(normalized)) {
     return "bg-warning/15 text-warning";
   }
   if (["running", "in_progress", "inprogress", "dispatching", "starting", "merging"].includes(normalized)) {

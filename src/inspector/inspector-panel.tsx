@@ -1,23 +1,27 @@
-import { cleanup, effect, linkedSignal, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { cleanup, computed, effect, linkedSignal, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Button, Menu, Tab, Tabs, TitleBar } from "nsh/base";
 import { Icon, type IconName } from "../design/icons";
-import { FOCUS, IconButton, ICON_BUTTON, MENU as MENU_POPUP } from "../design/controls";
+import { StatusDot } from "../design/status-dot";
+import { sessionNoticeLabel, type SessionNotice } from "../navigation/notices";
+import { FOCUS, IconButton, ICON_BUTTON, MENU as MENU_POPUP, OUTLINE_BUTTON } from "../design/controls";
 import { ActionMenuItem } from "../design/action-menu";
 import { createTabOverflow, createTabReveal, TAB_SELECTED, TAB_UNSELECTED, TabOverflowMenu } from "../design/tab-overflow-menu";
 import type { CollaborationAgent } from "../collaboration/types";
 import type { NativeAgent } from "../collaboration/native/types";
-import type { DirectoryPage, KanbanBoard, Project, Session } from "../workbench";
-import type { InspectorPreview } from "./controller";
+import { SideConversation } from "../conversation/side-conversation";
+import { t } from "../i18n";
+import type { AgentCatalog, Project, Session } from "../workbench";
 import { GitSurface } from "./git/git-surface";
-import { FilesSurface } from "./files-surface";
+import { FilesSurface, type InspectorFilesProps } from "./files-surface";
 import { CodeIndexSurface } from "./code-index-surface";
-import { KanbanSurface } from "./kanban-surface";
 import { AgentsSurface } from "./agents-surface";
 import { TeamSurface } from "./team/team-surface";
 import { TerminalSurface } from "./terminal-surface";
 import { Hint } from "../design/hint";
+import { InspectorEmptyState } from "./empty-state";
+import { canOpenSideSession } from "./side-session";
 
-export const INSPECTOR_SURFACES = ["files", "git", "index", "kanban", "agents", "team"] as const;
+export const INSPECTOR_SURFACES = ["files", "git", "index", "side-session", "agents", "team"] as const;
 export type InspectorSurface = typeof INSPECTOR_SURFACES[number];
 export type InspectorPanelSurface = InspectorSurface;
 export type InspectorView = InspectorSurface;
@@ -30,7 +34,7 @@ interface TerminalTab {
   cwd: string;
 }
 
-export interface InspectorPanelProps {
+export interface InspectorPanelProps extends InspectorFilesProps {
   open: () => boolean;
   panel: () => InspectorPanelId;
   surfaces: () => readonly InspectorView[];
@@ -39,32 +43,24 @@ export interface InspectorPanelProps {
   onSurfacesChange: (surfaces: InspectorView[]) => void;
   language?: () => InspectorLanguage;
 
-  /** The independently selected *file* project, not necessarily the session's project. */
-  project: () => Project | null | undefined;
   projects?: () => readonly Project[];
   session: () => Session | null | undefined;
-  catalog?: () => import("../workbench").AgentCatalog | null | undefined;
+  catalog?: () => AgentCatalog | null | undefined;
   sessions?: () => readonly Session[];
   selectedAgentId?: () => string;
   agentSelectionVersion?: () => number;
   onSelectSession?: (id: string) => void;
   onOpenAgentTab?: (agent: CollaborationAgent) => void;
   onOpenNativeAgentTab?: (agent: NativeAgent) => void;
-  kanbanBoards?: () => readonly KanbanBoard[];
-  onKanbanBoardUpdated?: (board: KanbanBoard) => void;
-  onRefreshKanban?: () => void;
-  onExpandKanbanBoard?: (boardId: string) => void;
-  onDeleteKanbanBoard?: (board: KanbanBoard) => void;
-
-  directory: () => DirectoryPage | null;
-  preview: () => InspectorPreview | null;
-  fileBusy: () => boolean;
-  /** An inline file-specific error; errors must be caught by the read callbacks. */
-  fileError?: () => string | null | undefined;
-  onOpenDirectory: (projectId: string, relativePath: string) => void;
-  onOpenFile: (projectId: string, relativePath: string, line?: number) => void;
-  onOpenInExplorer?: (projectId: string) => void;
-  onClearPreview: () => void;
+  sideSession?: () => Session | null | undefined;
+  sideNotice?: () => SessionNotice | undefined;
+  sideBusy?: () => boolean;
+  sideError?: () => string;
+  onOpenSideConversation?: () => void;
+  onViewedSideSession?: (id: string | undefined) => void;
+  onOpenSideFiles?: (projectId: string) => void;
+  onOpenSideGit?: (projectId: string) => void;
+  onInspectSideAgent?: (id: string) => void;
 }
 
 export default InspectorPanel;
@@ -72,29 +68,18 @@ export default InspectorPanel;
 const COPY = {
   zh: {
     openSurface: "打开侧栏内容", addSurface: "选择侧栏内容", openSurfaces: "已打开的内容", allTabs: "所有标签页",
-    files: "文件", git: "Git", index: "代码索引", kanban: "看板", agents: "子智能体", team: "蜂群", terminal: "终端",
+    files: "文件", git: "Git", index: "代码索引", agents: "子智能体", team: "蜂群", terminal: "终端",
     close: "关闭", inspector: "右侧栏", collapse: "收起右侧栏", unavailable: "当前版本尚未接入此功能",
-    selectProject: "选择文件项目", noProject: "添加项目后可浏览文件。", openFiles: "打开项目文件",
-    parent: "返回上一级", refresh: "刷新文件", reading: "读取中…", retry: "重试",
-    emptyDirectory: "此文件夹为空。", directoryTruncated: "此目录仅显示前 500 项。",
-    raw: "原始内容", rendered: "预览", backToFiles: "返回文件树", filePreview: "文件预览", previewTruncated: "预览已截断",
-    binary: "二进制文件不支持文本预览。", unknownFile: "此文件类型暂不支持预览。", emptyFile: "此文件为空。", link: "符号链接（不跟随）",
   },
   en: {
     openSurface: "Open a surface", addSurface: "Choose sidebar content", openSurfaces: "Open surfaces", allTabs: "All tabs",
-    files: "Files", git: "Git", index: "Code Index", kanban: "Kanban", agents: "Subagents", team: "Swarm", terminal: "Terminal",
+    files: "Files", git: "Git", index: "Code Index", agents: "Subagents", team: "Swarm", terminal: "Terminal",
     close: "Close", inspector: "Right sidebar", collapse: "Collapse right sidebar", unavailable: "This feature is not connected in the current version.",
-    selectProject: "Choose file project", noProject: "Add a project to browse its files.", openFiles: "Open project files",
-    parent: "Go to parent directory", refresh: "Refresh files", reading: "Loading…", retry: "Retry",
-    emptyDirectory: "This folder is empty.", directoryTruncated: "Only the first 500 entries are shown.",
-    raw: "Source", rendered: "Preview", backToFiles: "Back to file tree", filePreview: "File preview", previewTruncated: "Preview truncated",
-    binary: "Binary files cannot be previewed as text.", unknownFile: "Preview is not available for this file type.", emptyFile: "This file is empty.", link: "Symbolic link (not followed)",
   },
 };
-type InspectorText = typeof COPY.zh;
 
 const SURFACE_ICON_NAMES: Record<InspectorView, IconName> = {
-  files: "inspectorFiles", git: "git", index: "inspectorIndex", kanban: "kanban", agents: "inspectorAgents",
+  files: "inspectorFiles", git: "git", index: "inspectorIndex", "side-session": "messageSquare", agents: "inspectorAgents",
   team: "inspectorTeam",
 };
 
@@ -110,6 +95,7 @@ function SurfaceIcon(props: { surface: InspectorView; size: number }) {
 function InspectorTabItem(props: {
   id: string;
   label: string;
+  notice?: SessionNotice;
   closeLabel: string;
   icon: IconName;
   active: boolean;
@@ -131,6 +117,7 @@ function InspectorTabItem(props: {
         testID={`inspector-tab-${props.id}`}
         selected={props.active}
         accessibilityLabel={props.label}
+        accessibilityDescription={props.notice ? sessionNoticeLabel(props.notice) : undefined}
         tooltip={<Hint text={props.label} />}
         class={"h-full min-w-0 flex-row items-center gap-1.5 rounded-[7px] px-2 text-xs " + FOCUS}
         onPress={props.onSelect}
@@ -139,6 +126,7 @@ function InspectorTabItem(props: {
           <Icon name={props.icon} size={14} />
         </View>
         <Text class="min-w-0 truncate text-xs">{props.label}</Text>
+        {props.notice && <StatusDot testID={"inspector-tab-" + props.id + "-notice"} status={props.notice} />}
       </Tab>
       <Button
         testID={`inspector-close-${props.id}`}
@@ -155,6 +143,8 @@ function InspectorTabItem(props: {
 
 export function InspectorPanel(props: InspectorPanelProps) {
   const text = () => COPY[props.language?.() ?? "zh"];
+  const surfaceLabel = (surface: InspectorView) => surface === "side-session" ? t("projectBoardShell.side.title") : text()[surface];
+  const surfaceNotice = (surface: InspectorView) => surface === "side-session" ? props.sideNotice?.() : undefined;
   const terminals = signal<TerminalTab[]>([]);
   const activeTerminal = linkedSignal<string | null>(() => {
     props.panel();
@@ -178,6 +168,9 @@ export function InspectorPanel(props: InspectorPanelProps) {
     props.onSurfacesChange(next);
     props.onPanelChange(surface);
     props.onOpenChange(true);
+    if (surface === "side-session" && canOpenSideSession(props.session()) && !props.sideSession?.() && !props.sideBusy?.()) {
+      props.onOpenSideConversation?.();
+    }
   };
 
   const openTerminal = () => {
@@ -231,6 +224,13 @@ export function InspectorPanel(props: InspectorPanelProps) {
   };
 
   const viewingTerminal = () => activeTerminal() !== null && terminals().some((item) => item.id === activeTerminal());
+  const viewedSideSession = computed(() => props.open() && props.panel() === "side-session" && !viewingTerminal() && props.catalog?.()
+    ? props.sideSession?.()?.id : undefined);
+  effect(() => {
+    const id = viewedSideSession();
+    untracked(() => props.onViewedSideSession?.(id));
+  });
+  cleanup(() => props.onViewedSideSession?.(undefined));
   const sessionProject = () => props.projects?.().find((p) => p.id === props.session()?.projectId) ?? props.project();
   const overflow = createTabOverflow({ buttonFootprint: 32, reservedWidth: 32 });
   const tabReveal = createTabReveal(() => props.open() && overflow.overflowing());
@@ -245,7 +245,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
   const overflowTabs = () => [
     ...opened().map((surface) => ({
       id: surface as string,
-      title: text()[surface],
+      title: surfaceLabel(surface),
       icon: SURFACE_ICON_NAMES[surface],
       active: !viewingTerminal() && props.panel() === surface,
     })),
@@ -278,7 +278,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
         }
       }}
     >
-      <TitleBar testID={props.open() ? "inspector-tab-strip" : undefined} class="h-11 min-w-0 shrink-0 bg-background">
+      <TitleBar testID={props.open() ? "inspector-tab-strip" : undefined} class="h-11 min-w-0 shrink-0 border-0 bg-background">
         <View testID={props.open() ? "inspector-header" : undefined} class="min-w-0 flex-1 flex-row items-center gap-1 px-2">
           <View
             class="min-w-0 flex-1 flex-row items-center gap-1"
@@ -297,8 +297,9 @@ export function InspectorPanel(props: InspectorPanelProps) {
                     {(surface) => (
                       <InspectorTabItem
                         id={surface()}
-                        label={text()[surface()]}
-                        closeLabel={`${text().close}: ${text()[surface()]}`}
+                        label={surfaceLabel(surface())}
+                        notice={surfaceNotice(surface())}
+                        closeLabel={`${text().close}: ${surfaceLabel(surface())}`}
                         icon={SURFACE_ICON_NAMES[surface()]}
                         active={!viewingTerminal() && props.panel() === surface()}
                         onRef={(node) => tabReveal.register(surface(), node)}
@@ -351,9 +352,11 @@ export function InspectorPanel(props: InspectorPanelProps) {
                     testID={`inspector-add-${surface()}`}
                     disabled={!supported(surface())}
                     presentation={{
-                      label: text()[surface()],
+                      label: surfaceLabel(surface()),
                       icon: SURFACE_ICON_NAMES[surface()],
-                      trailing: opened().includes(surface()) ? <Icon name="check" size={13} class="shrink-0 text-muted-foreground" /> : undefined,
+                      trailing: surfaceNotice(surface())
+                        ? <StatusDot testID="inspector-add-side-notice" status={surfaceNotice(surface())!} />
+                        : opened().includes(surface()) ? <Icon name="check" size={13} class="shrink-0 text-muted-foreground" /> : undefined,
                     }}
                     onSelect={() => choose(surface())}
                   />
@@ -403,12 +406,14 @@ export function InspectorPanel(props: InspectorPanelProps) {
                 <Button
                   testID={`inspector-choose-${surface()}`}
                   disabled={!supported(surface())}
+                  accessibilityDescription={surfaceNotice(surface()) ? sessionNoticeLabel(surfaceNotice(surface())!) : undefined}
                   tooltip={<Hint text={supported(surface()) ? undefined : text().unavailable} />}
                   class={"min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-hover focus-visible:bg-hover disabled:opacity-50 " + FOCUS}
                   onPress={() => choose(surface())}
                 >
                   <SurfaceIcon surface={surface()} size={18} />
-                  <Text class="flex-1 text-[13px]">{text()[surface()]}</Text>
+                  <Text class="flex-1 text-[13px]">{surfaceLabel(surface())}</Text>
+                  <If when={surfaceNotice(surface())}>{(notice) => <StatusDot testID="inspector-choose-side-notice" status={notice()} />}</If>
                   <Icon name="chevronRight" size={14} class="text-muted-foreground" />
                 </Button>
               )}
@@ -427,13 +432,13 @@ export function InspectorPanel(props: InspectorPanelProps) {
       ) : null}
 
       {!viewingTerminal() && props.panel() !== "menu" ? (
-        <View role="tabpanel" accessibilityLabel={text()[props.panel() as InspectorView]} class="min-h-0 min-w-0 flex-1">
-          {props.panel() === "files" ? <FilesSurface inspector={props} text={text} />
+        <View role="tabpanel" accessibilityLabel={surfaceLabel(props.panel() as InspectorView)} class="min-h-0 min-w-0 flex-1">
+          {props.panel() === "files" ? <FilesSurface inspector={props} language={props.language} />
             : props.panel() === "git" ? <GitSurface project={sessionProject()} />
             : props.panel() === "index" ? <CodeIndexSurface project={sessionProject()} />
-            : props.panel() === "kanban" ? <KanbanSurface session={props.session()} project={sessionProject()} boards={props.kanbanBoards?.() ?? []} catalog={props.catalog?.()} onBoardUpdated={(board) => props.onKanbanBoardUpdated?.(board)} onRefreshBoard={() => props.onRefreshKanban?.()} onExpandBoard={(boardId) => props.onExpandKanbanBoard?.(boardId)} onOpenModuleSession={(sessionId) => props.onSelectSession?.(sessionId)} onDeleteBoard={(board) => props.onDeleteKanbanBoard?.(board)} />
+            : props.panel() === "side-session" ? <SideSurface inspector={props} />
             : props.panel() === "agents" ? <AgentsSurface session={props.session()} projects={props.projects?.()} language={props.language?.()} selectedAgentId={props.selectedAgentId?.()} selectionVersion={props.agentSelectionVersion?.()} onOpenAgentTab={props.onOpenAgentTab} onOpenNativeAgentTab={props.onOpenNativeAgentTab} />
-            : props.panel() === "team" ? <TeamSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} projects={props.projects?.()} language={props.language?.()} onSelectSession={props.onSelectSession} />
+            : props.panel() === "team" ? <TeamSurface session={props.session()} catalog={props.catalog?.()} sessions={props.sessions?.()} projects={props.projects?.()} language={props.language?.()} onSelectSession={props.onSelectSession} onOpenAgentTab={props.onOpenAgentTab} />
             : <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center p-6"><Text class="text-xs text-muted-foreground">{text().unavailable}</Text></Scroll>}
         </View>
       ) : null}
@@ -457,7 +462,30 @@ export function InspectorPanel(props: InspectorPanelProps) {
   );
 }
 
-export interface SurfaceProps {
-  inspector: InspectorPanelProps;
-  text: () => InspectorText;
+function SideSurface(props: { inspector: InspectorPanelProps }) {
+  const inspector = props.inspector;
+  const session = () => inspector.sideSession?.();
+  const catalog = () => inspector.catalog?.();
+  const opening = () => inspector.sideBusy?.() || (session() && !catalog());
+  const message = () => {
+    if (!canOpenSideSession(inspector.session())) return t("projectBoardShell.side.chooseSession");
+    if (opening()) return t("projectBoardShell.side.opening");
+    return inspector.sideError?.() || t("projectBoardShell.side.title");
+  };
+  return (
+    <If when={!!session() && !!catalog()} else={
+      <InspectorEmptyState testID="inspector-side-empty" icon="messageSquare" message={message()} liveRegion="polite">
+        {canOpenSideSession(inspector.session()) && !opening() && (
+          <Button testID="inspector-side-open" class={OUTLINE_BUTTON} onPress={inspector.onOpenSideConversation}>
+            {t("projectBoardShell.side.open")}
+          </Button>
+        )}
+      </InspectorEmptyState>
+    }>
+      <SideConversation session={session()!} catalog={catalog()!} readonlyPermission onEscape={() => inspector.onOpenChange(false)}
+        project={inspector.projects?.().find((project) => project.id === session()?.projectId)}
+        onOpenFiles={(id) => inspector.onOpenSideFiles?.(id)} onOpenGit={(id) => inspector.onOpenSideGit?.(id)}
+        onInspectAgent={inspector.onInspectSideAgent} />
+    </If>
+  );
 }

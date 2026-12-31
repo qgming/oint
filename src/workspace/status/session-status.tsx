@@ -4,9 +4,8 @@ import { collaborationCopy, collaborationStatus } from "../../collaboration/copy
 import { currentLanguage, t } from "../../i18n";
 import { Icon } from "../../design/icons";
 import { ICON_BUTTON, OUTLINE_BUTTON } from "../../design/controls";
-import type { KanbanBoard, PersistentStatus, Session, SessionPage, SessionTodoItem } from "../../workbench";
+import type { PersistentStatus, Session, SessionPage, SessionTodoItem } from "../../workbench";
 import { presentTool } from "../../conversation/timeline/tool-presentation";
-import { kanbanStatusMeta } from "../../kanban/kanban-status";
 import { createStatusView } from "./controller";
 import { statusActive, statusAgents } from "./agents";
 import { StatusAgentRow, StatusRow } from "./rows";
@@ -170,8 +169,6 @@ export interface SessionStatusProps {
   session: Session;
   open: Signal<boolean>;
   progressPage?(): SessionPage | null | undefined;
-  kanbanBoard?: KanbanBoard;
-  onOpenKanban?(): void;
   onOpenAgents(agentId?: string): void;
   onOpenTeam(): void;
 }
@@ -236,8 +233,7 @@ export function SessionStatus(props: SessionStatusProps) {
   const todoItems = computed(() => nativePlan()?.items ?? (view.persistent()?.todos ?? []).filter((item) => item.content.trim().length > 0));
   const todoCompletedCount = computed(() => todoItems().filter((item) => item.status === "completed").length);
   const hasAnyContent = computed(() =>
-    (!!props.kanbanBoard && !!props.onOpenKanban)
-    || !!group()?.swarm
+    !!group()?.swarm
     || !!view.groupError()
     || persistentState() != null
     || defaultSleep() != null
@@ -263,7 +259,6 @@ export function SessionStatus(props: SessionStatusProps) {
       </Button>
     }>
     <Scroll testID="session-status-panel" accessibilityLabel={t("workspace.status.title")} class="max-h-[520px] min-w-0" contentClass="gap-0.5">
-      <If when={!!props.kanbanBoard && !!props.onOpenKanban}><StatusRow testID="session-status-kanban" icon="kanban" label={props.kanbanBoard!.title || t("navigation.kanban")} value={kanbanStatusMeta(props.kanbanBoard!.status).label} onPress={() => click(props.onOpenKanban!)} /></If>
       <If when={!!group()?.swarm}><StatusRow testID="session-status-team" icon="usersRound" label={text.team} status={group()!.swarm!.status} value={collaborationStatus(group()!.swarm!.status, text)} onPress={() => click(props.onOpenTeam)} /></If>
       <If when={!!view.groupError()}><Text testID="session-status-group-error" class="px-1.5 py-1 text-[11px] leading-4 text-destructive">{view.groupError()}</Text></If>
       <If when={defaultSleep() != null}><View class="mx-1 mt-1 min-w-0">

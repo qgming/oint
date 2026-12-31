@@ -290,8 +290,7 @@ impl Actor {
             .flatten();
         let kanban = access
             .enabled("oint_kanban")
-            .then(|| self.kanban_prompt_prefix(session))
-            .flatten();
+            .then(|| "[Oint 项目看板] 使用 oint_tools 的 kanban 组管理当前项目。先用 get_board 查看任务和状态列。仅用户可确认交付并合并；删除前必须取得明确确认。".to_string());
         let swarm = self.swarm_prompt_prefix(session, &access);
         let recommendation = if task.is_none() && invoked_skill.is_none() {
             access.recommend(&prompt_text, index.is_some())

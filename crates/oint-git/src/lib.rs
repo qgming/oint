@@ -2,6 +2,7 @@ mod branch;
 pub mod command;
 pub mod integrate;
 mod parse;
+pub mod project_task;
 pub mod repo;
 pub mod status_diff;
 pub mod worktree;

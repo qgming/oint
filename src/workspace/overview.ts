@@ -17,6 +17,9 @@ function sameSession(previous: Session, incoming: Session): boolean {
     && previous.executionMode === incoming.executionMode
     && previous.status === incoming.status && previous.createdAt === incoming.createdAt
     && previous.updatedAt === incoming.updatedAt && previous.archived === incoming.archived
+    && (previous.ownerKind ?? null) === (incoming.ownerKind ?? null)
+    && (previous.ownerId ?? null) === (incoming.ownerId ?? null)
+    && (previous.notice ?? null) === (incoming.notice ?? null)
     && (previous.collaborationRootId ?? null) === (incoming.collaborationRootId ?? null);
 }
 

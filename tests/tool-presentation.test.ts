@@ -1,8 +1,8 @@
 import { expect, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
 import type { Message } from "../src/workbench";
-import { presentTool, relativeProjectPath, safeUrl } from "../src/conversation/timeline/tool-presentation";
-import { kanbanActionLabel, localizeStatus } from "../src/conversation/timeline/tools/shared";
+import { kanbanActionLabel, presentTool, relativeProjectPath, safeUrl } from "../src/conversation/timeline/tool-presentation";
+import { localizeStatus } from "../src/conversation/timeline/tools/shared";
 
 setLocale("zh-CN");
 
@@ -24,7 +24,7 @@ test("gateway calls use the same cards as their direct historical equivalents wi
     { name: "oint_swarm", input: { action: "status" }, output: { status: "active" } },
     { name: "oint_delegate", input: { action: "delegate", task: "Review" }, output: { childSessionId: "child" } },
     { name: "oint_board_post", input: { text: "ready" }, output: { seq: 1 } },
-    { name: "oint_kanban", input: { action: "get_board" }, output: { title: "Board" } },
+    { name: "oint_kanban", input: { action: "get_board" }, output: { projectId: "project", lanes: [], tasks: [], sessionId: "session" } },
     { name: "oint_search", input: { query: "Oint" }, output: { query: "Oint", results: [] } },
     { name: "oint_fetch", input: { url: "https://example.com" }, output: { content: "page" } },
   ];
@@ -382,7 +382,7 @@ test("native completion body fields take precedence over a separate summary", ()
   expect(summary.agent).toMatchObject({ result: "", content: "Brief completion summary." });
 });
 
-test("presents delegate capabilities, list, streaming target backend, swarm, board, and kanban structurally", () => {
+test("presents delegate capabilities, list, streaming target backend, swarm, and announcement board structurally", () => {
   const caps = presentTool(tool("oint_delegate", { action: "capabilities" }, {
     defaultPermission: "ask",
     sendModes: ["steer", "queue"],
@@ -441,82 +441,60 @@ test("presents delegate capabilities, list, streaming target backend, swarm, boa
   }));
   expect(boardRead).toMatchObject({ kind: "message", icon: "inbox", displayLabel: "读取公告板", board: { mode: "read", channel: "review", hasMore: false } });
   expect(boardRead.board?.posts).toHaveLength(1);
-
-  const kanban = presentTool(tool("oint_kanban", { action: "read" }, {
-    title: "Sprint Board",
-    stages: [{ id: "s1", title: "In Progress", modules: [{ id: "i1", title: "Refactor UI", status: "in_progress" }] }],
-  }));
-  expect(kanban).toMatchObject({ kind: "kanban", icon: "kanban", kanban: { action: "read", title: "Sprint Board" } });
-  expect(kanban.kanban?.stages).toHaveLength(1);
-  expect(kanban.kanban?.stages[0]?.modules).toHaveLength(1);
 });
 
-test("localizes kanban actions, set_plan, resume_board, and read_module statuses in zh-CN and en", () => {
+const boardTask = { id: "task-review", title: "Review API", statusId: "review", agent: "codex", runStatus: "waitingMerge", description: "Check the request and response types." };
+const projectBoard = {
+  projectId: "project",
+  sessionId: "session",
+  lanes: [{ id: "backlog", title: "Backlog" }, { id: "review", title: "Review" }],
+  tasks: [{ id: "task-other", title: "Other task", statusId: "backlog" }, boardTask],
+};
+
+test("presents project board reads with counts, bounded lists, and a single task", () => {
+  const board = presentTool(tool("oint_kanban", { action: "get_board" }, projectBoard));
+  expect(board).toMatchObject({ kind: "kanban", icon: "kanban", title: "查看看板", kanban: { action: "get_board", laneCount: 2, taskCount: 2 } });
+  expect(board.kanban?.tasks).toBeUndefined();
+
+  const tasks = Array.from({ length: 14 }, (_, index) => ({ ...boardTask, id: "task-" + index }));
+  const list = presentTool(tool("oint_kanban", { action: "list_tasks", query: "Review" }, { tasks }));
+  expect(list.kanban).toMatchObject({ action: "list_tasks", target: "Review", taskCount: 14 });
+  expect(list.kanban?.tasks).toHaveLength(12);
+  expect(list.kanban?.tasks?.[0]?.description).toBeUndefined();
+  expect(presentTool(tool("oint_kanban", { action: "list_tasks" }, { tasks: [] })).kanban).toMatchObject({ taskCount: 0, tasks: [] });
+
+  const task = presentTool(tool("oint_kanban", { action: "get_task", taskId: boardTask.id }, { task: boardTask }));
+  expect(task).toMatchObject({ title: "查看任务 · Review API", kanban: { task: boardTask } });
+  expect(task.kanban?.task?.statusTitle).toBe("待评审");
+});
+
+test("shows only the affected project board task, status column, or progress message", () => {
+  const created = presentTool(tool("oint_kanban", { action: "create_task", title: boardTask.title }, { ...projectBoard, action: "create_task", taskId: boardTask.id }));
+  expect(created.kanban?.task).toMatchObject({ id: boardTask.id, title: boardTask.title, statusTitle: "Review" });
+  expect(created.kanban?.tasks).toBeUndefined();
+
+  const moved = presentTool(tool("oint_kanban", { action: "move_task", taskId: boardTask.id, statusId: "review" }, { ...projectBoard, action: "move_task" }));
+  expect(moved.kanban?.task?.id).toBe(boardTask.id);
+
+  const updatedStatus = presentTool(tool("oint_kanban", { action: "update_status", statusId: "review", hidden: true }, { ...projectBoard, action: "update_status" }));
+  expect(updatedStatus.kanban).toMatchObject({ action: "update_status", target: "Review" });
+  expect(updatedStatus.kanban?.tasks).toBeUndefined();
+
+  const progress = presentTool(tool("oint_kanban", { action: "report_progress", taskId: boardTask.id, message: "All checks passed." }, { ...projectBoard, action: "report_progress" }));
+  expect(progress.kanban).toMatchObject({ action: "report_progress", target: boardTask.title, message: "All checks passed." });
+  expect(presentTool(tool("oint_kanban", { action: "set_plan" }, { stages: [] })).kanban).toBeUndefined();
+});
+
+test("localizes project board actions and execution statuses in zh-CN and en", () => {
   try {
     setLocale("zh-CN");
-    const planZh = presentTool(tool("oint_kanban", {
-      action: "set_plan",
-      title: "发布 1.2.7",
-      stages: [{ title: "阶段一", modules: [{ title: "核对文档", cli: "codex" }] }],
-    }, {
-      ok: true,
-      boardId: "b1",
-      status: "awaiting_confirmation",
-      stageCount: 1,
-      moduleCount: 1,
-      note: "规划已保存。",
-    }));
-    expect(planZh).toMatchObject({
-      kind: "kanban",
-      title: "提交规划 · 发布 1.2.7",
-      kanban: {
-        action: "set_plan",
-        status: "awaiting_confirmation",
-        stageCount: 1,
-        moduleCount: 1,
-        summary: "规划已保存。",
-      },
-    });
-    expect(planZh.kanban?.stages[0]?.modules[0]).toMatchObject({ title: "核对文档", backend: "codex" });
-    expect(kanbanActionLabel("set_plan")).toBe("提交规划");
-    expect(localizeStatus("awaiting_confirmation")).toBe("待确认启动");
+    expect(kanbanActionLabel("create_task")).toBe("创建任务");
+    expect(localizeStatus("waitingMerge")).toBe("待合并");
     expect(localizeStatus("merge_conflict")).toBe("合并冲突");
-
-    const resumed = presentTool(tool("oint_kanban", { action: "resume_board" }, { ok: true, status: "running" }));
-    expect(resumed).toMatchObject({
-      kind: "kanban",
-      title: "确认并启动",
-      kanban: { action: "resume_board", status: "running" },
-    });
-
-    const readMod = presentTool(tool("oint_kanban", { action: "read_module", moduleId: "m1" }, {
-      moduleId: "m1",
-      title: "审计接口",
-      cli: "pi",
-      status: "completed",
-      summary: "已通过全部检查。",
-      diff: { filesChanged: 2, insertions: 15, deletions: 4 },
-      conflictFiles: ["src/app.ts"],
-    }));
-    expect(readMod.kanban).toMatchObject({
-      action: "read_module",
-      title: "审计接口",
-      backend: "pi",
-      status: "completed",
-      diff: { filesChanged: 2, insertions: 15, deletions: 4 },
-      conflictFiles: ["src/app.ts"],
-    });
-
     setLocale("en");
-    const planEn = presentTool(tool("oint_kanban", { action: "set_plan", title: "Release 1.2.7" }, {
-      ok: true,
-      status: "awaiting_confirmation",
-      stageCount: 2,
-      moduleCount: 4,
-    }));
-    expect(planEn.title).toBe("Set plan · Release 1.2.7");
-    expect(kanbanActionLabel("resume_board")).toBe("Start / resume board");
-    expect(localizeStatus("awaiting_confirmation")).toBe("Awaiting confirmation");
+    expect(presentTool(tool("oint_kanban", { action: "create_task", title: "Review API" })).title).toBe("Create task · Review API");
+    expect(kanbanActionLabel("stop_task")).toBe("Stop task");
+    expect(localizeStatus("waitingMerge")).toBe("Awaiting merge");
     expect(localizeStatus("merge_conflict")).toBe("Merge conflict");
     expect(localizeStatus("completed")).toBe("Completed");
   } finally {

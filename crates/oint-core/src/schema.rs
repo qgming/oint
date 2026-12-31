@@ -28,7 +28,7 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
                  key TEXT PRIMARY KEY NOT NULL,
                  value TEXT NOT NULL
              );
-             INSERT INTO meta(key, value) VALUES ('schema_version', '4');
+             INSERT INTO meta(key, value) VALUES ('schema_version', '6');
              INSERT INTO meta(key, value) VALUES ('revision', '0');
              CREATE TABLE projects (
                  id TEXT PRIMARY KEY NOT NULL,
@@ -146,7 +146,7 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
         native_transcript::create_schema(&transaction)?;
         native_context::create_schema(&transaction)?;
         persistent::create_schema(&transaction)?;
-        kanban::create_schema(&transaction)?;
+        create_owned_session_schema(&transaction)?;
         code_index::create_schema(&transaction)?;
         transaction.commit()?;
         return Ok(());
@@ -175,22 +175,143 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
         migrate_schema_v3_to_v4(connection)?;
     } else if parsed == 3 {
         migrate_schema_v3_to_v4(connection)?;
-    } else if parsed != SCHEMA_VERSION {
+    } else if !(4..=SCHEMA_VERSION).contains(&parsed) {
         return Err(Error::SchemaMismatch {
             expected: SCHEMA_VERSION,
             found: version,
         });
     }
-    project_icons::create_schema(connection)?;
-    attachments::create_schema(connection)?;
-    timeline::create_schema(connection)?;
-    native_transcript::create_schema(connection)?;
-    native_context::create_schema(connection)?;
     let transaction = connection.unchecked_transaction()?;
+    project_icons::create_schema(&transaction)?;
+    attachments::create_schema(&transaction)?;
+    timeline::create_schema(&transaction)?;
+    native_transcript::create_schema(&transaction)?;
+    native_context::create_schema(&transaction)?;
     persistent::create_schema(&transaction)?;
+    create_owned_session_schema(&transaction)?;
+    code_index::create_schema(&transaction)?;
+    if parsed < SCHEMA_VERSION {
+        transaction.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+            [SCHEMA_VERSION.to_string()],
+        )?;
+    }
     transaction.commit()?;
-    kanban::create_schema(connection)?;
-    code_index::create_schema(connection)?;
+    Ok(())
+}
+
+fn create_owned_session_schema(transaction: &Transaction<'_>) -> Result<()> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS project_boards (
+            project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            next_task_number INTEGER NOT NULL DEFAULT 1 CHECK(next_task_number >= 1)
+        );
+        CREATE TABLE IF NOT EXISTS project_board_lanes (
+            project_id TEXT NOT NULL REFERENCES project_boards(project_id) ON DELETE CASCADE,
+            id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            color TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0, 1)),
+            auto_start INTEGER NOT NULL CHECK(auto_start IN (0, 1)),
+            PRIMARY KEY(project_id, id),
+            UNIQUE(project_id, ordinal)
+        );
+        CREATE TABLE IF NOT EXISTS project_board_tasks (
+            project_id TEXT NOT NULL REFERENCES project_boards(project_id) ON DELETE CASCADE,
+            id TEXT NOT NULL,
+            number INTEGER NOT NULL CHECK(number BETWEEN 1 AND 4294967295),
+            status_id TEXT NOT NULL,
+            status_revision INTEGER NOT NULL DEFAULT 0 CHECK(status_revision >= 0),
+            ordinal INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            priority TEXT NOT NULL DEFAULT 'none',
+            agent TEXT NOT NULL DEFAULT '',
+            deadline TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            run_status TEXT NOT NULL DEFAULT 'idle',
+            run_message TEXT NOT NULL DEFAULT '',
+            worktree_path TEXT NOT NULL DEFAULT '',
+            workspace_json TEXT NOT NULL DEFAULT '',
+            target_branch TEXT NOT NULL DEFAULT '',
+            merged_commit TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY(project_id, id),
+            UNIQUE(project_id, number),
+            FOREIGN KEY(project_id, status_id) REFERENCES project_board_lanes(project_id, id)
+        );
+        CREATE INDEX IF NOT EXISTS project_board_tasks_order
+            ON project_board_tasks(project_id, status_id, ordinal, id);
+        CREATE INDEX IF NOT EXISTS project_board_tasks_run_status
+            ON project_board_tasks(run_status, project_id, status_id, ordinal, id);
+        CREATE TABLE IF NOT EXISTS project_board_sessions (
+            project_id TEXT PRIMARY KEY NOT NULL REFERENCES project_boards(project_id) ON DELETE CASCADE,
+            session_id TEXT UNIQUE NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS project_board_task_sessions (
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            session_id TEXT UNIQUE NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            PRIMARY KEY(project_id, task_id),
+            FOREIGN KEY(project_id, task_id) REFERENCES project_board_tasks(project_id, id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS project_board_activities (
+            id TEXT PRIMARY KEY NOT NULL,
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            message TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            FOREIGN KEY(project_id, task_id) REFERENCES project_board_tasks(project_id, id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS project_board_activities_task
+            ON project_board_activities(project_id, task_id);
+        CREATE TABLE IF NOT EXISTS side_sessions (
+            session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            parent_session_id TEXT UNIQUE NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            created_at INTEGER NOT NULL,
+            CHECK(session_id <> parent_session_id)
+        );
+        CREATE TABLE IF NOT EXISTS internal_session_history (
+            session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
+        );",
+    )?;
+    // The v5 development build already stored side conversations. Preserve the
+    // binding and timestamp it from the child rather than creating a duplicate.
+    if !table_has_column(transaction, "side_sessions", "created_at")? {
+        transaction.execute_batch(
+            "ALTER TABLE side_sessions ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;
+             UPDATE side_sessions SET created_at = (
+                 SELECT created_at FROM sessions WHERE id = side_sessions.session_id
+             );",
+        )?;
+    }
+    if table_has_column(transaction, "kanban_sessions", "role")?
+        && transaction.execute(
+            "INSERT INTO meta(key, value) VALUES ('internal_session_history_imported', '1')
+             ON CONFLICT(key) DO NOTHING",
+            [],
+        )? == 1
+    {
+        transaction.execute(
+            "INSERT INTO internal_session_history(session_id)
+             SELECT sessions.id FROM kanban_sessions
+             JOIN sessions ON sessions.id = kanban_sessions.session_id
+             WHERE kanban_sessions.role = 'module'",
+            [],
+        )?;
+        if table_has_column(transaction, "kanban_planner_sessions", "session_id")? {
+            transaction.execute(
+                "INSERT OR IGNORE INTO internal_session_history(session_id)
+                 SELECT sessions.id FROM kanban_planner_sessions
+                 JOIN sessions ON sessions.id = kanban_planner_sessions.session_id",
+                [],
+            )?;
+        }
+    }
     Ok(())
 }
 

@@ -158,31 +158,23 @@ export type ToolBoardPresentation = {
   posts: ToolBoardPostItem[];
   onboarding?: boolean;
 };
-export type ToolKanbanModule = {
+export type ToolKanbanTask = {
   id: string;
   title: string;
-  status: string;
-  backend?: string;
-  assignee?: string;
-  summary?: string;
-};
-export type ToolKanbanStage = {
-  id: string;
-  title: string;
-  status: string;
-  modules: ToolKanbanModule[];
+  statusId?: string;
+  statusTitle?: string;
+  runStatus?: string;
+  agent?: string;
+  description?: string;
 };
 export type ToolKanbanPresentation = {
   action: string;
-  title?: string;
-  status?: string;
-  summary?: string;
-  backend?: string;
-  stageCount?: number;
-  moduleCount?: number;
-  diff?: { filesChanged: number; insertions: number; deletions: number };
-  conflictFiles?: string[];
-  stages: ToolKanbanStage[];
+  target?: string;
+  message?: string;
+  laneCount?: number;
+  taskCount?: number;
+  task?: ToolKanbanTask;
+  tasks?: ToolKanbanTask[];
 };
 export type ToolCodeIndexPresentation = {
   action: string;
@@ -1122,74 +1114,80 @@ function boardDetails(mode: "post" | "read" | "wake", input: unknown, output: un
   };
 }
 
+const KANBAN_ACTION_KEYS: Record<string, TranslationKey> = {
+  get_board: "timeline.kanbanAction.get_board",
+  list_tasks: "timeline.kanbanAction.list_tasks",
+  get_task: "timeline.kanbanAction.get_task",
+  create_task: "timeline.kanbanAction.create_task",
+  update_task: "timeline.kanbanAction.update_task",
+  move_task: "timeline.kanbanAction.move_task",
+  add_status: "timeline.kanbanAction.add_status",
+  update_status: "timeline.kanbanAction.update_status",
+  delete_status: "timeline.kanbanAction.delete_status",
+  delete_task: "timeline.kanbanAction.delete_task",
+  run_task: "timeline.kanbanAction.run_task",
+  stop_task: "timeline.kanbanAction.stop_task",
+  report_progress: "timeline.kanbanAction.report_progress",
+};
+
+export function kanbanActionLabel(action: string): string {
+  const normalized = action.trim().toLowerCase();
+  return Object.hasOwn(KANBAN_ACTION_KEYS, normalized) ? t(KANBAN_ACTION_KEYS[normalized]!) : action;
+}
+
+const DEFAULT_LANE_IDS = ["backlog", "todo", "inProgress", "review", "blocked", "completed", "cancelled"] as const;
+
 function kanbanDetails(input: unknown, output: unknown): ToolKanbanPresentation | undefined {
-  const args = record(input);
   const result = managedOutput(output);
-  const action = nonEmptyField(args, "action") || nonEmptyField(result, "action") || "get_board";
-  const board = record(result?.board) ?? result;
-  const title = nonEmptyField(board, "title", "name") || nonEmptyField(args, "title", "name") || undefined;
-  const status = nonEmptyField(board, "status") || nonEmptyField(result, "status", "boardStatus") || undefined;
-  const summary = nonEmptyField(result, "summary", "note", "text", "message")
-    || nonEmptyField(board, "goal", "plan", "description")
-    || nonEmptyField(args, "handoffBrief", "summary", "message")
-    || undefined;
-  const backend = nonEmptyField(result, "cli", "backend") || nonEmptyField(args, "cli", "backend") || undefined;
-  const stageCount = numberField(result, "stageCount");
-  const moduleCount = numberField(result, "moduleCount");
-  const diffObj = record(result?.diff);
-  const diff = diffObj ? {
-    filesChanged: numberField(diffObj, "filesChanged", "files_changed") ?? 0,
-    insertions: numberField(diffObj, "insertions") ?? 0,
-    deletions: numberField(diffObj, "deletions") ?? 0,
-  } : undefined;
-  const conflictFiles = stringList(result?.conflictFiles);
-  const rawStages = Array.isArray(board?.stages)
-    ? board.stages
-    : Array.isArray(args?.stages)
-      ? args.stages
-      : [];
-  const stages: ToolKanbanStage[] = rawStages
-    .map((entry) => {
-      const stage = record(entry);
-      if (!stage) return undefined;
-      const rawModules = Array.isArray(stage.modules) ? stage.modules : [];
-      const modules: ToolKanbanModule[] = rawModules
-        .map((mod) => {
-          const m = record(mod);
-          if (!m) return undefined;
-          const modBackend = nonEmptyField(m, "cli", "backend") || undefined;
-          const assignee = nonEmptyField(m, "assignee", "agentName", "agent") || undefined;
-          const modSummary = nonEmptyField(m, "summary", "progress", "description") || undefined;
-          return {
-            id: nonEmptyField(m, "id"),
-            title: nonEmptyField(m, "title", "name") || nonEmptyField(m, "id"),
-            status: nonEmptyField(m, "status") || "pending",
-            ...(modBackend ? { backend: modBackend } : {}),
-            ...(assignee ? { assignee } : {}),
-            ...(modSummary ? { summary: modSummary } : {}),
-          };
-        })
-        .filter((m): m is ToolKanbanModule => Boolean(m));
-      return {
-        id: nonEmptyField(stage, "id"),
-        title: nonEmptyField(stage, "title", "name") || nonEmptyField(stage, "id"),
-        status: nonEmptyField(stage, "status") || "pending",
-        modules,
-      };
-    })
-    .filter((s): s is ToolKanbanStage => Boolean(s));
-  if (!stages.length && !title && !summary && !status && stageCount === undefined) return undefined;
+  const action = (nonEmptyField(input, "action") || nonEmptyField(result, "action") || "get_board").trim().toLowerCase();
+  if (!Object.hasOwn(KANBAN_ACTION_KEYS, action)) return undefined;
+
+  const lanes = Array.isArray(result?.lanes) ? result.lanes : undefined;
+  const tasks = Array.isArray(result?.tasks) ? result.tasks : undefined;
+  const laneTitle = (statusId: string) => {
+    const title = nonEmptyField(lanes?.find((lane) => field(lane, "id") === statusId), "title");
+    const builtIn = DEFAULT_LANE_IDS.find((id) => id === statusId);
+    if (!builtIn) return title;
+    const key = `projectBoard.lane.${builtIn}` as const;
+    return !title || title === t(key, { locale: "zh-CN" }) ? t(key) : title;
+  };
+  const parseTask = (value: unknown): ToolKanbanTask | undefined => {
+    const id = nonEmptyField(value, "id");
+    if (!id) return undefined;
+    const statusId = nonEmptyField(value, "statusId") || undefined;
+    return {
+      id,
+      title: nonEmptyField(value, "title") || id,
+      statusId,
+      statusTitle: statusId ? laneTitle(statusId) || undefined : undefined,
+      runStatus: nonEmptyField(value, "runStatus") || undefined,
+      agent: nonEmptyField(value, "agent") || undefined,
+      description: action === "get_task" ? nonEmptyField(value, "description") || undefined : undefined,
+    };
+  };
+
+  if (action === "get_board") return { action, laneCount: lanes?.length, taskCount: tasks?.length };
+  if (action === "list_tasks") {
+    return {
+      action,
+      target: nonEmptyField(input, "query") || undefined,
+      taskCount: tasks?.length,
+      tasks: tasks?.slice(0, 12).map(parseTask).filter((task): task is ToolKanbanTask => task !== undefined),
+    };
+  }
+
+  const statusId = nonEmptyField(input, "statusId");
+  if (action.endsWith("_status")) {
+    return { action, target: nonEmptyField(input, "title") || laneTitle(statusId) || statusId || undefined };
+  }
+
+  const taskId = nonEmptyField(result, "taskId") || nonEmptyField(input, "taskId");
+  const task = parseTask(result?.task ?? tasks?.find((entry) => field(entry, "id") === taskId));
   return {
     action,
-    ...(title ? { title } : {}),
-    ...(status ? { status } : {}),
-    ...(summary ? { summary } : {}),
-    ...(backend ? { backend } : {}),
-    ...(stageCount !== undefined ? { stageCount } : {}),
-    ...(moduleCount !== undefined ? { moduleCount } : {}),
-    ...(diff ? { diff } : {}),
-    ...(conflictFiles.length ? { conflictFiles } : {}),
-    stages,
+    target: task?.title || nonEmptyField(input, "title") || taskId || undefined,
+    task,
+    message: action === "report_progress" ? nonEmptyField(input, "message") || undefined : undefined,
   };
 }
 
@@ -1283,26 +1281,9 @@ function titleFor(kind: ToolKind, name: string, input: unknown, output: unknown,
     return simple(sw?.text || field(item, "reason", "name")) || act;
   }
   if (kind === "kanban") {
-    const kb = structured?.kanban;
-    const rawAct = (kb?.action || field(item, "action") || "get_board").toLowerCase();
-    const kanbanActions: Record<string, TranslationKey> = {
-      create_board: "timeline.kanbanAction.create_board",
-      get_board: "timeline.kanbanAction.get_board",
-      set_plan: "timeline.kanbanAction.set_plan",
-      add_stage: "timeline.kanbanAction.add_stage",
-      add_module: "timeline.kanbanAction.add_module",
-      update_module: "timeline.kanbanAction.update_module",
-      remove_module: "timeline.kanbanAction.remove_module",
-      send_module: "timeline.kanbanAction.send_module",
-      read_module: "timeline.kanbanAction.read_module",
-      set_handoff: "timeline.kanbanAction.set_handoff",
-      pause_board: "timeline.kanbanAction.pause_board",
-      resume_board: "timeline.kanbanAction.resume_board",
-      report_progress: "timeline.kanbanAction.report_progress",
-    };
-    const actKey = kanbanActions[rawAct];
-    const actLabel = actKey ? t(actKey) : rawAct;
-    const target = simple(kb?.title || field(item, "title", "stage", "module", "moduleId"));
+    const kanban = structured?.kanban;
+    const actLabel = kanbanActionLabel(kanban?.action || field(item, "action") || "get_board");
+    const target = simple(kanban?.target || "");
     return target ? `${actLabel} · ${target}` : actLabel;
   }
   if (kind === "clock") return field(structuredOutput(output), "currentTimeUtc", "now_utc") || "";

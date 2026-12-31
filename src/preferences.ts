@@ -4,6 +4,7 @@ import { utf8Bytes } from "./utf8";
 
 export const UI_PREFERENCE_KEYS = [
   "selectedSession", "selectedProject", "sidebarWidth", "inspectorWidth", "sidebarOpen", "inspectorOpen",
+  "boardProjectId", "boardInspectorWidth",
   "appearance", "lightStyle", "darkStyle", "language", "expandedProjects", "workspaceTabs", "activeTabId",
   "modelCatalogCache", "oint:model-catalogs:v1",
 ] as const;
@@ -22,10 +23,12 @@ export function validateUiPreference(key: string, value: string): void {
   switch (key) {
     case "selectedSession":
     case "selectedProject":
+    case "boardProjectId":
     case "activeTabId":
       if (bytes > 256) throw new Error("界面偏好设置超出长度限制");
       break;
     case "sidebarWidth":
+    case "boardInspectorWidth":
     case "inspectorWidth": {
       if (!/^\+?\d+$/.test(value)) throw new Error("面板宽度无效");
       const width = Number(value);

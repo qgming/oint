@@ -1,4 +1,4 @@
-import { appInfo, cleanup, computed, effect, keymap, List, mount, signal, Text, View, type ScrollEvent } from "nsh";
+import { appInfo, batch, cleanup, computed, effect, keymap, List, mount, signal, Text, View, type ScrollEvent } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button, Dialog } from "nsh/base";
 import { NavigationSidebar } from "./src/navigation/navigation-sidebar";
@@ -8,13 +8,14 @@ import { ConversationMessageRow } from "./src/conversation/message-row";
 import { ConversationFiles } from "./src/conversation/timeline/markdown-view";
 import { createConversationRows, displayedSessionError, type ConversationRow } from "./src/conversation/conversation-rows";
 import { InspectorPanel } from "./src/inspector/inspector-panel";
+import { createSideSession } from "./src/inspector/side-session";
 import { currentLanguage, t } from "./src/i18n";
 import { ConfirmationDialog, ProjectEditDialog, SessionRenameDialog } from "./src/navigation/edit-dialogs";
 import { SessionSearchModal } from "./src/navigation/session-search-modal";
 import { SettingsDialog } from "./src/settings/settings-dialog";
 import { SkillDetailsPage } from "./src/settings/skills-library";
 import { BuiltinToolDetailsPage, type BuiltinToolId } from "./src/settings/builtin-tools";
-import { AnimatedWorkbenchPanels } from "./src/design/animated-panels";
+import { AnimatedWorkbenchPanels, createDrawerAnimator } from "./src/design/animated-panels";
 import { FOCUS, OUTLINE_BUTTON, QUIET_BUTTON } from "./src/design/controls";
 import { Icon } from "./src/design/icons";
 import { SIDEBAR, INSPECTOR, TITLE_HEIGHT } from "./src/design/layout";
@@ -27,16 +28,16 @@ import { EmptySessionPrompt, WorkbenchHeader, type ResolvedWorkspaceTab } from "
 import { EmptyWorkspaceScreen } from "./src/workspace/empty-workspace";
 import { ManagedAgentDetailTab, NativeAgentDetailTab } from "./src/workspace/agent-detail-tab";
 import { descendantNativeAgents } from "./src/collaboration/types";
-import { KanbanBoardView } from "./src/kanban/kanban-board-view";
+import { createProjectBoardPage, ProjectBoardPage, ProjectBoardPanel } from "./src/kanban/project-board-page";
 import { createWorkspace } from "./src/workspace/controller";
 import { createKeyedListSource } from "./src/list-source";
 import {
-  agentCatalog, answerApproval, archiveSession, backendVersion, builtinToolDefinition, cancelTurn, configureBackend, preferences,
+  agentCatalog, answerApproval, archiveSession, backendVersion, builtinToolDefinition, cancelTurn, configureBackend, messages, preferences,
   refreshAgents, renameSession, removeSearchCredential, searchCredentialConfigured, setDefaults, setPreference, setSearchCredential, skills, readSkill, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled, updateProject, type Message,
 } from "./src/workbench";
 import { Hint } from "./src/design/hint";
 import { AppErrorBoundary } from "./src/design/app-error-boundary";
-import { createNavNoticeRegistry } from "./src/navigation/notices";
+import { createNavNoticeRegistry, createOwnedNoticeRegistry } from "./src/navigation/notices";
 import { createUpdateController } from "./src/settings/update-controller";
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -47,15 +48,15 @@ function App() {
   let momentumMessages = false;
   let messageScrollIntentUntil = 0;
   const {
-    state, projects, sessions, projectIndex, sessionIndex, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
-    kanbanBoards, boardIndex, upsertKanbanBoard, loadKanbanBoards,
+    state, projects, sessions, primarySessions, activity, projectIndex, sessionIndex, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
+    boardActive, boardProjectId, selectBoardProject,
     tabs, activeTabId, activeTab, selectTab, closeTab,
-    openKanbanBoardTab, openAgentDetailTab, openNativeAgentTab,
-    inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
-    sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, searchOpen, archivedView,
+    openAgentDetailTab, openNativeAgentTab,
+    inspector, fileProject, panelLayout, sidebarOpen, setSidebarOpen, sidebarWidth,
+    sidebarAnimator, inspectorAnimator, resetSidebarWidth, resizeInspector, persist, searchOpen, archivedView,
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
-    confirmDelete, confirmRemove, confirmDeleteBoard, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
+    confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft, saveDraft, send,
     attachments, attachmentDrafts, saveAttachments, pickingAttachments, addAttachments, addImageAttachments, addDrawingAttachment, pasteAttachmentFiles, removeAttachment,
     queued, queueMessage, editQueued, removeQueued, queuePaused, retryQueued, resumeQueued, cancelActiveTurn, sendQueuedNow,
@@ -65,9 +66,18 @@ function App() {
     development: appInfo().development,
     hasActiveWork: () => busy() || sessions().some((session) => ["running", "awaitingApproval"].includes(session.status)),
   });
-  const sessionNoticeRegistry = createNavNoticeRegistry();
   const expandedAgentTasks = new Map<string, Set<string>>();
   const noticeRevision = signal(0);
+  const sessionNoticeRegistry = createNavNoticeRegistry({
+    async readLastStatus(id) {
+      const runtimeId = state().runtimeId;
+      const result = await messages(id, 0);
+      if (result.runtimeId !== runtimeId || state().runtimeId !== runtimeId || result.sessionId !== id || result.activeTurnId) return;
+      return result.lastStatus ?? (result.error ? "failed" : undefined);
+    },
+    onChange: () => noticeRevision.update((value) => value + 1),
+  });
+  cleanup(sessionNoticeRegistry.reset);
   const sessionStatusOpen = signal(false);
   const skillDetailsId = signal("");
   const skillDetailsDirty = signal(false);
@@ -76,7 +86,7 @@ function App() {
   const toolDetailsId = signal<BuiltinToolId | "">("");
   const sessionNotices = computed(() => {
     noticeRevision();
-    return sessionNoticeRegistry.update(sessions(), selectedSession());
+    return sessionNoticeRegistry.update(primarySessions(), boardActive() ? undefined : selectedSession());
   });
   const updateHint = computed(() => {
     const update = appUpdater.update();
@@ -91,10 +101,61 @@ function App() {
   // notes are requested in the language the app shows.
   effect(() => { if (languageReady()) appUpdater.start(); });
   const {
-    inspectorOpen, setInspectorOpen, panel, surfaces, showSurface, openProjectFiles,
+    inspectorOpen, setInspectorOpen, panel, surfaces, showSurface,
     directory, preview, fileBusy, fileError, openFiles, selectFile,
   } = inspector;
+  const side = createSideSession({ parent: selected, sessions, refresh: () => refresh(true, false) });
+  const viewedSideSession = signal<string>();
+  const boardVisited = signal(false);
+  const board = createProjectBoardPage({
+    active: boardActive,
+    projects,
+    sessions,
+    catalog,
+    projectId: boardProjectId,
+    selectProject: selectBoardProject,
+    revision: () => JSON.stringify([state().runtimeId, state().workspaceSequence]),
+    onWillTogglePanel: (open) => boardAnimator.prepare(open),
+    onAddProject: () => { void addProjectFromPicker(); },
+  });
+  const boardAnimator = createDrawerAnimator(board.panelOpen);
+  const rightOpen = () => boardActive() ? board.panelOpen() : inspectorOpen();
+  const rightAnimator = {
+    mounted: () => inspectorAnimator.mounted() || boardAnimator.mounted(),
+    visible: () => (boardActive() ? boardAnimator : inspectorAnimator).visible(),
+    prepare: (open: boolean) => (boardActive() ? boardAnimator : inspectorAnimator).prepare(open),
+  };
+  const sizes = computed(() => panelLayout(rightOpen()));
+  const ownedNoticeRegistry = createOwnedNoticeRegistry();
+  const ownedNotices = computed(() => ownedNoticeRegistry.update(state(), {
+    sideSessionId: !boardActive() && inspectorOpen() && panel() === "side-session" && viewedSideSession() === side.session()?.id
+      ? viewedSideSession() : undefined,
+    boardSessionId: board.viewedSessionId(),
+    boardProjectId: boardActive() ? boardProjectId() : undefined,
+    taskId: board.viewedTaskId(),
+  }));
+  const openProjectBoard = () => batch(() => {
+    const notice = ownedNotices().board;
+    if (notice?.taskId) board.openTask(notice.projectId, notice.taskId, notice.sessionId);
+    else if (notice) board.openChat(notice.projectId, notice.sessionId);
+    else if (!boardVisited() && !boardProjectId() && projectIndex().has(currentProjectId())) board.selectProject(currentProjectId());
+    boardVisited.set(true);
+    boardActive.set(true);
+  });
+  const openSideConversation = (parentId: string) => batch(() => {
+    chooseSession(parentId);
+    showSurface("side-session");
+  });
+  const toggleRightPanel = () => {
+    if (boardActive()) board.togglePanel();
+    else setInspectorOpen(!inspectorOpen());
+  };
+  const openProjectFiles = (projectId: string) => batch(() => {
+    boardActive.set(false);
+    inspector.openProjectFiles(projectId);
+  });
   const openProjectGit = (projectId: string) => {
+    boardActive.set(false);
     selectFileProject(projectId);
     showSurface("git");
   };
@@ -141,15 +202,15 @@ function App() {
   }, { when: "notEditing" });
   keymap.bind("mod+shift+b", () => {
     if (modalOpen()) return;
-    setInspectorOpen(!inspectorOpen());
+    toggleRightPanel();
   }, { when: "notEditing" });
   keymap.bind("mod+n", () => {
     if (modalOpen()) return;
-    void newSession(currentProjectId());
+    void newSession(boardActive() ? boardProjectId() : currentProjectId());
   }, { when: "notEditing" });
   keymap.bind("mod+shift+k", () => {
     if (modalOpen()) return;
-    showSurface("kanban");
+    openProjectBoard();
   }, { when: "notEditing" });
   keymap.bind("mod+o", () => {
     if (modalOpen()) return;
@@ -173,7 +234,6 @@ function App() {
     const active = activeTabId();
     const sessionMap = sessionIndex();
     const projectMap = projectIndex();
-    const boards = boardIndex();
     const needsCollab = currentTabs.some((tab) => tab.kind === "agent-detail" || tab.kind === "native-agent");
     const collab = needsCollab ? (page()?.collaborationState ?? null) : null;
     return currentTabs.map((tab): ResolvedWorkspaceTab => {
@@ -201,18 +261,6 @@ function App() {
           active: tab.id === active,
         };
       }
-      if (tab.kind === "kanban-board") {
-        const board = boards.get(tab.boardId);
-        const title = board?.title || t("navigation.kanban");
-        return {
-          id: tab.id,
-          title,
-          tooltip: board?.projectName ? `${board.projectName} · ${title}` : title,
-          icon: "columns3",
-          status: board?.status === "running" ? "running" : undefined,
-          active: tab.id === active,
-        };
-      }
       if (tab.kind === "agent-detail") {
         const liveAgent = collab?.agents.find((item) => item.id === tab.agentId);
         let liveTaskStatus: string | undefined;
@@ -228,7 +276,7 @@ function App() {
           id: tab.id,
           title: tab.name,
           backend: tab.backend,
-          status: liveTaskStatus ?? liveAgent?.status ?? sessionMap.get(tab.agentId)?.status ?? tab.status ?? "idle",
+          status: liveTaskStatus ?? liveAgent?.status ?? sessions().find((session) => session.id === tab.agentId)?.status ?? tab.status ?? "idle",
           showStatusDot: true,
           active: tab.id === active,
         };
@@ -246,30 +294,6 @@ function App() {
     });
   });
 
-  const moduleSessionIds = computed(() => {
-    const ids = new Set<string>();
-    for (const board of kanbanBoards()) {
-      for (const stage of board.stages) {
-        for (const mod of stage.modules) {
-          if (mod.sessionId) ids.add(mod.sessionId);
-        }
-      }
-    }
-    return ids;
-  });
-  const activeBoard = computed(() => {
-    const tab = activeTab();
-    return tab?.kind === "kanban-board" ? boardIndex().get(tab.boardId) : undefined;
-  });
-  const sessionKanbanBoard = computed(() => {
-    const sid = selectedSession();
-    if (!sid) return undefined;
-    return kanbanBoards().find(
-      (board) =>
-        board.orchestratorSessionId === sid
-        || board.stages.some((stage) => stage.modules.some((mod) => mod.sessionId === sid)),
-    );
-  });
   const activeSessionTab = computed(() => {
     const tab = activeTab();
     return (tab?.kind === "session" || tab?.kind === "pending-session") ? selected() : undefined;
@@ -334,19 +358,25 @@ function App() {
           sidebarWidth.set(rounded);
           if (commit) persist("sidebarWidth", String(rounded));
         }}
-        onSidebarReset={resetSidebarWidth}
+        onSidebarReset={() => resetSidebarWidth(rightOpen())}
         sidebar={
           <NavigationSidebar
             open={sidebarOpen()}
             projects={projects()}
-            sessions={sessions()}
-            selectedProjectId={currentProjectId()}
-            selectedSessionId={selectedSession()}
+            sessions={primarySessions()}
+            activity={activity()}
+            selectedProjectId={boardActive() ? boardProjectId() : currentProjectId()}
+            selectedSessionId={boardActive() ? undefined : selectedSession()}
             searchOpen={searchOpen()}
             expandedProjectIds={expanded()}
             settingsOpen={settingsOpen()}
             archivedView={archivedView()}
             sessionNotices={sessionNotices()}
+            projectBoardActive={boardActive()}
+            projectBoardNotice={ownedNotices().board?.tone}
+            sideSessionNotices={ownedNotices().side}
+            onOpenProjectBoard={openProjectBoard}
+            onOpenSideConversation={openSideConversation}
             updateHint={updateHint()}
             onUpdatePress={() => { if (appUpdater.status() === "readyOnQuit") showSettings(); else if (appUpdater.update()) void appUpdater.download(); }}
             onAcknowledgeSession={acknowledgeSession}
@@ -365,23 +395,21 @@ function App() {
             onDeleteSession={confirmDelete}
             onRemoveProject={confirmRemove}
             onBrowseProject={openProjectFiles}
-            hiddenSessionIds={moduleSessionIds()}
           />
         }
-        inspectorOpen={inspectorOpen()}
+        inspectorOpen={rightOpen()}
         inspectorSize={sizes().inspector}
         inspectorMin={INSPECTOR.min}
         inspectorMax={sizes().inspectorMax}
-        inspectorAnimator={inspectorAnimator}
-        onInspectorResize={(size, commit) => {
-          const rounded = Math.round(size);
-          inspectorWidth.set(rounded);
-          if (commit) persist("inspectorWidth", String(rounded));
-        }}
-        onInspectorReset={resetInspectorWidth}
+        inspectorAnimator={rightAnimator}
+        onInspectorResize={resizeInspector}
+        onInspectorReset={() => resizeInspector()}
         inspector={
+          <View class="min-h-0 flex-1">
+          <If when={rightAnimator.mounted()}>
+          <View class={boardActive() ? "hidden" : "min-h-0 flex-1"}>
           <InspectorPanel
-            open={inspectorOpen}
+            open={() => !boardActive() && inspectorOpen()}
             panel={panel}
             surfaces={surfaces}
             onOpenChange={setInspectorOpen}
@@ -406,32 +434,42 @@ function App() {
             onClearPreview={inspector.clearPreview}
             onOpenAgentTab={openAgentDetailTab}
             onOpenNativeAgentTab={openNativeAgentTab}
-            kanbanBoards={() => kanbanBoards()}
-            onKanbanBoardUpdated={(board) => {
-              upsertKanbanBoard(board);
-              void refresh(true, false);
-            }}
-            onRefreshKanban={() => { void loadKanbanBoards(); void refresh(true, false); }}
-            onExpandKanbanBoard={openKanbanBoardTab}
-            onDeleteKanbanBoard={confirmDeleteBoard}
+            sideSession={side.session}
+            sideNotice={() => ownedNotices().side[selectedSession()]}
+            sideBusy={side.busy}
+            sideError={side.error}
+            onOpenSideConversation={side.open}
+            onOpenSideFiles={openProjectFiles}
+            onOpenSideGit={openProjectGit}
+            onViewedSideSession={viewedSideSession.set}
           />
+          </View>
+          </If>
+          <If when={boardAnimator.mounted()}>
+            <View class={boardActive() ? "min-h-0 flex-1" : "hidden"}>
+          <ProjectBoardPanel page={board} chatNotice={ownedNotices().boardChat} />
+            </View>
+          </If>
+          </View>
         }
       >
-        <View class="relative min-h-0 min-w-0 flex-1">
+        <If when={boardVisited()}>
+          <ProjectBoardPage page={board}
+            sidebarOpen={sidebarOpen()} showSidebar={() => setSidebarOpen(true)} />
+        </If>
+        <View class={boardActive() ? "hidden" : "relative min-h-0 min-w-0 flex-1"}>
           <WorkbenchHeader
-            tabs={resolvedTabs()}
-            onSelectTab={selectTab}
-            onCloseTab={closeTab}
-            session={headerSession()}
-            statusOpen={sessionStatusOpen}
-            sidebarOpen={sidebarOpen()}
-            inspectorOpen={inspectorOpen()}
-            showSidebar={() => setSidebarOpen(true)}
-            showInspector={() => setInspectorOpen(true)}
-            statusActions={{ kanbanBoard: sessionKanbanBoard(),
-              progressPage: page,
-              onOpenKanban: () => showSurface("kanban"),
-              onOpenAgents: inspectAgent, onOpenTeam: () => showSurface("team") }} />
+                tabs={resolvedTabs()}
+                onSelectTab={selectTab}
+                onCloseTab={closeTab}
+                session={headerSession()}
+                statusOpen={sessionStatusOpen}
+                sidebarOpen={sidebarOpen()}
+                inspectorOpen={inspectorOpen()}
+                showSidebar={() => setSidebarOpen(true)}
+                showInspector={() => setInspectorOpen(true)}
+                statusActions={{ progressPage: page,
+                  onOpenAgents: inspectAgent, onOpenTeam: () => showSurface("team") }} />
 
           <If when={!activeTab()}>
             <EmptyWorkspaceScreen
@@ -439,21 +477,11 @@ function App() {
               onAddProject={() => { void addProjectFromPicker(); }}
               onSearchSessions={() => { searchOpen.set(true); }}
               onToggleSidebar={() => setSidebarOpen(!sidebarOpen())}
-              onToggleInspector={() => setInspectorOpen(!inspectorOpen())}
+              onToggleInspector={toggleRightPanel}
               onOpenSettings={showSettings}
             />
           </If>
 
-          <If when={activeTab()?.kind === "kanban-board" && !!activeBoard()}>
-            <KanbanBoardView
-              board={activeBoard()!}
-              project={projects().find((p) => p.id === activeBoard()!.projectId)}
-              catalog={catalog()}
-              onBoardUpdated={upsertKanbanBoard}
-              onOpenModuleSession={chooseSession}
-              onDeleteBoard={confirmDeleteBoard}
-            />
-          </If>
 
           <If when={!!activeAgentDetailTab()}>
             <ManagedAgentDetailTab
@@ -598,7 +626,7 @@ function App() {
         actions={{ agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults, preferences, setPreference, searchCredentialConfigured, setSearchCredential, removeSearchCredential, builtinToolDefinition, listSkills: skills, readSkill, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled }}
         catalog={catalog()}
         onCatalogChange={acceptCatalog}
-        sessions={sessions()}
+        sessions={primarySessions()}
         projects={projects()}
         onDeleteSession={confirmDelete}
         onRestoreSession={async (id) => { await archiveSession(id, false); await refresh(); }}
@@ -635,11 +663,10 @@ function App() {
       </Window>
       <SessionSearchModal
         open={searchOpen}
-        sessions={sessions}
+        sessions={primarySessions}
         projects={projects}
-        selectedSessionId={selectedSession}
+        selectedSessionId={() => boardActive() ? "" : selectedSession()}
         sessionNotices={sessionNotices}
-        hiddenSessionIds={moduleSessionIds}
         onSelectSession={chooseSession}
         onAcknowledgeSession={acknowledgeSession}
         onClose={() => searchOpen.set(false)}

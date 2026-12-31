@@ -221,10 +221,10 @@
       },
       "kanban": {
         "label": { "en": "Kanban", "zh-CN": "看板" },
-        "summary": { "en": "Available in any project session alongside Swarm: lets the Agent decompose multi-stage work into sequential stages and parallel independent-CLI modules with isolated Git worktrees.", "zh-CN": "与蜂群并列的会话级多阶段编排能力：任意项目会话中的 Agent 都可按阶段拆解复杂任务、调度独立 CLI 模块并行开发并自动合并。" },
-        "capability1": { "en": "Auto-attaches a Kanban pipeline to the current session, viewable in the right sidebar or expanded as a tab", "zh-CN": "可直接在当前会话挂载看板，在右侧栏实时查看与确认计划，也可一键展开为宽屏标签页" },
-        "capability2": { "en": "Each module runs an independent CLI session & Git worktree and can natively launch its own Swarm or subagents", "zh-CN": "每个模块拥有独立 CLI 上下文与 Git Worktree，并可按需在内部启用蜂群或子智能体" },
-        "capability3": { "en": "Stage-level auto-merge and handoff briefs advance the pipeline with Plan Gate & red-light pauses", "zh-CN": "支持启动前计划确认门禁、按阶段自动 squash 合并与交接简报，遇冲突或失败自动红灯暂停" }
+        "summary": { "en": "Lets the agent read and manage tasks and status lanes on the project's Kanban board.", "zh-CN": "让 Agent 查看和管理项目看板中的任务与状态列。" },
+        "capability1": { "en": "Create, filter, edit, and move tasks by status, priority, or assigned CLI", "zh-CN": "支持创建、编辑和移动任务，并按状态、优先级或负责的 CLI 筛选" },
+        "capability2": { "en": "Start or stop task sessions, report progress, and configure which statuses start tasks automatically", "zh-CN": "支持启动或停止任务会话、汇报进度，并配置哪些状态可自动启动任务" },
+        "capability3": { "en": "Deletion requires confirmation; only the user can complete tasks or merge their changes", "zh-CN": "删除操作需要确认；只有用户可以将任务标为完成或合并任务变更" }
       },
       "codeIndex": {
         "label": { "en": "Code index", "zh-CN": "代码索引" },

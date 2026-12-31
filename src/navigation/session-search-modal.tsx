@@ -5,7 +5,7 @@ import { FOCUS, ICON_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
 import { StatusDot } from "../design/status-dot";
 import { sessionIndicator, type SessionNotices } from "./notices";
-import { isActive, sessionStatus } from "./navigation";
+import { isActive, isPrimarySession, sessionStatus } from "./navigation";
 import type { Project, Session } from "../workbench";
 import { locale, t } from "../i18n";
 
@@ -34,7 +34,7 @@ export function searchSessions(
 
   const scored: { session: Session; titleScore: number }[] = [];
   for (const session of sessions) {
-    if (session.collaborationRootId || session.archived || hiddenSessionIds?.has(session.id)) continue;
+    if (!isPrimarySession(session) || session.archived || hiddenSessionIds?.has(session.id)) continue;
     const title = session.title.toLocaleLowerCase();
     const projectName = projectNames.get(session.projectId) ?? "";
     const matched = tokens.every((token) => title.includes(token) || projectName.includes(token));

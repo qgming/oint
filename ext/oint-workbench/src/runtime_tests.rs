@@ -222,7 +222,6 @@ pub(super) fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         global_sequence: 1,
         session_sequences: vec![],
     });
-    let kanban = crate::runtime::kanban::KanbanStore::load(&store).unwrap();
     let skills = crate::runtime::skills::SkillLibrary::open(store.data_dir()).unwrap();
     let wake = Arc::new(crate::runtime::ActorWake::default());
     Actor {
@@ -241,7 +240,6 @@ pub(super) fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         changes,
         runtime_id,
         groups,
-        kanban,
         skills,
         code_index: crate::runtime::code_index::CodeIndexRuntime::new(
             std::env::temp_dir().join("oint-test-code-index-unused"),

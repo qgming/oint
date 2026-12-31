@@ -8,6 +8,10 @@ export function isActive(status: string): boolean {
   return ACTIVE_STATUSES.has(status);
 }
 
+export function isPrimarySession(session: { collaborationRootId?: string | null; ownerKind?: string | null }): boolean {
+  return !session.collaborationRootId && !session.ownerKind;
+}
+
 export function visibleSessions(
   sessions: readonly Session[],
   query = "",
@@ -20,7 +24,7 @@ export function visibleSessions(
     .filter((project) => project.name.toLocaleLowerCase().includes(normalized))
     .map((project) => project.id) : []);
   return sessions
-    .filter((session) => !session.collaborationRootId
+    .filter((session) => isPrimarySession(session)
       && !hiddenSessionIds?.has(session.id)
       && session.archived === archived && (!normalized
       || session.title.toLocaleLowerCase().includes(normalized)

@@ -1,6 +1,7 @@
 import { Button } from "nsh/base";
 import { Icon, type IconName } from "./icons";
 import { Hint } from "./hint";
+import { StatusDot } from "./status-dot";
 
 export const FOCUS = "focus-visible:ring-1 focus-visible:ring-ring/60";
 const TEXT_BUTTON = "min-h-8 flex-row items-center justify-center gap-2 rounded-md px-3 text-xs disabled:opacity-40 " + FOCUS;
@@ -22,6 +23,8 @@ interface IconButtonProps {
   label: string;
   onPress(): void;
   tooltip?: string;
+  status?: string;
+  accessibilityDescription?: string;
   selected?: boolean;
   expanded?: boolean;
   disabled?: boolean;
@@ -31,7 +34,9 @@ interface IconButtonProps {
 export function IconButton(props: IconButtonProps) {
   return <Button testID={props.testID || undefined} class={ICON_BUTTON + " selected:bg-accent selected:text-accent-foreground"}
     selected={props.selected} expanded={props.expanded} disabled={props.disabled}
-    accessibilityLabel={props.label} tooltip={<Hint text={props.tooltip ?? props.label} />} onPress={props.onPress}>
+    accessibilityLabel={props.label} accessibilityDescription={props.accessibilityDescription}
+    tooltip={<Hint text={props.tooltip ?? props.label} />} onPress={props.onPress}>
     <Icon name={props.icon} size={props.size ?? 16} />
+    {props.status && <StatusDot testID={props.testID && props.testID + "-notice"} class="absolute right-0.5 top-0.5" status={props.status} />}
   </Button>;
 }

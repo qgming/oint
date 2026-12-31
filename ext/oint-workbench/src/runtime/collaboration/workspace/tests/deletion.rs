@@ -17,7 +17,6 @@ fn make_actor(data: &Path) -> Actor {
         global_sequence: 1,
         session_sequences: vec![],
     });
-    let kanban = crate::runtime::kanban::KanbanStore::load(&store).unwrap();
     let skills = crate::runtime::skills::SkillLibrary::open(store.data_dir()).unwrap();
     let wake = Arc::new(crate::runtime::ActorWake::default());
     Actor {
@@ -34,7 +33,6 @@ fn make_actor(data: &Path) -> Actor {
         changes,
         runtime_id,
         groups,
-        kanban,
         skills,
         code_index: crate::runtime::code_index::CodeIndexRuntime::new(
             data.to_path_buf(),

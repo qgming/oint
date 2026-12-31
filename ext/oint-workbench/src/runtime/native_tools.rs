@@ -1,6 +1,25 @@
 use super::*;
 use oint_cli::NativeEvent;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum BoardReply<'request> {
+    Get {
+        task: Box<oint_core::BoardTask>,
+    },
+    List {
+        tasks: Vec<oint_core::BoardTask>,
+    },
+    Changed {
+        #[serde(flatten)]
+        board: oint_core::ProjectBoard,
+        action: &'request str,
+        #[serde(rename = "taskId", skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
+    },
+}
 
 pub(super) enum ToolReply {
     Bridge(mpsc::Sender<Result<Value, String>>),
@@ -25,6 +44,186 @@ pub(super) struct PendingTool {
 }
 
 impl Actor {
+    pub(super) fn project_board_tool(
+        &mut self,
+        session: &str,
+        input: &Value,
+    ) -> Result<String, String> {
+        use crate::project_board_dto::BoardAction;
+
+        let project = self
+            .board_tool_project(session)
+            .ok_or("仅看板会话可以管理本项目的任务。")?;
+        let action = BoardAction::deserialize(input).map_err(|error| error.to_string())?;
+        let read = || {
+            self.store
+                .project_board(&project)
+                .map_err(|error| error.to_string())
+        };
+        let reply = match action {
+            BoardAction::GetBoard {} => {
+                return serde_json::to_string(&read()?).map_err(|error| error.to_string());
+            }
+            BoardAction::GetTask { task_id } => {
+                let task = read()?
+                    .tasks
+                    .into_iter()
+                    .find(|task| task.id == task_id)
+                    .ok_or("本项目中没有此任务")?;
+                BoardReply::Get {
+                    task: Box::new(task),
+                }
+            }
+            BoardAction::ListTasks {
+                query,
+                status_id,
+                priority,
+                agent,
+            } => {
+                let query = query.as_deref().unwrap_or_default().trim().to_lowercase();
+                let mut tasks = read()?.tasks;
+                tasks.retain(|task| {
+                    status_id
+                        .as_ref()
+                        .is_none_or(|value| *value == task.status_id)
+                        && priority
+                            .as_ref()
+                            .is_none_or(|value| *value == task.priority)
+                        && agent.as_ref().is_none_or(|value| *value == task.agent)
+                        && (query.is_empty()
+                            || format!("#{}", task.number).contains(&query)
+                            || [&task.title, &task.description, &task.agent]
+                                .into_iter()
+                                .chain(&task.tags)
+                                .any(|field| field.to_lowercase().contains(&query)))
+                });
+                BoardReply::List { tasks }
+            }
+            BoardAction::CompleteTask { .. } => {
+                return Err("仅用户可以确认完成任务并合并成果。".into());
+            }
+            BoardAction::CreateTask {
+                status_id: Some(status_id),
+                ..
+            }
+            | BoardAction::UpdateTask {
+                status_id: Some(status_id),
+                ..
+            }
+            | BoardAction::MoveTask { status_id, .. }
+            | BoardAction::DeleteStatus {
+                move_to_status_id: Some(status_id),
+                ..
+            } if status_id == "completed" => {
+                return Err("仅用户可以确认完成任务并合并成果。".into());
+            }
+            BoardAction::DeleteTask { confirmed, .. }
+            | BoardAction::DeleteStatus { confirmed, .. }
+                if confirmed != Some(true) =>
+            {
+                return Err("删除前请先确认。".into());
+            }
+            mut action => {
+                if let BoardAction::CreateTask { agent, .. } = &mut action
+                    && agent.is_none()
+                {
+                    let caller = self
+                        .store
+                        .get_session(session)
+                        .map_err(|error| error.to_string())?
+                        .ok_or("看板会话不存在")?;
+                    *agent = Some(caller.backend.as_str().into());
+                }
+                let name = input["action"].as_str().ok_or("缺少 action")?;
+                let board = self.project_board_action(&project, action)?;
+                let task_id = if name == "create_task" {
+                    board
+                        .tasks
+                        .iter()
+                        .max_by_key(|task| task.number)
+                        .map(|task| task.id.clone())
+                } else {
+                    input["taskId"].as_str().map(str::to_owned)
+                };
+                BoardReply::Changed {
+                    board,
+                    action: name,
+                    task_id,
+                }
+            }
+        };
+        serde_json::to_string(&reply).map_err(|error| error.to_string())
+    }
+
+    fn parent_session_tool(&self, session: &str, input: &Value) -> Result<String, String> {
+        let parent_id = self
+            .side_parent(session)
+            .ok_or("仅侧边会话能读取其关联的主会话。")?;
+        let fields = input.as_object().ok_or("上下文参数须为对象")?;
+        if fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "before" | "limit"))
+        {
+            return Err("仅支持 before 和 limit，不能指定其他会话。".into());
+        }
+        let before = fields
+            .get("before")
+            .map(|value| value.as_i64().filter(|seq| *seq > 0).ok_or("无效的 before"))
+            .transpose()?;
+        let limit = fields
+            .get("limit")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .filter(|limit| (1..=30).contains(limit))
+                    .ok_or("limit 应为 1 到 30 的整数")
+            })
+            .transpose()?
+            .unwrap_or(10);
+        let parent = self
+            .store
+            .get_session(&parent_id)
+            .map_err(|error| error.to_string())?
+            .ok_or("关联的主会话不存在")?;
+        let project = (!parent.project_id.is_empty())
+            .then(|| self.store.get_project(&parent.project_id))
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .flatten()
+            .map(|project| json!({"id":project.id, "name":project.name, "path":project.path}));
+        let page = self
+            .store
+            .read_messages(&parent_id, before, limit as usize)
+            .map_err(|error| error.to_string())?;
+        let mut next_before = page.next_before;
+        let mut remaining = MAX_INPUT;
+        let mut messages = Vec::new();
+        for message in page.items.into_iter().rev() {
+            if !matches!(message.role.as_str(), "user" | "assistant" | "tool") {
+                continue;
+            }
+            if message.text.len() > remaining {
+                next_before = Some(message.sequence.saturating_add(1));
+                break;
+            }
+            remaining -= message.text.len();
+            let mut item = json!({
+                "sequence":message.sequence, "role":message.role, "text":message.text,
+                "createdAt":message.created_at, "truncated":message.text_truncated
+            });
+            if message.role == "tool" {
+                item["toolName"] = json!(message.tool_name);
+                item["toolStatus"] = json!(message.tool_status);
+            }
+            messages.push(item);
+        }
+        messages.reverse();
+        Ok(json!({
+            "title":parent.title, "project":project, "messages":messages, "nextBefore":next_before
+        })
+        .to_string())
+    }
+
     pub(super) fn bridge_tool(
         &mut self,
         session: &str,
@@ -205,7 +404,12 @@ impl Actor {
             return;
         }
         if name == "oint_kanban" {
-            let result = self.handle_kanban_tool(session, input);
+            let result = self.project_board_tool(session, &input);
+            self.complete_native_tool(session, &request_id, reply, result);
+            return;
+        }
+        if name == "oint_parent_context" {
+            let result = self.parent_session_tool(session, &input);
             self.complete_native_tool(session, &request_id, reply, result);
             return;
         }
@@ -626,6 +830,122 @@ pub(super) fn take_host_tools(
 #[cfg(test)]
 mod tests {
     use super::tool_enabled;
+
+    #[test]
+    fn board_and_parent_tools_follow_the_calling_session_binding() {
+        use crate::runtime::runtime_tests::make_actor;
+        use oint_core::{BackendId, OwnedSessionSpec, PermissionMode, TurnStatus, Workbench};
+        use serde_json::{Value, json};
+
+        let path = std::env::temp_dir().join(format!(
+            "oint-tool-access-{}",
+            Workbench::collaboration_id()
+        ));
+        let store = Workbench::open(&path).unwrap();
+        let project = store
+            .add_project(path.to_str().unwrap(), "Project")
+            .unwrap();
+        let parent = store
+            .create_session(&project.id, "fixture", "Parent")
+            .unwrap();
+        let owned = |id: &str| OwnedSessionSpec {
+            id: id.into(),
+            project_id: project.id.clone(),
+            title: id.into(),
+            backend: BackendId::Fixture,
+            model: String::new(),
+            reasoning_effort: String::new(),
+            permission_mode: PermissionMode::AskForApproval,
+        };
+        store.create_project_board_session(&owned("board")).unwrap();
+        store
+            .create_side_session(&parent.id, &owned("side"))
+            .unwrap();
+        for text in ["older", "newer"] {
+            let turn = store.start_turn(&parent.id, text, text).unwrap();
+            if text == "older" {
+                store
+                    .update_tool(
+                        &turn.id,
+                        oint_core::ToolUpdate {
+                            call_id: "read",
+                            name: Some("read_file"),
+                            input: None,
+                            output: Some("file text"),
+                            status: Some("completed"),
+                            append_output: false,
+                            meta: None,
+                        },
+                    )
+                    .unwrap();
+            }
+            store.finish_turn(&turn.id, TurnStatus::Completed).unwrap();
+        }
+        let mut actor = make_actor(store, Default::default());
+        for id in [parent.id.as_str(), "board", "side"] {
+            let access = actor.tool_access(id, false, &[]).unwrap();
+            assert_eq!(access.enabled("oint_kanban"), id == "board");
+            assert_eq!(access.enabled("oint_parent_context"), id == "side");
+            assert!(access.enabled("oint_delegate"));
+            assert!(access.enabled("oint_swarm"));
+        }
+        assert!(actor.parent_session_tool(&parent.id, &json!({})).is_err());
+        assert!(actor.parent_session_tool("board", &json!({})).is_err());
+        for invalid in [
+            json!({"sessionId":"board"}),
+            json!({"limit":0}),
+            json!({"limit":31}),
+            json!({"before":0}),
+        ] {
+            assert!(actor.parent_session_tool("side", &invalid).is_err());
+        }
+        let read = |input| -> Value {
+            serde_json::from_str(&actor.parent_session_tool("side", &input).unwrap()).unwrap()
+        };
+        let page = read(json!({"limit":1}));
+        assert_eq!(page["project"]["name"], "Project");
+        assert_eq!(page["messages"][0]["text"], "newer");
+        let older = read(json!({"before":page["nextBefore"],"limit":30}));
+        assert_eq!(older["messages"][0]["text"], "older");
+        assert_eq!(older["messages"][1]["toolName"], "read_file");
+        assert_eq!(older["messages"][1]["text"], "file text");
+        for id in [parent.id.as_str(), "side"] {
+            assert!(
+                actor
+                    .project_board_tool(id, &json!({"action":"get_board"}))
+                    .is_err()
+            );
+        }
+        let mut call = |input| -> Result<Value, String> {
+            let response = actor.project_board_tool("board", &input)?;
+            serde_json::from_str(&response).map_err(|error| error.to_string())
+        };
+        let created = call(json!({
+            "action":"create_task", "title":"Review changes", "tags":["Backend"], "priority":"high"
+        }))
+        .unwrap();
+        let task_id = created["taskId"].as_str().unwrap();
+        assert_eq!(created["action"], "create_task");
+        assert_eq!(created["tasks"][0]["id"], task_id);
+        let task = call(json!({"action":"get_task", "taskId":task_id})).unwrap();
+        assert_eq!(task["task"]["agent"], "fixture");
+        assert!(task["task"].get("workspaceJson").is_none());
+        let filtered = call(json!({
+            "action":"list_tasks", "query":"backEND", "priority":"high", "statusId":"backlog", "agent":"fixture"
+        }))
+        .unwrap();
+        assert_eq!(filtered["tasks"], created["tasks"]);
+        for input in [
+            json!({"action":"complete_task", "taskId":task_id}),
+            json!({"action":"delete_task", "taskId":task_id}),
+            json!({"action":"move_task", "taskId":task_id, "statusId":"completed"}),
+            json!({"action":"update_task", "taskId":task_id, "statusId":"completed"}),
+        ] {
+            assert!(call(input).is_err());
+        }
+        drop(actor);
+        let _ = std::fs::remove_dir_all(path);
+    }
 
     #[test]
     fn builtin_tools_default_on_and_independently_respect_saved_preferences() {

@@ -2,25 +2,27 @@ import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Collapsible, TitleBar } from "nsh/base";
 import { AgentIcon, Icon, ProjectIcon } from "../design/icons";
 import { COLLAPSIBLE_SPRING } from "../design/motion";
-import { groupSortedHistory, isActive, sessionStatus, visibleSessions } from "./navigation";
+import { groupSortedHistory, sessionStatus, visibleSessions } from "./navigation";
 import type { Project, Session } from "../workbench";
 
 import { FOCUS, IconButton, ICON_BUTTON } from "../design/controls";
 import { ActionMenu } from "../design/action-menu";
 import { Hint } from "../design/hint";
 import { StatusDot } from "../design/status-dot";
-import { sessionIndicator, sessionNoticeLabel, type SessionNotice, type SessionNotices } from "./notices";
+import { navigationActivity, sessionIndicator, sessionNoticeLabel, type SessionNotice, type SessionNotices } from "./notices";
 import { t } from "../i18n";
 
 const ROW_ACTION = "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100";
 const EMPTY_TEXT = "text-[11px] text-muted-foreground";
 const NAV_HOVER = "hover:bg-hover hover:text-foreground focus-visible:bg-hover focus-visible:text-foreground";
 const NAV_ROW_HOVER = "hover:bg-hover focus-within:bg-hover";
+const NAV_ENTRY = "mb-1 h-[30px] w-full flex-row items-center gap-2 rounded-[10px] pl-2 pr-2 text-left text-[13px] " + FOCUS;
 const SECTION_BUTTON = "flex h-7 w-full flex-row items-center justify-between rounded-md px-1.5 text-left text-[11px] leading-[18px] text-muted-foreground " + NAV_HOVER + " " + FOCUS;
 
 interface SessionActions {
   onSelectSession(sessionId: string): void;
   onAcknowledgeSession?(sessionId: string): void;
+  onOpenSideConversation?(parentId: string): void;
   /** Open the host's rename dialog; this component does not write the title. */
   onRenameSession(session: Session): void;
   onDeleteSession(session: Session): void;
@@ -31,9 +33,14 @@ export interface NavigationSidebarProps extends SessionActions {
   open?: boolean;
   projects: readonly Project[];
   sessions: readonly Session[];
+  activity?: ReturnType<typeof navigationActivity>;
   selectedProjectId?: string | null;
   selectedSessionId?: string | null;
   sessionNotices?: SessionNotices;
+  sideSessionNotices?: SessionNotices;
+  projectBoardActive?: boolean;
+  projectBoardNotice?: SessionNotice;
+  onOpenProjectBoard?(): void;
   updateHint?: { version: string; status?: "idle" | "current" | "available" | "checking" | "downloading" | "installing" | "readyOnQuit" | "error" };
   onUpdatePress?(): void;
   searchOpen?: boolean;
@@ -53,7 +60,6 @@ export interface NavigationSidebarProps extends SessionActions {
   /** Open the project in the system file manager, using its workbench ID. */
   onOpenProjectFolder(projectId: string): void;
   onOpenSettings(): void;
-  /** Worker sessions (e.g., Kanban module sessions) hidden from top-level session lists. */
   hiddenSessionIds?: ReadonlySet<string>;
 }
 
@@ -77,7 +83,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
   const projects = () => props.projects;
   const projectNames = computed(() => new Map(props.projects.map((project) => [project.id, project.name])));
   const history = computed(() => groupSortedHistory(sessions(), today()));
-  const activeProjects = computed(() => new Set(props.sessions.filter((session) => isActive(session.status)).map((session) => session.projectId)));
+  const activity = computed(() => props.activity ?? navigationActivity(props.sessions));
   const projectsOpen = () => localProjectsOpen();
   const historyOpen = (id: string) => !localCollapsedHistory().has(id);
 
@@ -129,9 +135,24 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
       </View><View class="absolute left-2 top-2"><IconButton testID={visible() ? "navigation-collapse" : ""} label={t("navigation.collapseSidebar")} icon="panelLeftClose" onPress={props.onCollapse} /></View></TitleBar>
 
       <Scroll testID="navigation-scroll" class="min-h-0 flex-1" contentClass="px-2 pt-0 pb-6">
-        <Button testID="navigation-new-session" class={"mb-1 h-[30px] w-full flex-row items-center gap-2 rounded-[10px] bg-transparent pl-2 pr-1 text-left text-[13px] text-foreground " + NAV_HOVER + " " + FOCUS} accessibilityLabel={t("navigation.newSession")} onPress={() => props.onNewSession("")}>
+        <Button testID="navigation-new-session" class={NAV_ENTRY + " bg-transparent text-foreground " + NAV_HOVER} accessibilityLabel={t("navigation.newSession")} onPress={() => props.onNewSession("")}>
           <Icon name="squarePen" size={17} /><Text>{t("navigation.newSession")}</Text>
         </Button>
+        {props.onOpenProjectBoard && (
+          <Button
+            testID="navigation-project-board"
+            class={NAV_ENTRY + (props.projectBoardActive ? " bg-accent text-accent-foreground" : " text-foreground " + NAV_HOVER)}
+            selected={props.projectBoardActive ?? false}
+            accessibilityState={{ current: props.projectBoardActive ? "page" : false }}
+            accessibilityLabel={t("projectBoardShell.title")}
+            accessibilityDescription={props.projectBoardNotice ? sessionNoticeLabel(props.projectBoardNotice) : undefined}
+            onPress={props.onOpenProjectBoard}
+          >
+            <Icon name="kanban" size={17} />
+            <Text class="min-w-0 flex-1 line-clamp-1">{t("projectBoardShell.title")}</Text>
+            {props.projectBoardNotice && <StatusDot testID="navigation-project-board-notice" status={props.projectBoardNotice} size={7} />}
+          </Button>
+        )}
         <View class="shrink-0 gap-0.5">
           <Collapsible open={projectsOpen()} reveal revealSpring={COLLAPSIBLE_SPRING} class="w-full" content={<View testID="navigation-projects-content" class="gap-0.5">
           <Each of={projects()} key={(project) => project.id}>
@@ -147,7 +168,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                   content={
                     <View testID={`navigation-project-sessions-${project().id}`} class="ml-4 gap-0.5 pt-0.5 pb-1">
                       <Each of={projectSessions()} key={(session) => session.id}>
-                        {(session) => <NavigationSessionRow session={session()} selected={props.selectedSessionId === session().id} notice={props.sessionNotices?.[session().id]} location="project" onSelectSession={props.onSelectSession} onAcknowledgeSession={props.onAcknowledgeSession} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
+                        {(session) => <NavigationSessionRow session={session()} active={activity().sessionIds.has(session().id)} selected={props.selectedSessionId === session().id} notice={props.sessionNotices?.[session().id]} sideNotice={props.sideSessionNotices?.[session().id]} location="project" onSelectSession={props.onSelectSession} onAcknowledgeSession={props.onAcknowledgeSession} onOpenSideConversation={props.onOpenSideConversation} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
                       </Each>
                       {projectSessions().length === 0 && <Text class={`${EMPTY_TEXT} ml-7 mt-1 mb-2`}>{t("navigation.noSessions")}</Text>}
                     </View>
@@ -174,7 +195,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                     { testID: "project-browse", label: t("navigation.browseProject"), icon: "folder", onSelect: () => props.onBrowseProject(project().id) },
                     { testID: "project-edit", label: t("navigation.editProject"), icon: "squarePen", onSelect: () => props.onEditProject(project()) },
                     { testID: "project-open-folder", label: t("navigation.openProjectFolder"), icon: "folderOpen", onSelect: () => props.onOpenProjectFolder(project().id) },
-                    { testID: "project-remove", label: t("navigation.removeProject"), icon: "trash", destructive: true, disabled: activeProjects().has(project().id), onSelect: () => props.onRemoveProject(project()) },
+                    { testID: "project-remove", label: t("navigation.removeProject"), icon: "trash", destructive: true, disabled: activity().projectIds.has(project().id), onSelect: () => props.onRemoveProject(project()) },
                   ]} />
                 </Collapsible>
               );
@@ -192,7 +213,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
             {(group) => (
               <Collapsible open={historyOpen(group().id)} reveal revealSpring={COLLAPSIBLE_SPRING} class="w-full" content={<View class="gap-0.5">
                   <Each of={group().sessions} key={(session) => session.id}>
-                    {(session) => <NavigationSessionRow session={session()} selected={props.selectedSessionId === session().id} notice={props.sessionNotices?.[session().id]} projectName={projectNames().get(session().projectId)} location="history" onSelectSession={props.onSelectSession} onAcknowledgeSession={props.onAcknowledgeSession} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
+                    {(session) => <NavigationSessionRow session={session()} active={activity().sessionIds.has(session().id)} selected={props.selectedSessionId === session().id} notice={props.sessionNotices?.[session().id]} sideNotice={props.sideSessionNotices?.[session().id]} projectName={projectNames().get(session().projectId)} location="history" onSelectSession={props.onSelectSession} onAcknowledgeSession={props.onAcknowledgeSession} onOpenSideConversation={props.onOpenSideConversation} onRenameSession={props.onRenameSession} onArchiveSession={props.onArchiveSession} onDeleteSession={props.onDeleteSession} />}
                   </Each>
                 </View>}>
                 <Button testID={`navigation-history-${group().id}-toggle`} class={SECTION_BUTTON} accessibilityLabel={group().label} expanded={historyOpen(group().id)} onPress={() => toggleHistory(group().id)}>
@@ -229,13 +250,15 @@ function updateLabel(update: NonNullable<NavigationSidebarProps["updateHint"]>) 
 
 function NavigationSessionRow(props: SessionActions & {
   session: Session;
+  active: boolean;
   selected: boolean;
   notice?: SessionNotice;
+  sideNotice?: SessionNotice;
   projectName?: string;
   location: "project" | "history";
 }) {
   const menuOpen = signal(false);
-  const active = () => isActive(props.session.status);
+  const active = () => props.active;
   const notice = () => props.selected ? undefined : props.notice;
   const indicator = () => sessionIndicator(props.session.status, notice(), props.selected);
   const description = () => [props.projectName, sessionStatus(props.session.status), notice() ? sessionNoticeLabel(notice()!) : undefined].filter(Boolean).join(" · ");
@@ -247,6 +270,19 @@ function NavigationSessionRow(props: SessionActions & {
           <AgentIcon backend={props.session.backend} size={15} />
           <Text class="min-w-0 flex-1 line-clamp-1">{props.session.title}</Text>
         </Button>
+        {props.sideNotice && props.onOpenSideConversation && (
+          <Button
+            testID={rowId() + "-side-notice"}
+            class={ICON_BUTTON + " relative h-[25px] w-[25px]"}
+            accessibilityLabel={t("projectBoardShell.sideConversation")}
+            accessibilityDescription={sessionNoticeLabel(props.sideNotice)}
+            tooltip={<Hint text={t("projectBoardShell.sideConversation")} />}
+            onPress={() => props.onOpenSideConversation?.(props.session.id)}
+          >
+            <Icon name="messageSquare" size={14} />
+            <StatusDot status={props.sideNotice} size={6} class="absolute right-0.5 top-0.5" />
+          </Button>
+        )}
         {menu}
       </View>
     )} trigger={

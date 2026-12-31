@@ -1,7 +1,6 @@
 export type WorkspaceTab =
   | { id: string; kind: "session"; sessionId: string }
   | { id: string; kind: "pending-session"; projectId: string }
-  | { id: string; kind: "kanban-board"; boardId: string }
   | { id: string; kind: "agent-detail"; parentSessionId: string; agentId: string; name: string; backend: string; status?: string }
   | { id: string; kind: "native-agent"; ownerSessionId: string; backend: string; agentId: string; name: string; status?: string };
 
@@ -13,10 +12,6 @@ export function sessionTabId(sessionId: string): string {
 
 export function pendingSessionTabId(projectId: string): string {
   return `pending:${projectId || "home"}`;
-}
-
-export function kanbanBoardTabId(boardId: string): string {
-  return `kanban-board:${boardId}`;
 }
 
 export function agentDetailTabId(agentId: string): string {
@@ -35,8 +30,7 @@ export function truncateTabTitle(title: string, maxChars = TAB_MAX_TITLE_CHARS):
 }
 
 export function serializeTabs(tabs: readonly WorkspaceTab[]): string {
-  // Only persist durable tabs (sessions and expanded kanban boards).
-  const durable = tabs.filter((tab) => tab.kind === "session" || tab.kind === "kanban-board");
+  const durable = tabs.filter((tab) => tab.kind === "session");
   return JSON.stringify(durable);
 }
 
@@ -55,12 +49,6 @@ export function parseTabs(raw: string | undefined | null): WorkspaceTab[] {
         if (!seen.has(id)) {
           seen.add(id);
           result.push({ id, kind: "session", sessionId: record.sessionId });
-        }
-      } else if (record.kind === "kanban-board" && typeof record.boardId === "string" && record.boardId) {
-        const id = kanbanBoardTabId(record.boardId);
-        if (!seen.has(id)) {
-          seen.add(id);
-          result.push({ id, kind: "kanban-board", boardId: record.boardId });
         }
       }
     }

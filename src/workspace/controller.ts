@@ -5,7 +5,8 @@ import type { ConfirmationTarget } from "../navigation/edit-dialogs";
 import { createDrawerAnimator, type DrawerAnimator } from "../design/animated-panels";
 import { DESKTOP_WIDTH, INSPECTOR, panelSizes, SIDEBAR } from "../design/layout";
 import { applyTheme, readTheme } from "../design/theme";
-import { isActive } from "../navigation/navigation";
+import { isPrimarySession } from "../navigation/navigation";
+import { navigationActivity } from "../navigation/notices";
 import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "../conversation/message-window";
 import { seedPrewarmedCatalogs } from "../agents/models";
 import { sessionDefaults } from "../configuration";
@@ -14,12 +15,12 @@ import { reconcileOverview } from "./overview";
 import { createWorkspaceComposer } from "./composer";
 import {
   addProject, agentCatalog, archiveSession, changeStamp, configureSession, createSession,
-  deleteKanbanBoard, deleteSession, hasWorkbenchChange, initialize, listKanbanBoards, messages, openProjectFolder, overview, preferences, refreshAgents,
+  deleteSession, hasWorkbenchChange, initialize, messages, openProjectFolder, overview, preferences, refreshAgents,
   removeProject, setPreference, watch, type AgentCatalog,
-  type ChangeStamp, type KanbanBoard, type Overview, type Project, type Session,
+  type ChangeStamp, type Overview, type Project, type Session,
 } from "../workbench";
 import {
-  agentDetailTabId, kanbanBoardTabId, nativeAgentTabId, parseTabs, pendingSessionTabId,
+  agentDetailTabId, nativeAgentTabId, parseTabs, pendingSessionTabId,
   serializeTabs, sessionTabId, type WorkspaceTab,
 } from "./tabs";
 import type { CollaborationAgent } from "../collaboration/types";
@@ -35,7 +36,9 @@ type EditTarget = { kind: "project"; item: Project } | { kind: "session"; item: 
 export function createWorkspace() {
   const state = signal<Overview>(EMPTY_OVERVIEW);
   const catalog = signal<AgentCatalog>(EMPTY_CATALOG);
-  const kanbanBoards = signal<KanbanBoard[]>([]);
+  const boardActive = signal(false);
+  const boardProjectId = signal(EMPTY);
+  const boardInspectorWidth = signal<number | undefined>(undefined);
   const tabs = signal<WorkspaceTab[]>([]);
   const activeTabId = signal(EMPTY);
   const settingsOpen = signal(false);
@@ -62,9 +65,7 @@ export function createWorkspace() {
   let refreshQueued = false;
   let overviewQueued = false;
   let messagesQueued = false;
-  let kanbanQueued = false;
   let workbenchMessagesPending = false;
-  let workbenchKanbanPending = false;
   let refreshTask: Promise<void> | undefined;
   let refreshVersion = 0;
   const messageList = signal<ListRef | undefined>(undefined);
@@ -87,20 +88,14 @@ export function createWorkspace() {
 
   const projects = computed(() => state().projects);
   const sessions = computed(() => state().sessions);
+  const primarySessions = computed(() => sessions().filter(isPrimarySession));
+  const activity = computed(() => navigationActivity(sessions()));
   const projectIndex = computed(() => new Map(projects().map((item) => [item.id, item])));
-  const sessionIndex = computed(() => new Map(sessions().map((item) => [item.id, item])));
-  const boardIndex = computed(() => new Map(kanbanBoards().map((item) => [item.id, item])));
+  const sessionIndex = computed(() => new Map(primarySessions().map((item) => [item.id, item])));
   const activeTab = computed(() => tabs().find((tab) => tab.id === activeTabId()));
   const selected = computed(() => sessionIndex().get(selectedSession())
     ?? (pendingSession()?.id === selectedSession() ? pendingSession()! : undefined));
-  const currentProjectId = computed(() => {
-    const tab = activeTab();
-    if (tab?.kind === "kanban-board") {
-      const board = boardIndex().get(tab.boardId);
-      if (board) return board.projectId;
-    }
-    return selected()?.projectId ?? selectedProject();
-  });
+  const currentProjectId = computed(() => selected()?.projectId ?? selectedProject());
   const currentProject = computed(() => projectIndex().get(currentProjectId()));
   const projectEdit = () => {
     const target = editTarget();
@@ -132,30 +127,41 @@ export function createWorkspace() {
   const sidebarAnimator = createDrawerAnimator(sidebarOpen);
   let inspectorAnimator!: DrawerAnimator;
   const inspector = createInspector(persist, (nextOpen) => inspectorAnimator.prepare(nextOpen));
-  const { inspectorOpen, inspectorProject, selectFileProject } = inspector;
+  const { inspectorOpen, inspectorProject, restoreInspectorOpen, selectFileProject } = inspector;
   inspectorAnimator = createDrawerAnimator(inspectorOpen);
   const fileProject = computed(() => projectIndex().get(inspectorProject()));
+  const selectBoardProject = (id: string) => {
+    boardProjectId.set(id);
+    persist("boardProjectId", id);
+  };
   const setSidebarOpen = (open: boolean) => {
     if (sidebarOpen() === open) return;
     sidebarAnimator.prepare(open);
     sidebarOpen.set(open);
     persist("sidebarOpen", String(open));
   };
-  const resetSidebarWidth = () => {
+  const resetSidebarWidth = (rightOpen: boolean) => {
     sidebarWidth.set(undefined);
-    const fallback = Math.round(panelSizes(windowSize().width, sidebarOpen(), inspectorOpen()).sidebar);
+    const fallback = Math.round(panelSizes(windowSize().width, sidebarOpen(), rightOpen).sidebar);
     persist("sidebarWidth", String(fallback));
   };
-  const resetInspectorWidth = () => {
-    inspectorWidth.set(undefined);
-    const fallback = Math.round(panelSizes(windowSize().width, sidebarOpen(), inspectorOpen()).inspector);
-    persist("inspectorWidth", String(fallback));
+  const resizeInspector = (size?: number, commit = true) => {
+    const width = size == null ? undefined : Math.round(size);
+    const target = boardActive() ? boardInspectorWidth : inspectorWidth;
+    target.set(width);
+    if (commit) {
+      const value = width ?? Math.round(panelSizes(windowSize().width, sidebarOpen(), true).inspector);
+      persist(boardActive() ? "boardInspectorWidth" : "inspectorWidth", String(value));
+    }
   };
-  const sizes = computed(() => panelSizes(windowSize().width, sidebarOpen(), inspectorOpen(), sidebarWidth(), inspectorWidth()));
+  const panelLayout = (rightOpen: boolean) => panelSizes(windowSize().width, sidebarOpen(), rightOpen, sidebarWidth(), boardActive() ? boardInspectorWidth() : inspectorWidth());
   const confirmation = signal<ConfirmationTarget | null>(null);
-  const confirmDelete = (session: Session) => confirmation.set({ kind: "delete", session });
-  const confirmRemove = (project: Project) => confirmation.set({ kind: "remove-project", project });
-  const confirmDeleteBoard = (board: KanbanBoard) => confirmation.set({ kind: "delete-board", board });
+  const confirmDelete = (session: Session) => {
+    if (!activity().sessionIds.has(session.id)) confirmation.set({ kind: "delete", session });
+  };
+  const confirmRemove = (project: Project) => {
+    if (!activity().projectIds.has(project.id)) confirmation.set({ kind: "remove-project", project });
+  };
   const persistTabs = (nextTabs: WorkspaceTab[], nextActiveId: string) => {
     persist("workspaceTabs", serializeTabs(nextTabs));
     persist("activeTabId", nextActiveId);
@@ -171,28 +177,6 @@ export function createWorkspace() {
       if (activate) activeTabId.set(nextActive);
     });
     persistTabs(nextTabs, nextActive);
-  };
-  const upsertKanbanBoard = (board: KanbanBoard) => {
-    kanbanBoards.update((current) => {
-      const exists = current.some((item) => item.id === board.id);
-      return exists ? current.map((item) => item.id === board.id ? board : item) : [board, ...current];
-    });
-  };
-  const loadKanbanBoards = async () => {
-    try {
-      const boards = await listKanbanBoards();
-      if (!disposed) kanbanBoards.set(boards);
-    } catch {
-      // Older fixtures or partial mocks may not have boards yet.
-    }
-  };
-  const openKanbanBoardTab = (boardId: string) => {
-    const board = boardIndex().get(boardId);
-    if (board) {
-      selectedProject.set(board.projectId);
-      selectFileProject(board.projectId);
-    }
-    upsertTab({ id: kanbanBoardTabId(boardId), kind: "kanban-board", boardId }, true);
   };
   const openAgentDetailTab = (agent: CollaborationAgent) => {
     const parentId = selectedSession();
@@ -256,24 +240,18 @@ export function createWorkspace() {
     }
     activeTabId.set(tab.id);
     if (tab.kind === "session") {
-      if (selectedSession() !== tab.sessionId) chooseSession(tab.sessionId);
+      if (selectedSession() !== tab.sessionId) chooseSession(tab.sessionId, false);
       return;
     }
     if (tab.kind === "pending-session") {
       openPendingSessionTab(tab.projectId);
       return;
     }
-    if (tab.kind === "kanban-board") {
-      const board = boardIndex().get(tab.boardId);
-      if (board) {
-        selectedProject.set(board.projectId);
-        selectFileProject(board.projectId);
-      }
-    }
   };
   const selectTab = (tabId: string) => {
     const tab = tabs().find((item) => item.id === tabId);
     if (!tab) return;
+    boardActive.set(false);
     activateTabState(tab);
     persistTabs(tabs(), tab.id);
   };
@@ -320,9 +298,13 @@ export function createWorkspace() {
       if (!disposed && request === catalogRequest) showError(reason);
     }
   };
-  const chooseSession = (id: string) => {
-    const session = state().sessions.find((item) => item.id === id) ?? (pendingSession()?.id === id ? pendingSession()! : undefined);
+  const chooseSession = (id: string, leaveBoard = true) => {
+    const session = sessionIndex().get(id) ?? (pendingSession()?.id === id ? pendingSession()! : undefined);
     if (!session) return;
+    if (leaveBoard && boardActive()) {
+      boardActive.set(false);
+      if (activeTabId() === sessionTabId(id) && selectedSession() === id) return;
+    }
     composer.saveSelectedDraft();
     archivedView.set(session.archived);
     scrollLatestOnRefresh = true;
@@ -343,40 +325,33 @@ export function createWorkspace() {
   };
 
   // Coalesce watcher notifications into one reader and discard stale message pages.
-  const refresh = (readOverview = true, readMessages = true, readKanban = readOverview): Promise<void> => {
+  const refresh = (readOverview = true, readMessages = true): Promise<void> => {
     if (workbenchRefreshTimer) {
       clearTimeout(workbenchRefreshTimer);
       workbenchRefreshTimer = undefined;
       readOverview = true;
       readMessages ||= workbenchMessagesPending;
-      readKanban ||= workbenchKanbanPending;
       workbenchMessagesPending = false;
-      workbenchKanbanPending = false;
     }
     refreshQueued = true;
     overviewQueued ||= readOverview;
     messagesQueued ||= readMessages;
-    kanbanQueued ||= readKanban;
     if (refreshTask) return refreshTask;
     refreshTask = (async () => {
       while (refreshQueued && !disposed) {
         refreshQueued = false;
         const needsOverview = overviewQueued;
         const needsMessages = messagesQueued;
-        const needsKanban = kanbanQueued;
         overviewQueued = false;
         messagesQueued = false;
-        kanbanQueued = false;
         try {
           const requestedVersion = refreshVersion;
           const next = needsOverview ? await overview() : state();
-          if (needsKanban) void loadKanbanBoards();
           if (disposed) return;
           if (refreshVersion !== requestedVersion) {
             refreshQueued = true;
             overviewQueued ||= needsOverview;
             messagesQueued ||= needsMessages;
-            kanbanQueued ||= needsKanban;
             continue;
           }
           batch(() => {
@@ -384,7 +359,7 @@ export function createWorkspace() {
             if (pendingSession() && next.sessions.some((item) => item.id === pendingSession()!.id)) pendingSession.set(null);
           });
           const id = selectedSession();
-          const session = next.sessions.find((item) => item.id === id && item.archived === archivedView());
+          const session = next.sessions.find((item) => item.id === id && isPrimarySession(item) && item.archived === archivedView());
           if (!session) {
             if (id === DRAFT_HOME_SESSION_ID && pendingSession()?.id === id) {
               page.set(null);
@@ -461,17 +436,14 @@ export function createWorkspace() {
     });
     return refreshTask;
   };
-  const scheduleWorkbenchRefresh = (readMessages: boolean, readKanban: boolean) => {
+  const scheduleWorkbenchRefresh = (readMessages: boolean) => {
     workbenchMessagesPending ||= readMessages;
-    workbenchKanbanPending ||= readKanban;
     if (disposed || workbenchRefreshTimer) return;
     workbenchRefreshTimer = setTimeout(() => {
       workbenchRefreshTimer = undefined;
       const needsMessages = workbenchMessagesPending;
-      const needsKanban = workbenchKanbanPending;
       workbenchMessagesPending = false;
-      workbenchKanbanPending = false;
-      if (!disposed) void refresh(true, needsMessages, needsKanban);
+      if (!disposed) void refresh(true, needsMessages);
     }, 16);
   };
 
@@ -488,66 +460,57 @@ export function createWorkspace() {
         const workspaceChanged = hasWorkbenchChange(stamp, lastStamp);
         const catalogChanged = hasWorkbenchChange(stamp, lastStamp, "catalog");
         const sessionChanged = hasWorkbenchChange(stamp, lastStamp, { sessionId: selectedSession() });
-        const globalChanged = stamp.runtimeId !== lastStamp.runtimeId
-          || stamp.globalSequence == null || lastStamp.globalSequence == null
-          || stamp.globalSequence !== lastStamp.globalSequence;
         lastStamp = stamp;
-        if (workspaceChanged) scheduleWorkbenchRefresh(sessionChanged, globalChanged);
+        if (workspaceChanged) scheduleWorkbenchRefresh(sessionChanged);
         if (catalogChanged) void loadCatalog();
       }, "all");
       void loadCatalog();
-      void loadKanbanBoards();
       const startupLanguageRevision = languageRevision();
       const saved = await preferences().catch((reason) => { showError(reason); return []; });
       if (disposed) return;
       const values = new Map(saved.map(({ key, value }) => [key, value]));
       const storedWidth = Number(values.get("sidebarWidth"));
       const storedInspector = Number(values.get("inspectorWidth"));
+      const storedBoardWidth = Number(values.get("boardInspectorWidth"));
+      const storedBoardProject = values.get("boardProjectId") || EMPTY;
       let ids: unknown;
       try { ids = JSON.parse(values.get("expandedProjects") || "[]"); } catch {}
       const storedSession = values.get("selectedSession") || EMPTY;
       const savedTabsRaw = parseTabs(values.get("workspaceTabs"));
       const savedActiveTabId = values.get("activeTabId") || EMPTY;
-      const current = state();
-      const validSessionIds = new Set(current.sessions.filter((item) => !item.archived).map((item) => item.id));
-      const initialSession = current.sessions.find((item) => item.id === storedSession && !item.archived)
-        ?? current.sessions.reduce<Session | undefined>((latest, item) => !item.archived && !item.collaborationRootId
-          && (!latest || item.updatedAt > latest.updatedAt) ? item : latest, undefined);
+      const validSessions = new Map(primarySessions().filter((item) => !item.archived).map((item) => [item.id, item]));
+      const restoredTabs = savedTabsRaw.filter((tab) => tab.kind === "session" && validSessions.has(tab.sessionId));
+      const target = restoredTabs.find((tab) => tab.id === savedActiveTabId)
+        ?? restoredTabs.find((tab) => tab.id === sessionTabId(storedSession)) ?? restoredTabs[0];
+      const initialSession = validSessions.get(target?.kind === "session" ? target.sessionId : storedSession)
+        ?? [...validSessions.values()].reduce<Session | undefined>((latest, item) =>
+          !latest || item.updatedAt > latest.updatedAt ? item : latest, undefined);
       batch(() => {
         if (shouldApplyStartupLanguage(startupLanguageRevision, touchedPreferences.has(LANGUAGE_PREFERENCE))) applyLanguage(values.get(LANGUAGE_PREFERENCE));
         languageReady.set(true);
         if (!touchedPreferences.has("sidebarWidth") && sidebarWidth() == null && storedWidth >= SIDEBAR.min && storedWidth <= SIDEBAR.max) sidebarWidth.set(storedWidth);
         if (!touchedPreferences.has("inspectorWidth") && inspectorWidth() == null && storedInspector >= INSPECTOR.min && storedInspector <= INSPECTOR.max) inspectorWidth.set(storedInspector);
+        if (!touchedPreferences.has("boardInspectorWidth") && boardInspectorWidth() == null && storedBoardWidth >= INSPECTOR.min && storedBoardWidth <= INSPECTOR.max) boardInspectorWidth.set(storedBoardWidth);
+        if (storedBoardProject && !touchedPreferences.has("boardProjectId")) {
+          if (projectIndex().has(storedBoardProject)) boardProjectId.set(storedBoardProject);
+          else selectBoardProject(EMPTY);
+        }
         if (!touchedPreferences.has("sidebarOpen")) sidebarOpen.set(values.get("sidebarOpen") !== "false");
-        if (!touchedPreferences.has("inspectorOpen") && inspector.panel() === "menu") inspectorOpen.set(values.has("inspectorOpen") ? values.get("inspectorOpen") !== "false" : windowSize().width >= DESKTOP_WIDTH);
+        if (!touchedPreferences.has("inspectorOpen") && inspector.panel() === "menu") {
+          restoreInspectorOpen(values.has("inspectorOpen") ? values.get("inspectorOpen") !== "false" : windowSize().width >= DESKTOP_WIDTH);
+        }
         if (!touchedPreferences.has("expandedProjects") && Array.isArray(ids)) expanded.set(new Set(ids.filter((id): id is string => typeof id === "string")));
-        if (!touchedPreferences.has("selectedSession") && !selectedSession() && !selectedProject() && !inspectorProject()) {
-          inspectorProject.set(initialSession?.projectId ?? current.projects[0]?.id ?? EMPTY);
-          const restoredTabs = savedTabsRaw.filter((tab) => {
-            if (tab.kind === "session") return validSessionIds.has(tab.sessionId);
-            if (tab.kind === "kanban-board") return true;
-            return false;
-          });
-          if (restoredTabs.length > 0 && !touchedPreferences.has("workspaceTabs")) {
-            const target = restoredTabs.find((tab) => tab.id === savedActiveTabId) ?? restoredTabs[0];
-            tabs.set(restoredTabs);
-            activeTabId.set(target.id);
-            if (target.kind === "session") {
-              const s = current.sessions.find((item) => item.id === target.sessionId);
-              if (s) {
-                selectedSession.set(s.id);
-                selectedProject.set(s.projectId);
-                composer.restoreDraft(s.id);
-              }
-            }
-          } else if (initialSession) {
+        if (!touchedPreferences.has("selectedSession") && !touchedPreferences.has("workspaceTabs") && !selectedSession() && !selectedProject() && !inspectorProject()) {
+          const initialId = initialSession?.id ?? EMPTY;
+          if (storedSession !== initialId) persist("selectedSession", initialId);
+          if (initialSession) {
             selectedSession.set(initialSession.id);
             selectedProject.set(initialSession.projectId);
+            selectFileProject(initialSession.projectId);
             composer.restoreDraft(initialSession.id);
             const tab: WorkspaceTab = { id: sessionTabId(initialSession.id), kind: "session", sessionId: initialSession.id };
-            tabs.set([tab]);
+            tabs.set(restoredTabs.length ? restoredTabs : [tab]);
             activeTabId.set(tab.id);
-            if (storedSession !== initialSession.id) persist("selectedSession", initialSession.id);
           } else {
             const session = {
               id: DRAFT_HOME_SESSION_ID, projectId: EMPTY, title: t("workspace.newSession"), ...sessionDefaults(catalog()),
@@ -560,6 +523,11 @@ export function createWorkspace() {
             selectFileProject(EMPTY);
             tabs.set([tab]);
             activeTabId.set(tab.id);
+          }
+          const durableActive = initialSession ? activeTabId() : EMPTY;
+          if ((values.has("workspaceTabs") || savedActiveTabId)
+            && (values.get("workspaceTabs") !== serializeTabs(tabs()) || savedActiveTabId !== durableActive)) {
+            persistTabs(tabs(), durableActive);
           }
         }
         if (!settingsOpen()) {
@@ -596,13 +564,18 @@ export function createWorkspace() {
     const path = await FileDialog.openFolder({ title: t("workspace.projectPicker.title"), buttonLabel: t("workspace.projectPicker.open") });
     if (!path) return;
     const project = await addProject(path);
-    selectedProject.set(project.id);
-    selectFileProject(project.id);
+    if (boardActive()) selectBoardProject(project.id);
+    else {
+      selectedProject.set(project.id);
+      selectFileProject(project.id);
+    }
     saveExpanded(new Set([...expanded(), project.id]));
   });
   const newSession = (projectId = EMPTY) => act(async () => {
+    const homeDraft = boardActive() && !projectId && selectedSession() === DRAFT_HOME_SESSION_ID ? composer.draft() : undefined;
     composer.saveSelectedDraft();
     const session = await createSession(projectId);
+    boardActive.set(false);
     pendingSession.set(session);
     selectedProject.set(projectId);
     selectFileProject(projectId);
@@ -610,7 +583,8 @@ export function createWorkspace() {
     archivedView.set(false);
     scrollLatestOnRefresh = true;
     followingLatest.set(true);
-    composer.restoreDraft(session.id);
+    if (homeDraft !== undefined) composer.transferHomeDraft(session.id, homeDraft);
+    else composer.restoreDraft(session.id);
     invalidateMessageRequests();
     page.set(null);
     persist("selectedSession", session.id);
@@ -662,7 +636,7 @@ export function createWorkspace() {
     if (following && changed) void refresh(false);
   };
   const archiveOrRestore = (session: Session) => {
-    if (isActive(session.status)) return;
+    if (activity().sessionIds.has(session.id)) return;
     void act(async () => {
       await archiveSession(session.id, !session.archived);
       if (!session.archived && selectedSession() === session.id) {
@@ -679,52 +653,22 @@ export function createWorkspace() {
     });
   };
   const remove = async (target: ConfirmationTarget) => {
-    if (target.kind === "delete-board") {
-      const removed = await deleteKanbanBoard(target.board.id);
-      if (!removed) throw new Error(t("workspace.error.deleteFailed"));
-      // Only remove module sessions and the expanded board tab; preserve the user's normal orchestrator session.
-      const moduleSessionIds = new Set<string>(
-        target.board.stages.flatMap((s) => s.modules.map((m) => m.sessionId)),
-      );
-      kanbanBoards.update((current) => current.filter((item) => item.id !== target.board.id));
-      const nextTabs = tabs().filter((tab) => {
-        if (tab.kind === "kanban-board" && tab.boardId === target.board.id) return false;
-        if (tab.kind === "session" && moduleSessionIds.has(tab.sessionId)) return false;
-        return true;
-      });
-      if (nextTabs.length !== tabs().length) {
-        const stillActive = nextTabs.some((tab) => tab.id === activeTabId());
-        const orchestratorTab = nextTabs.find((tab) => tab.kind === "session" && tab.sessionId === target.board.orchestratorSessionId);
-        const nextActive = stillActive ? activeTabId() : (orchestratorTab?.id ?? nextTabs[nextTabs.length - 1]?.id ?? EMPTY);
-        batch(() => {
-          tabs.set(nextTabs);
-          if (!stillActive) activateTabState(nextTabs.find((tab) => tab.id === nextActive));
-        });
-        persistTabs(nextTabs, nextActive);
-      }
-      await refresh();
-      return;
+    if (target.kind === "delete" ? activity().sessionIds.has(target.session.id) : activity().projectIds.has(target.project.id)) {
+      throw new Error(t("navigation.stopFirst"));
     }
     const projectId = target.kind === "remove-project" ? target.project.id : undefined;
-    const attachedBoards = kanbanBoards().filter((board) =>
-      target.kind === "remove-project" ? board.projectId === target.project.id : board.orchestratorSessionId === target.session.id);
-    const removedBoardIds = new Set(attachedBoards.map((board) => board.id));
-    const attachedModuleIds = attachedBoards.flatMap((board) => board.stages.flatMap((stage) => stage.modules.map((mod) => mod.sessionId)));
     const ids = new Set(target.kind === "delete"
-      ? [target.session.id, ...attachedModuleIds, ...state().sessions.filter((item) => item.collaborationRootId === target.session.id).map((item) => item.id)]
-      : [...attachedModuleIds, ...state().sessions.filter((item) => item.projectId === projectId).map((item) => item.id)]);
+      ? [target.session.id, ...sessions().filter((item) => item.collaborationRootId === target.session.id
+        || item.ownerKind === "side" && item.ownerId === target.session.id).map((item) => item.id)]
+      : sessions().filter((item) => item.projectId === projectId).map((item) => item.id));
     const removed = target.kind === "delete" ? await deleteSession(target.session.id) : await removeProject(target.project.id);
     if (!removed) throw new Error(t("workspace.error.deleteFailed"));
-    if (removedBoardIds.size > 0) {
-      kanbanBoards.update((current) => current.filter((item) => !removedBoardIds.has(item.id)));
-    }
     composer.removeSessions(ids);
     const deletingSelected = ids.has(selectedSession());
     const remainingTabs = tabs().filter((tab) => {
       if (tab.kind === "session" && ids.has(tab.sessionId)) return false;
       if (tab.kind === "agent-detail" && (ids.has(tab.agentId) || ids.has(tab.parentSessionId))) return false;
       if (tab.kind === "native-agent" && ids.has(tab.ownerSessionId)) return false;
-      if (tab.kind === "kanban-board" && removedBoardIds.has(tab.boardId)) return false;
       return true;
     });
     if (remainingTabs.length !== tabs().length) {
@@ -747,6 +691,7 @@ export function createWorkspace() {
     }
     if (projectId) {
       const remaining = state().projects.find((item) => item.id !== projectId)?.id ?? EMPTY;
+      if (boardProjectId() === projectId) selectBoardProject(EMPTY);
       if (selectedProject() === projectId) selectedProject.set(remaining);
       if (inspectorProject() === projectId) selectFileProject(remaining);
       saveExpanded(new Set([...expanded()].filter((id) => id !== projectId)));
@@ -813,15 +758,15 @@ export function createWorkspace() {
   });
 
   return {
-    state, projects, sessions, projectIndex, sessionIndex, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
-    kanbanBoards, boardIndex, upsertKanbanBoard, loadKanbanBoards,
+    state, projects, sessions, primarySessions, activity, projectIndex, sessionIndex, selected, currentProject, currentProjectId, selectedSession, selectedProject, expanded, languageReady,
+    boardActive, boardProjectId, selectBoardProject,
     tabs, activeTabId, activeTab, selectTab, closeTab,
-    openPendingSessionTab, openKanbanBoardTab, openAgentDetailTab, openNativeAgentTab,
-    inspector, fileProject, sizes, sidebarOpen, setSidebarOpen, sidebarWidth, inspectorWidth,
-    sidebarAnimator, inspectorAnimator, resetSidebarWidth, resetInspectorWidth, persist, searchOpen, archivedView,
+    openPendingSessionTab, openAgentDetailTab, openNativeAgentTab,
+    inspector, fileProject, panelLayout, sidebarOpen, setSidebarOpen, sidebarWidth,
+    sidebarAnimator, inspectorAnimator, resetSidebarWidth, resizeInspector, persist, searchOpen, archivedView,
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
-    confirmDelete, confirmRemove, confirmDeleteBoard, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
+    confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
     page, olderLoading, followingLatest, setFollowingLatest, loadOlderMessages, returnToLatest, messageList, draft: composer.draft, saveDraft: composer.saveDraft, send: () => act(composer.send),
     attachments: composer.attachments, attachmentDrafts: composer.attachmentDrafts, saveAttachments: composer.saveAttachments, pickingAttachments: composer.pickingAttachments, addAttachments: composer.addAttachments, addImageAttachments: composer.addImageAttachments, addDrawingAttachment: composer.addDrawingAttachment, pasteAttachmentFiles: composer.pasteAttachmentFiles, removeAttachment: composer.removeAttachment,
     queued: composer.selectedQueue, queuePaused: composer.selectedQueuePaused,

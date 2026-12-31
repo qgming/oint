@@ -47,9 +47,19 @@ pub fn discover(catalog: &[Value], input: &Value) -> Result<Value, String> {
         let mut entry = json!({"name": name, "group":category});
         if describe {
             entry["description"] = definition["description"].clone();
-            entry["inputSchema"] = definition["inputSchema"].clone();
+            let schema = &definition["inputSchema"];
+            entry["inputSchema"] = schema.clone();
             if let Some(action) = action {
-                entry["inputSchema"]["properties"]["action"]["enum"] = json!([action]);
+                let variant = schema["oneOf"].as_array().and_then(|variants| {
+                    variants
+                        .iter()
+                        .find(|variant| variant["properties"]["action"]["enum"][0] == action)
+                });
+                if let Some(variant) = variant {
+                    entry["inputSchema"] = variant.clone();
+                } else {
+                    entry["inputSchema"]["properties"]["action"]["enum"] = json!([action]);
+                }
             }
             entry["example"] = example_for(name, action);
         } else {
@@ -130,28 +140,34 @@ fn example_for(name: &str, action: Option<&str>) -> Value {
         },
         "oint_board_post" => json!({"text":"Implementation update"}),
         "oint_board_read" => json!({}),
+        "oint_parent_context" => json!({"limit":10}),
         "oint_kanban" => match action.unwrap_or("get_board") {
-            action @ ("create_board" | "add_stage") => json!({"action":action, "title":"Review"}),
-            "set_plan" => json!({
-                "action":"set_plan",
-                "stages":[{"title":"Review", "modules":[{"title":"Check changes", "prompt":"Review the implementation"}]}]
-            }),
-            "add_module" => {
-                json!({"action":"add_module", "stageId":"<stageId>", "title":"Check changes", "prompt":"Review the implementation"})
+            "list_tasks" => json!({"action":"list_tasks", "statusId":"backlog"}),
+            action @ ("get_task" | "run_task" | "stop_task") => {
+                json!({"action":action, "taskId":"<taskId>"})
             }
-            "update_module" => {
-                json!({"action":"update_module", "moduleId":"<moduleId>", "title":"Review changes"})
+            "create_task" => {
+                json!({"action":"create_task", "title":"Review changes", "description":"Review the implementation"})
             }
-            action @ ("remove_module" | "read_module") => {
-                json!({"action":action, "moduleId":"<moduleId>"})
+            "update_task" => {
+                json!({"action":"update_task", "taskId":"<taskId>", "priority":"high"})
             }
-            "send_module" => {
-                json!({"action":"send_module", "moduleId":"<moduleId>", "message":"Review the latest changes"})
+            "move_task" => {
+                json!({"action":"move_task", "taskId":"<taskId>", "statusId":"review"})
             }
-            "set_handoff" => {
-                json!({"action":"set_handoff", "stageId":"<stageId>", "handoffBrief":"Review complete"})
+            "add_status" => json!({"action":"add_status", "title":"Ready for QA"}),
+            "update_status" => {
+                json!({"action":"update_status", "statusId":"<statusId>", "color":"#3578e5"})
             }
-            "report_progress" => json!({"action":"report_progress", "summary":"Review complete"}),
+            "delete_status" => {
+                json!({"action":"delete_status", "statusId":"<statusId>", "moveToStatusId":"backlog", "confirmed":true})
+            }
+            "delete_task" => {
+                json!({"action":"delete_task", "taskId":"<taskId>", "confirmed":true})
+            }
+            "report_progress" => {
+                json!({"action":"report_progress", "taskId":"<taskId>", "message":"Review is ready for feedback"})
+            }
             action => json!({"action":action}),
         },
         "oint_todo" => match action.unwrap_or("read") {
@@ -168,7 +184,7 @@ fn example_for(name: &str, action: Option<&str>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::tools::catalog;
+    use crate::bridge::tools::{catalog, published};
     use serde_json::json;
 
     #[test]
@@ -229,20 +245,19 @@ mod tests {
             ("oint_swarm", "task_create", "/subject"),
             ("oint_swarm", "task_update", "/taskId /status"),
             ("oint_swarm", "task_get", "/taskId"),
-            ("oint_kanban", "create_board", "/title"),
-            ("oint_kanban", "add_stage", "/title"),
-            (
-                "oint_kanban",
-                "set_plan",
-                "/stages/0/title /stages/0/modules/0/title /stages/0/modules/0/prompt",
-            ),
-            ("oint_kanban", "add_module", "/stageId /title /prompt"),
-            ("oint_kanban", "update_module", "/moduleId /title"),
-            ("oint_kanban", "remove_module", "/moduleId"),
-            ("oint_kanban", "send_module", "/moduleId /message"),
-            ("oint_kanban", "read_module", "/moduleId"),
-            ("oint_kanban", "set_handoff", "/stageId /handoffBrief"),
-            ("oint_kanban", "report_progress", "/summary"),
+            ("oint_kanban", "get_board", ""),
+            ("oint_kanban", "list_tasks", "/statusId"),
+            ("oint_kanban", "get_task", "/taskId"),
+            ("oint_kanban", "create_task", "/title /description"),
+            ("oint_kanban", "update_task", "/taskId /priority"),
+            ("oint_kanban", "move_task", "/taskId /statusId"),
+            ("oint_kanban", "add_status", "/title"),
+            ("oint_kanban", "update_status", "/statusId /color"),
+            ("oint_kanban", "delete_status", "/statusId /moveToStatusId"),
+            ("oint_kanban", "delete_task", "/taskId"),
+            ("oint_kanban", "run_task", "/taskId"),
+            ("oint_kanban", "stop_task", "/taskId"),
+            ("oint_kanban", "report_progress", "/taskId /message"),
             ("oint_todo", "write", "/items/0/content"),
         ] {
             let result = discover(
@@ -269,6 +284,135 @@ mod tests {
         assert_eq!(
             example_for("oint_kanban", None)["input"],
             json!({"action":"get_board"})
+        );
+    }
+
+    #[test]
+    fn parent_session_discovery_only_accepts_pagination() {
+        let request = json!({"op":"describe", "group":"conversation"});
+        let result = discover(&catalog(false, &[], &[]), &request).unwrap();
+        let tool = &result["tools"][0];
+        assert_eq!(tool["name"], "oint_parent_context");
+        assert_eq!(tool["group"], "conversation");
+        assert_eq!(
+            tool["description"],
+            "Read a page of messages and tool results from this side conversation’s bound main session"
+        );
+        assert_eq!(
+            tool["example"],
+            json!({"op":"call", "tool":"oint_parent_context", "input":{"limit":10}})
+        );
+        let schema = &tool["inputSchema"];
+        assert!(schema.get("required").is_none());
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 2);
+        assert_eq!(schema["properties"]["before"]["type"], "integer");
+        assert_eq!(schema["properties"]["before"]["minimum"], 1);
+        assert_eq!(
+            schema["properties"]["limit"],
+            json!({"type":"integer", "minimum":1, "maximum":30})
+        );
+    }
+
+    #[test]
+    fn disabling_parent_session_hides_it_from_discovery_and_router() {
+        let disabled = ["oint_parent_context".to_owned()];
+        for persistent in [false, true] {
+            let filtered = catalog(persistent, &[], &disabled);
+            assert!(discover(&filtered, &json!({"op":"list", "group":"conversation"})).is_err());
+            assert!(
+                discover(
+                    &filtered,
+                    &json!({"op":"describe", "tool":"oint_parent_context"})
+                )
+                .is_err()
+            );
+            let published = published(persistent, &[], &disabled);
+            let fields = &published[0]["inputSchema"]["properties"];
+            for (key, value) in [("group", "conversation"), ("tool", "oint_parent_context")] {
+                assert!(
+                    !fields[key]["enum"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(value))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn project_kanban_discovery_exposes_only_the_new_actions() {
+        let catalog = catalog(true, &[], &[]);
+        let listed = discover(&catalog, &json!({"op":"list", "group":"kanban"})).unwrap();
+        assert_eq!(
+            listed["tools"][0]["actions"],
+            json!([
+                "get_board",
+                "list_tasks",
+                "get_task",
+                "create_task",
+                "update_task",
+                "move_task",
+                "add_status",
+                "update_status",
+                "delete_status",
+                "delete_task",
+                "run_task",
+                "stop_task",
+                "report_progress"
+            ])
+        );
+        for action in ["complete_task", "create_board", "set_plan"] {
+            assert!(
+                discover(
+                    &catalog,
+                    &json!({"op":"describe", "tool":"oint_kanban", "action":action})
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn project_kanban_describes_action_requirements_and_defaults() {
+        let catalog = catalog(true, &[], &[]);
+        let describe = |action| {
+            let result = discover(
+                &catalog,
+                &json!({"op":"describe", "tool":"oint_kanban", "action":action}),
+            )
+            .unwrap();
+            result["tools"][0].clone()
+        };
+        let created = describe("create_task");
+        let schema = &created["inputSchema"];
+        assert_eq!(schema["required"], json!(["action", "title"]));
+        assert_eq!(schema["properties"]["statusId"]["default"], "backlog");
+        assert_eq!(
+            schema["properties"]["action"]["enum"],
+            json!(["create_task"])
+        );
+        assert!(schema["properties"].get("taskId").is_none());
+        assert_eq!(schema["additionalProperties"], false);
+        for (action, id) in [("delete_status", "statusId"), ("delete_task", "taskId")] {
+            let entry = describe(action);
+            assert_eq!(
+                entry["inputSchema"]["required"],
+                json!(["action", id, "confirmed"])
+            );
+            assert_eq!(
+                entry["inputSchema"]["properties"]["confirmed"]["enum"],
+                json!([true])
+            );
+            assert_eq!(entry["example"]["input"]["confirmed"], true);
+        }
+        assert_eq!(
+            describe("move_task")["inputSchema"]["required"],
+            json!(["action", "taskId", "statusId"])
+        );
+        assert_eq!(
+            describe("report_progress")["inputSchema"]["required"],
+            json!(["action", "taskId", "message"])
         );
     }
 }

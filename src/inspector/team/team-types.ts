@@ -1,4 +1,4 @@
-import type { CollaborationLanguage } from "../../collaboration/types";
+import type { CollaborationAgent, CollaborationLanguage } from "../../collaboration/types";
 import type { AgentCatalog, Project, Session } from "../../workbench";
 
 export interface TeamSurfaceProps {
@@ -8,4 +8,5 @@ export interface TeamSurfaceProps {
   projects?: readonly Project[];
   language?: CollaborationLanguage;
   onSelectSession?(id: string): void;
+  onOpenAgentTab?(agent: CollaborationAgent): void;
 }

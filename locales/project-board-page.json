@@ -1,0 +1,27 @@
+{
+  "_version": 2,
+  "boardPage": {
+    "title": { "en": "Project board", "zh-CN": "项目看板" },
+    "sidebar": { "en": "Sidebar", "zh-CN": "侧边栏" },
+    "openSidebarItem": { "en": "Open sidebar content", "zh-CN": "打开侧边栏内容" },
+    "backToSidebar": { "en": "Back to sidebar content", "zh-CN": "返回侧边栏内容" },
+    "choose": { "en": "Choose a project", "zh-CN": "选择项目" },
+    "noProjects": { "en": "Add a project to open its board.", "zh-CN": "添加项目后即可打开项目看板。" },
+    "chat": { "en": "Side conversation", "zh-CN": "侧边会话" },
+    "git": { "en": "Git", "zh-CN": "Git" },
+    "files": { "en": "Files", "zh-CN": "文件" },
+    "task": { "en": "Task details", "zh-CN": "任务详情" },
+    "scope": { "en": "Choose the project or task worktree", "zh-CN": "选择项目或任务工作树" },
+    "loading": { "en": "Loading…", "zh-CN": "加载中…" },
+    "noTask": { "en": "Select a task to see its details.", "zh-CN": "选择任务以查看详情。" },
+    "noChat": { "en": "This conversation is unavailable.", "zh-CN": "此对话暂不可用。" },
+    "openChat": { "en": "Open conversation", "zh-CN": "打开对话" },
+    "completeTask": { "en": "Mark “%{title}” as completed? You can reopen the task later and keep its chat history.", "zh-CN": "确定将“%{title}”标记为已完成吗？之后可以重新打开任务，原有会话记录会保留。" },
+    "mergeTask": { "en": "Complete “%{title}” and merge its worktree changes into the project branch? The task will move to Completed after a successful merge. Its chat history will be kept.", "zh-CN": "确定完成“%{title}”并将工作树中的更改合并到项目分支吗？合并成功后，任务将移至已完成列，原有会话记录会保留。" },
+    "waitOrStop": { "en": "Wait for the task to finish or stop it in task details before marking it as completed.", "zh-CN": "请等待任务执行结束，或在任务详情中停止执行后再标记为已完成。" },
+    "merging": { "en": "This task is already merging. Wait for the merge to finish.", "zh-CN": "任务正在合并，请等待合并结束。" },
+    "taskChanged": { "en": "This task has changed. Close this dialog and review it before trying again.", "zh-CN": "任务状态已变化，请关闭对话框，核对任务后重试。" },
+    "deleteTask": { "en": "Permanently delete “%{title}”? This will stop any active run and delete the task’s worktree, all unmerged changes, and its chat and activity history. This cannot be undone.", "zh-CN": "确定永久删除任务“%{title}”吗？这会停止正在执行的任务，并删除任务工作树、所有未合并的更改、会话记录和任务动态。此操作无法撤销。" },
+    "initGit": { "en": "Initialize a Git repository in %{path}? The first commit will include all files not ignored by Git.", "zh-CN": "确定要在 %{path} 初始化 Git 仓库吗？首次提交将包含所有未被 Git 忽略的文件。" }
+  }
+}

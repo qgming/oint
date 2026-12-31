@@ -44,6 +44,13 @@ export function TeamSurface(props: TeamSurfaceProps) {
   const text = () => collaborationCopy(props.language);
   const view = createCollaborationView(() => props.session);
   const snapshot = view.state;
+  const selectParticipant = (id: string) => {
+    const state = snapshot();
+    const agent = id === state?.root ? undefined : state?.agents.find((candidate) => candidate.id === id);
+    if (agent && props.onOpenAgentTab) props.onOpenAgentTab(agent);
+    else props.onSelectSession?.(id);
+  };
+  const onSelectParticipant = () => props.onOpenAgentTab || props.onSelectSession ? selectParticipant : undefined;
   const sessionId = () => props.session?.id ?? "";
   const activeTab = signal<SwarmTab>("board");
   const activeChannel = linkedSignal<string>(() => { sessionId(); return "__all__"; });
@@ -272,11 +279,11 @@ export function TeamSurface(props: TeamSurfaceProps) {
         </View>}
 
         {activeTab() === "members" && <Scroll testID="swarm-members-panel" class="min-h-0 flex-1" contentClass="pb-4">
-          <TeamMembers state={snapshot()!} lead={lead()} sessionId={props.session!.id} text={text()} onSelectSession={props.onSelectSession} />
+          <TeamMembers state={snapshot()!} lead={lead()} sessionId={props.session!.id} text={text()} onSelectSession={onSelectParticipant()} />
         </Scroll>}
 
         {activeTab() === "graph" && <Scroll testID="swarm-graph-panel" class="min-h-0 flex-1" contentClass="pb-4">
-          <TeamGraphView state={snapshot()!} lead={lead()} selected={selectedSeq()} text={text()} onSelectPost={selectPost} onSelectSession={props.onSelectSession} />
+          <TeamGraphView state={snapshot()!} lead={lead()} selected={selectedSeq()} text={text()} onSelectPost={selectPost} onSelectSession={onSelectParticipant()} />
           <TeamBoard state={snapshot()!} text={text()} />
         </Scroll>}
       </If>

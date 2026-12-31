@@ -1,7 +1,7 @@
 use crate::{ChangeFile, ChangeStats, GitOverview, branch};
 use std::collections::HashMap;
 
-const MAX_FILES: usize = 500;
+pub(crate) const MAX_FILES: usize = 500;
 
 pub(crate) fn status(raw: &str, prefix: &str) -> Result<GitOverview, String> {
     let mut records = raw.split_terminator('\0');

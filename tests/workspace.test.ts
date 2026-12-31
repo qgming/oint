@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "nsh/test";
+import { afterEach, expect, open, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
 import { resolve } from "path";
 import { pathToFileURL } from "url";
@@ -9,6 +9,7 @@ import { groupHistory, isActive, sessionStatus, visibleSessions } from "../src/n
 import { latestWindow, olderWindow, type MessageWindow } from "../src/conversation/message-window";
 import { backendChoices, sessionDefaults } from "../src/configuration";
 import { applyLanguage } from "../src/i18n";
+import { UI_PREFERENCE_PREFIX } from "../src/preferences";
 import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
 
 setLocale("zh-CN");
@@ -922,6 +923,32 @@ test("panel visibility is persisted as a local preference", async () => {
   await app.waitUntil(() => model.uiPreferences.get("inspectorOpen") === "false");
   await app.press("id:toggle-inspector");
   await app.waitUntil(() => model.uiPreferences.get("inspectorOpen") === "true");
+});
+
+test("a narrow window restores an open inspector and its toggle for a normal session", async () => {
+  const { model, modules } = fakeWorkbench();
+  const sessionId = "restored-session";
+  model.overview.sessions.push({
+    id: sessionId, projectId: "", title: "Restored session", ...sessionDefaults(model.catalog),
+    reasoningEffort: "", executionMode: "native", status: "idle", createdAt: 1, updatedAt: 1, archived: false,
+  });
+  model.storage.set(UI_PREFERENCE_PREFIX + "inspectorOpen", "true");
+  const app = await open("../App.tsx", { width: 980, height: 720, platform: "windows", modules });
+  await app.waitFor("id:workspace-tab-session:" + sessionId);
+  await app.waitFor("id:inspector-chooser");
+  expect(app.shows("id:inspector-panel")).toBe(true);
+  expect(app.shows("id:inspector-chooser")).toBe(true);
+  expect(app.accessibility("id:toggle-inspector")?.expanded).toBe(true);
+  expect(model.uiPreferences.has("inspectorOpen")).toBe(false);
+
+  await app.press("id:toggle-inspector");
+  await app.waitFor("id:inspector-panel", { state: "gone" });
+  expect(app.accessibility("id:toggle-inspector")?.expanded).toBe(false);
+
+  await app.press("id:toggle-inspector");
+  await app.waitFor("id:inspector-chooser");
+  expect(app.shows("id:inspector-panel")).toBe(true);
+  expect(app.accessibility("id:toggle-inspector")?.expanded).toBe(true);
 });
 
 async function openCliSettings(app: Awaited<ReturnType<typeof openApp>>["app"]) {

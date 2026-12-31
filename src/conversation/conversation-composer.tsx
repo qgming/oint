@@ -1,4 +1,4 @@
-import { effect, keymap, Scroll, signal, Text, View, type InputRef } from "nsh";
+import { effect, keymap, Overlay, Scroll, signal, Text, View, type InputRef } from "nsh";
 import { Button, Input, type CommandRef } from "nsh/base";
 import { ActionMenu, type MenuAction } from "../design/action-menu";
 import { openDrawingBoard, registerDrawingAttachmentTarget } from "./drawing-board-state";
@@ -19,6 +19,9 @@ import { t } from "../i18n";
 
 export interface ConversationComposerProps {
   session: Session;
+  compact?: boolean;
+  onEscape?(): void;
+  readonlyPermission?: boolean;
   project?: Project;
   page?: SessionPage | null;
   catalog: AgentCatalog;
@@ -67,7 +70,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
     return { sessionId: session.id, label: session.title, add: (file: File) => add(session.id, file) };
   };
   effect(() => {
-    if (props.session.archived) return;
+    if (props.compact || props.session.archived) return;
     const target = drawingTarget();
     let active = true;
     let unregister: (() => void) | undefined;
@@ -91,6 +94,10 @@ export function ConversationComposer(props: ConversationComposerProps) {
     get value() { return props.value; }, get disabled() { return disabled() || props.configuring; },
   });
   const dismissCommands = () => { slash.dismiss(); input?.focus(); };
+  const cancelPanel = () => {
+    if (slash.open()) dismissCommands();
+    else props.onEscape?.();
+  };
   const selectCommand = (name: string, execute = false) => {
     if (execute && (props.active || props.configuring || !slash.canExecute())) return;
     const selected = slash.choose(name);
@@ -127,7 +134,9 @@ export function ConversationComposer(props: ConversationComposerProps) {
   });
 
   return (
-    <View testID="conversation-composer" class="mx-auto w-full max-w-3xl shrink-0 px-8 pb-5">
+    <View testID={props.compact ? "side-session-composer" : "conversation-composer"}
+      class={props.compact ? "w-full min-w-0 shrink-0 px-2 pb-2" : "mx-auto w-full max-w-3xl shrink-0 px-8 pb-5"}>
+      {props.compact && props.onEscape && <Overlay onCancel={cancelPanel} style={{ pointerEvents: "none", width: 0, height: 0 }} />}
       {!!props.queued.length && (
         <View testID="queued-messages" class="mb-2 gap-1.5">
           {props.queuePaused && (
@@ -146,7 +155,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
               </Button>
             </View>
           )}
-          <Scroll class="max-h-[180px]" contentClass="gap-1.5">
+          <Scroll class={props.compact ? "max-h-28" : "max-h-[180px]"} contentClass="gap-1.5">
             <Each of={props.queued} key={(message) => message.id}>
               {(message) => (
                 <View
@@ -227,16 +236,16 @@ export function ConversationComposer(props: ConversationComposerProps) {
       {slash.open() && <SlashCommandMenu backend={props.session.backend} picker={slash} executingDisabled={disabled() || props.active || props.configuring}
         onSelect={selectCommand} onDismiss={dismissCommands} onRef={(ref) => { commandList = ref; }} />}
       <View testID="composer-input-surface" class="rounded-2xl border border-input bg-composer transition-colors focus-within:border-ring/60">
-        {!!props.attachments.length && <View class="px-2 pt-2"><AttachmentCards attachments={props.attachments} testID="composer-attachments"
+        {!!props.attachments.length && <View class="px-2 pt-2"><AttachmentCards attachments={props.attachments} testID={props.compact ? "side-session-attachments" : "composer-attachments"}
           onRemove={props.onRemoveAttachment} disabled={sendDisabled()} /></View>}
         <Input
-          testID="message-input"
+          testID={props.compact ? "side-session-input" : "message-input"}
           ref={(ref) => { input = ref; }}
           multiline
           autoCorrect={false}
           submitBehavior="submit"
           pasteMaxSize={MAX_ATTACHMENT_BYTES}
-          class="min-h-14 max-h-64 bg-transparent px-3 pt-3 pb-1.5 text-sm leading-5"
+          class={props.compact ? "min-h-12 max-h-32 bg-transparent px-3 pt-2.5 pb-1 text-sm leading-5" : "min-h-14 max-h-64 bg-transparent px-3 pt-3 pb-1.5 text-sm leading-5"}
           accessibilityLabel={t("conversation.composer.inputLabel")}
           placeholder={
             props.session.archived
@@ -260,11 +269,11 @@ export function ConversationComposer(props: ConversationComposerProps) {
             {props.error}
           </Text>
         )}
-        <View testID="composer-actions" class="flex-row items-center gap-1.5 px-2.5 pt-1 pb-2">
+        <View testID="composer-actions" class={props.compact ? "min-w-0 flex-row items-center gap-0.5 px-1.5 py-1.5" : "flex-row items-center gap-1.5 px-2.5 pt-1 pb-2"}>
           <ActionMenu placement="top" align="start"
             trigger={
               <Button
-                testID="composer-attach"
+                testID={props.compact ? "side-session-attach" : "composer-attach"}
                 class={COMPOSER_ICON_BUTTON}
                 disabled={sendDisabled()}
                 accessibilityLabel={t("conversation.composer.attachLabel")}
@@ -290,8 +299,9 @@ export function ConversationComposer(props: ConversationComposerProps) {
           />
           <PermissionPicker
             compact
+            iconOnly={props.compact}
             value={props.session.permissionMode}
-            disabled={configDisabled()}
+            disabled={configDisabled() || !!props.readonlyPermission}
             onChange={(permissionMode) => {
               void props.onConfigure(
                 props.session.backend,
@@ -314,7 +324,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           </View>
           <If when={showStop()} else={<If when={props.active} else={
             <Button
-              testID="send-message"
+              testID={props.compact ? "side-session-send" : "send-message"}
               class={COMPOSER_SEND_BUTTON}
               disabled={sendDisabled() || !hasContent()}
               accessibilityLabel={t("conversation.composer.sendLabel")}
@@ -329,7 +339,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
             </Button>
           }>
             <Button
-              testID="queue-message"
+              testID={props.compact ? "side-session-queue" : "queue-message"}
               class={COMPOSER_SEND_BUTTON}
               disabled={sendDisabled() || !hasContent()}
               accessibilityLabel={t("conversation.composer.queueLabel")}
@@ -340,7 +350,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
             </Button>
           </If>}>
             <Button
-              testID="cancel-turn"
+              testID={props.compact ? "side-session-cancel" : "cancel-turn"}
               class={COMPOSER_ICON_BUTTON}
               disabled={props.sending}
               accessibilityLabel={t("conversation.composer.stopLabel")}

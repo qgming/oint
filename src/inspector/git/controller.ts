@@ -14,7 +14,7 @@ export function createGitView(project: () => string, grouped: () => boolean) {
   const initializing = signal(false);
   const commitMessage = signal("");
   const amend = signal(false);
-  const rows = computed(() => changeRows(summary()?.files ?? [], grouped()));
+  const rows = computed(() => changeRows(summary()?.files ?? [], grouped(), summary()?.committed ?? []));
   let request = 0;
   cleanup(() => { request += 1; });
 
@@ -58,7 +58,7 @@ export function createGitView(project: () => string, grouped: () => boolean) {
     });
   }
   function stage(row: ChangeRow) {
-    if (busy() || row.file.conflicted || !grouped()) return;
+    if (busy() || row.mode === "committed" || row.file.conflicted || !grouped()) return;
     void run(() => gitStage(project(), row.file.path, row.mode !== "staged"), summary.set);
   }
   function stageAll(value: boolean) {

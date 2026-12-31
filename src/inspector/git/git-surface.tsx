@@ -40,7 +40,7 @@ function statusTone(code: string) {
   return "text-amber-600 dark:text-amber-400";
 }
 
-export function GitSurface(props: { project?: Project | null }) {
+export function GitSurface(props: { project?: Project | null; readOnly?: boolean }) {
   const grouped = signal(true);
   const view = createGitView(() => props.project?.id ?? "", () => grouped());
   const { selected, busy, initializing, summary, error, patch, rows, commitMessage, amend } = view;
@@ -57,7 +57,7 @@ export function GitSurface(props: { project?: Project | null }) {
   const stagedCount = computed(() => (summary()?.files ?? []).filter((file) => !file.conflicted && ![" ", "?"].includes(file.index)).length);
   const hasChangesGroup = computed(() => rows().some((row) => row.groupKind === "changes"));
   const totals = computed(() => {
-    const files = summary()?.files ?? [];
+    const files = [...(summary()?.files ?? []), ...(summary()?.committed ?? [])];
     let added = 0;
     let removed = 0;
     for (const file of files) {
@@ -79,11 +79,11 @@ export function GitSurface(props: { project?: Project | null }) {
     if (selected()?.file.conflicted) return t("inspector.git.conflicts");
     if (selected()?.stats?.binary) return t("inspector.git.binaryDiff");
     if (selected() && !patch().includes("@@ ")) return t("inspector.git.noTextDiff");
-    if (!selected() && !summary()?.files.length) return t("inspector.git.noChanges");
+    if (!selected() && !rows().length) return t("inspector.git.noChanges");
     return "";
   };
 
-  const emptyCentered = () => !selected() && !busy() && (missingRepo() || (!error() && (!props.project || !summary()?.files.length)));
+  const emptyCentered = () => !selected() && !busy() && (missingRepo() || (!error() && (!props.project || !rows().length)));
 
   return <View testID="git-surface" class="min-h-0 min-w-0 flex-1">
     <View class="min-h-10 min-w-0 flex-row items-center gap-1.5 border-b border-border px-2">
@@ -101,7 +101,7 @@ export function GitSurface(props: { project?: Project | null }) {
         </>
       ) : props.project && summary() ? (
         <>
-          <GitBranchMenu
+          {props.readOnly ? <Text testID="git-read-only-branch" class="min-w-0 truncate text-xs font-medium">{summary()!.branch}</Text> : <GitBranchMenu
             projectId={props.project.id}
             branch={summary()!.branch}
             upstream={summary()!.upstream}
@@ -110,7 +110,7 @@ export function GitSurface(props: { project?: Project | null }) {
             disabled={busy()}
             onUpdated={view.applyOverview}
             onError={view.setError}
-          />
+          />}
           <View class="min-w-0 flex-1" />
           {(totals().added > 0 || totals().removed > 0) && (
             <View testID="git-totals" class="shrink-0 flex-row items-center gap-1.5 text-[11px]">
@@ -155,7 +155,7 @@ export function GitSurface(props: { project?: Project | null }) {
           messageTestID="git-notice"
           liveRegion="polite"
         >
-          {missingRepo() && (
+          {!props.readOnly && missingRepo() && (
             <Button
               testID="git-init-repo"
               class={`${OUTLINE_BUTTON} min-h-7 px-3`}
@@ -171,8 +171,8 @@ export function GitSurface(props: { project?: Project | null }) {
       : <List testID="git-files" class="min-h-0 flex-1" contentClass="px-2 pb-4" each={list()} keyExtractor={(item) => item.mode + ":" + item.file.path}>
         {(item) => {
           const parts = splitPath(item().file.path);
-          const showUnstageAll = () => grouped() && item().groupKind === "staged";
-          const showStageAll = () => grouped() && (item().groupKind === "changes" || (item().groupKind === "untracked" && !hasChangesGroup()));
+          const showUnstageAll = () => !props.readOnly && grouped() && item().groupKind === "staged";
+          const showStageAll = () => !props.readOnly && grouped() && (item().groupKind === "changes" || (item().groupKind === "untracked" && !hasChangesGroup()));
           return <View class="min-w-0">
             {!!item().group && (
               <View class="flex-row items-center justify-between px-1.5 pb-1 pt-3">
@@ -204,7 +204,7 @@ export function GitSurface(props: { project?: Project | null }) {
               </View>
             )}
             <View class="min-w-0 flex-row items-center">
-              {grouped() && !item().file.conflicted && <Button testID={"git-toggle-" + item().mode + "-" + item().file.path}
+              {!props.readOnly && grouped() && item().mode !== "committed" && !item().file.conflicted && <Button testID={"git-toggle-" + item().mode + "-" + item().file.path}
                 class="h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-accent" accessibilityLabel={item().mode === "staged" ? t("inspector.git.unstage", { path: item().file.path }) : t("inspector.git.stage", { path: item().file.path })}
                 disabled={busy()} onPress={() => view.stage(item())}>
                 <View class={`h-4 w-4 items-center justify-center rounded border ${item().mode === "staged" ? "border-primary-fill bg-primary-fill text-primary-foreground" : "border-input bg-background text-muted-foreground"}`}>
@@ -225,7 +225,7 @@ export function GitSurface(props: { project?: Project | null }) {
           </View>;
         }}
       </List>}
-    {grouped() && !selected() && props.project && summary() && (
+    {!props.readOnly && grouped() && !selected() && props.project && summary() && (
       <View class="shrink-0 gap-2 border-t border-border bg-background px-2.5 py-2.5">
         <Input
           testID="git-commit-message"

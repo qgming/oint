@@ -82,7 +82,7 @@ pub fn overview(root: PathBuf) -> Result<GitOverview, String> {
     Ok(result)
 }
 
-fn selected(root: &Path, path: &str) -> Result<(ChangeFile, bool), String> {
+pub(crate) fn validate_path(path: &str) -> Result<(), String> {
     if path.is_empty()
         || path.len() > 4096
         || path.contains('\0')
@@ -92,6 +92,11 @@ fn selected(root: &Path, path: &str) -> Result<(ChangeFile, bool), String> {
     {
         return Err("项目相对路径无效".into());
     }
+    Ok(())
+}
+
+fn selected(root: &Path, path: &str) -> Result<(ChangeFile, bool), String> {
+    validate_path(path)?;
     let snapshot = status(root)?;
     let file = snapshot
         .files

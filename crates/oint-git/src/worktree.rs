@@ -144,13 +144,12 @@ pub fn create_worktree(
     })
 }
 
-pub fn validate_cleanup(
+pub(crate) fn validate_identity(
     data_dir: &Path,
     dir_id: &str,
     expected_branch: &str,
     cwd: &str,
     git_root: &str,
-    label: &str,
 ) -> Result<Option<PathBuf>, String> {
     let target = target_path(data_dir, dir_id)?;
     if fs::symlink_metadata(&target)
@@ -166,18 +165,9 @@ pub fn validate_cleanup(
     {
         return Err("worktree 目录已被替换，不会执行清理".into());
     }
-    let branch = git(&target, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    if branch.trim() != expected_branch {
+    let branch = git(&target, &["symbolic-ref", "--quiet", "HEAD"])?;
+    if branch.trim() != format!("refs/heads/{expected_branch}") {
         return Err("worktree 分支已改变，请手动管理该目录".into());
-    }
-    let changes = git(
-        &target,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )?;
-    if !changes.is_empty() {
-        return Err(format!(
-            "{label} 的 worktree 含有未提交更改，请先保存或提交；不会强制删除"
-        ));
     }
     let root = Path::new(git_root)
         .canonicalize()
@@ -198,6 +188,29 @@ pub fn validate_cleanup(
         .map_err(|error| error.to_string())?;
     if common != expected {
         return Err("worktree 不属于原 Git 仓库，不会执行清理".into());
+    }
+    Ok(Some(target))
+}
+
+pub fn validate_cleanup(
+    data_dir: &Path,
+    dir_id: &str,
+    expected_branch: &str,
+    cwd: &str,
+    git_root: &str,
+    label: &str,
+) -> Result<Option<PathBuf>, String> {
+    let Some(target) = validate_identity(data_dir, dir_id, expected_branch, cwd, git_root)? else {
+        return Ok(None);
+    };
+    let changes = git(
+        &target,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )?;
+    if !changes.is_empty() {
+        return Err(format!(
+            "{label} 的 worktree 含有未提交更改，请先保存或提交；不会强制删除"
+        ));
     }
     Ok(Some(target))
 }

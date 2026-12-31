@@ -3,7 +3,7 @@ import { batch, cleanup, effect, Picker, Scroll, signal, Text, View, type InputR
 import { MENU } from "../design/controls";
 import { Icon, ProjectIcon, PROJECT_ICON_CATEGORIES, PROJECT_ICONS, type ProjectIconCategory } from "../design/icons";
 import { ModalDialog as EditDialogFrame } from "../design/modal-dialog";
-import { renameSession, updateProject, type KanbanBoard, type Project, type Session } from "../workbench";
+import { renameSession, updateProject, type Project, type Session } from "../workbench";
 import { Hint } from "../design/hint";
 import { t, type TranslationKey } from "../i18n";
 
@@ -35,8 +35,7 @@ export interface SessionRenameDialogProps {
 
 export type ConfirmationTarget =
   | { kind: "delete"; session: Session }
-  | { kind: "remove-project"; project: Project }
-  | { kind: "delete-board"; board: KanbanBoard };
+  | { kind: "remove-project"; project: Project };
 
 export interface ConfirmationDialogProps {
   confirmation: () => ConfirmationTarget | null;
@@ -84,7 +83,6 @@ const INPUT = "h-[35px] min-w-0 rounded-md border border-input bg-background px-
 const EMOJI_TAB = "min-h-8 flex-row items-center justify-center gap-1 rounded-md bg-muted-surface px-2 text-[11px] text-muted-foreground hover:bg-hover selected:bg-accent selected:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring/60";
 function confirmationKey(target: ConfirmationTarget): string {
   if (target.kind === "delete") return `delete:${target.session.id}`;
-  if (target.kind === "delete-board") return `delete-board:${target.board.id}`;
   return `remove-project:${target.project.id}`;
 }
 
@@ -333,15 +331,11 @@ export function ConfirmationDialog(props: ConfirmationDialogProps) {
   let cancelButton: ViewRef | undefined;
   const state = dialogState(props.confirmation, confirmationKey, () => cancelButton?.focus());
   const isDelete = () => state.target()?.kind === "delete";
-  const isDeleteBoard = () => state.target()?.kind === "delete-board";
-  const description = () => isDeleteBoard()
-    ? t("navigation.deleteBoardDescription")
-    : t(isDelete() ? COPY.deleteDescription : COPY.removeProjectDescription);
+  const description = () => t(isDelete() ? COPY.deleteDescription : COPY.removeProjectDescription);
   const targetName = () => {
     const target = state.target();
     if (!target) return "";
     if (target.kind === "delete") return target.session.title;
-    if (target.kind === "delete-board") return target.board.title;
     return target.project.name;
   };
   const confirm = () => {
@@ -357,14 +351,14 @@ export function ConfirmationDialog(props: ConfirmationDialogProps) {
     <EditDialogFrame
       testID="confirmation-dialog"
       open={() => state.target() != null}
-      title={() => isDeleteBoard() ? t("navigation.deleteBoard") : t(isDelete() ? COPY.delete : COPY.removeProject)}
+      title={() => t(isDelete() ? COPY.delete : COPY.removeProject)}
       description={() => `${description()}\n${targetName()}`}
       state={state}
       destructive
       onClose={props.onClose}
       onOpen={() => cancelButton?.focus()}
       cancelRef={(value) => { cancelButton = value; }}
-      confirmLabel={() => t(isDelete() || isDeleteBoard() ? COPY.confirmDelete : COPY.confirmRemove)}
+      confirmLabel={() => t(isDelete() ? COPY.confirmDelete : COPY.confirmRemove)}
       onConfirm={confirm}
     >
       <Text class="text-xs leading-relaxed">{description()}</Text>

@@ -1036,7 +1036,7 @@ fn schema_v3_migration_adds_omp_without_losing_sessions_or_turns() {
             |row| row.get::<_, String>(0),
         )
         .unwrap();
-    assert_eq!(versions, "4");
+    assert_eq!(versions, SCHEMA_VERSION.to_string());
     let violations: i64 = connection
         .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
             row.get(0)

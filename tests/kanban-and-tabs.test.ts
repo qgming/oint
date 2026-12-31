@@ -19,20 +19,20 @@ test("tabs: truncateTabTitle caps titles at 10 characters and round-trips durabl
   const encoded = serializeTabs([
     { id: "session:s1", kind: "session", sessionId: "s1" },
     { id: "pending:home", kind: "pending-session", projectId: "" },
-    { id: "kanban-board:b1", kind: "kanban-board", boardId: "b1" },
     { id: "agent:a1", kind: "agent-detail", parentSessionId: "s1", agentId: "a1", name: "worker", backend: "claude" },
   ]);
   expect(parseTabs(encoded)).toEqual([
     { id: "session:s1", kind: "session", sessionId: "s1" },
-    { id: "kanban-board:b1", kind: "kanban-board", boardId: "b1" },
   ]);
 });
 
-test("inspector: kanban surface is positioned directly above agents (subagents)", () => {
-  const kanbanIdx = INSPECTOR_SURFACES.indexOf("kanban");
-  const agentsIdx = INSPECTOR_SURFACES.indexOf("agents");
-  expect(kanbanIdx).toBeGreaterThan(-1);
-  expect(agentsIdx).toBe(kanbanIdx + 1);
+test("tabs: persisted stage-board tabs are discarded and ordinary inspector exposes side conversation", () => {
+  expect(parseTabs(JSON.stringify([
+    { id: "kanban-board:b1", kind: "kanban-board", boardId: "b1" },
+    { id: "session:s1", kind: "session", sessionId: "s1" },
+  ]))).toEqual([{ id: "session:s1", kind: "session", sessionId: "s1" }]);
+  expect(INSPECTOR_SURFACES).toContain("side-session");
+  expect(INSPECTOR_SURFACES).not.toContain("kanban");
 });
 
 test("tabs: closing the last tab shows EmptyWorkspaceScreen and quick actions recover workspace", async () => {
@@ -110,98 +110,6 @@ test("default workspace distinguishes hover and selection in light and dark mode
       expect(app.viewStyle(active)?.backgroundColor).toBe(colors.accent + "ff");
     }
   }
-});
-
-test("kanban: right-sidebar surface attaches to normal session, prompts git init, expands to center tab, and preserves main session on delete", async () => {
-  const { app, model } = await openApp();
-  await createProjectAndSession(app);
-  await app.waitFor("id:workspace-tab-session:session-2");
-
-  // Left sidebar no longer shows standalone Kanban hub or per-project Kanban buttons.
-  expect(app.shows("id:navigation-kanban")).toBe(false);
-  expect(app.shows("id:navigation-project-kanban-project-1")).toBe(false);
-
-  model.gitProbes.set("project-1", {
-    isGitRepo: false,
-    unborn: true,
-    gitRoot: "",
-    branch: "",
-    headCommit: "",
-    subprojectPrefix: "",
-  });
-
-  // Open Kanban from the right-sidebar surface chooser.
-  await app.waitFor("id:inspector-choose-kanban");
-  await app.press("id:inspector-choose-kanban");
-  await app.waitFor("id:kanban-surface-empty");
-
-  // Create a session-attached Kanban board -> prompts git init automatically for non-Git folder.
-  await app.press("id:kanban-surface-create");
-  await app.waitFor("id:kanban-create-dialog");
-  await app.type("id:kanban-create-title", "支付系统重构");
-  await app.press("id:kanban-create-dialog-confirm");
-
-  await app.waitFor("id:kanban-git-init-dialog");
-  await app.press("id:kanban-git-init-dialog-confirm");
-
-  await app.waitFor("id:kanban-surface-expand");
-  expect(model.gitProbes.get("project-1")?.isGitRepo).toBe(true);
-  expect(model.kanbanBoards).toHaveLength(1);
-  expect(model.kanbanBoards[0]!.orchestratorSessionId).toBe("session-2");
-
-  // Normal main session remains visible in the left sidebar.
-  expect(app.shows("id:navigation-history-session-session-2")).toBe(true);
-
-  // Add a stage and a module in the right-sidebar Kanban surface.
-  await app.press("id:kanban-surface-add-stage");
-  await app.waitFor("id:kanban-add-stage-dialog");
-  await app.type("id:kanban-stage-title", "阶段 1：接口与模型");
-  await app.press("id:kanban-add-stage-dialog-confirm");
-  await app.waitFor("text:阶段 1：接口与模型");
-  const boardId = model.kanbanBoards[0]!.id;
-  const stageId = model.kanbanBoards[0]!.stages[0]!.id;
-  await app.waitFor(`id:kanban-surface-stage-${stageId}`);
-
-  await app.press(`id:kanban-surface-add-module-${stageId}`);
-  await app.waitFor("id:kanban-module-dialog");
-  await app.type("id:kanban-module-title", "订单 API 模块");
-  await app.press("id:kanban-module-dialog-confirm");
-  await app.waitFor("text:订单 API 模块");
-  const mod = model.kanbanBoards[0]!.stages[0]!.modules[0]!;
-  await app.waitFor(`id:kanban-surface-module-${mod.id}`);
-
-  // Plan Gate start button is visible in the right sidebar before execution begins.
-  expect(app.shows("id:kanban-surface-start")).toBe(true);
-
-  const moduleSessionId = mod.sessionId;
-  // Auto-spawned module worker sessions stay hidden from left sidebar history.
-  expect(app.shows(`id:navigation-history-session-${moduleSessionId}`)).toBe(false);
-
-  // Clicking the module card opens its independent session as a center tab.
-  await app.press(`id:kanban-surface-module-${mod.id}`);
-  await app.waitFor(`id:workspace-tab-session:${moduleSessionId}`);
-  await app.waitFor("id:message-input");
-
-  // Clicking top-right expand button opens the full-width horizontal Kanban board in a center tab.
-  await app.press("id:kanban-surface-expand");
-  await app.waitFor(`id:kanban-board-view-${boardId}`);
-  expect(app.shows(`id:workspace-tab-kanban-board:${boardId}`)).toBe(true);
-
-  // Expanded board tab does not show redundant back-to-session buttons; switch via workspace tabs.
-  expect(app.shows("id:kanban-open-orchestrator")).toBe(false);
-  expect(app.shows("id:kanban-surface-back-orchestrator")).toBe(false);
-  await app.press("id:workspace-tab-session:session-2");
-  await app.waitFor("id:message-input");
-
-  // Deleting the Kanban board removes board + module worker session, while preserving the main session.
-  await app.press("id:kanban-surface-delete");
-  await app.waitFor("id:confirmation-dialog-confirm");
-  await app.press("id:confirmation-dialog-confirm");
-  await app.waitFor("id:kanban-surface-empty");
-
-  expect(model.kanbanBoards).toHaveLength(0);
-  expect(model.overview.sessions.some((s) => s.id === "session-2")).toBe(true);
-  expect(model.overview.sessions.some((s) => s.id === moduleSessionId)).toBe(false);
 });
 
 test("subagent tabs: CLI managed subagent has interactive bottom composer while native subagent stays read-only", async () => {
@@ -406,7 +314,7 @@ test("inspector: overflowing right-sidebar tabs show a dropdown to the left of t
 
   // Open surfaces and a terminal until the right-sidebar tab strip overflows.
   await app.press("id:inspector-choose-files");
-  for (const surface of ["git", "index", "kanban", "agents", "team"]) {
+  for (const surface of ["git", "index", "side-session", "agents", "team"]) {
     await app.press("id:inspector-add-surface");
     await app.press(`id:inspector-add-${surface}`);
   }
@@ -441,7 +349,7 @@ test("inspector: overflowing right-sidebar tabs show a dropdown to the left of t
 
   // Closing excess surfaces hides the overflow button once remaining tabs fit.
   await app.press("id:inspector-close-terminal-t-1");
-  for (const surface of ["team", "agents", "kanban", "index", "git"]) {
+  for (const surface of ["team", "agents", "side-session", "index", "git"]) {
     await app.press(`id:inspector-close-${surface}`);
   }
   await app.waitUntil(() => !app.shows("id:inspector-tabs-overflow"));

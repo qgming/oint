@@ -3,14 +3,40 @@ import { Button, Collapsible, Editor, TextView } from "nsh/base";
 import { Icon } from "../design/icons";
 import { ICON_BUTTON, IconButton, ROW } from "../design/controls";
 import { openImageLightbox } from "../design/image-lightbox-state";
-import { isImageFile } from "./controller";
+import { isImageFile, type InspectorPreview } from "./controller";
 import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
 import { CopyButton } from "../conversation/timeline/code-block";
-import type { SurfaceProps } from "./inspector-panel";
-import { listDirectory, openLocalImage, type FileEntryView } from "../workbench";
+import { listDirectory, openLocalImage, type DirectoryPage, type FileEntryView, type Project } from "../workbench";
 import { Hint } from "../design/hint";
-import { t as translate } from "../i18n";
+import { currentLanguage, t as translate, type Language } from "../i18n";
 import { InspectorEmptyState } from "./empty-state";
+
+export interface InspectorFilesProps {
+  project: () => Project | null | undefined;
+  directory: () => DirectoryPage | null;
+  preview: () => InspectorPreview | null;
+  fileBusy: () => boolean;
+  fileError?: () => string | null | undefined;
+  onOpenDirectory: (projectId: string, relativePath: string) => void;
+  onOpenFile: (projectId: string, relativePath: string, line?: number) => void;
+  onOpenInExplorer?: (projectId: string) => void;
+  onClearPreview: () => void;
+}
+
+const COPY = {
+  zh: {
+    noProject: "添加项目后可浏览文件。", parent: "返回上一级", refresh: "刷新文件", reading: "读取中…", retry: "重试",
+    emptyDirectory: "此文件夹为空。", directoryTruncated: "此目录仅显示前 500 项。",
+    raw: "原始内容", rendered: "预览", backToFiles: "返回文件树", filePreview: "文件预览", previewTruncated: "预览已截断",
+    binary: "二进制文件不支持文本预览。", unknownFile: "此文件类型暂不支持预览。", emptyFile: "此文件为空。",
+  },
+  en: {
+    noProject: "Add a project to browse its files.", parent: "Go to parent directory", refresh: "Refresh files", reading: "Loading…", retry: "Retry",
+    emptyDirectory: "This folder is empty.", directoryTruncated: "Only the first 500 entries are shown.",
+    raw: "Source", rendered: "Preview", backToFiles: "Back to file tree", filePreview: "File preview", previewTruncated: "Preview truncated",
+    binary: "Binary files cannot be previewed as text.", unknownFile: "Preview is not available for this file type.", emptyFile: "This file is empty.",
+  },
+};
 
 function isMarkdownFile(path: string) {
   return /[.](md|markdown|mdown|mkd|mkdn)$/i.test(path);
@@ -133,9 +159,9 @@ function FileTreeNode(props: TreeBranchProps) {
   );
 }
 
-export function FilesSurface(props: SurfaceProps) {
+export function FilesSurface(props: { inspector: InspectorFilesProps; language?: () => Language }) {
   const p = props.inspector;
-  const t = props.text;
+  const t = () => COPY[props.language?.() ?? currentLanguage()];
   const previewPath = computed(() => p.preview()?.path);
   const previewLine = computed(() => p.preview()?.line);
   const rendered = linkedSignal(() => {

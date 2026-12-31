@@ -1,0 +1,13 @@
+{
+  "_version": 2,
+  "projectBoardShell": {
+    "title": { "en": "Board", "zh-CN": "看板" },
+    "sideConversation": { "en": "Open side conversation", "zh-CN": "打开侧边会话" },
+    "side": {
+      "title": { "en": "Side conversation", "zh-CN": "侧边会话" },
+      "open": { "en": "Start side conversation", "zh-CN": "开始侧边会话" },
+      "chooseSession": { "en": "Choose an active conversation first", "zh-CN": "请先选择一个未归档的会话" },
+      "opening": { "en": "Opening side conversation…", "zh-CN": "正在打开侧边会话…" }
+    }
+  }
+}

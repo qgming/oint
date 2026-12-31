@@ -1,7 +1,7 @@
 import type { ChangeFile, ChangeStats, GitMode } from "../../workbench";
 import { t } from "../../i18n";
 
-export type ChangeGroupKind = "conflicts" | "staged" | "changes" | "untracked" | "files";
+export type ChangeGroupKind = "conflicts" | "staged" | "changes" | "untracked" | "files" | "committed";
 
 export type ChangeRow = {
   file: ChangeFile;
@@ -12,7 +12,7 @@ export type ChangeRow = {
   groupKind?: ChangeGroupKind;
 };
 
-export function changeRows(files: ChangeFile[], grouped: boolean) {
+export function changeRows(files: ChangeFile[], grouped: boolean, committed: ChangeFile[] = []) {
   const rows: ChangeRow[] = [];
   const group = (kind: ChangeGroupKind, label: string, mode: GitMode, entries: ChangeFile[]) => {
     entries.forEach((file, index) => {
@@ -20,7 +20,7 @@ export function changeRows(files: ChangeFile[], grouped: boolean) {
       rows.push({
         file,
         mode,
-        stats: file[mode],
+        stats: mode === "committed" ? file.combined : file[mode],
         code: file.conflicted ? "!" : code === "?" ? "U" : code,
         group: index ? "" : label + "  " + entries.length,
         groupKind: index ? undefined : kind,
@@ -35,5 +35,6 @@ export function changeRows(files: ChangeFile[], grouped: boolean) {
   } else {
     group("files", t("inspector.changeGroup.files"), "combined", files);
   }
+  if (committed.length) group("committed", t("inspector.changeGroup.committed"), "committed", committed);
   return rows;
 }

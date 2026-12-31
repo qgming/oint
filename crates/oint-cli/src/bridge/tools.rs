@@ -35,36 +35,6 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
     let swarm_desc = format!(
         "Coordinate persistent Swarm members on a shared board. {availability} The root coordinator can spawn up to 10 active workers with names[] or name+count, using CLI defaults and inherited permissions. The public brief wakes them. Idle workers can be woken by @mentions across waves. Only the coordinator can spawn, set_coordinator, pause, resume, respawn, shutdown (retire a worker), or close. All members can inspect status and manage tasks."
     );
-    let kanban_module_schema = json!({
-        "type":"object",
-        "properties":{
-            "key":{"type":"string","maxLength":64},
-            "title":{"type":"string","minLength":1,"maxLength":240},
-            "prompt":{"type":"string","minLength":1,"maxLength":65536},
-            "cli":cli_schema,
-            "model":{"type":"string","maxLength":256},
-            "workspace":{"type":"string","enum":["worktree","shared"]},
-            "readonly":{"type":"boolean"},
-            "blockedBy":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":16}
-        },
-        "required":["title","prompt"],
-        "additionalProperties":false
-    });
-    let kanban_stage_schema = json!({
-        "type":"object",
-        "properties":{
-            "title":{"type":"string","minLength":1,"maxLength":240},
-            "summary":{"type":"string","maxLength":8192},
-            "checkCommand":{"type":"string","maxLength":1024},
-            "pauseGate":{"type":"boolean"},
-            "modules":{"type":"array","maxItems":24,"items":kanban_module_schema}
-        },
-        "required":["title","modules"],
-        "additionalProperties":false
-    });
-    let kanban_desc = format!(
-        "Plan project stages and parallel modules. {availability} Each module is a separate session. Use create_board or set_plan to attach a board; set_plan enters Plan Gate for user review before starting. The orchestrator can manage stages, message and inspect modules, pause/resume the board, and set handoffs. Modules can get_board or report_progress to escalate blockers."
-    );
     vec![
         json!({
             "name":"oint_fetch",
@@ -243,38 +213,125 @@ pub fn definitions_with_backends(enabled_backends: &[String]) -> Vec<Value> {
                 "additionalProperties":false
             }
         }),
+        kanban_definition(),
         json!({
-            "name":"oint_kanban",
-            "description":kanban_desc,
+            "name":"oint_parent_context",
+            "description":"Read a page of messages and tool results from this side conversation’s bound main session",
             "inputSchema":{
                 "type":"object",
                 "properties":{
-                    "action":{"type":"string","enum":["create_board","get_board","set_plan","add_stage","add_module","update_module","remove_module","send_module","read_module","set_handoff","pause_board","resume_board","report_progress"]},
-                    "boardId":{"type":"string","maxLength":128},
-                    "title":{"type":"string","maxLength":240},
-                    "description":{"type":"string","maxLength":16384},
-                    "stageId":{"type":"string","maxLength":128},
-                    "moduleId":{"type":"string","maxLength":128},
-                    "cli":cli_schema,
-                    "model":{"type":"string","maxLength":256},
-                    "prompt":{"type":"string","maxLength":65536},
-                    "message":{"type":"string","maxLength":65536},
-                    "summary":{"type":"string","maxLength":16384},
-                    "handoffBrief":{"type":"string","maxLength":32768},
-                    "checkCommand":{"type":"string","maxLength":1024},
-                    "workspace":{"type":"string","enum":["worktree","shared"]},
-                    "readonly":{"type":"boolean"},
-                    "pauseGate":{"type":"boolean"},
-                    "escalate":{"type":"boolean"},
-                    "resume":{"type":"boolean"},
-                    "blockedBy":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":32},
-                    "stages":{"type":"array","maxItems":20,"items":kanban_stage_schema}
+                    "before":{"type":"integer","minimum":1,"description":"Return messages before this sequence number. Omit for the latest page."},
+                    "limit":{"type":"integer","minimum":1,"maximum":30}
                 },
-                "required":["action"],
                 "additionalProperties":false
             }
         }),
     ]
+}
+
+fn kanban_definition() -> Value {
+    let id = json!({"type":"string","minLength":1,"maxLength":256});
+    let mut properties = json!({
+        "taskId":id,
+        "statusId":id,
+        "beforeTaskId":id,
+        "moveToStatusId":id,
+        "title":{"type":"string","minLength":1,"maxLength":1024},
+        "description":{"type":"string"},
+        "query":{"type":"string"},
+        "priority":{"type":"string","enum":["none","low","medium","high","urgent"]},
+        "agent":{"type":"string","description":"Assigned CLI, such as codex or claude. Use an empty string for unassigned."},
+        "deadline":{"type":"string","pattern":"^([0-9]{4}-[0-9]{2}-[0-9]{2})?$","description":"A date in YYYY-MM-DD format, or an empty string to clear it."},
+        "tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":256},"maxItems":64,"uniqueItems":true},
+        "message":{"type":"string","minLength":1},
+        "color":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$","description":"A #RRGGBB color."},
+        "hidden":{"type":"boolean"},
+        "autoStart":{"type":"boolean","description":"Automatically start an assigned agent when a task enters this status."},
+        "position":{"type":"integer","minimum":0,"description":"Zero-based status position."},
+        "confirmed":{"type":"boolean","enum":[true],"description":"Set explicitly to true only after confirming deletion."}
+    });
+    let actions: &[(&str, &[&str], &[&str])] = &[
+        ("get_board", &[], &[]),
+        (
+            "list_tasks",
+            &[],
+            &["query", "statusId", "priority", "agent"],
+        ),
+        ("get_task", &["taskId"], &[]),
+        (
+            "create_task",
+            &["title"],
+            &[
+                "description",
+                "statusId",
+                "priority",
+                "agent",
+                "deadline",
+                "tags",
+            ],
+        ),
+        (
+            "update_task",
+            &["taskId"],
+            &[
+                "title",
+                "description",
+                "statusId",
+                "priority",
+                "agent",
+                "deadline",
+                "tags",
+            ],
+        ),
+        ("move_task", &["taskId", "statusId"], &["beforeTaskId"]),
+        ("add_status", &["title"], &["color", "autoStart"]),
+        (
+            "update_status",
+            &["statusId"],
+            &["title", "color", "hidden", "autoStart", "position"],
+        ),
+        (
+            "delete_status",
+            &["statusId", "confirmed"],
+            &["moveToStatusId"],
+        ),
+        ("delete_task", &["taskId", "confirmed"], &[]),
+        ("run_task", &["taskId"], &[]),
+        ("stop_task", &["taskId"], &[]),
+        ("report_progress", &["taskId", "message"], &[]),
+    ];
+    let action_schema = |choices: Vec<&str>| json!({"type":"string","enum":choices});
+    let variants: Vec<_> = actions.iter().map(|&(action, required, optional)| {
+        let mut fields = serde_json::Map::from_iter(required.iter().chain(optional).map(|&key| {
+            (key.to_owned(), properties[key].clone())
+        }));
+        fields.insert("action".into(), action_schema(vec![action]));
+        if action == "create_task" {
+            fields["statusId"]["default"] = json!("backlog");
+            fields["agent"]["description"] = json!("Omit to use the current CLI. Use an empty string to leave the task unassigned.");
+        }
+        if matches!(action, "add_status" | "update_status") {
+            fields["title"]["maxLength"] = json!(256);
+        }
+        json!({
+            "type":"object",
+            "properties":fields,
+            "required":std::iter::once("action").chain(required.iter().copied()).collect::<Vec<_>>(),
+            "additionalProperties":false
+        })
+    }).collect();
+    properties["action"] = action_schema(actions.iter().map(|&(action, _, _)| action).collect());
+    json!({
+        "name":"oint_kanban",
+        "description":"Manage tasks and status lanes on the current project's board. get_board returns {projectId, lanes, tasks, sessionId}; list_tasks returns {tasks}; get_task returns {task}. Mutations return the board fields and action, with taskId when available. create_task defaults to the backlog and current CLI. Deletion requires explicit confirmed:true. Only the user can complete tasks and merge changes; the tool cannot move tasks to completed.",
+        "inputSchema":{
+            "type":"object",
+            "properties":properties,
+            "required":["action"],
+            "additionalProperties":false,
+            "oneOf":variants
+        }
+    })
 }
 
 pub(super) fn sleep_definition() -> Value {
@@ -358,6 +415,7 @@ pub fn group_for(tool: &str) -> Option<&'static str> {
         "oint_delegate" => Some("delegate"),
         "oint_swarm" | "oint_board_post" | "oint_board_read" => Some("swarm"),
         "oint_kanban" => Some("kanban"),
+        "oint_parent_context" => Some("conversation"),
         "oint_todo" => Some("progress"),
         "oint_skills" => Some("skills"),
         _ => None,
@@ -569,6 +627,7 @@ mod tests {
                 "oint_board_post",
                 "oint_board_read",
                 "oint_kanban",
+                "oint_parent_context",
                 "oint_todo",
                 "oint_sleep",
             ]
@@ -591,6 +650,7 @@ mod tests {
                 "oint_board_post",
                 "oint_board_read",
                 "oint_kanban",
+                "oint_parent_context",
                 "oint_clock",
                 "oint_checkpoint",
                 "oint_sleep",

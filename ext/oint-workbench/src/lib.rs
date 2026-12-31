@@ -8,8 +8,8 @@ mod dto;
 mod files;
 #[path = "git/mod.rs"]
 mod git;
-mod kanban_dto;
 mod model_catalog;
+mod project_board_dto;
 mod project_images;
 #[path = "runtime.rs"]
 mod runtime;
@@ -29,7 +29,7 @@ use collaboration_dto::CollaborationStateView;
 use dto::*;
 use files::{DirectoryPage, FilePreview};
 use git::{GitBranchesView, GitOverview, GitRepoProbe};
-use kanban_dto::KanbanBoardView;
+use project_board_dto::ProjectBoardView;
 use runtime::{Client, Command, user_home_directory};
 use terminal::{TerminalChunk, TerminalManager};
 
@@ -84,17 +84,39 @@ fn absolute_home(sys: &System, home: Option<String>) -> Result<PathBuf, String> 
     Ok(path)
 }
 
+const BOARD_TASK_ROOT_PREFIX: &str = "board-task:";
+
 async fn project_root(sys: &System, project_id: &str) -> Result<PathBuf, String> {
     if project_id.is_empty() {
         return user_home_directory();
     }
     bounded(project_id, 256, "项目 ID")?;
+    if let Some(key) = project_id.strip_prefix(BOARD_TASK_ROOT_PREFIX) {
+        let (project, task) = key.split_once(':').ok_or("任务路径无效")?;
+        let (root, data, workspace) = current(sys)?
+            .call(false, |reply| Command::TaskWorkspace {
+                project: project.into(),
+                task: task.into(),
+                reply,
+            })
+            .await?;
+        return blocking(move || oint_git::project_task::verified_cwd(&root, &data, &workspace))
+            .await
+            .map_err(|error| format!("验证任务工作区失败：{error}"))?;
+    }
     current(sys)?
         .call(false, |reply| Command::ProjectRoot {
             project: project_id.into(),
             reply,
         })
         .await
+}
+
+async fn git_write_root(sys: &System, project_id: &str) -> Result<PathBuf, String> {
+    if project_id.starts_with(BOARD_TASK_ROOT_PREFIX) {
+        return Err("任务工作树的 Git 面板仅用于查看。请从任务详情完成并合并。".into());
+    }
+    project_root(sys, project_id).await
 }
 
 fn bounded(value: &str, max: usize, label: &str) -> Result<(), String> {
@@ -379,7 +401,7 @@ impl Workbench {
         project_id: String,
         value: bool,
     ) -> Result<GitOverview, String> {
-        let root = project_root(&sys, &project_id).await?;
+        let root = git_write_root(&sys, &project_id).await?;
         blocking(move || git::stage_all(root, value))
             .await
             .map_err(|error| error.to_string())?
@@ -392,7 +414,7 @@ impl Workbench {
         message: String,
         amend: bool,
     ) -> Result<GitOverview, String> {
-        let root = project_root(&sys, &project_id).await?;
+        let root = git_write_root(&sys, &project_id).await?;
         blocking(move || git::commit(root, message, amend))
             .await
             .map_err(|error| error.to_string())?
@@ -413,7 +435,7 @@ impl Workbench {
         name: String,
         kind: String,
     ) -> Result<GitOverview, String> {
-        let root = project_root(&sys, &project_id).await?;
+        let root = git_write_root(&sys, &project_id).await?;
         blocking(move || git::checkout(root, name, kind))
             .await
             .map_err(|error| error.to_string())?
@@ -425,7 +447,7 @@ impl Workbench {
         project_id: String,
         name: String,
     ) -> Result<GitOverview, String> {
-        let root = project_root(&sys, &project_id).await?;
+        let root = git_write_root(&sys, &project_id).await?;
         blocking(move || git::create_branch(root, name))
             .await
             .map_err(|error| error.to_string())?
@@ -437,7 +459,7 @@ impl Workbench {
         project_id: String,
         action: String,
     ) -> Result<GitOverview, String> {
-        let root = project_root(&sys, &project_id).await?;
+        let root = git_write_root(&sys, &project_id).await?;
         blocking(move || git::sync(root, action))
             .await
             .map_err(|error| error.to_string())?
@@ -488,7 +510,7 @@ impl Workbench {
 
     /// Returns the Git status overview for a project repository.
     pub async fn git_overview(sys: System, project_id: String) -> Result<GitOverview, String> {
-        let root = project_root(&sys, &project_id).await?;
+        let root = git::review_root(&sys, &project_id).await?;
         blocking(move || git::overview(root))
             .await
             .map_err(|error| error.to_string())?
@@ -501,7 +523,7 @@ impl Workbench {
         path: String,
         mode: String,
     ) -> Result<String, String> {
-        let root = project_root(&sys, &project_id).await?;
+        let root = git::review_root(&sys, &project_id).await?;
         blocking(move || git::patch(root, path, mode))
             .await
             .map_err(|error| error.to_string())?
@@ -514,7 +536,7 @@ impl Workbench {
         path: String,
         value: bool,
     ) -> Result<GitOverview, String> {
-        let root = project_root(&sys, &project_id).await?;
+        let root = git_write_root(&sys, &project_id).await?;
         blocking(move || git::stage(root, path, value))
             .await
             .map_err(|error| error.to_string())?
@@ -528,6 +550,86 @@ impl Workbench {
         current(&sys)?
             .call(false, |reply| Command::NewSession {
                 project: project_id,
+                reply,
+            })
+            .await
+    }
+
+    /// Reads a session, including sessions accessible only through their owner.
+    pub async fn get_session(
+        sys: System,
+        session_id: String,
+    ) -> Result<Option<SessionView>, String> {
+        bounded(&session_id, 256, "会话 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::GetSession {
+                session: session_id,
+                reply,
+            })
+            .await
+    }
+
+    /// Reads the project board, initializing the default columns on its first visit.
+    pub async fn project_board(
+        sys: System,
+        project_id: String,
+    ) -> Result<ProjectBoardView, String> {
+        bounded(&project_id, 256, "项目 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::ProjectBoardGet {
+                project: project_id,
+                reply,
+            })
+            .await
+    }
+
+    /// Applies a project-scoped board action and returns the new board snapshot.
+    pub async fn project_board_action(
+        sys: System,
+        project_id: String,
+        input: String,
+    ) -> Result<ProjectBoardView, String> {
+        bounded(&project_id, 256, "项目 ID")?;
+        bounded(&input, oint_core::MAX_INPUT_BYTES, "看板操作")?;
+        let action =
+            serde_json::from_str(&input).map_err(|error| format!("看板请求格式无效：{error}"))?;
+        current(&sys)?
+            .call(false, |reply| Command::ProjectBoardAction {
+                project: project_id,
+                action,
+                reply,
+            })
+            .await
+    }
+
+    /// Opens or creates the conversation owned by a project's board or task.
+    pub async fn open_board_conversation(
+        sys: System,
+        project_id: String,
+        task_id: Option<String>,
+    ) -> Result<SessionView, String> {
+        bounded(&project_id, 256, "项目 ID")?;
+        if let Some(task) = &task_id {
+            bounded(task, 256, "任务 ID")?;
+        }
+        current(&sys)?
+            .call(false, |reply| Command::OpenBoardConversation {
+                project: project_id,
+                task: task_id,
+                reply,
+            })
+            .await
+    }
+
+    /// Opens or creates the independent side conversation owned by a main session.
+    pub async fn open_side_conversation(
+        sys: System,
+        parent_id: String,
+    ) -> Result<SessionView, String> {
+        bounded(&parent_id, 256, "主会话 ID")?;
+        current(&sys)?
+            .call(false, |reply| Command::OpenSideConversation {
+                parent: parent_id,
                 reply,
             })
             .await
@@ -1321,336 +1423,8 @@ impl Workbench {
         project_id: String,
         create_initial_commit: bool,
     ) -> Result<GitRepoProbe, String> {
-        let root = project_root(&sys, &project_id).await?;
+        let root = git_write_root(&sys, &project_id).await?;
         blocking(move || git::init_repository(root, create_initial_commit))
-            .await
-            .map_err(|error| error.to_string())?
-    }
-
-    /// Lists Kanban boards across all projects (or filtered by `project_id`).
-    pub async fn list_kanban_boards(
-        sys: System,
-        project_id: Option<String>,
-    ) -> Result<Vec<KanbanBoardView>, String> {
-        if let Some(pid) = &project_id
-            && !pid.is_empty()
-        {
-            bounded(pid, 256, "项目 ID")?;
-        }
-        current(&sys)?
-            .call(false, |reply| Command::KanbanList { project_id, reply })
-            .await
-    }
-
-    /// Gets the current state of one Kanban board.
-    pub async fn get_kanban_board(
-        sys: System,
-        board_id: String,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanGet { board_id, reply })
-            .await
-    }
-
-    /// Creates and attaches a Kanban board to an existing project session.
-    pub async fn create_kanban_board(
-        sys: System,
-        session_id: String,
-        title: String,
-        description: String,
-        auto_flow: bool,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&session_id, 256, "会话 ID")?;
-        bounded(&title, 240, "看板标题")?;
-        if description.len() > 16384 {
-            return Err("看板描述超出长度限制".into());
-        }
-        current(&sys)?
-            .call(false, |reply| Command::KanbanCreate {
-                session_id,
-                title,
-                description,
-                auto_flow,
-                reply,
-            })
-            .await
-    }
-
-    /// Updates a Kanban board's title, description, or auto-flow toggle.
-    pub async fn update_kanban_board(
-        sys: System,
-        board_id: String,
-        title: Option<String>,
-        description: Option<String>,
-        auto_flow: Option<bool>,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanUpdate {
-                board_id,
-                title,
-                description,
-                auto_flow,
-                reply,
-            })
-            .await
-    }
-
-    /// Deletes a Kanban board, cleans up its Git worktrees, and removes its owned sessions.
-    pub async fn delete_kanban_board(sys: System, board_id: String) -> Result<bool, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanDelete { board_id, reply })
-            .await
-    }
-
-    /// Adds a stage to a Kanban board.
-    pub async fn add_kanban_stage(
-        sys: System,
-        board_id: String,
-        title: String,
-        summary: String,
-        check_command: String,
-        pause_gate: bool,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        bounded(&title, 240, "阶段名称")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanAddStage {
-                board_id,
-                title,
-                summary,
-                check_command,
-                pause_gate,
-                reply,
-            })
-            .await
-    }
-
-    /// Updates a stage's metadata or pause gate.
-    pub async fn update_kanban_stage(
-        sys: System,
-        board_id: String,
-        stage_id: String,
-        title: Option<String>,
-        summary: Option<String>,
-        check_command: Option<String>,
-        pause_gate: Option<bool>,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        bounded(&stage_id, 256, "阶段 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanUpdateStage {
-                board_id,
-                stage_id,
-                title,
-                summary,
-                check_command,
-                pause_gate,
-                reply,
-            })
-            .await
-    }
-
-    /// Deletes an empty stage from a Kanban board.
-    pub async fn delete_kanban_stage(
-        sys: System,
-        board_id: String,
-        stage_id: String,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        bounded(&stage_id, 256, "阶段 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanDeleteStage {
-                board_id,
-                stage_id,
-                reply,
-            })
-            .await
-    }
-
-    /// Adds a new independent-CLI module card to a Kanban stage.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn add_kanban_module(
-        sys: System,
-        board_id: String,
-        stage_id: String,
-        title: String,
-        prompt: String,
-        cli: Option<String>,
-        model: Option<String>,
-        workspace: Option<String>,
-        readonly: bool,
-        blocked_by: Vec<String>,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        bounded(&stage_id, 256, "阶段 ID")?;
-        bounded(&title, 240, "板块名称")?;
-        bounded(&prompt, 65536, "板块任务说明")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanAddModule {
-                board_id,
-                stage_id,
-                title,
-                prompt,
-                cli,
-                model,
-                workspace,
-                readonly,
-                blocked_by,
-                reply,
-            })
-            .await
-    }
-
-    /// Updates a Kanban module card's title, prompt, CLI, model, or workspace mode.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn update_kanban_module(
-        sys: System,
-        board_id: String,
-        module_id: String,
-        title: Option<String>,
-        prompt: Option<String>,
-        cli: Option<String>,
-        model: Option<String>,
-        workspace: Option<String>,
-        readonly: Option<bool>,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        bounded(&module_id, 256, "板块 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanUpdateModule {
-                board_id,
-                module_id,
-                title,
-                prompt,
-                cli,
-                model,
-                workspace,
-                readonly,
-                reply,
-            })
-            .await
-    }
-
-    /// Deletes a module card and its owned session from a Kanban board.
-    pub async fn delete_kanban_module(
-        sys: System,
-        board_id: String,
-        module_id: String,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        bounded(&module_id, 256, "板块 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanDeleteModule {
-                board_id,
-                module_id,
-                reply,
-            })
-            .await
-    }
-
-    /// Confirms the Kanban plan and starts automatic pipeline execution.
-    pub async fn start_kanban_board(
-        sys: System,
-        board_id: String,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanStart { board_id, reply })
-            .await
-    }
-
-    /// Pauses automatic progression of a Kanban board.
-    pub async fn pause_kanban_board(
-        sys: System,
-        board_id: String,
-        reason: String,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        current(&sys)?
-            .call(true, |reply| Command::KanbanPause {
-                board_id,
-                reason,
-                reply,
-            })
-            .await
-    }
-
-    /// Resumes automatic progression of a paused Kanban board.
-    pub async fn resume_kanban_board(
-        sys: System,
-        board_id: String,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanResume { board_id, reply })
-            .await
-    }
-
-    /// Retries a failed or merge-conflicted module and resumes board execution.
-    pub async fn retry_kanban_module(
-        sys: System,
-        board_id: String,
-        module_id: String,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        bounded(&module_id, 256, "板块 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanRetryModule {
-                board_id,
-                module_id,
-                reply,
-            })
-            .await
-    }
-
-    /// Approves a stage pause gate and advances to the next stage.
-    pub async fn approve_kanban_stage_gate(
-        sys: System,
-        board_id: String,
-        stage_id: String,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        bounded(&stage_id, 256, "阶段 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanApproveStageGate {
-                board_id,
-                stage_id,
-                reply,
-            })
-            .await
-    }
-
-    /// Merges the completed Kanban board integration branch back into the baseline branch.
-    pub async fn merge_kanban_board_to_baseline(
-        sys: System,
-        board_id: String,
-        squash: bool,
-    ) -> Result<KanbanBoardView, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::KanbanMergeToBaseline {
-                board_id,
-                squash,
-                reply,
-            })
-            .await
-    }
-
-    /// Inspects Git status & diff stats of a Kanban board's integration worktree (or project root fallback).
-    pub async fn kanban_git_overview(sys: System, board_id: String) -> Result<GitOverview, String> {
-        bounded(&board_id, 256, "看板 ID")?;
-        let board = current(&sys)?
-            .call(false, |reply| Command::KanbanGet { board_id, reply })
-            .await?;
-        let root = if !board.integration_cwd.is_empty() {
-            PathBuf::from(board.integration_cwd)
-        } else {
-            PathBuf::from(board.project_path)
-        };
-        blocking(move || git::overview(root))
             .await
             .map_err(|error| error.to_string())?
     }

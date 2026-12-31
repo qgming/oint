@@ -39,7 +39,7 @@ export default function install(pi) {
     oint_swarm: "Swarm orchestration",
     oint_board_post: "Swarm board post",
     oint_board_read: "Swarm board read",
-    oint_kanban: "Kanban orchestration",
+    oint_kanban: "Project Kanban board",
     oint_search: "Web search",
     oint_fetch: "Web page reader",
     oint_code_index: "Project code index",

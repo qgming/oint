@@ -1,6 +1,8 @@
 import { expect, open, test } from "nsh/test";
 import { reconcileOverview } from "../src/workspace/overview";
 import { groupSortedHistory, groupHistory, visibleSessions } from "../src/navigation/navigation";
+import { UI_PREFERENCE_MIGRATION_KEY, UI_PREFERENCE_PREFIX } from "../src/preferences";
+import { sessionTabId } from "../src/workspace/tabs";
 import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
 
 test("startup reuses the initialized overview and loads the selected message page once", async () => {
@@ -18,6 +20,97 @@ test("startup reuses the initialized overview and loads the selected message pag
   expect(fake.model.overviewRequests).toBe(0);
   expect(fake.model.messageRequests).toHaveLength(1);
   expect(fake.model.watchRequests).toBe(1);
+});
+
+test("startup rewrites stale board and internal tabs without losing the saved ordinary session", async () => {
+  const { model, modules } = fakeWorkbench();
+  const bridge = modules["oint-workbench"];
+  const project = await bridge["Workbench.addProject"]("C:/fixture/project");
+  const first = await bridge["Workbench.createSession"](project.id);
+  const selected = await bridge["Workbench.createSession"](project.id);
+  const archived = await bridge["Workbench.createSession"](project.id);
+  archived.archived = true;
+  const side = await bridge["Workbench.createSession"](project.id);
+  side.ownerKind = "side";
+  side.ownerId = selected.id;
+  const child = await bridge["Workbench.createSession"](project.id);
+  child.collaborationRootId = first.id;
+  const sessionTab = (sessionId: string) => ({ id: sessionTabId(sessionId), kind: "session", sessionId });
+  const legacy = { id: "kanban-board:old", kind: "kanban-board", boardId: "old" };
+  const tabs = UI_PREFERENCE_PREFIX + "workspaceTabs";
+  const active = UI_PREFERENCE_PREFIX + "activeTabId";
+  model.storage.set(UI_PREFERENCE_MIGRATION_KEY, "1");
+  model.storage.set(UI_PREFERENCE_PREFIX + "selectedSession", selected.id);
+  model.storage.set(active, legacy.id);
+  model.storage.set(tabs, JSON.stringify([legacy, ...[first.id, archived.id, side.id, child.id, selected.id, "deleted"].map(sessionTab)]));
+
+  const app = await open("../App.tsx", { width: 1180, height: 780, modules });
+  await app.waitFor(`id:workspace-tab-${sessionTabId(selected.id)}`);
+  await app.waitUntil(() => model.storage.get(active) === sessionTabId(selected.id) && model.messageRequests.length > 0);
+  expect(JSON.parse(model.storage.get(tabs)!)).toEqual([sessionTab(first.id), sessionTab(selected.id)]);
+  expect(model.messageRequests.map(({ sessionId }) => sessionId)).toEqual([selected.id]);
+  expect(app.shows(`id:workspace-tab-${sessionTabId(first.id)}`)).toBe(true);
+  for (const id of [legacy.id, ...[archived.id, side.id, child.id, "deleted"].map(sessionTabId)]) {
+    expect(app.shows(`id:workspace-tab-${id}`)).toBe(false);
+  }
+});
+
+test("startup with only archived or owned sessions restores a fresh home draft", async () => {
+  const { model, modules } = fakeWorkbench();
+  const bridge = modules["oint-workbench"];
+  const project = await bridge["Workbench.addProject"]("C:/fixture/project");
+  const archived = await bridge["Workbench.createSession"](project.id);
+  archived.archived = true;
+  const owned = await bridge["Workbench.createSession"](project.id);
+  owned.ownerKind = "legacy";
+  const tabs = UI_PREFERENCE_PREFIX + "workspaceTabs";
+  const active = UI_PREFERENCE_PREFIX + "activeTabId";
+  const selection = UI_PREFERENCE_PREFIX + "selectedSession";
+  model.storage.set(UI_PREFERENCE_MIGRATION_KEY, "1");
+  model.storage.set(selection, owned.id);
+  model.storage.set(active, sessionTabId(owned.id));
+  model.storage.set(tabs, JSON.stringify([archived, owned].map(({ id }) => ({ id: sessionTabId(id), kind: "session", sessionId: id }))));
+
+  const app = await open("../App.tsx", { width: 1180, height: 780, modules });
+  await app.waitFor("id:workspace-tab-pending:home");
+  await app.waitUntil(() => model.storage.get(active) === "" && model.storage.get(selection) === "");
+  expect(JSON.parse(model.storage.get(tabs)!)).toEqual([]);
+  expect(model.messageRequests).toEqual([]);
+});
+
+test("opening the project board preserves ordinary tabs and the selected conversation draft", async () => {
+  const { app } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:navigation-new-session-project-1");
+  await app.waitFor("id:workspace-tab-session:session-3");
+  await app.type("id:message-input", "Unsaved ordinary draft");
+  await app.press("id:navigation-project-board");
+  await app.waitFor("id:project-board-view-project-1");
+  expect(app.shows("id:workspace-tab-strip")).toBe(false);
+  await app.press("id:navigation-project-session-session-3");
+  await app.waitFor("id:workspace-tab-session:session-3");
+  expect(app.shows("id:workspace-tab-session:session-2")).toBe(true);
+  expect(app.value("id:message-input")).toBe("Unsaved ordinary draft");
+});
+
+test("archiving the selected ordinary conversation does not close the project board", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:navigation-new-session-project-1");
+  await app.waitFor("id:workspace-tab-session:session-3");
+  await app.press("id:navigation-project-board");
+  await app.waitFor("id:project-board-view-project-1");
+  const row = "id:navigation-project-session-session-3";
+  await app.hover(row);
+  await app.press(`${row}-menu`);
+  await app.press(`${row}-archive`);
+  await app.waitFor(row, { state: "gone" });
+  expect(model.overview.sessions.find((session) => session.id === "session-3")?.archived).toBe(true);
+  expect(app.shows("id:project-board-view-project-1")).toBe(true);
+  expect(app.shows("id:workspace-tab-strip")).toBe(false);
+  await app.press("id:navigation-project-session-session-2");
+  await app.waitFor("id:workspace-tab-session:session-2");
+  expect(app.shows("id:workspace-tab-session:session-3")).toBe(false);
 });
 
 test("sidebar, project expansion and inspector toggles do not reload messages", async () => {
