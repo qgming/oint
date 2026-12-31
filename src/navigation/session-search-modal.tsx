@@ -1,4 +1,5 @@
-import { computed, linkedSignal, Scroll, Text, View, windowSize, type InputRef } from "nsh";
+import { computed, effect, keymap, linkedSignal, List, signal, Text, View, windowSize, type InputRef, type ListRef } from "nsh";
+import { listSnapshot, type ListSnapshot } from "../list-source";
 import { Button, Dialog, Input } from "nsh/base";
 import { AgentIcon, Icon } from "../design/icons";
 import { FOCUS, ICON_BUTTON } from "../design/controls";
@@ -57,27 +58,31 @@ function formatShortDate(timestamp: number): string {
   return new Intl.DateTimeFormat(locale(), { month: "short", day: "numeric" }).format(date);
 }
 
+const ROW_HEIGHT = 40;
+const RESULTS_STYLE = { padding: 6, gap: 2 };
+
 export function SessionSearchModal(props: SessionSearchModalProps) {
   const query = linkedSignal(() => {
     props.open();
     return "";
   });
-  const activeIndex = linkedSignal(() => {
-    props.open();
-    query();
-    return 0;
-  });
   let searchInput: InputRef | undefined;
-  let composing = false;
+  let results: ListRef | undefined;
+  let firstVisible = 0;
+  let lastVisible = -1;
+  const focused = signal(false);
+  const composing = signal(false);
 
   const projectNames = computed(() => new Map(props.projects().map((project) => [project.id, project.name])));
   const hasQuery = computed(() => query().trim().length > 0);
-  const matches = computed(() => searchSessions(props.sessions(), query(), props.projects(), props.hiddenSessionIds?.()));
+  const matches = computed((previous: ListSnapshot<Session> | undefined) =>
+    listSnapshot(searchSessions(props.sessions(), query(), props.projects(), props.hiddenSessionIds?.()), previous));
+  const activeIndex = linkedSignal(() => { query(); return 0; });
+  const highlight = () => Math.min(activeIndex(), matches().length - 1);
 
   const close = () => {
-    composing = false;
+    composing.set(false);
     query.set("");
-    activeIndex.set(0);
     props.onClose();
   };
 
@@ -88,27 +93,32 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
   };
 
   const submitActive = () => {
-    if (composing) return;
-    const list = matches();
-    if (list.length === 0) return;
-    const index = Math.min(Math.max(activeIndex(), 0), list.length - 1);
-    openSession(list[index]!.id);
+    const index = highlight();
+    if (!composing() && index >= 0) openSession(matches().at(index).id);
   };
 
-  const handleKeyDown = (event: { key: string; preventDefault?: () => void }) => {
-    if (composing) return;
-    const list = matches();
-    if (event.key === "ArrowDown" && list.length > 0) {
-      event.preventDefault?.();
-      activeIndex.set((activeIndex() + 1) % list.length);
-    } else if (event.key === "ArrowUp" && list.length > 0) {
-      event.preventDefault?.();
-      activeIndex.set((activeIndex() - 1 + list.length) % list.length);
+  const moveHighlight = (direction: number) => {
+    const count = matches().length;
+    if (!count || composing()) return;
+    const index = (highlight() + direction + count) % count;
+    activeIndex.set(index);
+    if (index < firstVisible || index > lastVisible) {
+      results?.scrollToIndex({ index, viewPosition: index < firstVisible ? 0 : 1, animated: false });
     }
   };
 
   const topOffset = () => Math.round(Math.max(56, Math.min(140, windowSize().height * 0.16)));
-  const maxResultsHeight = () => Math.max(160, Math.min(360, windowSize().height * 0.48));
+  const resultsHeight = () => {
+    const count = matches().length;
+    const content = count * ROW_HEIGHT + (count - 1) * RESULTS_STYLE.gap + 2 * RESULTS_STYLE.padding;
+    return Math.min(content, Math.max(160, Math.min(360, windowSize().height * 0.48)));
+  };
+
+  effect(() => {
+    if (!props.open() || !focused() || composing() || !matches().length) return;
+    return keymap.bind({ up: () => moveHighlight(-1), down: () => moveHighlight(1) },
+      { forFocus: true, when: "always", repeat: true });
+  });
 
   return (
     <Dialog
@@ -144,12 +154,13 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
             placeholder={t("navigation.searchPlaceholder")}
             value={query()}
             onChange={({ value }) => {
+              if (hasQuery() && matches().length) results?.scrollToOffset({ offset: 0, animated: false });
               query.set(value);
-              activeIndex.set(0);
             }}
-            onCompositionChange={({ composing: value }) => { composing = value; }}
+            onFocus={() => focused.set(true)}
+            onBlur={() => focused.set(false)}
+            onCompositionChange={({ composing: value }) => composing.set(value)}
             onSubmit={submitActive}
-            onKeyDown={handleKeyDown}
           />
           {query().length > 0 && (
             <Button
@@ -159,7 +170,6 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
               tooltip={<Hint text={t("navigation.clearSearch")} />}
               onPress={() => {
                 query.set("");
-                activeIndex.set(0);
                 searchInput?.focus();
               }}
             >
@@ -175,17 +185,25 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                 {t("navigation.noMatchingSessions")}
               </Text>
             ) : (
-              <Scroll
+              <List
                 testID="session-search-results"
+                ref={(node) => { results = node; }}
+                each={matches()}
+                keyExtractor={(session) => session.id}
+                estimatedItemSize={ROW_HEIGHT}
                 class="min-h-0"
-                style={{ maxHeight: maxResultsHeight() }}
-                contentClass="gap-0.5 p-1.5"
+                style={{ height: resultsHeight() }}
+                contentStyle={RESULTS_STYLE}
+                viewabilityConfig={{ itemVisibleThreshold: 1 }}
+                onViewableItemsChange={({ viewableItems }) => {
+                  firstVisible = viewableItems[0]?.index ?? 0;
+                  lastVisible = viewableItems.at(-1)?.index ?? -1;
+                }}
               >
-                <Each of={matches()} key={(session) => session.id}>
                   {(session, index) => {
                     const projectName = () => projectNames().get(session().projectId);
                     const selected = () => props.selectedSessionId?.() === session().id;
-                    const highlighted = () => index() === activeIndex();
+                    const highlighted = () => index() === highlight();
                     const notice = () => selected() ? undefined : props.sessionNotices?.()[session().id];
                     const indicator = () => sessionIndicator(session().status, notice(), selected());
                     const active = () => isActive(session().status);
@@ -193,7 +211,8 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                     return (
                       <Button
                         testID={`session-search-item-${session().id}`}
-                        class={`min-h-10 w-full flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS} ${highlighted() ? "bg-accent text-accent-foreground" : "hover:bg-hover focus-visible:bg-hover"}`}
+                        selected={highlighted()}
+                        class={`h-10 w-full flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS} ${highlighted() ? "bg-accent text-accent-foreground" : "hover:bg-hover focus-visible:bg-hover"}`}
                         accessibilityLabel={session().title}
                         accessibilityDescription={description() || undefined}
                         onPress={() => openSession(session().id)}
@@ -216,8 +235,7 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                       </Button>
                     );
                   }}
-                </Each>
-              </Scroll>
+              </List>
             )}
           </View>
         )}
