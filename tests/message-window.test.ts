@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
 import type { Attachment, SessionPage } from "../src/workbench";
+import { createMessageHistory } from "../src/conversation/message-history";
 import { fillLatestGap, latestWindow, mergeMessages, olderWindow, refreshCachedActivity, type MessageWindow } from "../src/conversation/message-window";
 
 setLocale("zh-CN");
@@ -40,10 +41,12 @@ test("merges a small latest page without comparing every historical row", () => 
   sequenceReads = 0;
   expect(mergeMessages(history, latest)).toBe(history);
   expect(sequenceReads < history.length * 2 + 200).toBe(true);
+  sequenceReads = 0;
   latest[39] = { ...latest[39]!, text: "streamed tail" };
   const updated = mergeMessages(history, latest);
   expect(updated[0]).toBe(history[0]);
   expect(updated.at(-1)!.text).toBe("streamed tail");
+  expect(sequenceReads < 250).toBe(true);
 });
 
 test("lazy message merging preserves unchanged gaps and normalizes unordered pages", () => {
@@ -283,5 +286,142 @@ test("dirtySequences refreshes an already-completed off-page compaction row once
   }, false);
   expect(secondCursors).toEqual([]);
   expect(unchanged).toBe(latest);
+});
+
+test("streamed tails and sparse dirty patches don't revisit a long active turn", async () => {
+  let touches = 0;
+  const rows = Array.from({ length: 6000 }, (_, i) => ({
+    ...message(i + 1, "row"),
+    get sequence() { touches++; return i + 1; },
+    get turnId() { touches++; return "turn-1"; },
+  }));
+  const active = (items: SessionPage["items"]) => ({ ...page(items, null), activeTurnId: "turn-1" });
+  let current = latestWindow(active(rows));
+  const cursors: number[] = [];
+  const read = async (before: number) => {
+    cursors.push(before);
+    return active([message(before - 1, "patched")]);
+  };
+  const tail = rows.slice(-40).map((item) => ({ ...item }));
+  await refreshCachedActivity(active(tail), current, read);
+  touches = 0;
+  for (let i = 1; i <= 5; i++) {
+    const latest = {
+      ...active([...tail.slice(0, -1), message(6000, "stream " + i)]),
+      dirtySequences: [{ sequence: 5, revision: i < 4 ? 1 : 2 }, { sequence: 7000, revision: 1 }],
+    };
+    current = latestWindow(await refreshCachedActivity(latest, current, read), current);
+  }
+  expect(cursors).toEqual([6, 6]);
+  expect(current.items[4]?.text).toBe("patched");
+  expect(current.items.at(-1)?.text).toBe("stream 5");
+  expect(current.seenDirtyRevisions).toEqual({ 5: 2 });
+  expect(touches < 1500).toBe(true);
+});
+
+test("unchanged polls retain the window but not stale metadata", () => {
+  const snapshot = () => ({ ...page([message(1, "one")], null), dirtySequences: [{ sequence: 1, revision: 7 }] });
+  const current = latestWindow(snapshot());
+  expect(latestWindow(snapshot(), current)).toBe(current);
+  const next = latestWindow({ ...snapshot(), outputTokens: 10 }, current);
+  expect(next.outputTokens).toBe(10);
+  expect(next.items).toBe(current.items);
+});
+
+test("prepended running tools are tracked and removed without corrupting an earlier snapshot", async () => {
+  const latest = { ...page([message(2, "tail")], 2), activeTurnId: "turn-1" };
+  const tool = { ...message(1, "tool"), role: "tool", toolStatus: "pending" };
+  const cursors: number[] = [];
+  const read = async (before: number) => {
+    cursors.push(before);
+    return page([{ ...tool, toolStatus: "completed" }], null);
+  };
+  const initial = latestWindow(latest);
+  await refreshCachedActivity(latest, initial, read);
+  const previous = olderWindow(initial, page([tool], null));
+  const current = latestWindow(await refreshCachedActivity(latest, previous, read), previous);
+  await refreshCachedActivity(latest, current, read);
+  expect(cursors).toEqual([2]);
+  await refreshCachedActivity(latest, previous, read);
+  expect(cursors).toEqual([2, 2]);
+});
+
+function deferredPage() {
+  let resolve!: (result: SessionPage) => void;
+  const promise = new Promise<SessionPage>((finish) => { resolve = finish; });
+  return { promise, resolve };
+}
+
+function historyFixture(read: (id: string, before?: number) => Promise<SessionPage>, id = "session") {
+  const errors: string[] = [];
+  const history = createMessageHistory({
+    sessionId: () => id, runtimeId: () => "runtime", read,
+    onLoaded() {}, onActivityDue() {},
+    onError: (reason) => errors.push(reason instanceof Error ? reason.message : String(reason)),
+  });
+  return { ...history, errors };
+}
+
+test("older requests share a cursor and commit against the refreshed visible tail", async () => {
+  const older = deferredPage();
+  const reads: (number | undefined)[] = [];
+  const history = historyFixture(async (_, before) => {
+    reads.push(before);
+    return before == null ? page([message(2, "updated")], 2) : older.promise;
+  });
+  history.page.set(latestWindow(page([message(2, "old")], 2)));
+  const pending = history.loadOlder();
+  await history.loadOlder();
+  await history.refresh();
+  expect(history.olderLoading()).toBe(true);
+  older.resolve(page([message(1, "history")], null));
+  await pending;
+  await history.loadOlder();
+  expect(reads).toEqual([2, undefined]);
+  expect(history.page()?.items.map((item) => item.text)).toEqual(["history", "updated"]);
+  expect(history.page()?.atLatest).toBe(false);
+  expect(history.olderLoading()).toBe(false);
+  expect(history.errors).toEqual([]);
+  history.dispose();
+});
+
+test("coalesced refreshes stay local and stop gap reads after invalidation", async () => {
+  const pending = deferredPage();
+  const cursors: (number | undefined)[] = [];
+  const main = historyFixture(async (_, before) => {
+    cursors.push(before);
+    return cursors.length === 1 ? pending.promise : page([message(1, "current")], null);
+  });
+  main.page.set(latestWindow(page([message(1, "old")], null)));
+  const side = historyFixture(async (id) => ({ ...page([message(1, "side")], null), sessionId: id }), "side");
+  const task = main.refresh();
+  main.invalidate();
+  expect(main.refresh()).toBe(task);
+  expect(main.refresh()).toBe(task);
+  await side.refresh();
+  pending.resolve(page([message(100, "stale")], 100));
+  await task;
+  expect(cursors).toEqual([undefined, undefined]);
+  expect(main.page()?.items[0]?.text).toBe("current");
+  expect(main.errors).toEqual([]);
+  expect(side.page()?.items[0]?.text).toBe("side");
+  main.dispose();
+  side.dispose();
+});
+
+test("wrong sources are rejected before backfill and exhausted cursors stop repeat reads", async () => {
+  const reads: (number | undefined)[] = [];
+  const history = historyFixture(async (_, before) => {
+    reads.push(before);
+    return before == null ? { ...page([message(100, "other")], 100), sessionId: "side" } : page([], null);
+  });
+  history.page.set(latestWindow(page([message(2, "current")], 2)));
+  await history.refresh();
+  await history.loadOlder();
+  await history.loadOlder();
+  expect(history.errors).toEqual(["会话记录来源已变化，请重新加载。"]);
+  expect(history.page()?.items[0]?.text).toBe("current");
+  expect(reads).toEqual([undefined, 2]);
+  history.dispose();
 });
 

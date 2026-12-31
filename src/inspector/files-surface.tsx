@@ -1,10 +1,9 @@
-import { cleanup, computed, effect, Image, linkedSignal, Scroll, signal, Text, View } from "nsh";
-import { Button, Collapsible, Editor, TextView } from "nsh/base";
+import { cleanup, computed, Image, linkedSignal, Scroll, Text, View } from "nsh";
+import { Button, Editor, TextView, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { Icon } from "../design/icons";
 import { ICON_BUTTON, IconButton, ROW } from "../design/controls";
 import { openImageLightbox } from "../design/image-lightbox-state";
 import { isImageFile, type InspectorPreview } from "./controller";
-import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
 import { CopyButton } from "../conversation/timeline/code-block";
 import { listDirectory, openLocalImage, type DirectoryPage, type FileEntryView, type Project } from "../workbench";
 import { Hint } from "../design/hint";
@@ -46,117 +45,106 @@ function fileBasename(path: string) {
   return path.split("/").at(-1) ?? path;
 }
 
-interface TreeBranchProps {
-  projectId: string;
-  entry: FileEntryView;
-  refreshTick: () => number;
-  depth: number;
-  onSelectFile(path: string): void;
+// Directory entries have project-relative IDs. The leading slash reserves a separate
+// namespace for non-interactive rows, which the native tree skips during navigation.
+function notice(kind: string, parent: string, label: string): TreeItem {
+  return { id: `/${kind}/${parent}`, label, disabled: true };
 }
 
-function FileTreeNode(props: TreeBranchProps) {
-  if (!props.entry.directory) {
-    return (
-      <Button
-        testID={`inspector-file-${props.entry.path}`}
-        class={`${ROW} min-h-7 w-full gap-1.5`}
-        style={{ paddingLeft: 8 + props.depth * 14 }}
-        tooltip={<Hint text={props.entry.link ? `${props.entry.path} (${translate("inspector.files.symbolicLink")})` : props.entry.path} />}
-        disabled={props.entry.link}
-        onPress={() => props.onSelectFile(props.entry.path)}
-      >
-        <Icon name={props.entry.link ? "link" : isImageFile(props.entry.path) ? "image" : "file"} size={14} class="shrink-0 text-muted-foreground" />
-        <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{props.entry.name}</Text>
-      </Button>
-    );
-  }
+function createFileTree(p: InspectorFilesProps, truncated: () => string) {
+  type Branch = DirectoryPage | Error | { loading: true; previous: DirectoryPage | null };
+  const projectId = computed(() => p.project()?.id);
+  // Virtual rows and previews can unmount without discarding the current directory.
+  const root = computed(() => ({ projectId: projectId(), page: p.directory() }));
+  const expanded = linkedSignal<string[]>(() => { root(); return []; });
+  const branches = linkedSignal(() => { root(); return new Map<string, Branch>(); });
+  let disposed = false;
+  cleanup(() => { disposed = true; });
 
-  const open = signal(false);
-  const children = signal<FileEntryView[]>([]);
-  const loading = signal(false);
-  const error = signal("");
-  let loadedTick = -1;
-  let reqId = 0;
-
-  const load = async () => {
-    const id = ++reqId;
-    loading.set(true);
-    error.set("");
-    try {
-      const page = await listDirectory(props.projectId, props.entry.path);
-      if (id === reqId) {
-        children.set(page.entries);
-        loadedTick = props.refreshTick();
+  const tree = computed(() => {
+    const entries = new Map<string, FileEntryView>();
+    const children = branches();
+    function items(page: DirectoryPage, parent = page.path): TreeItem[] {
+      const rows: TreeItem[] = [];
+      const prefix = parent ? parent + "/" : "";
+      for (const entry of page.entries) {
+        const { name, path, directory, link } = entry;
+        if (!name || name === "." || name === ".." || /[\\/\0]|^[a-z]:/i.test(name)) continue;
+        if (path !== prefix + name || entries.has(path)) continue;
+        entries.set(path, entry);
+        const row: TreeItem = { id: path, label: name, expandable: directory && !link, disabled: link };
+        const branch = children.get(path);
+        if (branch instanceof Error) row.children = [notice("error", path, branch.message)];
+        else if (branch && "loading" in branch) {
+          row.children = branch.previous ? items(branch.previous, path) : [];
+          row.children.push(notice("loading", path, translate("inspector.files.reading")));
+        } else if (branch) row.children = items(branch, path);
+        rows.push(row);
       }
-    } catch (reason) {
-      if (id === reqId) error.set(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (id === reqId) loading.set(false);
+      if (page.truncated) rows.push(notice("truncated", parent, truncated()));
+      if (!rows.length && page !== root().page) rows.push(notice("empty", parent, translate("inspector.files.emptyFolder")));
+      return rows;
     }
-  };
-
-  effect(() => {
-    const tick = props.refreshTick();
-    if (open() && tick !== loadedTick) {
-      queueMicrotask(() => { void load(); });
-    }
+    const page = p.directory();
+    return { items: page ? items(page) : [], entries };
   });
 
-  cleanup(() => { reqId += 1; });
+  const load = async (id: string, refresh = false) => {
+    const scope = root();
+    const entry = tree().entries.get(id);
+    const cached = branches().get(id);
+    if (!scope.projectId || !entry?.directory || entry.link || (cached && "loading" in cached)) return;
+    if (!refresh && cached && !(cached instanceof Error)) return;
+    const previous = cached && !(cached instanceof Error) ? cached : null;
+    branches.update((current) => new Map(current).set(id, { loading: true, previous }));
+    let result: DirectoryPage | Error;
+    try {
+      result = await listDirectory(scope.projectId, entry.path);
+    } catch (reason) {
+      result = reason instanceof Error ? reason : new Error(String(reason));
+    }
+    if (disposed || scope !== root()) return;
+    branches.update((current) => new Map(current).set(id, result));
+  };
+  const expand = ({ id }: { id: string }) => load(id);
+  const refresh = () => {
+    for (const id of expanded()) void load(id, true);
+  };
+  const open = ({ id }: { id: string }) => {
+    const project = projectId();
+    const entry = tree().entries.get(id);
+    if (project && entry && !entry.directory && !entry.link && !p.preview()) p.onOpenFile(project, entry.path);
+  };
+  // The second click reports both events; let the single-click preview win over onAction.
+  let doublePressAction = "";
+  const press = ({ id, clicks }: { id: string; clicks: number }) => {
+    doublePressAction = clicks === 2 ? id : "";
+    if (clicks < 2) open({ id });
+  };
+  const action = ({ id }: { id: string }) => {
+    if (doublePressAction === id) { doublePressAction = ""; return; }
+    open({ id });
+  };
+  return { items: () => tree().items, expanded, expand, press, action, refresh };
+}
 
-  return (
-    <Collapsible
-      open={open()}
-      reveal
-      revealSpring={COLLAPSIBLE_SPRING}
-      content={
-        <View class="gap-0.5">
-          {loading() && children().length === 0 && (
-            <View class="flex-row items-center gap-1.5 py-1" style={{ paddingLeft: 24 + props.depth * 14 }}>
-              <Icon name="loader" size={12} class="animate-spin text-muted-foreground" />
-              <Text class="text-[11px] text-muted-foreground">{translate("inspector.files.reading")}</Text>
-            </View>
-          )}
-          {!!error() && (
-            <Text class="py-1 text-[11px] text-destructive" style={{ paddingLeft: 24 + props.depth * 14 }}>
-              {error()}
-            </Text>
-          )}
-          {!loading() && !error() && children().length === 0 && (
-            <Text class="py-1 text-[11px] text-muted-foreground" style={{ paddingLeft: 24 + props.depth * 14 }}>
-              {translate("inspector.files.emptyFolder")}
-            </Text>
-          )}
-          <Each of={children()} key={(child) => child.path}>
-            {(child) => (
-              <FileTreeNode
-                projectId={props.projectId}
-                entry={child()}
-                refreshTick={props.refreshTick}
-                depth={props.depth + 1}
-                onSelectFile={props.onSelectFile}
-              />
-            )}
-          </Each>
-        </View>
-      }
-    >
-      <Button
-        testID={`inspector-file-${props.entry.path}`}
-        class={`${ROW} min-h-7 w-full gap-1.5`}
-        style={{ paddingLeft: 4 + props.depth * 14 }}
-        tooltip={<Hint text={props.entry.path} />}
-        accessibilityState={{ expanded: open() }}
-        onPress={() => open.set(!open())}
-      >
-        <View style={chevronStyle(open())} class="h-3.5 w-3.5 shrink-0 items-center justify-center">
-          <Icon name="chevronRight" size={12} class="text-muted-foreground" />
-        </View>
-        <Icon name={open() ? "folderOpen" : "folder"} size={14} class="shrink-0 text-muted-foreground" />
-        <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{props.entry.name}</Text>
-      </Button>
-    </Collapsible>
-  );
+function renderFileRow({ id, label, folder, depth, disabled }: TreeEntry) {
+  if (id.startsWith("/")) {
+    return <View class="min-h-7 min-w-0 flex-row items-center gap-1.5" style={{ paddingLeft: 8 + depth * 14 }}>
+      {id.startsWith("/loading/") && <Icon name="loader" size={12} class="animate-spin text-muted-foreground" />}
+      <Text class={"min-w-0 flex-1 text-[11px] " + (id.startsWith("/error/") ? "text-destructive" : "text-muted-foreground")}>{label}</Text>
+    </View>;
+  }
+  return <View testID={`inspector-file-${id}`} class="h-7 min-w-0 w-full flex-row items-center gap-1.5 pr-2"
+    style={{ paddingLeft: (folder ? 4 : 8) + depth * 14 }}
+    tooltip={<Hint text={disabled ? `${id} (${translate("inspector.files.symbolicLink")})` : id} />}>
+    {folder ? <>
+      <Icon name="chevronRight" size={12} class="text-muted-foreground group-aria-expanded:rotate-90" />
+      <Icon name="folder" size={14} class="text-muted-foreground group-aria-expanded:hidden" />
+      <Icon name="folderOpen" size={14} class="hidden text-muted-foreground group-aria-expanded:flex" />
+    </> : <Icon name={disabled ? "link" : isImageFile(id) ? "image" : "file"} size={14} class="text-muted-foreground" />}
+    <Text class="min-w-0 flex-1 line-clamp-1 text-xs">{label}</Text>
+  </View>;
 }
 
 export function FilesSurface(props: { inspector: InspectorFilesProps; language?: () => Language }) {
@@ -169,7 +157,7 @@ export function FilesSurface(props: { inspector: InspectorFilesProps; language?:
     previewLine();
     return false;
   });
-  const refreshTick = signal(0);
+  const tree = createFileTree(p, () => t().directoryTruncated);
   const file = () => p.preview()?.file;
   const image = () => p.preview()?.image;
   const markdown = () => file()?.kind === "text" && isMarkdownFile(file()!.path);
@@ -178,20 +166,17 @@ export function FilesSurface(props: { inspector: InspectorFilesProps; language?:
   const refresh = () => {
     const project = p.project();
     if (!project) return;
-    refreshTick.update((n) => n + 1);
     const preview = p.preview();
-    if (preview) p.onOpenFile(project.id, preview.path, preview.line);
-    else openDirectory(project.id, directoryPath());
+    if (preview) {
+      tree.refresh();
+      p.onOpenFile(project.id, preview.path, preview.line);
+    } else openDirectory(project.id, directoryPath());
   };
   const goParent = () => {
     const project = p.project();
     if (!project) return;
     const path = directoryPath();
     openDirectory(project.id, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
-  };
-  const selectFilePath = (path: string) => {
-    const project = p.project();
-    if (project) p.onOpenFile(project.id, path);
   };
   const activeFilePath = () => p.preview()?.path ?? "";
 
@@ -316,28 +301,19 @@ export function FilesSurface(props: { inspector: InspectorFilesProps; language?:
           )}
         </View>
       ) : (
-        <Scroll testID="inspector-file-list" class="min-h-0 min-w-0 flex-1" contentClass="grow gap-0.5 p-2">
-          <Each of={p.directory()?.entries ?? []} key={(entry) => entry.path}>
-            {(entry) => (
-              <FileTreeNode
-                projectId={p.project()!.id}
-                entry={entry()}
-                refreshTick={refreshTick}
-                depth={0}
-                onSelectFile={selectFilePath}
-              />
-            )}
-          </Each>
-          {p.directory() && p.directory()!.entries.length === 0 && (
-            <View class="min-h-full items-center justify-center p-5">
-              <View class="max-w-[260px] items-center gap-3">
-                <Icon name="folderOpen" size={24} class="text-muted-foreground" />
-                <Text class="text-center text-xs leading-5 text-muted-foreground">{t().emptyDirectory}</Text>
-              </View>
+        <Tree testID="inspector-file-list" class="min-h-0 min-w-0 flex-1" listClass="gap-0.5 p-2"
+          accessibilityLabel={directoryPath() || p.project()?.name}
+          itemClass="group rounded-md hover:bg-hover selected:bg-accent focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-50"
+          items={tree.items()} renderItem={renderFileRow} reveal
+          expanded={tree.expanded()} onExpandedChange={({ expanded }) => tree.expanded.set(expanded)} onExpand={tree.expand}
+          onItemPress={tree.press} onAction={tree.action}
+          empty={p.directory() && <View class="min-h-full items-center justify-center p-5">
+            <View class="max-w-[260px] items-center gap-3">
+              <Icon name="folderOpen" size={24} class="text-muted-foreground" />
+              <Text class="text-center text-xs leading-5 text-muted-foreground">{t().emptyDirectory}</Text>
             </View>
-          )}
-          {p.directory()?.truncated && <Text class="px-2 py-2 text-xs text-muted-foreground">{t().directoryTruncated}</Text>}
-        </Scroll>
+          </View>}
+        />
       )}
     </>}
   </View>;

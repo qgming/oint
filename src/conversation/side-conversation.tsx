@@ -13,7 +13,7 @@ import { ApprovalPanel } from "./approval-panel";
 import { ConversationComposer, type ConversationComposerProps } from "./conversation-composer";
 import { createConversationRows, displayedSessionError, type ConversationRow } from "./conversation-rows";
 import { ConversationMessageRow } from "./message-row";
-import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "./message-window";
+import { createMessageHistory } from "./message-history";
 
 interface SideConversationProps {
   session: Session;
@@ -31,81 +31,40 @@ type SideDraft = Pick<ReturnType<typeof createWorkspaceComposer>, "drafts" | "at
 };
 const savedDrafts = new Map<string, SideDraft>();
 
-function createSideHistory(id: string) {
-  const page = signal<MessageWindow | null>(null);
+function createSideHistory(id: string, onLatest: (isCurrent: () => boolean) => void) {
   const loadError = signal("");
-  const olderLoading = signal(false);
   let runtimeId: string | undefined;
-  let version = 0;
   let disposed = false;
-  let refreshTask: Promise<void> | undefined;
-  let refreshAgain = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const invalidate = () => { version++; olderLoading.set(false); };
-  const load = async (before?: number) => {
-    const token = version;
-    const read = async (cursor?: number) => {
-      if (disposed || token !== version) throw new Error(t("workspace.error.historyChanged"));
-      const next = await messages(id, cursor);
-      if (disposed || token !== version || next.sessionId !== id || next.runtimeId !== runtimeId) {
-        throw new Error(t("workspace.error.historyChanged"));
-      }
-      return next;
-    };
-    try {
-      let next = await read(before);
-      const current = page();
-      if (before == null) {
-        next = await fillLatestGap(next, current, read);
-        next = await refreshCachedActivity(next, current, read);
-      }
-      if (disposed || token !== version) return;
-      const visible = page();
-      if (before == null) page.set(latestWindow(next, visible));
-      else if (visible?.nextBefore === before) page.set(olderWindow(visible, next));
+  const history = createMessageHistory({
+    sessionId: () => id, runtimeId: () => runtimeId, read: messages,
+    onError: (reason) => loadError.set(reason instanceof Error ? reason.message : String(reason)),
+    onLoaded: (older, isCurrent) => {
       loadError.set("");
-    } catch (reason) {
-      if (!disposed && token === version) loadError.set(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (!disposed && token === version && before != null) olderLoading.set(false);
-    }
-  };
+      if (!older) onLatest(isCurrent);
+    },
+    onActivityDue: () => { void refresh(); },
+  });
   const refresh = (): Promise<void> => {
     if (disposed) return Promise.reject(new Error(t("conversation.collaboration.sessionChanged")));
     if (timer != null) { clearTimeout(timer); timer = undefined; }
-    if (refreshTask) { refreshAgain = true; return refreshTask; }
-    refreshTask = (async () => {
-      do {
-        refreshAgain = false;
-        await load();
-      } while (refreshAgain && !disposed);
-      refreshTask = undefined;
-    })();
-    return refreshTask;
-  };
-  const loadOlder = () => {
-    const before = page()?.nextBefore;
-    if (disposed || before == null || olderLoading()) return;
-    olderLoading.set(true);
-    void load(before);
+    return history.refresh();
   };
   const stop = watch((stamp) => {
     if (stamp.runtimeId !== runtimeId) {
       runtimeId = stamp.runtimeId;
-      version++;
+      history.invalidate();
       queueMicrotask(() => {
-        if (disposed) return;
-        page.set(null);
-        olderLoading.set(false);
+        if (disposed || stamp.runtimeId !== runtimeId) return;
+        history.page.set(null);
         void refresh();
       });
     } else if (timer == null) {
       timer = setTimeout(() => { timer = undefined; if (!disposed) void refresh(); }, 120);
     }
   }, { sessionId: id });
-  cleanup(() => { disposed = true; stop(); clearTimeout(timer); });
-  return { page, loadError, refresh, invalidate, loadOlder, olderLoading };
+  cleanup(() => { disposed = true; stop(); clearTimeout(timer); history.dispose(); });
+  return { ...history, loadError, refresh };
 }
 
 export function SideConversation(props: SideConversationProps) {
@@ -118,10 +77,15 @@ export function SideConversation(props: SideConversationProps) {
 
 function SideSession(props: { session: Session; owner: SideConversationProps }) {
   const id = props.session.id;
-  const history = createSideHistory(id);
+  const history = createSideHistory(id, (isCurrent) => {
+    if (!scrollPending || !page()?.items.length) return;
+    scrollPending = false;
+    setTimeout(() => { if (isCurrent()) scrollLatest(); }, 0);
+  });
   const { page, refresh } = history;
   const session = linkedSignal(() => props.session);
-  const active = () => !!page()?.activeTurnId;
+  const activeTurnId = computed(() => page()?.activeTurnId);
+  const active = computed(() => !!activeTurnId());
   const selected = computed(() => ({ ...session(), status: active() ? "running" : "idle" }));
   const busy = signal(false);
   const configuring = signal(false);
@@ -202,18 +166,15 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
     finally { if (!disposed) configuring.set(false); }
   };
   const buildRows = createConversationRows();
-  const rows = computed(() => buildRows(page()?.items ?? [], page()?.activeTurnId, page()?.collaborationState, id));
+  const messageItems = computed(() => page()?.items ?? []);
+  const collaboration = computed(() => page()?.collaborationState);
+  const rows = computed(() => buildRows(messageItems(), activeTurnId(), collaboration(), id));
   const snapshot = createKeyedListSource<ConversationRow>((row) => row.key);
   const items = computed(() => snapshot(rows()));
   const composerError = () => {
     const current = page();
     return error() || history.loadError() || (current?.error && !displayedSessionError(current, rows()) ? current.error : "");
   };
-  effect(() => {
-    if (!page()?.items.length || !scrollPending) return;
-    scrollPending = false;
-    setTimeout(() => { if (!disposed) scrollLatest(); }, 0);
-  });
 
   return (
     <View testID="side-conversation" class="min-h-0 min-w-0 flex-1">
@@ -233,7 +194,7 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
             </Text>}
           </View>}>
           {(row) => <ConversationMessageRow embedded row={row().value()} sessionId={id} projectId={props.owner.project?.id ?? session().projectId}
-            projectPath={props.owner.project?.path} collaboration={page()?.collaborationState} onInspectAgent={props.owner.onInspectAgent} />}
+            projectPath={props.owner.project?.path} collaboration={collaboration()} onInspectAgent={props.owner.onInspectAgent} />}
         </List>
         {!following() && !!rows().length && <Button testID="side-session-latest" accessibilityLabel={t("conversation.scrollLatest")}
           class={`h-8 w-8 absolute bottom-3 left-1/2 -translate-x-1/2 items-center justify-center rounded-full border border-border bg-popover shadow-sm hover:bg-hover ${FOCUS}`}
