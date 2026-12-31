@@ -189,6 +189,7 @@ interface TaskDetailProps extends TaskActions {
   task: BoardTask;
   onOpenConversation(): void;
   onInitGit(): Promise<void>;
+  onEditTask(): void;
   onDeleteTask(): void;
 }
 
@@ -206,14 +207,6 @@ function TaskProperty(props: { icon: IconName; label: string; value: string; mon
 }
 
 export function ProjectBoardDetail(props: TaskDetailProps) {
-  return <Each of={[props.task]} key={(task) => task.id}>
-    {(task) => <TaskContent task={task()} board={props.board} catalog={props.catalog} onAction={props.onAction}
-      onOpenConversation={props.onOpenConversation} onInitGit={props.onInitGit} onDeleteTask={props.onDeleteTask} />}
-  </Each>;
-}
-
-function TaskContent(props: TaskDetailProps) {
-  const editing = signal(false);
   const busy = signal(false);
   const error = signal("");
   const lane = () => props.board.lanes.find((item) => item.id === props.task.statusId);
@@ -259,7 +252,7 @@ function TaskContent(props: TaskDetailProps) {
           <View class="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: current().color }} />
           <Text class="min-w-0 flex-1 truncate text-xs">{laneLabel(current())}</Text>
         </View>}</If>
-        <IconButton testID="project-task-edit" icon="pencil" label={t("projectBoard.task.edit")} disabled={busy() || locked()} onPress={() => editing.set(true)} />
+        <IconButton testID="project-task-edit" icon="pencil" label={t("projectBoard.task.edit")} disabled={busy() || locked()} onPress={props.onEditTask} />
         <IconButton testID="project-task-delete" icon="trash" label={t("projectBoard.task.delete")} disabled={busy() || status() === "merging" || status() === "verifying"} onPress={props.onDeleteTask} />
       </View>
       <View selectable><Text role="header" class="text-base font-semibold leading-6">{props.task.title}</Text></View>
@@ -324,7 +317,5 @@ function TaskContent(props: TaskDetailProps) {
         </View>}
       </Each>
     </View>
-    <ProjectTaskDialog board={props.board} task={props.task} catalog={props.catalog} statusId={props.task.statusId}
-      open={editing} onAction={props.onAction} onClose={() => editing.set(false)} />
   </Scroll>;
 }

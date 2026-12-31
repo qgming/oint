@@ -19,7 +19,7 @@ import {
   gitInitRepository, openBoardConversation, openProjectFolder, projectBoard, projectBoardAction,
   type AgentCatalog, type BoardAction, type Project, type ProjectBoard, type Session,
 } from "../workbench";
-import { activeRun, completionLabel, ProjectBoardDetail } from "./project-board-detail";
+import { activeRun, completionLabel, ProjectBoardDetail, ProjectTaskDialog } from "./project-board-detail";
 import { ProjectBoardView } from "./project-board-view";
 
 const PANEL_CHOICES = ["chat", "task", "git", "files"] as const;
@@ -54,6 +54,9 @@ export function createProjectBoardPage(options: BoardOptions) {
   const panelView = signal<PanelSurface | "menu">("menu");
   const taskId = signal("");
   const task = computed(() => board()?.tasks.find((item) => item.id === taskId()));
+  // Keep the original edit baseline outside the live card and inspector. A
+  // refresh can replace either while the user is still composing a patch.
+  const editing = signal<ReturnType<typeof task>>();
   const chat = signal<ChatTarget>();
   const renderedSession = signal<{ target: ChatTarget; id: string }>();
   const panelVisible = () => options.active() && panelOpen();
@@ -96,7 +99,7 @@ export function createProjectBoardPage(options: BoardOptions) {
   });
   const back = () => showPanel(panelView() === "task" && chat()?.taskId ? "task" : "menu");
   const onKeyDown = (event: KeyEvent) => {
-    if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && !confirmation()) closePanel();
+    if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && !confirmation() && !editing()) closePanel();
   };
   const clearSelection = () => {
     request++;
@@ -104,6 +107,7 @@ export function createProjectBoardPage(options: BoardOptions) {
     panelView.set("menu");
     chat.set(undefined);
     taskId.set("");
+    editing.set(undefined);
     taskScope.set(false);
     loaded.set(undefined);
     loadError.set("");
@@ -129,6 +133,7 @@ export function createProjectBoardPage(options: BoardOptions) {
       });
     }
     if (!previous || !sameRecord(previous, result)) loaded.set(result);
+    if (editing() && !task()) editing.set(undefined);
     loadError.set("");
   });
   let reading = false;
@@ -265,7 +270,7 @@ export function createProjectBoardPage(options: BoardOptions) {
   };
   return {
     ...options, project, selectProject, board, boardAgent, loadError, refresh, task, taskScope, worktree, scope, chatProject,
-    viewedTaskId, viewedSessionId, renderedSession,
+    viewedTaskId, viewedSessionId, renderedSession, editing,
     panelOpen, panelView, togglePanel, closePanel, openSurface, back, onKeyDown, openTask, openChat, startChat, chat, onAction, onInitGit, deleteTask, confirmation,
   };
 }
@@ -351,6 +356,8 @@ export function ProjectBoardPage(props: { page: Page; sidebarOpen: boolean; show
       </Each>
     </>}
     <If when={page.confirmation()}>{(dialog) => <BoardConfirmation page={page} dialog={dialog()} />}</If>
+    <If when={page.editing()}>{(initial) => <ProjectTaskDialog board={page.board()!} task={initial()} catalog={page.catalog()}
+      statusId={initial().statusId} open={() => true} onAction={page.onAction} onClose={() => page.editing.set(undefined)} />}</If>
   </View>;
 }
 
@@ -466,8 +473,8 @@ export function ProjectBoardPanel(props: { page: Page; chatNotice?: SessionNotic
       : page.chat() ? <ConversationFiles.Provider value={conversationFiles}>
         <Each of={[page.chat()!]}>{(target) => <BoardConversation page={page} target={target()} />}</Each>
       </ConversationFiles.Provider>
-      : <If when={page.task()}>{(task) => <ProjectBoardDetail board={page.board()!} task={task()} catalog={page.catalog()}
-        onAction={page.onAction} onInitGit={page.onInitGit} onOpenConversation={() => page.startChat(task().id)} onDeleteTask={page.deleteTask} />}</If>}
+      : <Each of={page.task() ? [page.task()!] : []} key={(task) => task.id}>{(task) => <ProjectBoardDetail board={page.board()!} task={task()} catalog={page.catalog()}
+        onAction={page.onAction} onInitGit={page.onInitGit} onOpenConversation={() => page.startChat(task().id)} onEditTask={() => page.editing.set(task())} onDeleteTask={page.deleteTask} />}</Each>}
     </>}
   </View>;
 }
