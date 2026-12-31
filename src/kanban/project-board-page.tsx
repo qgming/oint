@@ -9,6 +9,7 @@ import { Icon, ProjectIcon } from "../design/icons";
 import { ModalDialog } from "../design/modal-dialog";
 import { StatusDot } from "../design/status-dot";
 import { t } from "../i18n";
+import { reuseRows, sameItems, sameRecord } from "../records";
 import { createInspector } from "../inspector/controller";
 import { InspectorEmptyState } from "../inspector/empty-state";
 import { FilesSurface } from "../inspector/files-surface";
@@ -34,7 +35,6 @@ interface BoardOptions {
   catalog(): AgentCatalog;
   projectId(): string;
   selectProject(id: string): void;
-  revision(): number | string;
   watchProjectBoard(projectId: () => string | undefined, listener: (stamp: import("../workbench").ChangeStamp) => void): () => void;
   onWillTogglePanel?(open: boolean): void;
   onAddProject?(): void;
@@ -118,16 +118,39 @@ export function createProjectBoardPage(options: BoardOptions) {
       options.selectProject(id);
     });
   };
-  const refresh = async () => {
-    const id = projectId();
-    if (!id) return;
-    const token = ++request;
-    try {
-      const result = await projectBoard(id);
-      if (token === request && projectId() === id) batch(() => { loaded.set(result); loadError.set(""); });
-    } catch (reason) {
-      if (token === request && projectId() === id) loadError.set(message(reason));
+  const accept = (result: ProjectBoard) => batch(() => {
+    const previous = untracked(board);
+    if (previous?.projectId === result.projectId) {
+      result.lanes = reuseRows(previous.lanes, result.lanes, (lane) => lane.id);
+      result.tasks = reuseRows(previous.tasks, result.tasks, (task) => task.id, (saved, next) => {
+        if (sameItems(saved.tags, next.tags)) next.tags = saved.tags;
+        next.activities = reuseRows(saved.activities, next.activities, (entry) => entry.id);
+        return sameRecord(saved, next);
+      });
     }
+    if (!previous || !sameRecord(previous, result)) loaded.set(result);
+    loadError.set("");
+  });
+  let reading = false;
+  let pending = false;
+  const refresh = async () => {
+    pending = true;
+    if (reading) return;
+    reading = true;
+    try {
+      while (pending && !disposed && options.active()) {
+        pending = false;
+        const id = projectId();
+        if (!id) break;
+        const token = ++request;
+        try {
+          const result = await projectBoard(id);
+          if (!disposed && token === request && projectId() === id) accept(result);
+        } catch (reason) {
+          if (!disposed && token === request && projectId() === id) loadError.set(message(reason));
+        }
+      }
+    } finally { reading = false; }
   };
   effect(() => options.watchProjectBoard(projectId, () => {
     if (options.active()) void refresh();
@@ -158,7 +181,8 @@ export function createProjectBoardPage(options: BoardOptions) {
     const result = await projectBoardAction(id, input);
     if (!disposed && id === projectId()) {
       request++;
-      batch(() => { loaded.set(result); loadError.set(""); });
+      accept(result);
+      if (reading) pending = true;
     }
     return result;
   };
@@ -167,7 +191,7 @@ export function createProjectBoardPage(options: BoardOptions) {
     const current = board();
     const selected = current?.tasks.find((item) => item.id === input.taskId);
     if (!current || !selected) throw new Error(t("boardPage.noTask"));
-    if (activeRun(selected.runStatus)) throw new Error(t("boardPage.waitOrStop"));
+    if (selected.verification || activeRun(selected.runStatus)) throw new Error(t("boardPage.waitOrStop"));
     if (selected.runStatus === "merging") throw new Error(t("boardPage.merging"));
     return new Promise<ProjectBoard>((resolve) => {
       confirmation.set({
@@ -357,6 +381,7 @@ function BoardConversation(props: { page: Page; target: ChatTarget }) {
     </Button>}
   </InspectorEmptyState>}>
     {(current) => <SideConversation session={current()} catalog={page.catalog()} project={page.chatProject()} onEscape={page.closePanel}
+      readOnly={!!target.taskId && !!page.task()?.verification}
       onOpenFiles={() => page.openSurface("files")} onOpenGit={() => page.openSurface("git")} />}
   </If>;
 }

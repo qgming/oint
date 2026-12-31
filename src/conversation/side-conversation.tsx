@@ -23,6 +23,7 @@ interface SideConversationProps {
   onOpenGit(projectId: string): void;
   onInspectAgent?(id: string): void;
   readonlyPermission?: boolean;
+  readOnly?: boolean;
   onEscape?(): void;
 }
 
@@ -107,7 +108,7 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
       runtimeId: page()?.runtimeId ?? "", sequence: page()?.sequence ?? 0, workspaceSequence: 0, revision: 0,
       projects: props.owner.project ? [props.owner.project] : [], sessions: [selected()], collaboration: [],
     }),
-    selectedSession: () => disposed ? "" : id, selected, page, busy, configurationBusy: configuring,
+    selectedSession: () => disposed || props.owner.readOnly ? "" : id, selected, page, busy, configurationBusy: configuring,
     error, disposed: () => disposed, refresh, showError, message: t,
     materializeHomeSession: async () => session(),
     invalidateMessages: history.invalidate,
@@ -201,12 +202,14 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
           onPress={scrollLatest}><Icon name="arrowDown" size={15} /></Button>}
       </View>
       {!!history.loadError() && <Button class={QUIET_BUTTON} onPress={() => { void refresh(); }}>{t("conversation.model.retry")}</Button>}
-      {!!page()?.approvals.length && <ApprovalPanel backend={session().backend} approvals={page()!.approvals}
+      {!props.owner.readOnly && !!page()?.approvals.length && <ApprovalPanel backend={session().backend} approvals={page()!.approvals}
         disabled={busy() || session().archived} onAnswer={(request, answer) => {
           const pending = page()?.approvals.some((entry) => entry.id === request.id && entry.sessionId === request.sessionId && entry.turnId === request.turnId);
           if (pending) void act(() => answerApproval(request.sessionId, request.id, request.turnId, answer));
         }} />}
-      <ConversationComposer compact onEscape={props.owner.onEscape} readonlyPermission={props.owner.readonlyPermission}
+      {props.owner.readOnly ? <Text testID="side-session-readonly" class="border-t border-border px-4 py-3 text-xs text-muted-foreground">
+        {composerError() || t("projectBoard.task.readOnly")}
+      </Text> : <ConversationComposer compact onEscape={props.owner.onEscape} readonlyPermission={props.owner.readonlyPermission}
         session={session()} project={props.owner.project} page={page()} catalog={props.owner.catalog}
         value={composer.draft()} attachments={composer.attachments()} pickingAttachments={composer.pickingAttachments()}
         sending={busy() || !restored()} active={active()} configuring={configuring() || !page()} error={composerError()}
@@ -217,7 +220,7 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
         onSend={() => { void act(composer.send); }} onCancel={() => { void act(composer.cancelActiveTurn); }}
         onQueue={composer.queueMessage} onEditQueued={composer.editQueued} onRemoveQueued={composer.removeQueued}
         onRetryQueued={composer.retryQueued} onSendQueuedNow={composer.sendQueuedNow} onResumeQueued={composer.resumeQueued}
-        onConfigure={configure} />
+        onConfigure={configure} />}
     </View>
   );
 }

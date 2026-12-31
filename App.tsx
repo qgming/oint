@@ -114,7 +114,6 @@ function App() {
     catalog,
     projectId: boardProjectId,
     selectProject: selectBoardProject,
-    revision: () => JSON.stringify([state().runtimeId, state().workspaceSequence]),
     watchProjectBoard: (projectId, listener) => watch(listener, { projectId: () => projectId() ?? "" }, false),
     onWillTogglePanel: (open) => boardAnimator.prepare(open),
     onAddProject: () => { void addProjectFromPicker(); },

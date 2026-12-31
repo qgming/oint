@@ -309,10 +309,14 @@ export function fakeWorkbench() {
           id: `task-${nextId++}`, number: Math.max(0, ...board.tasks.map((item) => item.number)) + 1,
           statusId: input.statusId ?? "backlog", title: input.title, description: input.description ?? "",
           priority: input.priority ?? "none", agent: input.agent ?? model.catalog.defaultBackend,
-          deadline: input.deadline ?? "", tags: input.tags ?? [], sessionId: null, runStatus: "idle", runMessage: "",
+          verification: input.verification ?? "", deadline: input.deadline ?? "", tags: input.tags ?? [], sessionId: null, runStatus: input.verification ? "queued" : "idle", runMessage: "",
           worktreePath: "", targetBranch: "", mergedCommit: "",
           activities: [{ id: `activity-${nextId++}`, kind: "created", message: "Task created", at: Date.now() }],
         } satisfies BoardTask);
+        break;
+      case "run_verified":
+        task!.verification = input.verification;
+        task!.runStatus = "queued";
         break;
       case "update_task": {
         const { action: _action, taskId: _taskId, ...patch } = input;

@@ -76,14 +76,7 @@ export type SessionPage = Omit<NativeSessionPage, "items" | "dirtySequences"> & 
   items: Message[];
   dirtySequences?: DirtySequenceView[];
 };
-export type ChangeStamp = NativeChangeStamp & {
-  preferenceSequence: number;
-  sessionChangeOverflowSequence: number;
-  sessionContentOverflowSequence: number;
-  projectBoardOverflowSequence: number;
-  sessionContentSequences: { sessionId: string; sequence: number }[];
-  projectBoardSequences: { projectId: string; sequence: number }[];
-};
+export type ChangeStamp = NativeChangeStamp;
 export type Preferences = PreferenceView[];
 export type PersistentCheckpoint = PersistentCheckpointView;
 export type PersistentStatus = PersistentStatusView;
@@ -96,7 +89,8 @@ export type BoardTask = BoardTaskView;
 export type BoardActivity = BoardActivityView;
 type BoardTaskFields = Partial<Pick<BoardTask, "title" | "description" | "statusId" | "priority" | "agent" | "deadline" | "tags">>;
 export type BoardAction =
-  | ({ action: "create_task"; title: string } & BoardTaskFields)
+  | ({ action: "create_task"; title: string; verification?: string } & BoardTaskFields)
+  | { action: "run_verified"; taskId: string; verification: string }
   | ({ action: "update_task"; taskId: string } & BoardTaskFields)
   | { action: "move_task"; taskId: string; statusId: string; beforeTaskId?: string }
   | { action: "delete_task"; taskId: string; confirmed?: boolean }
