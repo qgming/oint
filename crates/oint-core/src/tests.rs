@@ -764,14 +764,14 @@ fn metadata_and_preferences_reject_invalid_or_unbounded_input() {
 }
 
 #[test]
-fn previous_schema_is_rejected_without_changing_database() {
+fn future_schema_is_rejected_without_changing_database() {
     let directory = TempDir::new();
     let database = directory.0.join(DB_FILE);
     let connection = Connection::open(&database).unwrap();
     connection
         .execute_batch(
             "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-         INSERT INTO meta(key, value) VALUES ('schema_version', '7');
+         INSERT INTO meta(key, value) VALUES ('schema_version', '999');
          CREATE TABLE existing_data(value TEXT NOT NULL);
          INSERT INTO existing_data(value) VALUES ('keep this data');",
         )
@@ -779,7 +779,7 @@ fn previous_schema_is_rejected_without_changing_database() {
     drop(connection);
     let original = fs::read(&database).unwrap();
     assert!(
-        matches!(Workbench::open(&directory.0), Err(Error::SchemaMismatch { expected: SCHEMA_VERSION, found }) if found == "7")
+        matches!(Workbench::open(&directory.0), Err(Error::SchemaMismatch { expected: SCHEMA_VERSION, found }) if found == "999")
     );
     assert_eq!(fs::read(&database).unwrap(), original);
     let connection = Connection::open(&database).unwrap();

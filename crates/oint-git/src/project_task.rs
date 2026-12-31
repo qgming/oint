@@ -11,7 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod candidate;
 mod review;
+pub use candidate::{publish_candidate, snapshot_candidate};
 pub use review::TaskReview;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -411,6 +413,8 @@ pub fn remove(data_dir: &Path, workspace: &TaskWorkspace, discard: bool) -> Resu
 mod tests {
     use super::*;
     use std::fs;
+
+    mod candidate;
 
     struct Repo {
         project: PathBuf,

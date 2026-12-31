@@ -55,6 +55,7 @@ pub struct BoardTask {
     pub session_id: Option<String>,
     pub run_status: String,
     pub run_message: String,
+    pub verification: String,
     pub worktree_path: String,
     pub target_branch: String,
     pub merged_commit: String,
@@ -91,6 +92,7 @@ pub struct ProjectBoardTaskPatch<'a> {
 #[derive(Debug, Clone)]
 pub enum ProjectBoardAction<'a> {
     CreateTask(ProjectBoardTaskSpec<'a>),
+    CreateVerifiedTask(ProjectBoardTaskSpec<'a>, &'a str),
     UpdateTask {
         id: &'a str,
         patch: ProjectBoardTaskPatch<'a>,
@@ -142,9 +144,20 @@ pub struct BoardTaskRunPatch<'a> {
 
 impl Workbench {
     pub fn project_board(&self, project_id: &str) -> Result<ProjectBoard> {
+        let mut connection = self.lock_connection()?;
+        // Tasks, activities, lanes and bindings must come from the same snapshot.
+        let transaction = connection.transaction()?;
+        require_project(&transaction, project_id)?;
+        let board = load_board(&transaction, project_id)?;
+        transaction.commit()?;
+        Ok(board)
+    }
+
+    /// Loads one task and its session binding without activity history.
+    pub fn project_board_task(&self, project_id: &str, task_id: &str) -> Result<BoardTask> {
+        validate_id(project_id, "project id")?;
         let connection = self.lock_connection()?;
-        require_project(&connection, project_id)?;
-        load_board(&connection, project_id)
+        load_task(&connection, project_id, task_id)
     }
 
     pub fn ensure_project_board(&self, project_id: &str) -> Result<ProjectBoard> {
@@ -218,7 +231,12 @@ impl Workbench {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         initialize_board(&transaction, project_id)?;
         match action {
-            ProjectBoardAction::CreateTask(task) => create_task(&transaction, project_id, task)?,
+            ProjectBoardAction::CreateTask(task) => {
+                create_task(&transaction, project_id, task, None)?;
+            }
+            ProjectBoardAction::CreateVerifiedTask(task, check) => {
+                create_task(&transaction, project_id, task, Some(check))?;
+            }
             ProjectBoardAction::UpdateTask { id, patch } => {
                 update_task(&transaction, project_id, id, patch)?;
             }
@@ -272,6 +290,41 @@ impl Workbench {
         Ok(board)
     }
 
+    pub fn configure_project_board_task_verification(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        check: &str,
+    ) -> Result<()> {
+        validate_id(project_id, "project id")?;
+        validate_verification(check)?;
+        let mut connection = self.lock_connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&transaction, project_id, task_id)?;
+        if task.agent.is_empty()
+            || matches!(task.status_id.as_str(), "completed" | "cancelled")
+            || !matches!(
+                task.run_status.as_str(),
+                "idle" | "failed" | "interrupted" | "stopped" | "queued"
+            )
+        {
+            return Err(Error::InvalidState("当前任务不可设置验证".into()));
+        }
+        if task.verification != check {
+            // Once queued, a verified task may already have been read by the scheduler.
+            allow_manual_change(&task)?;
+            transaction.execute(
+                "UPDATE project_board_tasks SET verification = ?3, updated_at = ?4
+                 WHERE project_id = ?1 AND id = ?2",
+                params![project_id, task_id, check, now_millis()],
+            )?;
+            bump_revision(&transaction)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Scheduler/reminder reads omit activity history.
     pub fn project_board_tasks_with_status(
         &self,
         statuses: &[&str],
@@ -349,8 +402,8 @@ impl Workbench {
                 .is_none_or(|expected| expected == task.status_revision)
         {
             let lane = load_lane(&transaction, project_id, status_id)?;
-            if lane.kind == "completed" && patch.run_status != "merged" {
-                return Err(Error::InvalidState("合并成功后才能完成任务".into()));
+            if lane.kind == "completed" && !matches!(patch.run_status, "merged" | "published") {
+                return Err(Error::InvalidState("合并或发布成功后才能完成任务".into()));
             }
             place_task(&transaction, project_id, &task, &lane, None)?;
         }
@@ -425,10 +478,13 @@ fn board_session(connection: &Connection, project_id: &str) -> Result<Option<Str
 }
 
 fn load_board(connection: &Connection, project_id: &str) -> Result<ProjectBoard> {
-    let tasks = load_tasks(connection, "task.project_id = ?1", project_id)?
+    let mut tasks: Vec<_> = load_tasks(connection, "task.project_id = ?1", project_id)?
         .into_iter()
         .map(|(_, task)| task)
         .collect();
+    if !tasks.is_empty() {
+        load_recent_activities(connection, project_id, &mut tasks)?;
+    }
     Ok(ProjectBoard {
         project_id: project_id.to_owned(),
         lanes: load_lanes(connection, project_id)?,
@@ -473,7 +529,8 @@ fn load_lane(connection: &Connection, project_id: &str, id: &str) -> Result<Boar
 const TASK_SELECT: &str = "SELECT task.project_id, task.id, task.number, task.status_id,
     task.title, task.description, task.priority, task.agent, task.deadline, task.tags_json,
     binding.session_id, task.run_status, task.run_message, task.worktree_path,
-    task.target_branch, task.merged_commit, task.workspace_json, task.status_revision
+    task.target_branch, task.merged_commit, task.workspace_json, task.status_revision,
+    task.verification
     FROM project_board_tasks task
     LEFT JOIN project_board_task_sessions binding
         ON binding.project_id = task.project_id AND binding.task_id = task.id";
@@ -500,6 +557,7 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> Result<BoardTask> {
         merged_commit: row.get(15)?,
         workspace_json: row.get(16)?,
         status_revision: row.get(17)?,
+        verification: row.get(18)?,
         activities: Vec::new(),
     })
 }
@@ -526,29 +584,47 @@ fn load_tasks(
          JOIN project_board_lanes lane ON lane.project_id = task.project_id AND lane.id = task.status_id
          WHERE {predicate} ORDER BY task.project_id, lane.ordinal, task.ordinal, task.id"
     ))?;
-    let mut activities = connection.prepare_cached(
-        "SELECT id, kind, message, at FROM project_board_activities
-         WHERE project_id = ?1 AND task_id = ?2 ORDER BY rowid DESC LIMIT 64",
-    )?;
     let mut rows = statement.query([value])?;
     let mut tasks = Vec::new();
     while let Some(row) = rows.next()? {
-        let project_id: String = row.get(0)?;
-        let mut task = task_from_row(row)?;
-        task.activities = activities
-            .query_map(params![project_id, task.id], |row| {
-                Ok(BoardActivity {
-                    id: row.get(0)?,
-                    kind: row.get(1)?,
-                    message: row.get(2)?,
-                    at: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        task.activities.reverse();
-        tasks.push((project_id, task));
+        tasks.push((row.get(0)?, task_from_row(row)?));
     }
     Ok(tasks)
+}
+
+fn load_recent_activities(
+    connection: &Connection,
+    project_id: &str,
+    tasks: &mut [BoardTask],
+) -> Result<()> {
+    let mut by_number: std::collections::HashMap<_, _> = tasks
+        .iter_mut()
+        .map(|task| (task.number, &mut task.activities))
+        .collect();
+    // Keep tasks as the outer loop. The (project_id, task_id) index supplies the
+    // last 64 rowids without scanning or ranking each task's entire history.
+    let mut statement = connection.prepare_cached(
+        "SELECT task.number, a.id, a.kind, a.message, a.at
+         FROM project_board_tasks task CROSS JOIN project_board_activities a
+         WHERE task.project_id = ?1 AND a.rowid IN (
+             SELECT rowid FROM project_board_activities
+             WHERE project_id = ?1 AND task_id = task.id ORDER BY rowid DESC LIMIT 64
+         ) ORDER BY task.id, a.rowid",
+    )?;
+    let mut rows = statement.query([project_id])?;
+    while let Some(row) = rows.next()? {
+        let number: u32 = row.get(0)?;
+        let activities = by_number
+            .get_mut(&number)
+            .ok_or_else(|| Error::Integrity(format!("activity for unknown task #{number}")))?;
+        activities.push(BoardActivity {
+            id: row.get(1)?,
+            kind: row.get(2)?,
+            message: row.get(3)?,
+            at: row.get(4)?,
+        });
+    }
+    Ok(())
 }
 
 fn insert_activity(
@@ -577,7 +653,8 @@ fn insert_activity(
 fn validate_run_status(status: &str) -> Result<()> {
     match status {
         "idle" | "queued" | "running" | "awaitingApproval" | "delivered" | "failed" | "stopped"
-        | "interrupted" | "merging" | "waitingMerge" | "mergeConflict" | "merged" => Ok(()),
+        | "interrupted" | "merging" | "waitingMerge" | "mergeConflict" | "merged" | "verifying"
+        | "published" => Ok(()),
         _ => Err(Error::InvalidInput(format!(
             "unknown task run status: {status}"
         ))),
@@ -585,7 +662,29 @@ fn validate_run_status(status: &str) -> Result<()> {
 }
 
 fn active_run(status: &str) -> bool {
-    matches!(status, "running" | "awaitingApproval" | "merging")
+    matches!(
+        status,
+        "running" | "awaitingApproval" | "merging" | "verifying"
+    )
+}
+
+fn validate_verification(check: &str) -> Result<()> {
+    if !matches!(check, "cargo" | "nsh") {
+        return Err(Error::InvalidInput("验证方式必须为 cargo 或 nsh".into()));
+    }
+    Ok(())
+}
+
+fn allow_manual_change(task: &BoardTask) -> Result<()> {
+    if !task.verification.is_empty()
+        && matches!(
+            task.run_status.as_str(),
+            "queued" | "running" | "verifying" | "published"
+        )
+    {
+        return Err(Error::InvalidState("该验证任务不可编辑或移至其他列".into()));
+    }
+    Ok(())
 }
 
 fn validate_deadline(value: &str) -> Result<()> {
@@ -664,10 +763,21 @@ fn create_task(
     transaction: &Transaction<'_>,
     project_id: &str,
     task: ProjectBoardTaskSpec<'_>,
+    verification: Option<&str>,
 ) -> Result<()> {
     validate_task(&task)?;
     let lane = load_lane(transaction, project_id, task.status_id)?;
     allow_manual_entry(&lane)?;
+    let agent = task.agent.unwrap_or_default();
+    if let Some(check) = verification {
+        validate_verification(check)?;
+        if agent.is_empty() {
+            return Err(Error::InvalidInput("验证任务必须指定 Agent".into()));
+        }
+        if lane.kind == "cancelled" {
+            return Err(Error::InvalidState("不可在已取消列创建验证任务".into()));
+        }
+    }
     if exists(
         transaction,
         "SELECT 1 FROM project_board_tasks WHERE project_id = ?1 AND id = ?2",
@@ -687,8 +797,7 @@ fn create_task(
         ));
     }
     let ordinal = next_ordinal(transaction, project_id, task.status_id)?;
-    let agent = task.agent.unwrap_or_default();
-    let run_status = if lane.auto_start && !agent.is_empty() {
+    let run_status = if verification.is_some() || (lane.auto_start && !agent.is_empty()) {
         "queued"
     } else {
         "idle"
@@ -699,8 +808,8 @@ fn create_task(
     transaction.execute(
         "INSERT INTO project_board_tasks(
             project_id, id, number, status_id, ordinal, title, description, priority, agent,
-            deadline, tags_json, run_status, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+            deadline, tags_json, run_status, verification, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
         params![
             project_id,
             task.id,
@@ -714,6 +823,7 @@ fn create_task(
             task.deadline,
             tags,
             run_status,
+            verification.unwrap_or_default(),
             timestamp,
         ],
     )?;
@@ -727,6 +837,7 @@ fn update_task(
     patch: ProjectBoardTaskPatch<'_>,
 ) -> Result<()> {
     let current = load_task(transaction, project_id, id)?;
+    allow_manual_change(&current)?;
     let agent = patch.agent.unwrap_or(&current.agent);
     let task = ProjectBoardTaskSpec {
         id,
@@ -842,6 +953,7 @@ fn move_task(
     before: Option<&str>,
 ) -> Result<()> {
     if task.status_id != lane.id {
+        allow_manual_change(task)?;
         allow_manual_entry(lane)?;
     }
     place_task(transaction, project_id, task, lane, before)?;
