@@ -1,10 +1,10 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, linkedSignal, resource, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
 import { FOCUS, ICON_BUTTON } from "../../design/controls";
 import { Icon } from "../../design/icons";
 import {
   gitBranches, gitCheckout, gitCreateBranch, gitSync,
-  type GitBranchesView, type GitBranchItem, type GitOverview, type GitSyncAction,
+  type GitBranchItem, type GitOverview, type GitSyncAction,
 } from "../../workbench";
 import { Hint } from "../../design/hint";
 import { gitSource } from "../../git-source";
@@ -31,55 +31,53 @@ function formatDate(timestamp: number) {
 
 export function GitBranchMenu(props: GitBranchMenuProps) {
   const open = signal(false);
-  const loading = signal(false);
-  const busy = signal(false);
-  const data = signal<GitBranchesView | null>(null);
+  const revision = linkedSignal(() => { props.projectId; return 0; });
+  const busy = linkedSignal(() => { props.projectId; return false; });
+  const branches = resource(() => open() && props.projectId ? { projectId: props.projectId, revision: revision() } : undefined,
+    async ({ projectId }) => ({ projectId, value: await gitBranches(projectId) }));
+  const data = () => branches()?.projectId === props.projectId ? branches()?.value ?? null : null;
+  const loading = () => branches.loading() && !data();
   const query = signal("");
-  const localError = signal("");
+  const actionError = signal("");
+  const error = () => {
+    const reason = branches.error();
+    return actionError() || (reason instanceof Error ? reason.message : String(reason ?? ""));
+  };
   const expanded = signal({ local: true, remote: false, tags: false });
   let disposed = false;
+  let actionRequest = 0;
   cleanup(() => { disposed = true; });
 
-  const load = async () => {
+  const load = () => {
     if (!props.projectId) return;
-    loading.set(true);
-    localError.set("");
-    try {
-      const result = await gitBranches(props.projectId);
-      data.set(result);
-    } catch (reason) {
-      localError.set(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      loading.set(false);
-    }
+    actionError.set("");
+    revision.update((value) => value + 1);
   };
 
   const toggleOpen = (next: boolean) => {
     open.set(next);
-    if (next) {
-      query.set("");
-      void load();
-    }
+    if (next) query.set("");
   };
 
   const runAction = async (action: () => Promise<GitOverview>, closeAfter = true) => {
     const id = props.projectId;
     if (busy() || !id) return;
+    const token = ++actionRequest;
     busy.set(true);
-    localError.set("");
+    actionError.set("");
     try {
       await gitSource.write(id, action);
-      if (disposed || props.projectId !== id) return;
+      if (disposed || token !== actionRequest || props.projectId !== id) return;
       props.onError("");
       if (closeAfter) open.set(false);
-      else void load();
+      else load();
     } catch (reason) {
-      if (disposed || props.projectId !== id) return;
+      if (disposed || token !== actionRequest || props.projectId !== id) return;
       const msg = reason instanceof Error ? reason.message : String(reason);
-      localError.set(msg);
+      actionError.set(msg);
       props.onError(msg);
     } finally {
-      busy.set(false);
+      if (token === actionRequest) busy.set(false);
     }
   };
 
@@ -203,7 +201,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
             <Icon name="push" size={13} />
           </Button>
         </View>
-        {!!localError() && <Text class="px-3 py-1.5 text-[11px] text-destructive">{localError()}</Text>}
+        {!!error() && <Text class="px-3 py-1.5 text-[11px] text-destructive">{error()}</Text>}
         {canCreate() && (
           <Button
             testID="git-branch-create"
@@ -216,7 +214,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
           </Button>
         )}
         <Scroll class="min-h-0 max-h-[270px]" contentClass="gap-1 p-1.5">
-          {loading() && !data() ? (
+          {loading() ? (
             <View class="flex-row items-center gap-2 px-2 py-3">
               <Icon name="loader" size={13} class="animate-spin text-muted-foreground" />
               <Text class="text-xs text-muted-foreground">{t("inspector.branch.reading")}</Text>

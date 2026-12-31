@@ -14,6 +14,9 @@ export function createCollaborationView(session: () => Session | null | undefine
   let pending = false;
   let dirty = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const isCurrent = (token: number, id?: string) => !disposed && token === generation && (id === undefined || selected === id);
+  const isCurrentSession = (token: number, id: string) => isCurrent(token, id) && session()?.id === id;
+  const errorMessage = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 
   async function refresh() {
     const id = selected;
@@ -24,12 +27,12 @@ export function createCollaborationView(session: () => Session | null | undefine
     loading.set(true);
     try {
       const next = await collaborationState(id);
-      if (!disposed && token === generation && selected === id) batch(() => { state.set(reconcileCollaborationState(state(), next)); error.set(""); });
+      if (isCurrent(token, id)) batch(() => { state.set(reconcileCollaborationState(state(), next)); error.set(""); });
     } catch (reason) {
-      if (!disposed && token === generation && selected === id) error.set(reason instanceof Error ? reason.message : String(reason));
+      if (isCurrent(token, id)) error.set(errorMessage(reason));
     } finally {
       pending = false;
-      if (!disposed && token === generation) loading.set(false);
+      if (isCurrent(token)) loading.set(false);
       if (dirty && !disposed) { dirty = false; schedule(); }
     }
   }
@@ -40,7 +43,7 @@ export function createCollaborationView(session: () => Session | null | undefine
   }
 
   const unsubscribe = watch(schedule, { sessionId: () => selected });
-  cleanup(() => { disposed = true; generation++; unsubscribe(); if (timer) clearTimeout(timer); });
+  cleanup(() => { disposed = true; unsubscribe(); if (timer) clearTimeout(timer); });
   effect(() => {
     const id = session()?.id ?? "";
     if (selected === id) return;
@@ -53,6 +56,7 @@ export function createCollaborationView(session: () => Session | null | undefine
         error.set("");
         notice.set("");
         loading.set(false);
+        busy.set(false);
       });
       if (pending) dirty = true;
       else void refresh();
@@ -70,15 +74,15 @@ export function createCollaborationView(session: () => Session | null | undefine
     const requestId = `ui-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     try {
       const result = await collaborationAction(id, tool, { ...input, requestId });
-      if (disposed || token !== generation) return null;
+      if (!isCurrentSession(token, id)) return null;
       if (typeof result.text === "string") notice.set(result.text);
       await refresh();
       return result;
     } catch (reason) {
-      if (!disposed && token === generation) error.set(reason instanceof Error ? reason.message : String(reason));
+      if (isCurrentSession(token, id)) error.set(errorMessage(reason));
       return null;
     } finally {
-      if (!disposed) busy.set(false);
+      if (isCurrent(token, id)) busy.set(false);
     }
   }
 

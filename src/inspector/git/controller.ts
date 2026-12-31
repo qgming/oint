@@ -18,10 +18,10 @@ export function createGitView(project: () => string, grouped: () => boolean, lai
   const readError = projectState("");
   const error = computed(() => actionError() || readError());
   const refreshing = linkedSignal(() => !!activeProject());
-  const running = linkedSignal(() => { activeProject(); return false; });
+  const operation = projectState<"idle" | "write" | "initialize">("idle");
   const patching = linkedSignal(() => { activeProject(); return false; });
-  const busy = computed(() => refreshing() || running() || patching());
-  const initializing = projectState(false);
+  const busy = computed(() => refreshing() || operation() !== "idle" || patching());
+  const initializing = computed(() => operation() === "initialize");
   const commitMessage = projectState("");
   const amend = projectState(false);
   const rows = computed(() => changeRows(summary()?.files ?? [], grouped(), summary()?.committed ?? []));
@@ -32,19 +32,21 @@ export function createGitView(project: () => string, grouped: () => boolean, lai
     return () => { request++; patchRequest++; };
   });
 
-  async function write(id: string, action: () => Promise<GitOverview>, accept?: () => void) {
+  async function runOperation<T>(kind: "write" | "initialize", action: () => Promise<T>, accept?: (result: T) => void) {
     const token = ++request;
     actionError.set("");
-    running.set(true);
+    operation.set(kind);
     try {
-      await gitSource.write(id, action);
-      if (token === request) accept?.();
+      const result = await action();
+      if (token === request) accept?.(result);
     } catch (reason) {
       if (token === request) actionError.set(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      if (token === request) running.set(false);
+      if (token === request) operation.set("idle");
     }
   }
+  const write = (id: string, action: () => Promise<GitOverview>, accept?: () => void) =>
+    runOperation("write", () => gitSource.write(id, action), accept);
   function back() {
     patchRequest += 1;
     selected.set(null);
@@ -109,22 +111,14 @@ export function createGitView(project: () => string, grouped: () => boolean, lai
       amend.set(false);
     });
   }
-  async function initRepository() {
+  function initRepository() {
     const id = projectId();
-    if (!id || busy() || initializing()) return;
-    const token = ++request;
-    initializing.set(true);
-    actionError.set("");
+    if (!id || busy()) return;
     readError.set("");
-    try {
-      await gitInitRepository(id, false);
-      if (token === request) refreshing.set(true);
+    void runOperation("initialize", () => gitInitRepository(id, false), () => {
+      refreshing.set(true);
       gitSource.refresh(id, true);
-    } catch (reason) {
-      if (token === request) actionError.set(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (token === request) initializing.set(false);
-    }
+    });
   }
   effect(() => {
     const id = activeProject();

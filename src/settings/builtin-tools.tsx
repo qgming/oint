@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, locale, resource, Scroll, signal, Text, View, type JSX } from "nsh";
+import { batch, cleanup, effect, locale, resource, Scroll, signal, Text, View, type JSX, type Signal } from "nsh";
 import { Button, Input, Select, Switch, Tab, Tabs, TextView } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Icon, type IconName } from "../design/icons";
@@ -134,10 +134,11 @@ export function BuiltinTools(props: BuiltinToolsProps) {
   let disposed = false;
 
   const applyPreferences = (saved: Preferences) => batch(() => {
-    states.set(readStates(saved));
-    searchSettings.set(readSearchSettings(saved));
-    fetchSettings.set(readFetchSettings(saved));
-    codeIndexSettings.set(readCodeIndexSettings(saved));
+    const values = new Map(saved.map(({ key, value }) => [key, value]));
+    states.set(readStates(values));
+    searchSettings.set(readSearchSettings(values));
+    fetchSettings.set(readFetchSettings(values));
+    codeIndexSettings.set(readCodeIndexSettings(values));
   });
 
   const refreshPreferences = async () => {
@@ -166,6 +167,31 @@ export function BuiltinTools(props: BuiltinToolsProps) {
   const beginSaving = (tool: ToolSettingId) => {
     saving.set(tool);
     queuePreferenceRefresh();
+  };
+  const saveField = async <State extends object, Key extends keyof State>(options: {
+    state: Signal<State>;
+    field: Key;
+    value: State[Key];
+    tool: ToolSettingId;
+    key: string;
+    error: string;
+    encode?: (value: State[Key]) => string;
+  }) => {
+    if (!ready() || loading() || saving()) return;
+    const previous = options.state()[options.field];
+    options.state.update((current) => ({ ...current, [options.field]: options.value }));
+    beginSaving(options.tool);
+    error.set("");
+    try {
+      if (!await props.actions.setPreference(options.key, options.encode?.(options.value) ?? String(options.value))) throw new Error(options.error);
+    } catch (reason) {
+      if (!disposed) {
+        options.state.update((current) => ({ ...current, [options.field]: previous }));
+        error.set(message(reason));
+      }
+    } finally {
+      if (!disposed) saving.set("");
+    }
   };
   const stop = watch((stamp) => {
     const previous = lastStamp;
@@ -244,63 +270,18 @@ export function BuiltinTools(props: BuiltinToolsProps) {
     }
   };
 
-  const updateSearchSetting = async <K extends keyof SearchSettings,>(setting: K, value: SearchSettings[K]) => {
-    if (!ready() || loading() || saving()) return;
-    const previous = searchSettings()[setting];
-    const next = { ...searchSettings(), [setting]: value };
+  const updateSearchSetting = <K extends keyof SearchSettings,>(setting: K, value: SearchSettings[K]) => {
     const encoded = setting === "sources"
       ? [...SEARCH_SOURCES.map(({ id }) => id), ...PAID_SEARCH_SOURCES.map(({ id }) => id)].filter((source) => (value as SearchSourceId[]).includes(source)).join(",")
-      : String(value);
-    searchSettings.set(next);
-    beginSaving("oint_search");
-    error.set("");
-    try {
-      if (!await props.actions.setPreference(searchPreferenceKey(setting), encoded)) throw new Error(t("settings.tools.searchSaveFailed"));
-    } catch (reason) {
-      if (!disposed) {
-        searchSettings.update((current) => ({ ...current, [setting]: previous }));
-        error.set(message(reason));
-      }
-    } finally {
-      if (!disposed) saving.set("");
-    }
+      : undefined;
+    return saveField({ state: searchSettings, field: setting, value, tool: "oint_search", key: searchPreferenceKey(setting), error: t("settings.tools.searchSaveFailed"), encode: encoded === undefined ? undefined : () => encoded });
   };
 
-  const updateFetchSetting = async <K extends keyof FetchSettings,>(setting: K, value: FetchSettings[K]) => {
-    if (!ready() || loading() || saving()) return;
-    const previous = fetchSettings()[setting];
-    fetchSettings.update((current) => ({ ...current, [setting]: value }));
-    beginSaving("oint_fetch");
-    error.set("");
-    try {
-      if (!await props.actions.setPreference(fetchPreferenceKey(setting), String(value))) throw new Error(t("settings.tools.fetchSaveFailed"));
-    } catch (reason) {
-      if (!disposed) {
-        fetchSettings.update((current) => ({ ...current, [setting]: previous }));
-        error.set(message(reason));
-      }
-    } finally {
-      if (!disposed) saving.set("");
-    }
-  };
+  const updateFetchSetting = <K extends keyof FetchSettings,>(setting: K, value: FetchSettings[K]) =>
+    saveField({ state: fetchSettings, field: setting, value, tool: "oint_fetch", key: fetchPreferenceKey(setting), error: t("settings.tools.fetchSaveFailed") });
 
-  const updateCodeIndexSetting = async <K extends keyof CodeIndexSettings,>(setting: K, value: CodeIndexSettings[K]) => {
-    if (!ready() || loading() || saving()) return;
-    const previous = codeIndexSettings()[setting];
-    codeIndexSettings.update((current) => ({ ...current, [setting]: value }));
-    beginSaving("oint_code_index");
-    error.set("");
-    try {
-      if (!await props.actions.setPreference(codeIndexPreferenceKey(setting), String(value))) throw new Error(t("settings.tools.codeIndexSaveFailed"));
-    } catch (reason) {
-      if (!disposed) {
-        codeIndexSettings.update((current) => ({ ...current, [setting]: previous }));
-        error.set(message(reason));
-      }
-    } finally {
-      if (!disposed) saving.set("");
-    }
-  };
+  const updateCodeIndexSetting = <K extends keyof CodeIndexSettings,>(setting: K, value: CodeIndexSettings[K]) =>
+    saveField({ state: codeIndexSettings, field: setting, value, tool: "oint_code_index", key: codeIndexPreferenceKey(setting), error: t("settings.tools.codeIndexSaveFailed") });
 
   const saveCredential = async (provider: PaidSourceId) => {
     const value = credentialDrafts()[provider];
@@ -529,8 +510,9 @@ function ToolDefinitionPage(props: {
   </WindowPage>;
 }
 
-function readStates(preferences: Preferences): States {
-  const values = new Map(preferences.map(({ key, value }) => [key, value]));
+type PreferenceValues = ReadonlyMap<string, string>;
+
+function readStates(values: PreferenceValues): States {
   return {
     oint_swarm: values.get(preferenceKey("oint_swarm")) !== "false",
     oint_board_post: values.get(preferenceKey("oint_board_post")) !== "false",
@@ -548,8 +530,7 @@ function readStates(preferences: Preferences): States {
   };
 }
 
-function readCodeIndexSettings(preferences: Preferences): CodeIndexSettings {
-  const values = new Map(preferences.map(({ key, value }) => [key, value]));
+function readCodeIndexSettings(values: PreferenceValues): CodeIndexSettings {
   const maxChars = values.get(codeIndexPreferenceKey("maxChars"));
   return {
     maxChars: maxChars === "4000" || maxChars === "6000" || maxChars === "10000" || maxChars === "16000" || maxChars === "24000" || maxChars === "30000"
@@ -558,8 +539,7 @@ function readCodeIndexSettings(preferences: Preferences): CodeIndexSettings {
   };
 }
 
-function readFetchSettings(preferences: Preferences): FetchSettings {
-  const values = new Map(preferences.map(({ key, value }) => [key, value]));
+function readFetchSettings(values: PreferenceValues): FetchSettings {
   const timeout = values.get(fetchPreferenceKey("timeoutSeconds"));
   const maxChars = values.get(fetchPreferenceKey("maxChars"));
   return {
@@ -568,8 +548,7 @@ function readFetchSettings(preferences: Preferences): FetchSettings {
   };
 }
 
-function readSearchSettings(preferences: Preferences): SearchSettings {
-  const values = new Map(preferences.map(({ key, value }) => [key, value]));
+function readSearchSettings(values: PreferenceValues): SearchSettings {
   const allowed = new Set<SearchSourceId>([...SEARCH_SOURCES.map(({ id }) => id), ...PAID_SEARCH_SOURCES.map(({ id }) => id)]);
   const configured = values.get("builtinTool.oint_search.sources")?.split(",").filter((source): source is SearchSourceId => allowed.has(source as SearchSourceId)) ?? [];
   const timeout = values.get("builtinTool.oint_search.timeoutSeconds");

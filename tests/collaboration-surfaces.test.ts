@@ -189,6 +189,25 @@ test("collaboration UI: isolated session status exposes collaboration errors wit
   expect(model.gitRequests).toBe(composerGitRequests);
 });
 
+test("collaboration UI: isolated agent snapshot recovers after a refresh error", async () => {
+  const { app, model, changed } = await openApp((model) => {
+    model.collaborations.set("session-2", isolatedState({ agents: [isolatedAgent({ status: "running" })] }));
+  });
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-agents");
+  await app.waitFor("id:agent-row-isolated-child");
+
+  model.collaborationError = "隔离测试：协作状态暂时不可用";
+  changed("workspace", "session-2");
+  await app.waitUntil(() => app.texts().some((content) => content.includes("隔离测试：协作状态暂时不可用")));
+
+  model.collaborationError = "";
+  model.collaborations.set("session-2", isolatedState({ agents: [isolatedAgent({ status: "completed" })] }));
+  changed("workspace", "session-2");
+  await app.waitUntil(() => !app.texts().some((content) => content.includes("隔离测试：协作状态暂时不可用")));
+  expect(app.accessibility("id:agent-row-isolated-child")?.label).toContain("已完成");
+});
+
 test("collaboration UI: isolated completed timeline collapses reasoning and expands completed tool input output", async () => {
   const input = JSON.stringify({ command: "git diff --check" });
   const { app, model } = await openApp((model) => {

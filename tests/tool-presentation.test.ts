@@ -212,6 +212,11 @@ test("adapts context-mode ctx_search and execute wrappers to unified web search 
   expect(coded).toMatchObject({ kind: "web", title: "qgming", deferred: true, queries: ["qgming"], fetch: { url: "https://example.com/page", deferred: true } });
   const onlyFetch = presentTool(tool("execute", { code: "await tools.oint.oint_fetch({ url: \"https://example.com/only\" })" }, compressed, { backend: "opencode" }));
   expect(onlyFetch).toMatchObject({ kind: "fetch", title: "https://example.com/only", deferred: true, fetch: { url: "https://example.com/only", deferred: true } });
+
+  const secondSearch = { query: "qgming more", count: 1, results: [{ title: "第二结果", url: "https://example.com/b", snippet: "更多摘要" }] };
+  const splitPayloads = JSON.stringify({ content: [{ content: { text: `${JSON.stringify({ search: searchPayload })}\n${JSON.stringify(secondSearch)}\n${JSON.stringify({ fetch: fetchPayload })}`, type: "text" }, type: "content" }], metadata: {} });
+  const combined = presentTool(tool("ctx_search", {}, splitPayloads, { backend: "opencode" }));
+  expect(combined).toMatchObject({ kind: "web", queries: ["qgming"], results: [{ url: "https://example.com/a" }, { url: "https://example.com/b" }], fetch: { url: "https://example.com/page", content: "正文内容" } });
 });
 
 test("presents plan explanation and status without assuming active work is complete", () => {

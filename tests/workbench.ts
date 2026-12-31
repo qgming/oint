@@ -113,6 +113,7 @@ export function fakeWorkbench() {
     uiPreferences,
     storage,
     preferenceWrites: [] as { key: string; value: string }[],
+    preferenceWriteError: "",
     toolDefinitionRequests: [] as string[],
     toolDefinitions: new Map<string, Record<string, unknown>>(),
     toolDefinitionError: "",
@@ -517,6 +518,7 @@ export function fakeWorkbench() {
 
       "Workbench.setPreference": async (key: string, value: string) => {
         model.preferenceWrites.push({ key, value });
+        if (model.preferenceWriteError) throw new Error(model.preferenceWriteError);
         savedPreferences.set(key, value);
         changed("preferences");
         return true;

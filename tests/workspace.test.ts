@@ -190,6 +190,20 @@ test("built-in web search settings persist free sources, language and timeout", 
   await app.waitUntil(() => model.preferences.get("builtinTool.oint_search.timeoutSeconds") === "15");
 });
 
+test("built-in tool search setting rolls back when its preference write fails", async () => {
+  const { app, model } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-tools");
+  await app.press("id:builtin-tool-oint_search");
+  await app.press("id:builtin-tool-tab-configuration");
+  await app.waitFor("id:toggle-search-source-360");
+  model.preferenceWriteError = "fixture preference write failed";
+  await app.press("id:toggle-search-source-360");
+  await app.waitFor("text:fixture preference write failed");
+  expect(app.accessibility("id:toggle-search-source-360")?.checked).toBe("true");
+  expect(model.preferences.get("builtinTool.oint_search.sources")).toBeUndefined();
+});
+
 test("tool definitions retry failures and refresh when a detail window is reused", async () => {
   const { app, model } = await openApp((model) => { model.toolDefinitionError = "Definition is temporarily unavailable."; });
   await app.press("id:navigation-settings");

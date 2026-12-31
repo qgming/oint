@@ -277,7 +277,9 @@ function extractBalancedJson(text: string, start: number): string | undefined {
   return undefined;
 }
 
-function embeddedOintPayloads(text: string): { searches: Record<string, unknown>[]; fetches: Record<string, unknown>[] } {
+type EmbeddedOintPayloads = { searches: Record<string, unknown>[]; fetches: Record<string, unknown>[] };
+
+function embeddedOintPayloads(text: string): EmbeddedOintPayloads {
   const searches: Record<string, unknown>[] = [];
   const fetches: Record<string, unknown>[] = [];
   if (!text) return { searches, fetches };
@@ -360,34 +362,6 @@ function matchesToolSuffix(name: string, tool: string): boolean {
     toolSuffixPatterns.set(tool, pattern);
   }
   return pattern.test(name.trim());
-}
-
-function isOintSearchName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_search");
-}
-
-function isOintCodeIndexName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_code_index");
-}
-
-function isOintClockName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_clock");
-}
-
-function isOintSleepName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_sleep");
-}
-
-function isOintCheckpointName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_checkpoint");
-}
-
-function isOintTodoName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_todo");
-}
-
-function isOintKanbanName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_kanban");
 }
 
 function isSwarmWakeName(name: string): boolean {
@@ -642,7 +616,7 @@ function planSteps(name: string, input: unknown, output: unknown): { steps: Tool
   return { steps: mapped.map((step) => ({ ...step, status: step.status === "inProgress" ? "in_progress" : step.status })), explanation: field(result, "explanation") || field(args, "explanation") };
 }
 
-function searchResults(name: string, input: unknown, output: unknown) {
+function searchResults(name: string, input: unknown, output: unknown, embedded?: EmbeddedOintPayloads) {
   const lowered = name.toLowerCase().replace(/^functions\./, "");
   const searchFiles = /^(?:glob|grep|search|find|codebase_search|search_files|file_search|ripgrep)$/i.test(lowered);
   const contextWrapper = isContextWrapperName(name);
@@ -654,11 +628,11 @@ function searchResults(name: string, input: unknown, output: unknown) {
       const item = record(row);
       return !!item && typeof item.url === "string" && typeof item.title === "string";
     });
-  const embedded = contextWrapper ? embeddedOintPayloads(rawTextContent(output)) : { searches: [], fetches: [] };
+  const payloads = contextWrapper ? embedded ?? embeddedOintPayloads(rawTextContent(output)) : { searches: [], fetches: [] };
   const intent = contextWrapper ? executeIntent(name, input) : undefined;
-  const searchPayload = directWeb ? result : (embedded.searches.length ? mergeSearchPayloads(embedded.searches) : undefined);
+  const searchPayload = directWeb ? result : (payloads.searches.length ? mergeSearchPayloads(payloads.searches) : undefined);
   const isWebPayload = directWeb || !!searchPayload;
-  const searchLike = isOintSearchName(name) || /(?:websearch|web_search|search_web)/i.test(lowered) || isWebPayload || !!intent?.query;
+  const searchLike = matchesToolSuffix(name, "oint_search") || /(?:websearch|web_search|search_web)/i.test(lowered) || isWebPayload || !!intent?.query;
   if (!searchLike && !searchFiles) return { queries: [] as string[], page: "", results: [] as ToolSearchResult[], files: [] as ToolSearchFile[], warnings: [] as string[], note: "", web: false, deferred: false };
   const args = record(input);
   const native = result?.type === "webSearch" ? result : args;
@@ -695,21 +669,18 @@ function searchResults(name: string, input: unknown, output: unknown) {
   return { queries, page, results: sources, files, warnings, note: field(payload, "note"), web: searchLike, deferred };
 }
 
-function fetchDetails(name: string, input: unknown, output: unknown): ToolFetch | undefined {
+function isFetchPayload(value: unknown): value is Record<string, unknown> {
+  const result = record(value);
+  return !!result && typeof result.url === "string" && typeof result.content === "string" && typeof result.characters === "number";
+}
+
+function fetchDetails(name: string, input: unknown, output: unknown, embedded?: EmbeddedOintPayloads): ToolFetch | undefined {
   const contextWrapper = isContextWrapperName(name);
   const converted = structuredOutput(output);
-  const directFetch = !!converted
-    && typeof converted.url === "string"
-    && typeof converted.content === "string"
-    && typeof converted.characters === "number";
-  const embedded = contextWrapper ? embeddedOintPayloads(rawTextContent(output)) : { searches: [], fetches: [] };
-  const result = directFetch ? converted : embedded.fetches[0];
+  const payloads = contextWrapper ? embedded ?? embeddedOintPayloads(rawTextContent(output)) : { searches: [], fetches: [] };
+  const result = isFetchPayload(converted) ? converted : payloads.fetches[0];
   const intent = contextWrapper ? executeIntent(name, input) : undefined;
-  const looksLikeFetch = !!result
-    && typeof result.url === "string"
-    && typeof result.content === "string"
-    && typeof result.characters === "number";
-  if (!isFetchToolName(name) && !looksLikeFetch && !intent?.url) return undefined;
+  if (!isFetchToolName(name) && !isFetchPayload(result) && !intent?.url) return undefined;
   const args = record(input);
   const rawUrl = field(args, "url", "uri").slice(0, 4_096);
   const resultUrl = result ? field(result, "url", "uri") : "";
@@ -1196,18 +1167,18 @@ function kindFor(name: string, input: unknown, output: unknown, shell: ToolPrese
   const action = field(input, "action").toLowerCase();
   if (lowered === "connection_retry") return "connection";
   if (toolMeta?.kind === "compaction" || lowered === "context_compaction" || lowered === "contextcompaction") return "compaction";
-  if (isOintClockName(name)) return "clock";
-  if (isOintSleepName(name)) return "sleep";
-  if (isOintCheckpointName(name)) return "checkpoint";
-  if (isOintKanbanName(name)) return "kanban";
+  if (matchesToolSuffix(name, "oint_clock")) return "clock";
+  if (matchesToolSuffix(name, "oint_sleep")) return "sleep";
+  if (matchesToolSuffix(name, "oint_checkpoint")) return "checkpoint";
+  if (matchesToolSuffix(name, "oint_kanban")) return "kanban";
   if (isSwarmWakeName(name)) return "agent";
   if (images.length || imagePath || /^(?:image|imageview|imagegeneration|view_image|read_image)$/.test(lowered)) return "image";
   if (shell) return "terminal";
   if (/^(?:delete|delete_file|remove|remove_file|unlink|trash)$/.test(lowered)) return "delete";
   if (/^(?:write|write_file|writefile|create_file|createfile)$/.test(lowered)) return "write";
   if (diffs.length || /^(?:edit|edit_file|multiedit|multi_edit|apply_patch|patch|file_change|replace)$/.test(lowered)) return "edit";
-  if (plan || isOintTodoName(name) || /^(?:todowrite|todoread|update_plan|updateplan|plan)$/i.test(lowered)) return "plan";
-  if (isOintCodeIndexName(name)) return "search";
+  if (plan || matchesToolSuffix(name, "oint_todo") || /^(?:todowrite|todoread|update_plan|updateplan|plan)$/i.test(lowered)) return "plan";
+  if (matchesToolSuffix(name, "oint_code_index")) return "search";
   if (search.files.length) return "search";
   if (search.web || search.results.length || search.page) return "web";
   if (fetch || isFetchToolName(name)) return "fetch";
@@ -1303,7 +1274,7 @@ function titleFor(kind: ToolKind, name: string, input: unknown, output: unknown,
   if (kind === "terminal") return simple(displayShellCommand(shell?.command ?? ""));
   if (kind === "edit" || kind === "write" || kind === "delete" || kind === "read") return file || diffs[0]?.path || name;
   if (kind === "web" || kind === "search") {
-    if (isOintCodeIndexName(name)) {
+    if (matchesToolSuffix(name, "oint_code_index")) {
       const action = field(item, "action") || "status";
       const target = simple(field(item, "query", "pattern", "name", "symbol", "path"));
       if (target) return `${action} · ${target}`;
@@ -1409,8 +1380,9 @@ function createToolPresentation(message: Message): ToolPresentation {
   const shell = shellDetails(message.toolName, input, output);
   const diffs = editDiffs(message.toolName, input, output);
   const planResult = planSteps(message.toolName, input, output);
-  const search = searchResults(message.toolName, input, output);
-  const fetch = fetchDetails(message.toolName, input, output);
+  const embedded = isContextWrapperName(message.toolName) ? embeddedOintPayloads(rawTextContent(output)) : undefined;
+  const search = searchResults(message.toolName, input, output, embedded);
+  const fetch = fetchDetails(message.toolName, input, output, embedded);
   const images = imageResults(output);
   const item = record(input);
   const resultFields = record(output);
@@ -1545,7 +1517,7 @@ function createToolPresentation(message: Message): ToolPresentation {
         : kind === "swarm" && swarm?.text
           ? swarm.text
           : outputBody(output);
-  const isCodeIndex = isOintCodeIndexName(message.toolName);
+  const isCodeIndex = matchesToolSuffix(message.toolName, "oint_code_index");
   const codeIndex: ToolCodeIndexPresentation | undefined = isCodeIndex
     ? {
       action: field(item, "action") || "status",
