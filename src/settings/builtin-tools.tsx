@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, locale, Scroll, signal, Text, View, type JSX } from "nsh";
+import { batch, cleanup, effect, locale, resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button, Input, Select, Switch, Tab, Tabs, TextView } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Icon, type IconName } from "../design/icons";
@@ -475,38 +475,26 @@ function ToolDefinitionPage(props: {
   actions: Pick<BuiltinToolActions, "builtinToolDefinition">;
   children?: JSX.Element;
 }) {
-  const definition = signal<Record<string, unknown> | null>(null);
-  const loading = signal(true);
-  const error = signal("");
+  const revision = signal(0);
   const tab = signal<"definition" | "configuration">("definition");
-  let request = 0;
-  let disposed = false;
-  cleanup(() => { disposed = true; request++; });
-
-  const load = async (toolId: BuiltinToolId, token: number) => {
-    loading.set(true);
-    definition.set(null);
-    error.set("");
-    try {
-      const value = await props.actions.builtinToolDefinition(toolId);
-      if (disposed || token !== request) return;
-      if (!value || typeof value !== "object" || value.name !== toolId) throw new Error(t("settings.tools.definitionFailed"));
-      definition.set(value);
-    } catch (reason) {
-      if (!disposed && token === request) error.set(message(reason));
-    } finally {
-      if (!disposed && token === request) loading.set(false);
-    }
+  const loaded = resource(() => ({ toolId: props.toolId, revision: revision() }), async ({ toolId }) => {
+    const value = await props.actions.builtinToolDefinition(toolId);
+    if (!value || typeof value !== "object" || value.name !== toolId) throw new Error(t("settings.tools.definitionFailed"));
+    return { toolId, value };
+  });
+  const definition = () => loaded()?.toolId === props.toolId ? loaded()?.value ?? null : null;
+  const loading = loaded.loading;
+  const error = () => {
+    const reason = loaded.error();
+    return reason == null ? "" : message(reason);
   };
 
+  let selectedTool = props.toolId;
   effect(() => {
     const toolId = props.toolId;
-    const token = ++request;
-    queueMicrotask(() => {
-      if (disposed || token !== request) return;
-      tab.set("definition");
-      void load(toolId, token);
-    });
+    if (selectedTool === toolId) return;
+    selectedTool = toolId;
+    queueMicrotask(() => { if (props.toolId === toolId) tab.set("definition"); });
   });
 
   const label = () => {
@@ -532,7 +520,7 @@ function ToolDefinitionPage(props: {
         <If when={loading()} else={<If when={!!error()} else={<TextView testID="builtin-tool-definition-content"
           document={document()} selectable codeBlockLanguageLabel={false}
           classes={{ root: "gap-0", codeBlock: "border-0 bg-transparent p-0", codeBlockCode: "font-mono text-[13px] leading-6 text-foreground" }} />}>
-          <View class="items-start gap-3"><Text role="alert" class="text-sm leading-6 text-destructive">{error()}</Text><Button testID="builtin-tool-definition-retry" class={OUTLINE_BUTTON} onPress={() => { void load(props.toolId, ++request); }}>{t("settings.tools.retry")}</Button></View>
+          <View class="items-start gap-3"><Text role="alert" class="text-sm leading-6 text-destructive">{error()}</Text><Button testID="builtin-tool-definition-retry" class={OUTLINE_BUTTON} onPress={() => revision.update((value) => value + 1)}>{t("settings.tools.retry")}</Button></View>
         </If>}>
           <Text class="text-sm text-muted-foreground">{t("settings.tools.loadingDefinition")}</Text>
         </If>

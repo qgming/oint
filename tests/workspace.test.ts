@@ -1051,6 +1051,24 @@ test("backend path model and enablement edits survive refresh and settings reope
   expect(model.catalog.backends.find((item) => item.id === "claude")!.enabled).toBe(false);
 });
 
+test("a late backend version cannot reappear after the CLI is disabled", async () => {
+  let release!: (value: string) => void;
+  const gate = new Promise<string>((resolve) => { release = resolve; });
+  const { app } = await openApp((model) => {
+    const claude = model.catalog.backends.find((item) => item.id === "claude")!;
+    Object.assign(claude, { available: true, enabled: true, executablePath: "C:/fixture/claude.exe", status: "available" });
+    model.versionGates.set("claude", gate);
+  });
+  await openCliSettings(app);
+  await app.waitFor("id:backend-row-claude");
+  await app.press("id:toggle-backend-claude");
+  await app.waitUntil(() => app.accessibility("id:toggle-backend-claude")?.checked === "false");
+  release("claude 99.8.7");
+  await app.wait(10);
+  expect(app.texts("id:backend-row-claude")).not.toContain("99.8.7");
+  expect(app.texts("id:backend-row-claude")).not.toContain("1.2.3");
+});
+
 test("CLI settings group enabled, disabled and supported backends in order", async () => {
   const { app, model } = await openApp((model) => {
     const claude = model.catalog.backends.find((item) => item.id === "claude")!;
@@ -1078,6 +1096,7 @@ test("CLI settings group enabled, disabled and supported backends in order", asy
 
   await app.press("id:toggle-backend-pi");
   await app.waitUntil(() => model.catalog.backends.find((item) => item.id === "pi")?.enabled === false);
+  await app.waitUntil(() => app.layout("id:backend-row-pi")!.y > app.layout("id:cli-group-disabled-title")!.y);
   expect(app.layout("id:backend-row-pi")!.y).toBeGreaterThan(app.layout("id:cli-group-disabled-title")!.y);
   expect(app.layout("id:backend-row-pi")!.y).toBeLessThan(app.layout("id:cli-group-supported-title")!.y);
 });
@@ -1357,6 +1376,17 @@ test("cancelling an external avatar pick keeps the draft unchanged", async () =>
   await app.waitUntil(() => app.enabled("id:project-edit-icon"));
   expect(app.enabled("id:project-edit-dialog-confirm")).toBe(false);
   expect(model.overview.projects[0]!.icon).toBe("folder");
+});
+
+test("settings reopen starts a fresh catalog resource request", async () => {
+  const { app, model } = await openApp();
+  await openCliSettings(app);
+  const initial = model.catalogRequests;
+  await app.window("settings").pressClose();
+  await app.waitUntil(() => app.window("settings").state() === null);
+  await openCliSettings(app);
+  await app.waitUntil(() => model.catalogRequests > initial);
+  expect(app.shows("id:cli-group-enabled-title")).toBe(true);
 });
 
 test("catalog failures are visible and can be retried without changing saved defaults", async () => {

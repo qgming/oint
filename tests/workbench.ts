@@ -121,6 +121,7 @@ export function fakeWorkbench() {
     catalogGate: undefined as Promise<void> | undefined,
     catalogError: "",
     catalogRequests: 0,
+    versionGates: new Map<string, Promise<string>>(),
     modelCatalogs: new Map<string, ModelCatalog>(),
     modelRequests: [] as { projectId: string; backend: string; model: string; refresh: boolean }[],
     modelError: "",
@@ -399,7 +400,7 @@ export function fakeWorkbench() {
         if (model.catalogError) throw new Error(model.catalogError);
         return model.catalog;
       },
-      "Workbench.backendVersion": async () => "v1.2.3",
+      "Workbench.backendVersion": async (backend: string) => await model.versionGates.get(backend) ?? "v1.2.3",
       "Workbench.refreshAgents": async () => {
         model.catalogRefreshes += 1;
         await model.catalogGate;

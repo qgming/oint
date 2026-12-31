@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, Scroll, setColorScheme, signal, Text, untracked, View, type ScrollRef } from "nsh";
+import { batch, cleanup, effect, resource, Scroll, setColorScheme, signal, Text, untracked, View, type ScrollRef } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button, Input, Select, Tab, Tabs } from "nsh/base";
 import { backendChoices, backendLabel, permissionIcon, permissionLabel, PERMISSION_MODES } from "../configuration";
@@ -88,13 +88,30 @@ const POPUP = "rounded-lg border border-border bg-popover p-1 text-popover-foreg
 const OPTION = `h-9 flex-row items-center rounded-md px-3 text-left text-sm hover:bg-hover disabled:opacity-40 ${FOCUS}`;
 export function SettingsDialog(props: SettingsDialogProps) {
   const page = signal<SettingsPage>(props.initialPage ?? "general");
-  const catalog = signal<AgentCatalog>(props.catalog ?? EMPTY_CATALOG);
-  const catalogLoading = signal(false);
-  const catalogError = signal("");
-  const catalogReady = signal(false);
+  const catalogRequest = signal<{ revision: number; refresh: boolean }>({ revision: 0, refresh: false });
+  const catalogFetch = resource(() => props.open ? catalogRequest() : undefined,
+    async (request) => ({ request, value: await (request.refresh ? props.actions.refreshAgents() : props.actions.agentCatalog()) }));
+  const catalogValue = signal<AgentCatalog>(props.catalog ?? EMPTY_CATALOG);
+  const catalog = catalogValue;
+  const catalogLoading = catalogFetch.loading;
+  const catalogError = () => {
+    const reason = catalogFetch.error();
+    return reason == null ? "" : message(reason);
+  };
+  const catalogReady = signal(!!props.catalog);
+  const preferencesRequest = signal(0);
+  const preferencesFetch = resource(() => props.open ? preferencesRequest() : undefined,
+    async (request) => ({ request, items: await props.actions.preferences() }));
+  const preferencesLoading = preferencesFetch.loading;
+  const preferenceActionError = signal("");
+  const preferenceError = () => {
+    const reason = preferencesFetch.error();
+    return preferenceActionError() || (reason == null ? "" : message(reason));
+  };
+  const preferencesReady = signal(false);
   const saving = signal("");
-  const backendDraft = signal(catalog().defaultBackend);
-  const permissionDraft = signal(catalog().defaultPermissionMode);
+  const backendDraft = signal((props.catalog ?? EMPTY_CATALOG).defaultBackend);
+  const permissionDraft = signal((props.catalog ?? EMPTY_CATALOG).defaultPermissionMode);
   const defaultsError = signal("");
   const backendDirty = signal<readonly string[]>([]);
   const resetKey = signal(0);
@@ -103,31 +120,27 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const styles = signal<ThemeSelection>({ light: "classic", dark: "classic" });
   const appearance = signal<SettingsAppearance>("system");
   const language = signal<LanguagePreference>("system");
-  const preferencesReady = signal(false);
-  const preferencesLoading = signal(false);
   const preferenceSaving = signal(false);
-  const preferenceError = signal("");
   const archiveSearch = signal("");
   const archiveLimit = signal(40);
   const restoring = signal("");
   const archiveError = signal("");
   const archiveSaved = signal("");
   let disposed = false;
-  let catalogRequest = 0;
-  let preferenceRequest = 0;
   let body: ScrollRef | undefined;
 
-  cleanup(() => { disposed = true; catalogRequest += 1; preferenceRequest += 1; });
+  cleanup(() => { disposed = true; });
 
   const dirty = () => backendDirty().length > 0;
   const working = () => !!saving() || preferenceSaving() || !!restoring();
   const catalogBusy = () => catalogLoading() || !!saving();
   const preferenceDisabled = () => !preferencesReady() || preferencesLoading() || preferenceSaving();
   const acceptCatalog = (next: AgentCatalog, resetDefaults = false) => {
-    // A refresh or a different backend's save must not overwrite either draft.
-    const keepBackend = !resetDefaults && backendDraft() !== catalog().defaultBackend;
-    const keepPermission = !resetDefaults && permissionDraft() !== catalog().defaultPermissionMode;
-    catalog.set(next);
+    const previous = catalogValue();
+    const keepBackend = !resetDefaults && backendDraft() !== previous.defaultBackend;
+    const keepPermission = !resetDefaults && permissionDraft() !== previous.defaultPermissionMode;
+    catalogValue.set(next);
+    catalogReady.set(true);
     if (!keepBackend) backendDraft.set(next.defaultBackend);
     if (!keepPermission) permissionDraft.set(next.defaultPermissionMode);
   };
@@ -136,51 +149,44 @@ export function SettingsDialog(props: SettingsDialogProps) {
     const next = props.catalog;
     if (!next || next === syncedCatalog) return;
     syncedCatalog = next;
-    queueMicrotask(() => {
-      if (!disposed) batch(() => acceptCatalog(next));
-    });
+    queueMicrotask(() => { if (!disposed) acceptCatalog(next); });
   });
 
-  const loadCatalog = async (refresh = false) => {
-    if (saving()) return;
-    const request = ++catalogRequest;
-    catalogLoading.set(true);
-    catalogError.set("");
-    try {
-      const next = await (refresh ? props.actions.refreshAgents() : props.actions.agentCatalog());
-      if (disposed || request !== catalogRequest || !props.open) return;
-      acceptCatalog(next);
-      catalogReady.set(true);
-      props.onCatalogChange?.(next);
-    } catch (reason) {
-      if (!disposed && request === catalogRequest) catalogError.set(message(reason));
-    } finally {
-      if (!disposed && request === catalogRequest) catalogLoading.set(false);
-    }
-  };
-  const loadPreferences = async () => {
-    const request = ++preferenceRequest;
-    preferencesLoading.set(true);
-    preferenceError.set("");
-    try {
-      const saved = await props.actions.preferences();
-      if (disposed || request !== preferenceRequest || !props.open) return;
-      const values = new Map(saved.map(({ key, value }) => [key, value]));
+  effect(() => {
+    const result = catalogFetch();
+    if (!result || result.request.revision !== catalogRequest().revision || !props.open) return;
+    queueMicrotask(() => {
+      if (!props.open || catalogFetch() !== result || result.request.revision !== catalogRequest().revision) return;
+      batch(() => { acceptCatalog(result.value); props.onCatalogChange?.(result.value); });
+    });
+  });
+  effect(() => {
+    const result = preferencesFetch();
+    if (!result || result.request !== preferencesRequest() || !props.open) return;
+    queueMicrotask(() => {
+      if (!props.open || preferencesFetch() !== result || result.request !== preferencesRequest()) return;
+      const values = new Map(result.items.map(({ key, value }) => [key, value]));
       const storedAppearance = values.get("appearance");
       const mode = storedAppearance === "light" || storedAppearance === "dark" ? storedAppearance : "system";
-      styles.set(readTheme(values));
-      appearance.set(mode);
-      setColorScheme(mode);
-      const storedLanguage = values.get(LANGUAGE_PREFERENCE);
-      const preference = storedLanguage === "zh-CN" || storedLanguage === "en" ? storedLanguage : "system";
-      language.set(preference);
-      applyLanguage(preference);
-      preferencesReady.set(true);
-    } catch (reason) {
-      if (!disposed && request === preferenceRequest) preferenceError.set(message(reason));
-    } finally {
-      if (!disposed && request === preferenceRequest) preferencesLoading.set(false);
-    }
+      batch(() => {
+        styles.set(readTheme(values));
+        appearance.set(mode);
+        setColorScheme(mode);
+        const storedLanguage = values.get(LANGUAGE_PREFERENCE);
+        const preference = storedLanguage === "zh-CN" || storedLanguage === "en" ? storedLanguage : "system";
+        language.set(preference);
+        applyLanguage(preference);
+        preferencesReady.set(true);
+      });
+    });
+  });
+  const loadCatalog = (refresh = false) => {
+    if (!saving()) catalogRequest.update((current) => ({ revision: current.revision + 1, refresh }));
+  };
+  const loadPreferences = () => {
+    preferencesReady.set(false);
+    preferenceActionError.set("");
+    preferencesRequest.update((revision) => revision + 1);
   };
 
   let wasOpen = false;
@@ -188,18 +194,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     const open = props.open;
     if (open === wasOpen) return;
     wasOpen = open;
-    if (!open) {
-      catalogRequest += 1;
-      preferenceRequest += 1;
-      queueMicrotask(() => {
-        if (disposed || props.open) return;
-        batch(() => {
-          catalogLoading.set(false);
-          preferencesLoading.set(false);
-        });
-      });
-      return;
-    }
+    if (!open) return;
     const initialPage = props.initialPage ?? "general";
     queueMicrotask(() => {
       if (disposed || !props.open) return;
@@ -219,8 +214,6 @@ export function SettingsDialog(props: SettingsDialogProps) {
         archiveSaved.set("");
       });
       body?.scrollTo({ y: 0, animated: false });
-      void loadCatalog();
-      void loadPreferences();
     });
   });
 
@@ -267,13 +260,13 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const writePreference = async (key: string, value: string, apply: () => void) => {
     if (preferenceDisabled()) return;
     preferenceSaving.set(true);
-    preferenceError.set("");
+    preferenceActionError.set("");
     try {
       if (!await props.actions.setPreference(key, value)) throw new Error(t("settings.preferenceFailed"));
       if (disposed) return;
       apply();
     } catch (reason) {
-      if (!disposed) preferenceError.set(message(reason));
+      if (!disposed) preferenceActionError.set(message(reason));
     } finally {
       if (!disposed) preferenceSaving.set(false);
     }
