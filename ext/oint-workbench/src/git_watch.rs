@@ -54,7 +54,7 @@ pub(super) async fn listen(sys: &System, project_id: &str, listener: &Callback<S
 }
 
 struct Wake {
-    flags: Arc<AtomicU8>,
+    flags: AtomicU8,
     events: mpsc::Sender<()>,
 }
 
@@ -83,8 +83,8 @@ async fn start(root: ReviewRoot) -> Result<(mpsc::Receiver<()>, Arc<Wake>, StopW
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let (events_tx, events) = mpsc::channel(1);
     let wake = Arc::new(Wake {
-        flags: Arc::new(AtomicU8::new(0)),
-        events: events_tx.clone(),
+        flags: AtomicU8::new(0),
+        events: events_tx,
     });
     let worker_wake = wake.clone();
     let (stop_tx, stop_rx) = std_mpsc::channel();
@@ -200,7 +200,7 @@ impl Paths {
                 | EventKind::Modify(ModifyKind::Name(RenameMode::From | RenameMode::Both))
         ) && event.paths.iter().any(|path| {
             path == &self.project
-                || path == &self.project.join(".git")
+                || path.strip_prefix(&self.project).ok() == Some(Path::new(".git"))
                 || path == &self.git
                 || path == &self.common
         })
@@ -216,7 +216,8 @@ impl Paths {
         // Shared refs can change independently of a worktree's private index.
         // Ignore lock churn, objects and reflogs. Our Git reads use
         // --no-optional-locks, so status won't write the index and loop back.
-        if path == &self.project.join(".git") {
+        let project_path = path.strip_prefix(&self.project).ok();
+        if project_path == Some(Path::new(".git")) {
             return true;
         }
         if let Ok(private) = path.strip_prefix(&self.git)
@@ -242,7 +243,7 @@ impl Paths {
         if path.starts_with(&self.git) {
             return false;
         }
-        let Ok(relative) = path.strip_prefix(&self.project) else {
+        let Some(relative) = project_path else {
             return false;
         };
         !relative.as_os_str().is_empty()
