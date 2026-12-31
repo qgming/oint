@@ -6,14 +6,14 @@ import { t } from "../i18n";
 import { createKeyedListSource } from "../list-source";
 import { createWorkspaceComposer } from "../workspace/composer";
 import {
-  answerApproval, configureSession, messages, watch,
+  answerApproval, configureSession,
   type AgentCatalog, type Project, type Session,
 } from "../workbench";
 import { ApprovalPanel } from "./approval-panel";
 import { ConversationComposer, type ConversationComposerProps } from "./conversation-composer";
 import { createConversationRows, displayedSessionError, type ConversationRow } from "./conversation-rows";
 import { ConversationMessageRow } from "./message-row";
-import { createMessageHistory } from "./message-history";
+import { createWatchedHistory } from "./watched-history";
 
 interface SideConversationProps {
   session: Session;
@@ -32,42 +32,6 @@ type SideDraft = Pick<ReturnType<typeof createWorkspaceComposer>, "drafts" | "at
 };
 const savedDrafts = new Map<string, SideDraft>();
 
-function createSideHistory(id: string, onLatest: (isCurrent: () => boolean) => void) {
-  const loadError = signal("");
-  let runtimeId: string | undefined;
-  let disposed = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const history = createMessageHistory({
-    sessionId: () => id, runtimeId: () => runtimeId, read: messages,
-    onError: (reason) => loadError.set(reason instanceof Error ? reason.message : String(reason)),
-    onLoaded: (older, isCurrent) => {
-      loadError.set("");
-      if (!older) onLatest(isCurrent);
-    },
-    onActivityDue: () => { void refresh(); },
-  });
-  const refresh = (): Promise<void> => {
-    if (disposed) return Promise.reject(new Error(t("conversation.collaboration.sessionChanged")));
-    if (timer != null) { clearTimeout(timer); timer = undefined; }
-    return history.refresh();
-  };
-  const stop = watch((stamp) => {
-    if (stamp.runtimeId !== runtimeId) {
-      runtimeId = stamp.runtimeId;
-      history.invalidate();
-      queueMicrotask(() => {
-        if (disposed || stamp.runtimeId !== runtimeId) return;
-        history.page.set(null);
-        void refresh();
-      });
-    } else if (timer == null) {
-      timer = setTimeout(() => { timer = undefined; if (!disposed) void refresh(); }, 120);
-    }
-  }, { sessionId: id });
-  cleanup(() => { disposed = true; stop(); clearTimeout(timer); history.dispose(); });
-  return { ...history, loadError, refresh };
-}
-
 export function SideConversation(props: SideConversationProps) {
   return (
     <Each of={props.session?.id ? [props.session] : []} key={(session) => session.id}>
@@ -78,10 +42,12 @@ export function SideConversation(props: SideConversationProps) {
 
 function SideSession(props: { session: Session; owner: SideConversationProps }) {
   const id = props.session.id;
-  const history = createSideHistory(id, (isCurrent) => {
-    if (!scrollPending || !page()?.items.length) return;
-    scrollPending = false;
-    setTimeout(() => { if (isCurrent()) scrollLatest(); }, 0);
+  const history = createWatchedHistory(() => id, {
+    onLatest(isCurrent) {
+      if (!scrollPending || !page()?.items.length) return;
+      scrollPending = false;
+      setTimeout(() => { if (isCurrent()) scrollLatest(); }, 0);
+    },
   });
   const { page, refresh } = history;
   const session = linkedSignal(() => props.session);

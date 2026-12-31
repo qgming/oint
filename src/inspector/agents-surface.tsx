@@ -1,7 +1,7 @@
-import { computed, effect, List, Scroll, signal, Text, untracked, View, type ListRef } from "nsh";
+import { computed, effect, List, Scroll, signal, Text, View, type ListRef } from "nsh";
 import { Button, Collapsible, TextView } from "nsh/base";
 import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
-import { createAgentTimeline } from "../collaboration/agent-timeline";
+import { createWatchedHistory } from "../conversation/watched-history";
 import { createCollaborationView } from "../collaboration/controller";
 import { NativeAgentRow } from "../collaboration/native/agent-row";
 import { NativeTranscript } from "../collaboration/native/transcript";
@@ -120,7 +120,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   const latestTasks = computed(() => new Map((view.state()?.tasks ?? []).map((task) => [task.childSessionId, task])));
   const taskStatus = (task: Delegation) => task.status === "completed" ? "completed" : ["failed", "error", "errored"].includes(task.status) ? "failed" : activeDelegation(task.status) ? "running" : task.status;
   const project = computed(() => props.projects?.find((item) => item.id === props.session?.projectId));
-  const timeline = createAgentTimeline(() => agent()?.id ?? "");
+  const timeline = createWatchedHistory(() => agent()?.id ?? "", { loadAllOnOpen: true });
   const messageList = signal<ListRef | undefined>(undefined);
   let resetScrollFor = "";
   let initialScrollPending = false;

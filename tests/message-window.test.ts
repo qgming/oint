@@ -352,15 +352,66 @@ function deferredPage() {
   return { promise, resolve };
 }
 
-function historyFixture(read: (id: string, before?: number) => Promise<SessionPage>, id = "session") {
+function historyFixture(read: (id: string, before?: number) => Promise<SessionPage>, id = "session", loadAllOnOpen = false) {
   const errors: string[] = [];
   const history = createMessageHistory({
-    sessionId: () => id, runtimeId: () => "runtime", read,
+    sessionId: () => id, runtimeId: () => "runtime", read, loadAllOnOpen,
     onLoaded() {}, onActivityDue() {},
     onError: (reason) => errors.push(reason instanceof Error ? reason.message : String(reason)),
   });
   return { ...history, errors };
 }
+
+test("managed history drains only on open and preserves a stalled cursor for manual retry", async () => {
+  const reads: (number | undefined)[] = [];
+  let stalled = true;
+  const history = historyFixture(async (_, before) => {
+    reads.push(before);
+    if (before === 3) return page([{ ...message(2, "middle"), turnStatus: "completed" }], 2);
+    if (before === 2) return stalled ? page([], 2) : page([message(1, "first")], null);
+    return page([message(3, "tail")], 3);
+  }, "session", true);
+  await history.refresh();
+  expect(reads).toEqual([undefined, 3, 2]);
+  expect(history.loading()).toBe(false);
+  expect(history.errors).toHaveLength(1);
+  expect(history.page()?.nextBefore).toBe(2);
+  stalled = false;
+  await history.refresh();
+  expect(reads).toEqual([undefined, 3, 2, undefined]);
+  await history.loadOlder();
+  expect(history.page()?.items.map((item) => item.text)).toEqual(["first", "middle", "tail"]);
+  expect(history.page()?.nextBefore).toBeNull();
+  history.dispose();
+});
+
+test("switching agents during automatic pagination discards the old page and drains the new session", async () => {
+  const pending = deferredPage();
+  let selected = "first";
+  const reads: string[] = [];
+  const history = createMessageHistory({
+    sessionId: () => selected, runtimeId: () => "runtime", loadAllOnOpen: true,
+    read: async (id, cursor) => {
+      reads.push(`${id}:${cursor ?? "latest"}`);
+      if (cursor && id === "first") return pending.promise;
+      return { ...page([message(cursor ? 1 : 2, id)], cursor ? null : 2), sessionId: id };
+    },
+    onActivityDue() {}, onLoaded() {}, onError(reason) { throw reason; },
+  });
+  const initial = history.refresh();
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  expect(history.olderLoading()).toBe(true);
+  selected = "second";
+  history.invalidate();
+  history.page.set(null);
+  const next = history.refresh();
+  pending.resolve({ ...page([message(1, "stale")], null), sessionId: "first" });
+  await Promise.all([initial, next]);
+  expect(reads).toEqual(["first:latest", "first:2", "second:latest", "second:2"]);
+  expect(history.page()?.items.map((item) => item.text)).toEqual(["second", "second"]);
+  expect(history.loading()).toBe(false);
+  history.dispose();
+});
 
 test("older requests share a cursor and commit against the refreshed visible tail", async () => {
   const older = deferredPage();

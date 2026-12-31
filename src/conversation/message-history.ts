@@ -12,6 +12,7 @@ interface HistoryOptions {
   onLoaded(older: boolean, isCurrent: () => boolean): void;
   onActivityDue(): void;
   followingLatest?(): boolean;
+  loadAllOnOpen?: boolean;
 }
 
 // One instance per surface. A prepend can finish during a tail refresh (or
@@ -19,6 +20,7 @@ interface HistoryOptions {
 export function createMessageHistory(options: HistoryOptions) {
   const page = signal<MessageWindow | null>(null);
   const olderLoading = signal(false);
+  const refreshing = signal(false);
   let generation = 0;
   let disposed = false;
   let task: Promise<void> | undefined;
@@ -95,11 +97,24 @@ export function createMessageHistory(options: HistoryOptions) {
     if (disposed) return Promise.resolve();
     if (task) { queued = true; return task; }
     task = (async () => {
-      do {
-        queued = false;
-        await load();
-      } while (queued && !disposed);
-      task = undefined;
+      refreshing.set(true);
+      try {
+        do {
+          queued = false;
+          const token = generation;
+          const drain = options.loadAllOnOpen && !page();
+          await load();
+          while (drain && token === generation && page()?.nextBefore != null) {
+            const cursor = page()!.nextBefore;
+            await loadOlder();
+            // A failed read leaves the cursor available for a manual retry.
+            if (cursor === page()?.nextBefore) break;
+          }
+        } while (queued && !disposed);
+      } finally {
+        task = undefined;
+        refreshing.set(false);
+      }
     })();
     return task;
   }
@@ -109,5 +124,5 @@ export function createMessageHistory(options: HistoryOptions) {
     await load(current.nextBefore);
   }
   function dispose() { disposed = true; invalidate(); }
-  return { page, olderLoading, loadOlder, refresh, invalidate, dispose, version: () => generation };
+  return { page, olderLoading, loading: () => refreshing() || olderLoading(), loadOlder, refresh, invalidate, dispose, version: () => generation };
 }

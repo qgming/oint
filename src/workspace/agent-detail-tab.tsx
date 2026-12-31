@@ -1,6 +1,6 @@
 import { batch, cleanup, computed, effect, linkedSignal, List, Scroll, signal, Text, View, type ListRef, type PasteEvent, type ScrollEvent } from "nsh";
 import { Button, Collapsible, TextView } from "nsh/base";
-import { createAgentTimeline } from "../collaboration/agent-timeline";
+import { createWatchedHistory } from "../conversation/watched-history";
 import { createCollaborationView } from "../collaboration/controller";
 import { collaborationCopy, collaborationStatus } from "../collaboration/copy";
 import { StatusDot } from "../collaboration/controls";
@@ -79,7 +79,7 @@ export function ManagedAgentDetailTab(props: {
   const text = () => collaborationCopy(props.language);
   const view = createCollaborationView(() => props.parentSession);
   const expanded = linkedSignal<Set<string>>(() => new Set(props.expandedTasksByAgent?.get(props.agentId)));
-  const timeline = createAgentTimeline(() => props.agentId);
+  const timeline = createWatchedHistory(() => props.agentId, { loadAllOnOpen: true });
   const messageList = signal<ListRef | undefined>(undefined);
   const followingLatest = linkedSignal(() => { props.agentId; return true; });
   const drafts = signal<Record<string, string>>({});
