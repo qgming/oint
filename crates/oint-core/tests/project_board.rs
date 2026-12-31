@@ -338,6 +338,10 @@ fn board_batches_recent_events_and_lightweight_reads_skip_them() -> oint_core::R
     let board = store.project_board(&project)?;
     assert_eq!(board.tasks[0].id, "two");
     for id in ["one", "two"] {
+        assert_eq!(
+            &store.project_board_task_detail(&project, id)?,
+            task(&board, id)
+        );
         let events = &task(&board, id).activities;
         assert_eq!(events.len(), 64);
         for (event, n) in events.iter().zip(7..=70) {
@@ -475,6 +479,43 @@ fn verification_configuration_is_validated_and_idempotent() -> oint_core::Result
             .verification,
         "cargo"
     );
+    Ok(())
+}
+
+#[test]
+fn migrating_a_stopped_verified_task_does_not_restart_host_tests() -> oint_core::Result<()> {
+    let directory = TestDirectory::new();
+    let store = directory.open();
+    let project = store.add_project("C:/board-migration", "Migration")?.id;
+    let apply = |action| store.project_board_action(&project, action);
+    apply(Action::AddStatus {
+        id: "custom",
+        title: "Custom",
+        color: "#123456",
+        auto_start: false,
+    })?;
+    apply(Action::CreateVerifiedTask(
+        task_spec("task", "custom", Some("fixture")),
+        "cargo",
+    ))?;
+    store.update_project_board_task_run(
+        &project,
+        "task",
+        BoardTaskRunPatch {
+            run_status: "stopped",
+            run_message: "stopped",
+            workspace: None,
+            merged_commit: None,
+            move_to_status: None,
+            expected_status_revision: None,
+        },
+    )?;
+    let board = apply(Action::DeleteStatus {
+        id: "custom",
+        move_to_status_id: Some("todo"),
+    })?;
+    assert_eq!(task(&board, "task").status_id, "todo");
+    assert_eq!(task(&board, "task").run_status, "stopped");
     Ok(())
 }
 

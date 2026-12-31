@@ -160,6 +160,28 @@ impl Workbench {
         load_task(&connection, project_id, task_id)
     }
 
+    /// Like a card from `project_board`, including its last 64 activities.
+    pub fn project_board_task_detail(&self, project_id: &str, task_id: &str) -> Result<BoardTask> {
+        validate_id(project_id, "project id")?;
+        let mut connection = self.lock_connection()?;
+        let tx = connection.transaction()?;
+        let mut task = load_task(&tx, project_id, task_id)?;
+        load_recent_activities(
+            &tx,
+            project_id,
+            std::slice::from_mut(&mut task),
+            Some(task_id),
+        )?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    pub fn project_board_session_id(&self, project_id: &str) -> Result<Option<String>> {
+        validate_id(project_id, "project id")?;
+        let connection = self.lock_connection()?;
+        board_session(&connection, project_id)
+    }
+
     pub fn ensure_project_board(&self, project_id: &str) -> Result<ProjectBoard> {
         let mut connection = self.lock_connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -483,7 +505,7 @@ fn load_board(connection: &Connection, project_id: &str) -> Result<ProjectBoard>
         .map(|(_, task)| task)
         .collect();
     if !tasks.is_empty() {
-        load_recent_activities(connection, project_id, &mut tasks)?;
+        load_recent_activities(connection, project_id, &mut tasks, None)?;
     }
     Ok(ProjectBoard {
         project_id: project_id.to_owned(),
@@ -596,6 +618,7 @@ fn load_recent_activities(
     connection: &Connection,
     project_id: &str,
     tasks: &mut [BoardTask],
+    task_id: Option<&str>,
 ) -> Result<()> {
     let mut by_number: std::collections::HashMap<_, _> = tasks
         .iter_mut()
@@ -603,15 +626,22 @@ fn load_recent_activities(
         .collect();
     // Keep tasks as the outer loop. The (project_id, task_id) index supplies the
     // last 64 rowids without scanning or ranking each task's entire history.
-    let mut statement = connection.prepare_cached(
+    let filter = if task_id.is_some() {
+        "AND task.id = ?2"
+    } else {
+        ""
+    };
+    let mut statement = connection.prepare_cached(&format!(
         "SELECT task.number, a.id, a.kind, a.message, a.at
          FROM project_board_tasks task CROSS JOIN project_board_activities a
-         WHERE task.project_id = ?1 AND a.rowid IN (
+         WHERE task.project_id = ?1 {filter} AND a.rowid IN (
              SELECT rowid FROM project_board_activities
              WHERE project_id = ?1 AND task_id = task.id ORDER BY rowid DESC LIMIT 64
          ) ORDER BY task.id, a.rowid",
-    )?;
-    let mut rows = statement.query([project_id])?;
+    ))?;
+    let mut rows = statement.query(rusqlite::params_from_iter(
+        std::iter::once(project_id).chain(task_id),
+    ))?;
     while let Some(row) = rows.next()? {
         let number: u32 = row.get(0)?;
         let activities = by_number
@@ -915,6 +945,11 @@ fn update_queue(
     agent: &str,
     status_requested: bool,
 ) -> Result<()> {
+    // Moving cards (including a bulk move when deleting a lane) must never
+    // restart a host test. Only explicit starts and the repair loop can do so.
+    if !task.verification.is_empty() {
+        return Ok(());
+    }
     let reopening = status_requested
         && task.run_status == "merged"
         && !matches!(lane.kind.as_str(), "completed" | "cancelled");
