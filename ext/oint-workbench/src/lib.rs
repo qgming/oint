@@ -8,6 +8,7 @@ mod dto;
 mod files;
 #[path = "git/mod.rs"]
 mod git;
+mod git_watch;
 mod model_catalog;
 mod project_board_dto;
 mod project_images;
@@ -286,6 +287,30 @@ impl Workbench {
         Ok(Stop::new(move || {
             let _ = stop_tx.send(());
         }))
+    }
+
+    /// Posts the project ID on registration and coalesced Git changes.
+    /// An empty string means watching failed; fall back to refreshing on demand.
+    pub fn watch_git(
+        sys: System,
+        project_id: String,
+        listener: Callback<String>,
+        cx: CallCx<'_>,
+    ) -> Stop {
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        cx.start(async move {
+            let failed_listener = listener.clone();
+            tokio::select! {
+                biased;
+                _ = stop_rx => {},
+                ok = git_watch::listen(&sys, &project_id, &listener) => {
+                    if !ok { failed_listener.post(String::new()); }
+                },
+            }
+        });
+        Stop::new(move || {
+            let _ = stop_tx.send(());
+        })
     }
 
     /// Returns projects, sessions, and collaboration memberships overview.

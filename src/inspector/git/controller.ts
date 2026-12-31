@@ -1,121 +1,138 @@
-import { cleanup, computed, effect, signal } from "nsh";
+import { batch, computed, effect, lifecycle, linkedSignal, untracked } from "nsh";
+import { gitSource } from "../../git-source";
 import {
-  gitCommit, gitInitRepository, gitOverview, gitPatch, gitStage, gitStageAll,
+  gitCommit, gitInitRepository, gitPatch, gitStage, gitStageAll,
   type GitOverview,
 } from "../../workbench";
 import { changeRows, type ChangeRow } from "./changes";
 
-export function createGitView(project: () => string, grouped: () => boolean) {
-  const summary = signal<GitOverview | null>(null);
-  const selected = signal<ChangeRow | null>(null);
-  const patch = signal("");
-  const error = signal("");
-  const busy = signal(false);
-  const initializing = signal(false);
-  const commitMessage = signal("");
-  const amend = signal(false);
+export function createGitView(project: () => string, grouped: () => boolean, laidOut: () => boolean) {
+  const projectId = computed(project);
+  const visible = computed(() => laidOut() && lifecycle() !== "background");
+  const activeProject = computed(() => visible() ? projectId() : "");
+  const projectState = <T>(initial: T) => linkedSignal(() => { projectId(); return initial; });
+  const summary = projectState<GitOverview | null>(null);
+  const selected = projectState<ChangeRow | null>(null);
+  const patch = projectState("");
+  const actionError = projectState("");
+  const readError = projectState("");
+  const error = computed(() => actionError() || readError());
+  const refreshing = linkedSignal(() => !!activeProject());
+  const running = linkedSignal(() => { activeProject(); return false; });
+  const patching = linkedSignal(() => { activeProject(); return false; });
+  const busy = computed(() => refreshing() || running() || patching());
+  const initializing = projectState(false);
+  const commitMessage = projectState("");
+  const amend = projectState(false);
   const rows = computed(() => changeRows(summary()?.files ?? [], grouped(), summary()?.committed ?? []));
   let request = 0;
-  cleanup(() => { request += 1; });
+  let patchRequest = 0;
+  effect(() => {
+    projectId();
+    return () => { request++; patchRequest++; };
+  });
 
-  async function run<T>(read: () => Promise<T>, accept: (value: T) => void) {
+  async function write(id: string, action: () => Promise<GitOverview>, accept?: () => void) {
     const token = ++request;
-    error.set("");
-    busy.set(true);
+    actionError.set("");
+    running.set(true);
     try {
-      const result = await read();
-      if (token === request) accept(result);
+      await gitSource.write(id, action);
+      if (token === request) accept?.();
     } catch (reason) {
-      if (token === request) error.set(reason instanceof Error ? reason.message : String(reason));
+      if (token === request) actionError.set(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      if (token === request) busy.set(false);
+      if (token === request) running.set(false);
     }
   }
-
   function back() {
-    request += 1;
+    patchRequest += 1;
     selected.set(null);
     patch.set("");
-    error.set("");
-    busy.set(false);
+    actionError.set("");
+    readError.set("");
+    patching.set(false);
+    refreshing.set(false);
   }
-  function preview(row: ChangeRow) {
-    back();
+  async function preview(row: ChangeRow, silent = false) {
+    const text = !row.stats?.binary && !row.file.conflicted;
+    if (!silent || !text) back();
     selected.set(row);
-    if (row.stats?.binary || row.file.conflicted) return;
-    void run(() => gitPatch(project(), row.file.path, row.mode), patch.set);
+    if (!text) return;
+    const token = ++patchRequest;
+    patching.set(!silent);
+    try {
+      const result = await gitPatch(projectId(), row.file.path, row.mode);
+      if (token === patchRequest) patch.set(result);
+    } catch (reason) {
+      if (token === patchRequest) actionError.set(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (token === patchRequest) patching.set(false);
+    }
+  }
+  function receive(next: GitOverview | null, message: string) {
+    const manual = refreshing();
+    refreshing.set(false);
+    readError.set(message);
+    if (!next) return;
+    summary.set(next);
+    const row = selected();
+    if (!row) return;
+    const current = rows().find((item) => item.file.path === row.file.path && item.mode === row.mode);
+    if (current) void preview(current, !manual && !!patch() && !actionError());
+    else back();
   }
   function refresh() {
-    const row = selected();
-    const id = project();
+    const id = projectId();
     if (!id || busy()) return;
-    void run(() => gitOverview(id), (next) => {
-      summary.set(next);
-      if (!row) return;
-      const current = rows().find((item) => item.file.path === row.file.path && item.mode === row.mode);
-      if (current) preview(current);
-      else back();
-    });
+    actionError.set("");
+    readError.set("");
+    refreshing.set(true);
+    gitSource.refresh(id);
   }
   function stage(row: ChangeRow) {
-    if (busy() || row.mode === "committed" || row.file.conflicted || !grouped()) return;
-    void run(() => gitStage(project(), row.file.path, row.mode !== "staged"), summary.set);
+    const id = projectId();
+    if (!id || busy() || row.mode === "committed" || row.file.conflicted || !grouped()) return;
+    void write(id, () => gitStage(id, row.file.path, row.mode !== "staged"));
   }
   function stageAll(value: boolean) {
-    const id = project();
+    const id = projectId();
     if (!id || busy() || !grouped()) return;
-    void run(() => gitStageAll(id, value), summary.set);
+    void write(id, () => gitStageAll(id, value));
   }
   function commit() {
-    const id = project();
+    const id = projectId();
     const msg = commitMessage().trim();
     if (!id || busy() || !msg) return;
-    void run(() => gitCommit(id, msg, amend()), (next) => {
-      summary.set(next);
+    void write(id, () => gitCommit(id, msg, amend()), () => {
       commitMessage.set("");
       amend.set(false);
     });
   }
   async function initRepository() {
-    const id = project();
+    const id = projectId();
     if (!id || busy() || initializing()) return;
+    const token = ++request;
     initializing.set(true);
-    error.set("");
+    actionError.set("");
+    readError.set("");
     try {
       await gitInitRepository(id, false);
-      const next = await gitOverview(id);
-      summary.set(next);
+      if (token === request) refreshing.set(true);
+      gitSource.refresh(id, true);
     } catch (reason) {
-      error.set(reason instanceof Error ? reason.message : String(reason));
+      if (token === request) actionError.set(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      initializing.set(false);
+      if (token === request) initializing.set(false);
     }
   }
-  function applyOverview(next: GitOverview) {
-    summary.set(next);
-    error.set("");
-    const row = selected();
-    if (row) {
-      const current = rows().find((item) => item.file.path === row.file.path && item.mode === row.mode);
-      if (current) preview(current);
-      else back();
-    }
-  }
-  let previousProject = "";
   effect(() => {
-    const id = project();
-    if (id === previousProject) return;
-    previousProject = id;
-    queueMicrotask(() => {
-      back();
-      summary.set(null);
-      commitMessage.set("");
-      amend.set(false);
-      refresh();
-    });
+    const id = activeProject();
+    if (!id) return;
+    return untracked(() => gitSource.subscribe(id, (next, message) => batch(() => receive(next, message))));
   });
   return {
     summary, rows, selected, patch, error, busy, initializing, commitMessage, amend,
-    back, preview, refresh, stage, stageAll, commit, initRepository, applyOverview, setError: error.set,
+    back, preview, refresh, stage, stageAll, commit, initRepository, setError: actionError.set,
   };
 }

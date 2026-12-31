@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
 import { FOCUS, ICON_BUTTON } from "../../design/controls";
 import { Icon } from "../../design/icons";
@@ -7,6 +7,7 @@ import {
   type GitBranchesView, type GitBranchItem, type GitOverview, type GitSyncAction,
 } from "../../workbench";
 import { Hint } from "../../design/hint";
+import { gitSource } from "../../git-source";
 import { locale, t } from "../../i18n";
 
 interface GitBranchMenuProps {
@@ -16,7 +17,6 @@ interface GitBranchMenuProps {
   ahead: number;
   behind: number;
   disabled: boolean;
-  onUpdated(overview: GitOverview): void;
   onError(message: string): void;
 }
 
@@ -37,6 +37,8 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
   const query = signal("");
   const localError = signal("");
   const expanded = signal({ local: true, remote: false, tags: false });
+  let disposed = false;
+  cleanup(() => { disposed = true; });
 
   const load = async () => {
     if (!props.projectId) return;
@@ -61,15 +63,18 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
   };
 
   const runAction = async (action: () => Promise<GitOverview>, closeAfter = true) => {
-    if (busy() || !props.projectId) return;
+    const id = props.projectId;
+    if (busy() || !id) return;
     busy.set(true);
     localError.set("");
     try {
-      const next = await action();
-      props.onUpdated(next);
+      await gitSource.write(id, action);
+      if (disposed || props.projectId !== id) return;
+      props.onError("");
       if (closeAfter) open.set(false);
       else void load();
     } catch (reason) {
+      if (disposed || props.projectId !== id) return;
       const msg = reason instanceof Error ? reason.message : String(reason);
       localError.set(msg);
       props.onError(msg);
