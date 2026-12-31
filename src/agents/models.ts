@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, signal, untracked } from "nsh";
+import { batch, cleanup, effect, signal } from "nsh";
 import { backendModels, preferences, setPreference, type AgentCatalog, type ModelCatalog } from "../workbench";
 import { utf8Bytes } from "../utf8";
 

@@ -5,7 +5,7 @@ import { pathToFileURL } from "url";
 import { pasteAttachments } from "../src/conversation/attachments";
 import { clearBackendModelCacheForTests } from "../src/agents/models";
 import type { Message, Project, Session, SessionPage } from "../src/workbench";
-import { groupHistory, isActive, sessionStatus, visibleSessions } from "../src/navigation/navigation";
+import { groupSortedHistory, isActive, sessionStatus, visibleSessions } from "../src/navigation/navigation";
 import { latestWindow, olderWindow, type MessageWindow } from "../src/conversation/message-window";
 import { backendChoices, sessionDefaults } from "../src/configuration";
 import { applyLanguage } from "../src/i18n";
@@ -1378,7 +1378,7 @@ test("navigation filters by project and archive state and groups local calendar 
   expect(visibleSessions(items, "alpha", false, [project]).map((item) => item.id)).toEqual(["a", "b"]);
   expect(visibleSessions(items, "", true, [project]).map((item) => item.id)).toEqual(["old"]);
   expect(items.map((item) => item.id)).toEqual(["b", "a", "old", "child"]);
-  const groups = groupHistory(items.filter((item) => !item.collaborationRootId), today);
+  const groups = groupSortedHistory([...visibleSessions(items), ...visibleSessions(items, "", true)], today);
   expect(groups[0].label).toBe("今天");
   expect(groups[0].sessions.map((item) => item.id)).toEqual(["a", "b"]);
   expect(groups[1].label).toBe("昨天");

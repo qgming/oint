@@ -525,7 +525,7 @@ test("built-in web search and fetch tools render dedicated result cards", async 
 test("FinalProcess renders clean duration trigger without a left vertical border and groups consecutive tools", async () => {
   const editInput = JSON.stringify({ path: "src/app.ts", old_string: "const a = 1;", new_string: "const a = 2;\nconst b = 3;" });
   const readInput = JSON.stringify({ path: "README.md" });
-  const { app, model, changed } = await openApp();
+  const { app, model } = await openApp();
 
   await createProjectAndSession(app);
   model.messages.set("session-2", [

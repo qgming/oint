@@ -1,4 +1,4 @@
-import type { AgentCatalog, Backend } from "./workbench";
+import type { AgentCatalog } from "./workbench";
 import type { IconName } from "./design/icons";
 import { t, type TranslationKey } from "./i18n";
 

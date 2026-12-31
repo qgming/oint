@@ -589,7 +589,7 @@ export function fakeWorkbench() {
         changed();
         return session;
       },
-      "Workbench.listDirectory": async (projectId: string, path: string) => {
+      "Workbench.listDirectory": async (_projectId: string, path: string) => {
         const entries = path === ""
           ? [
               { name: "README.md", path: "README.md", directory: false, link: false, bytes: 18 },
@@ -605,7 +605,7 @@ export function fakeWorkbench() {
         if (model.gitError) throw new Error(model.gitError);
         return model.git;
       },
-      "Workbench.gitPatch": async (project: string, path: string, mode: string) => {
+      "Workbench.gitPatch": async (_project: string, path: string, mode: string) => {
         model.patches.push(mode);
         return "--- a/" + path + "\n+++ b/" + path + "\n@@ -1 +1 @@\n-old\n+new\n";
       },
@@ -626,7 +626,7 @@ export function fakeWorkbench() {
           truncated: false,
         };
       },
-      "Workbench.readImage": async (projectId: string, path: string) => {
+      "Workbench.readImage": async (_projectId: string, _path: string) => {
         model.imageReads++;
         return model.imageSource;
       },
@@ -740,7 +740,7 @@ export function fakeWorkbench() {
       },
       "Workbench.startTurn": async (sessionId: string, commandId: string, text: string) => startFixtureTurn(sessionId, commandId, text),
       "Workbench.startTurnWithAttachments": async (sessionId: string, commandId: string, text: string, attachments: Attachment[]) => startFixtureTurn(sessionId, commandId, text, attachments),
-      "Workbench.answerApproval": async (sessionId: string, approvalId: string, turnId: string, answer: { choice: string }) => {
+      "Workbench.answerApproval": async (sessionId: string, _approvalId: string, _turnId: string, answer: { choice: string }) => {
         const allow = answer.choice === "allow";
         model.approvals.set(sessionId, []);
         findSession(sessionId)!.status = allow ? "completed" : "failed";
@@ -749,7 +749,7 @@ export function fakeWorkbench() {
         changed();
         return true;
       },
-      "Workbench.cancelTurn": async (sessionId: string, turnId: string) => {
+      "Workbench.cancelTurn": async (sessionId: string, _turnId: string) => {
         findSession(sessionId)!.status = "cancelled";
         model.turns.set(sessionId, { activeTurnId: null, lastStatus: "cancelled" });
         changed();
@@ -873,7 +873,7 @@ export async function openApp(setup?: (model: ReturnType<typeof fakeWorkbench>["
   return { app, model: fake.model, changed: fake.changed };
 }
 
-export async function openSkillDetailsFixture(skillId = "skill-3") {
+export async function openSkillDetailsFixture() {
   const fake = fakeWorkbench();
   const app = await open("./fixtures/skill-details.tsx", {
     width: 1080,

@@ -32,7 +32,7 @@ import { createProjectBoardPage, ProjectBoardPage, ProjectBoardPanel } from "./s
 import { createWorkspace } from "./src/workspace/controller";
 import { createKeyedListSource } from "./src/list-source";
 import {
-  agentCatalog, answerApproval, archiveSession, backendVersion, builtinToolDefinition, cancelTurn, configureBackend, messages, preferences,
+  agentCatalog, answerApproval, archiveSession, backendVersion, builtinToolDefinition, configureBackend, messages, preferences,
   refreshAgents, renameSession, removeSearchCredential, searchCredentialConfigured, setDefaults, setPreference, setSearchCredential, skills, readSkill, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled, updateProject, watch, type Message,
 } from "./src/workbench";
 import { Hint } from "./src/design/hint";

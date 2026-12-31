@@ -29,8 +29,7 @@ export function sessionNoticeLabel(notice: SessionNotice): string {
 }
 
 export function sessionIndicator(status: string, notice?: SessionNotice, viewed = false): SessionNotice | "loading" | undefined {
-  if (viewed) return isActive(status) && statusTone(status) !== "attention" ? "loading" : undefined;
-  if (notice) return notice;
+  if (!viewed && notice) return notice;
   return isActive(status) && statusTone(status) !== "attention" ? "loading" : undefined;
 }
 

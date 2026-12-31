@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, signal, Text, View } from "nsh";
 import { Button, Input, Switch } from "nsh/base";
 import { AntigravitySettings } from "./antigravity";
 import { AgentIcon, Icon } from "../design/icons";
