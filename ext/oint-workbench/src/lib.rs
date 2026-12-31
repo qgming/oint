@@ -707,22 +707,6 @@ impl Workbench {
         Ok(catalog)
     }
 
-    /// Reads model IDs exposed by the configured Magpie gateway.
-    pub async fn magpie_models(sys: System) -> Result<Vec<String>, String> {
-        let catalog = Self::agent_catalog(sys).await?;
-        let agent = catalog
-            .backends
-            .into_iter()
-            .find(|entry| entry.id == "antigravity" && entry.launch_mode == "magpie")
-            .ok_or("请先保存 Antigravity 的 Magpie 启动配置。")?;
-        if !agent.enabled || !agent.available {
-            return Err("请先启用 Antigravity 并检查 CLI 与 Magpie 路径。".into());
-        }
-        blocking(move || oint_cli::magpie::model_ids(&agent.magpie_executable))
-            .await
-            .map_err(|_| "读取 Magpie 模型失败。")?
-    }
-
     /// Reads the live model catalog from an available Agent CLI and refreshes cache.
     pub async fn backend_models(
         sys: System,
@@ -767,59 +751,14 @@ impl Workbench {
                 reply,
             })
             .await?;
-        let mut catalog = if !refresh && let Some(catalog) = context.live {
-            catalog
-        } else {
-            let cache = client.model_cache();
-            blocking(move || cache.load(&context.backend, &context.root, &context.model, refresh))
-                .await
-                .map_err(|_| "读取 CLI 指令失败，请重试。")??
-                .commands?
-        };
-        let enabled_skills = client.call(false, Command::Skills).await?;
-        let skill_names: std::collections::HashSet<String> = enabled_skills
-            .iter()
-            .filter(|skill| skill.enabled)
-            .map(|skill| skill.name.to_ascii_lowercase())
-            .collect();
-        catalog
-            .commands
-            .retain(|command| !skill_names.contains(&command.name.to_ascii_lowercase()));
-        let mut skill_commands = enabled_skills
-            .into_iter()
-            .filter(|skill| skill.enabled)
-            .map(|skill| {
-                let name = skill.name;
-                CommandView {
-                    name: name.clone(),
-                    description: skill.description,
-                    argument_hint: String::new(),
-                    insert_text: format!("/{name}"),
-                    source: "oint-skill".into(),
-                }
-            })
-            .collect::<Vec<_>>();
-        let skill_count = skill_commands.len();
-        catalog
-            .commands
-            .retain(|command| !command.name.eq_ignore_ascii_case("swarm"));
-        skill_commands.append(&mut catalog.commands);
-        catalog.commands = skill_commands;
-        if !skill_names.contains("swarm") {
-            catalog.commands.insert(
-                skill_count,
-                CommandView {
-                    name: "swarm".into(),
-                    description: "将当前会话切换为蜂群协调者，拆解任务并调度多 CLI 成员并行协作"
-                        .into(),
-                    argument_hint: "<task>".into(),
-                    insert_text: "/swarm".into(),
-                    source: "oint".into(),
-                },
-            );
+        if !refresh && let Some(catalog) = context.live {
+            return Ok(catalog);
         }
-        catalog.supported = true;
-        Ok(catalog)
+        let cache = client.model_cache();
+        blocking(move || cache.load(&context.backend, &context.root, &context.model, refresh))
+            .await
+            .map_err(|_| "读取 CLI 指令失败，请重试。")??
+            .commands
     }
 
     /// Saves a backend's CLI configuration and prewarms its model catalog if needed.

@@ -107,6 +107,7 @@
     },
     "slash": {
       "title": { "en": "Skills and %{backend} commands", "zh-CN": "技能与 %{backend} 指令" },
+      "swarm": { "en": "Make this session the swarm coordinator to split the task and run it across multiple CLIs.", "zh-CN": "将当前会话切换为蜂群协调者，拆解任务并调度多 CLI 成员并行协作" },
       "refreshLabel": { "en": "Refresh skills and commands", "zh-CN": "刷新技能与指令" },
       "refreshHint": { "en": "Reload skills and CLI commands", "zh-CN": "重新读取技能和 CLI 指令" },
       "closeLabel": { "en": "Close skills and commands", "zh-CN": "关闭技能与指令" },

@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
-import { canExecuteCommand, commandSourceKey, createCommandCatalogCache, insertCommand, slashContext, type CommandSource } from "../src/conversation/slash-commands/command-catalog";
+import { canExecuteCommand, commandSourceKey, createCommandCatalogCache, insertCommand, slashCatalog, slashContext, type CommandSource } from "../src/conversation/slash-commands/command-catalog";
 import type { CliCommand, CommandCatalog } from "../src/workbench";
 
 setLocale("zh-CN");
@@ -35,6 +35,31 @@ test("immediate execution conservatively requires input when a command has an ar
   const withArguments = { ...command, argumentHint: "<file>" };
   expect(canExecuteCommand("/r  ", { query: "r", end: 2 }, withArguments)).toBe(false);
   expect(canExecuteCommand("/r file", { query: "r", end: 2 }, withArguments)).toBe(true);
+});
+
+test("skill and built-in precedence keeps the CLI's own syntax and excludes disabled skills", () => {
+  const native = { ...command, name: "native", insertText: "$native" };
+  const cli = { ...catalog, commands: [{ ...command, name: "REVIEW" }, { ...command, name: "Swarm" }, native] };
+  const skill = { name: "review", description: "Managed review", enabled: true };
+  const merged = slashCatalog(cli, [skill, { ...skill, name: "native", enabled: false }]);
+  expect(merged.commands.map((row) => row.insertText)).toEqual(["/review", "/swarm", "$native"]);
+  expect(merged.commands[0]!.source).toBe("oint-skill");
+  expect(merged.commands[1]!.argumentHint).toBe("<task>");
+  expect(merged.commands[2]).toBe(native);
+  expect(merged.notice).toBe(cli.notice);
+  expect(cli.commands[0]!.name).toBe("REVIEW");
+  const override = slashCatalog(cli, [{ ...skill, name: "swarm" }]);
+  expect(override.commands.filter((row) => row.name.toLowerCase() === "swarm").map((row) => row.source)).toEqual(["oint-skill"]);
+});
+
+test("the built-in swarm command follows the UI locale even when the CLI has no commands", () => {
+  const empty = { ...catalog, supported: false, commands: [] };
+  try {
+    setLocale("en");
+    expect(slashCatalog(empty, []).commands[0]!.description).toContain("swarm coordinator");
+  } finally { setLocale("zh-CN"); }
+  expect(slashCatalog(empty, []).commands[0]!.description).toContain("蜂群协调者");
+  expect(slashCatalog(empty, []).supported).toBe(true);
 });
 
 test("command catalog requests share one in-flight lookup and cache the result", async () => {

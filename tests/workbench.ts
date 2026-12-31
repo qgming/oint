@@ -124,6 +124,7 @@ export function fakeWorkbench() {
     modelCatalogs: new Map<string, ModelCatalog>(),
     modelRequests: [] as { projectId: string; backend: string; model: string; refresh: boolean }[],
     modelError: "",
+    modelGates: new Map<string, Promise<void>>(),
     commandCatalogs: new Map<string, CommandCatalog>(),
     commandRequests: [] as { sessionId: string; backend: string; refresh: boolean }[],
     commandError: "",
@@ -408,6 +409,8 @@ export function fakeWorkbench() {
       },
       "Workbench.backendModels": async (projectId: string, backend: string, selection: string, refresh: boolean) => {
         model.modelRequests.push({ projectId, backend, model: selection, refresh });
+        const gate = model.modelGates.get(backend);
+        if (gate) await gate;
         if (model.modelError) throw new Error(model.modelError);
         const agent = model.catalog.backends.find((item) => item.id === backend)!;
         const catalog = model.modelCatalogs.get(backend) ?? { models: agent.models, defaultModel: agent.defaultModel, defaultReasoningEffort: agent.defaultReasoningEffort };
@@ -423,12 +426,9 @@ export function fakeWorkbench() {
         const catalog = model.commandCatalogs.get(sessionId) ?? model.commandCatalogs.get(session.backend) ?? { commands: [], supported: false, notice: "" };
         const error = model.commandError;
         if (error) throw new Error(error);
-        const managedSkills = model.skills.filter((skill) => skill.enabled).sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name)).map((skill) => ({
-          name: skill.name, description: skill.description, argumentHint: "", insertText: "/" + skill.name, source: "oint-skill",
-        }));
-        return { ...catalog, commands: [...managedSkills, ...catalog.commands], supported: catalog.supported || managedSkills.length > 0 };
+        return catalog;
       },
-      "Workbench.skills": async () => model.skills,
+      "Workbench.skills": async () => [...model.skills].sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name)),
       "Workbench.readSkill": async (id: string, path?: string | null) => {
         model.skillReads.push({ id, path: path ?? undefined });
         const skill = model.skills.find((entry) => entry.id === id);

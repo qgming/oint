@@ -1133,6 +1133,38 @@ test("model picker serves persisted catalogs while quietly refreshing", async ()
   clearBackendModelCacheForTests();
 });
 
+test("a late CLI catalog cannot replace the selected Magpie models or exceed the UTF-8 cache budget", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { app, model } = await openApp((model) => {
+    model.catalog.defaultBackend = "pi";
+    model.modelGates.set("pi", gate);
+    const agy = model.catalog.backends.find((item) => item.id === "antigravity")!;
+    Object.assign(agy, { available: true, launchMode: "magpie", defaultModel: "magpie/first", executablePath: "C:/fixture/agy.exe" });
+    const choice = (id: string) => ({ id, label: id, description: "目录".repeat(200), aliases: [], reasoningEfforts: [], defaultReasoningEffort: "" });
+    model.modelCatalogs.set("pi", { models: [choice("late-pi")], defaultModel: "late-pi", defaultReasoningEffort: "" });
+    model.modelCatalogs.set("antigravity", { models: [choice("magpie/first"), ...Array.from({ length: 20 }, (_, i) => choice(`magpie/extra-${i}`))], defaultModel: "magpie/first", defaultReasoningEffort: "" });
+  });
+  const cache = () => model.uiPreferences.get("oint:model-catalogs:v1") ?? "";
+  try {
+    await createProjectAndSession(app);
+    await app.press("id:session-model");
+    await app.waitUntil(() => model.modelRequests.some((request) => request.backend === "pi"));
+    await app.press("id:session-backend-choice-antigravity");
+    await app.waitUntil(() => app.enabled("id:model-choice-magpie/first"));
+    await app.waitUntil(() => cache().includes("magpie/first"));
+    expect(new TextEncoder().encode(cache()).length).toBeLessThan(15 * 1024 + 1);
+    expect(JSON.parse(cache())[0][1].catalog.models.length).toBeLessThan(21);
+    await app.type("id:model-search", "extra-19");
+    await app.waitFor("id:model-choice-magpie/extra-19");
+    await app.clear("id:model-search");
+  } finally { release(); }
+  await app.waitUntil(() => cache().includes("late-pi"));
+  expect(app.enabled("id:model-choice-magpie/first")).toBe(true);
+  expect(app.shows("id:model-choice-late-pi")).toBe(false);
+  expect(model.sessionChanges).toHaveLength(0);
+});
+
 test("model picker rechecks Rust when returning to a source and preserves its snapshot on failure", async () => {
   clearBackendModelCacheForTests();
   const { app, model } = await openApp((model) => {

@@ -95,15 +95,16 @@ export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "
     })().catch((error) => { migration = undefined; throw error; });
     return migration;
   };
+  const stored = async (key: typeof UI_PREFERENCE_KEYS[number]): Promise<PreferenceView | undefined> => {
+    const value = await storage.getItem(UI_PREFERENCE_PREFIX + key);
+    if (value === null) return undefined;
+    try { validateUiPreference(key, value); } catch { return undefined; }
+    return { key, value };
+  };
   const readAll = async (fresh = false): Promise<PreferenceView[]> => {
     const saved = await readRuntime(fresh);
     await migrate(saved);
-    const uiPreferences = await Promise.all(UI_PREFERENCE_KEYS.map(async (key): Promise<PreferenceView | undefined> => {
-      const value = await storage.getItem(UI_PREFERENCE_PREFIX + key);
-      if (value === null) return undefined;
-      try { validateUiPreference(key, value); } catch { return undefined; }
-      return { key, value };
-    }));
+    const uiPreferences = await Promise.all(UI_PREFERENCE_KEYS.map(stored));
     return [...saved.filter(({ key }) => !isUiPreference(key)), ...uiPreferences.filter((entry): entry is PreferenceView => entry !== undefined)];
   };
   return {
@@ -112,6 +113,11 @@ export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "
     read: (fresh = false): Promise<PreferenceView[]> => fresh
       ? readAll(true)
       : request ??= readAll().finally(() => { request = undefined; }),
+    readUi: async (key: typeof UI_PREFERENCE_KEYS[number]) => {
+      if (request) return (await request).find((entry) => entry.key === key)?.value;
+      await migrate();
+      return (await stored(key))?.value;
+    },
     write: async (key: string, value: string): Promise<boolean> => {
       if (!isUiPreference(key)) return runtime.write(key, value);
       validateUiPreference(key, value);

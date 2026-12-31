@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { computed, signal } from "nsh";
 import { activeModel, modelLabel, usesMagpie } from "../../agents/antigravity";
 import { backendCatalogIdentity, useBackendModels } from "../../agents/models";
 import { backendLabel } from "../../configuration";
@@ -49,19 +49,12 @@ export function useModelPicker(props: ModelPickerProps) {
       identity: backendCatalogIdentity(backend),
     } : undefined;
   });
-  const seededFor = (backend: ReturnType<typeof agent>): ModelCatalog | undefined => {
-    if (!backend || !backend.available || !backend.enabled || backend.models.length === 0) return undefined;
-    return {
-      models: backend.models,
-      defaultModel: backend.defaultModel,
-      defaultReasoningEffort: backend.defaultReasoningEffort,
-    };
-  };
-  const nativeReady = () => native.loaded() && native.loadedSource()?.backend === browsing() && native.loadedSource()?.projectId === props.session.projectId;
-  const ready = () => nativeReady() || !!seededFor(agent());
-  const options = (): ModelCatalog => nativeReady()
-    ? native.catalog()
-    : (seededFor(agent()) ?? { models: [], defaultModel: "", defaultReasoningEffort: "" });
+  // BackendView already carries the prewarmed ModelCatalog fields.
+  const seededFor = (backend: ReturnType<typeof agent>): ModelCatalog | undefined =>
+    backend?.available && backend.enabled && backend.models.length ? backend : undefined;
+  const displayed = computed(() => native.catalog() ?? seededFor(agent()));
+  const ready = () => !!displayed();
+  const options = (): ModelCatalog => displayed() ?? { models: [], defaultModel: "", defaultReasoningEffort: "" };
   const currentId = () => selection() || options().defaultModel;
   const currentModel = () => findModel(options(), currentId());
   const currentEffort = () => !magpie() && same() && selection() === props.session.model ? props.session.reasoningEffort : "";
@@ -75,13 +68,7 @@ export function useModelPicker(props: ModelPickerProps) {
     return models.filter((item) => !search || (item.label + " " + item.id).toLocaleLowerCase().includes(search));
   };
   const chosen = (id: string) => id === (currentModel()?.id ?? currentId());
-  const activeCatalog = (): ModelCatalog | undefined => {
-    const loaded = native.loadedSource();
-    if (native.loaded() && loaded?.backend === props.session.backend && loaded.projectId === props.session.projectId) {
-      return native.catalog();
-    }
-    return seededFor(activeAgent());
-  };
+  const activeCatalog = () => same() ? displayed() : seededFor(activeAgent());
   const triggerFullLabel = () => {
     const backend = activeAgent();
     const selected = activeModel(backend, props.session.model);

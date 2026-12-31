@@ -56,7 +56,7 @@ export type BoardAction =
   | { action: "run_task" | "stop_task" | "complete_task"; taskId: string };
 
 export const {
-  changeStamp, agentCatalog, backendVersion, refreshAgents, magpieModels, configureBackend, setDefaults,
+  changeStamp, agentCatalog, backendVersion, refreshAgents, configureBackend, setDefaults,
   skills, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled,
   addProject, removeProject, updateProject, openProjectFolder, readFile, openLocalImage,
   gitOverview, gitStage, gitStageAll, gitBranches, gitCheckout, gitCreateBranch, gitProbe,
@@ -66,7 +66,7 @@ export const {
   importAttachment, readAttachment, cancelTurn, answerApproval, shutdown, cancelProjectIndex, clearProjectIndex,
 } = Workbench;
 
-export const { read: preferences, write: setPreference } = createPreferenceStore(Storage, {
+export const { read: preferences, readUi: uiPreference, write: setPreference } = createPreferenceStore(Storage, {
   read: Workbench.preferences,
   write: Workbench.setPreference,
 });

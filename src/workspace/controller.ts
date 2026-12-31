@@ -8,7 +8,6 @@ import { applyTheme, readTheme } from "../design/theme";
 import { isPrimarySession } from "../navigation/navigation";
 import { navigationActivity } from "../navigation/notices";
 import { createMessageHistory } from "../conversation/message-history";
-import { seedPrewarmedCatalogs } from "../agents/models";
 import { sessionDefaults } from "../configuration";
 import { applyLanguage, LANGUAGE_PREFERENCE, languageRevision, shouldApplyStartupLanguage, t } from "../i18n";
 import { reconcileOverview } from "./overview";
@@ -290,10 +289,7 @@ export function createWorkspace() {
     expanded.set(value);
     persist("expandedProjects", JSON.stringify([...value]));
   };
-  const acceptCatalog = (next: AgentCatalog) => {
-    seedPrewarmedCatalogs(next);
-    catalog.set(next);
-  };
+  const acceptCatalog = catalog.set;
   const loadCatalog = async (refresh = false) => {
     const request = ++catalogRequest;
     try {
