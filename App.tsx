@@ -119,14 +119,15 @@ function App() {
     onWillTogglePanel: (open) => boardAnimator.prepare(open),
     onAddProject: () => { void addProjectFromPicker(); },
   });
-  const boardAnimator = createDrawerAnimator(board.panelOpen);
   const rightOpen = () => boardActive() ? board.panelOpen() : inspectorOpen();
+  const sizes = computed(() => panelLayout(rightOpen()));
+  const boardAnimator = createDrawerAnimator(board.panelOpen, "right", () => sizes().inspector);
   const rightAnimator = {
     mounted: () => inspectorAnimator.mounted() || boardAnimator.mounted(),
     visible: () => (boardActive() ? boardAnimator : inspectorAnimator).visible(),
     prepare: (open: boolean) => (boardActive() ? boardAnimator : inspectorAnimator).prepare(open),
+    style: () => (boardActive() ? boardAnimator : inspectorAnimator).style(),
   };
-  const sizes = computed(() => panelLayout(rightOpen()));
   const ownedNoticeRegistry = createOwnedNoticeRegistry();
   const ownedNotices = computed(() => ownedNoticeRegistry.update(state(), {
     sideSessionId: !boardActive() && inspectorOpen() && panel() === "side-session" && viewedSideSession() === side.session()?.id

@@ -13,8 +13,8 @@ function PanelsFixture() {
   const inspectorCommits = signal(0);
   const sidebarResets = signal(0);
   const inspectorResets = signal(0);
-  const sidebarAnimator = createDrawerAnimator(sidebarOpen);
-  const inspectorAnimator = createDrawerAnimator(inspectorOpen);
+  const sidebarAnimator = createDrawerAnimator(sidebarOpen, "left", sidebarWidth);
+  const inspectorAnimator = createDrawerAnimator(inspectorOpen, "right", inspectorWidth);
   return <View class="min-h-0 flex-1">
     <View class="flex-row">
       <Button testID="toggle-sidebar" onPress={() => { sidebarAnimator.prepare(!sidebarOpen()); sidebarOpen.set(!sidebarOpen()); }}>项目栏</Button>

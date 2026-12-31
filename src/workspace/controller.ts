@@ -7,7 +7,7 @@ import { DESKTOP_WIDTH, INSPECTOR, panelSizes, SIDEBAR } from "../design/layout"
 import { applyTheme, readTheme } from "../design/theme";
 import { isPrimarySession } from "../navigation/navigation";
 import { navigationActivity } from "../navigation/notices";
-import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "../conversation/message-window";
+import { createMessageHistory } from "../conversation/message-history";
 import { seedPrewarmedCatalogs } from "../agents/models";
 import { sessionDefaults } from "../configuration";
 import { applyLanguage, LANGUAGE_PREFERENCE, languageRevision, shouldApplyStartupLanguage, t } from "../i18n";
@@ -30,7 +30,6 @@ const EMPTY_OVERVIEW: Overview = { runtimeId: "", sequence: 0, workspaceSequence
 const EMPTY_CATALOG: AgentCatalog = { backends: [], defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native" };
 const EMPTY = "";
 const DRAFT_HOME_SESSION_ID = "draft-home";
-const STALE_REFRESH = Symbol("stale-refresh");
 type EditTarget = { kind: "project"; item: Project } | { kind: "session"; item: Session } | null;
 
 export function createWorkspace() {
@@ -52,40 +51,26 @@ export function createWorkspace() {
   const pendingSession = signal<Session | null>(null);
   const archivedView = signal(false);
   const editTarget = signal<EditTarget>(null);
-  const page = signal<MessageWindow | null>(null);
   const ready = signal(false);
   const languageReady = signal(false);
   const busy = signal(false);
   const configurationBusy = signal(false);
   const error = signal(EMPTY);
-  const olderLoading = signal(false);
   const followingLatest = signal(true);
   let disposed = false;
   let composer!: ReturnType<typeof createWorkspaceComposer>;
   let refreshQueued = false;
   let overviewQueued = false;
   let messagesQueued = false;
-  let workbenchMessagesPending = false;
   let refreshTask: Promise<void> | undefined;
-  let refreshVersion = 0;
   const messageList = signal<ListRef | undefined>(undefined);
   let scrollLatestOnRefresh = true;
   let catalogRequest = 0;
   let errorClearTimer: ReturnType<typeof setTimeout> | undefined;
-  let activityRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let workbenchRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-  let contentRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-  let lastActivityRefresh = 0;
   let persistChain: Promise<void> = Promise.resolve();
   const touchedPreferences = new Set<string>();
   const pendingPreferences = new Map<string, string>();
-  const invalidateMessageRequests = () => {
-    refreshVersion += 1;
-    olderLoading.set(false);
-    if (activityRefreshTimer) clearTimeout(activityRefreshTimer);
-    activityRefreshTimer = undefined;
-    lastActivityRefresh = 0;
-  };
 
   const projects = computed(() => state().projects);
   const sessions = computed(() => state().sessions);
@@ -113,6 +98,22 @@ export function createWorkspace() {
     error.set(reason instanceof Error ? reason.message : String(reason));
     errorClearTimer = setTimeout(() => { if (!disposed) error.set(EMPTY); }, 6000);
   };
+  const history = createMessageHistory({
+    sessionId: selectedSession, runtimeId: () => state().runtimeId, read: messages, followingLatest,
+    onError: showError,
+    onActivityDue: () => { void refresh(false); },
+    onLoaded: (older, isCurrent) => {
+      if (older) return;
+      error.set(state().error || EMPTY);
+      if (scrollLatestOnRefresh && followingLatest()) {
+        setTimeout(() => {
+          if (isCurrent() && followingLatest()) messageList()?.scrollToEnd({ animated: false });
+        }, 0);
+      }
+      scrollLatestOnRefresh = false;
+    },
+  });
+  const { page, olderLoading, loadOlder: loadOlderMessages, invalidate: invalidateMessageRequests } = history;
   const persist = (key: string, value: string) => {
     // Keep preference writes ordered so an older resize cannot win a race.
     touchedPreferences.add(key);
@@ -125,11 +126,14 @@ export function createWorkspace() {
       await setPreference(key, latest);
     }).catch(showError);
   };
-  const sidebarAnimator = createDrawerAnimator(sidebarOpen);
+  const sidebarAnimator = createDrawerAnimator(sidebarOpen, "left", () => sidebarWidth() ?? Math.round(panelSizes(windowSize().width, sidebarOpen(), false).sidebar));
   let inspectorAnimator!: DrawerAnimator;
   const inspector = createInspector(persist, (nextOpen) => inspectorAnimator.prepare(nextOpen));
   const { inspectorOpen, inspectorProject, restoreInspectorOpen, selectFileProject } = inspector;
-  inspectorAnimator = createDrawerAnimator(inspectorOpen);
+  inspectorAnimator = createDrawerAnimator(inspectorOpen, "right", () => {
+    const width = boardActive() ? boardInspectorWidth() : inspectorWidth();
+    return width ?? Math.round(panelSizes(windowSize().width, sidebarOpen(), true).inspector);
+  });
   const fileProject = computed(() => projectIndex().get(inspectorProject()));
   const selectBoardProject = (id: string) => {
     boardProjectId.set(id);
@@ -327,12 +331,9 @@ export function createWorkspace() {
 
   // Coalesce watcher notifications into one reader and discard stale message pages.
   const refresh = (readOverview = true, readMessages = true): Promise<void> => {
-    if (workbenchRefreshTimer) {
+    if (workbenchRefreshTimer != null) {
       clearTimeout(workbenchRefreshTimer);
       workbenchRefreshTimer = undefined;
-      readOverview = true;
-      readMessages ||= workbenchMessagesPending;
-      workbenchMessagesPending = false;
     }
     refreshQueued = true;
     overviewQueued ||= readOverview;
@@ -346,10 +347,10 @@ export function createWorkspace() {
         overviewQueued = false;
         messagesQueued = false;
         try {
-          const requestedVersion = refreshVersion;
+          const requestedVersion = history.version();
           const next = needsOverview ? await overview() : state();
           if (disposed) return;
-          if (refreshVersion !== requestedVersion) {
+          if (history.version() !== requestedVersion) {
             refreshQueued = true;
             overviewQueued ||= needsOverview;
             messagesQueued ||= needsMessages;
@@ -357,11 +358,12 @@ export function createWorkspace() {
           }
           batch(() => {
             if (needsOverview) state.set(reconcileOverview(state(), next));
-            if (pendingSession() && next.sessions.some((item) => item.id === pendingSession()!.id)) pendingSession.set(null);
+            const pending = pendingSession();
+            if (pending && sessionIndex().has(pending.id)) pendingSession.set(null);
           });
           const id = selectedSession();
-          const session = next.sessions.find((item) => item.id === id && isPrimarySession(item) && item.archived === archivedView());
-          if (!session) {
+          const session = sessionIndex().get(id);
+          if (!session || session.archived !== archivedView()) {
             if (id === DRAFT_HOME_SESSION_ID && pendingSession()?.id === id) {
               page.set(null);
               error.set(next.error || EMPTY);
@@ -381,77 +383,26 @@ export function createWorkspace() {
             error.set(next.error || EMPTY);
             continue;
           }
-          const version = refreshVersion;
-          const ensureCurrent = () => {
-            if (disposed || selectedSession() !== id || refreshVersion !== version) throw STALE_REFRESH;
-          };
-          const incoming = await messages(id);
-          ensureCurrent();
-          const visible = page();
-          const current = visible?.runtimeId === incoming.runtimeId && visible.sessionId === id ? visible : null;
-          const readOlder = async (before: number) => {
-            ensureCurrent();
-            const older = await messages(id, before);
-            ensureCurrent();
-            if (older.runtimeId !== incoming.runtimeId || older.sessionId !== id) throw new Error(t("workspace.error.historyChanged"));
-            return older;
-          };
-          let result = await fillLatestGap(incoming, current, readOlder);
-          ensureCurrent();
-          const received = new Set(result.items.map((item) => item.sequence));
-          const pendingActivity = current?.items.some((item) => !received.has(item.sequence) && item.turnId === result.activeTurnId
-            && item.role === "tool" && ["running", "queued", "pending", "dispatching", "input-available"].includes(item.toolStatus));
-          const now = Date.now();
-          const includeRunning = now - lastActivityRefresh >= 500;
-          result = await refreshCachedActivity(result, current, readOlder, includeRunning);
-          ensureCurrent();
-          if (pendingActivity && includeRunning) lastActivityRefresh = now;
-          if (pendingActivity && !includeRunning && !activityRefreshTimer) {
-            activityRefreshTimer = setTimeout(() => {
-              activityRefreshTimer = undefined;
-              if (!disposed && selectedSession() === id && refreshVersion === version) void refresh(false);
-            }, Math.max(1, 500 - (now - lastActivityRefresh)));
-          }
-          if (disposed) return;
-          if (selectedSession() === id && refreshVersion === version && result.runtimeId === next.runtimeId && result.sessionId === id) {
-            const previous = page();
-            batch(() => {
-              page.set(latestWindow(result, previous));
-              error.set(next.error || EMPTY);
-            });
-            if (scrollLatestOnRefresh && followingLatest()) {
-              setTimeout(() => {
-                if (!disposed && selectedSession() === id && refreshVersion === version && followingLatest()) messageList()?.scrollToEnd({ animated: false });
-              }, 0);
-            }
-            scrollLatestOnRefresh = false;
-          } else { refreshQueued = true; messagesQueued = true; }
+          await history.refresh();
         } catch (reason) {
-          if (reason === STALE_REFRESH) { refreshQueued = true; messagesQueued = true; continue; }
           showError(reason);
         }
       }
     })().finally(() => {
       refreshTask = undefined;
-      if (refreshQueued && !disposed) void refresh(false);
+      if (refreshQueued && !disposed) void refresh(false, false);
     });
     return refreshTask;
   };
-  const scheduleWorkbenchRefresh = (readMessages: boolean) => {
-    workbenchMessagesPending ||= readMessages;
-    if (disposed || workbenchRefreshTimer) return;
+  // A single stamp can change both structure and content. Fold both into
+  // one read, including any explicit refresh before the 16 ms timer fires.
+  const scheduleWorkbenchRefresh = (readOverview: boolean, readMessages: boolean) => {
+    overviewQueued ||= readOverview;
+    messagesQueued ||= readMessages;
+    if (disposed || workbenchRefreshTimer != null) return;
     workbenchRefreshTimer = setTimeout(() => {
       workbenchRefreshTimer = undefined;
-      const needsMessages = workbenchMessagesPending;
-      workbenchMessagesPending = false;
-      if (!disposed) void refresh(true, needsMessages);
-    }, 16);
-  };
-  const scheduleContentRefresh = () => {
-    if (disposed || contentRefreshTimer) return;
-    contentRefreshTimer = setTimeout(() => {
-      contentRefreshTimer = undefined;
-      if (!disposed) void refresh(false, true);
+      if (!disposed && (overviewQueued || messagesQueued)) void refresh(false, false);
     }, 16);
   };
 
@@ -472,11 +423,11 @@ export function createWorkspace() {
         if (disposed) return;
         const workspaceChanged = hasWorkbenchChange(stamp, lastStamp);
         const catalogChanged = hasWorkbenchChange(stamp, lastStamp, "catalog");
-        const sessionChanged = hasWorkbenchChange(stamp, lastStamp, { sessionStructureId: () => selectedSession() });
-        const contentChanged = hasWorkbenchChange(stamp, lastStamp, { sessionContentId: () => selectedSession() });
+        const id = selectedSession();
+        const sessionChanged = hasWorkbenchChange(stamp, lastStamp, { sessionId: id });
+        if (stamp.runtimeId !== lastStamp.runtimeId) invalidateMessageRequests();
         lastStamp = stamp;
-        if (workspaceChanged) scheduleWorkbenchRefresh(sessionChanged);
-        if (contentChanged) scheduleContentRefresh();
+        if (workspaceChanged || sessionChanged) scheduleWorkbenchRefresh(workspaceChanged, sessionChanged);
         if (catalogChanged) void loadCatalog();
       }, "all");
       void loadCatalog();
@@ -556,9 +507,8 @@ export function createWorkspace() {
     return () => {
       disposed = true;
       if (errorClearTimer) clearTimeout(errorClearTimer);
-      if (activityRefreshTimer) clearTimeout(activityRefreshTimer);
-      if (workbenchRefreshTimer) clearTimeout(workbenchRefreshTimer);
-      if (contentRefreshTimer) clearTimeout(contentRefreshTimer);
+      history.dispose();
+      if (workbenchRefreshTimer != null) clearTimeout(workbenchRefreshTimer);
       stop?.();
     };
   });
@@ -569,7 +519,7 @@ export function createWorkspace() {
     error.set(EMPTY);
     try {
       await action();
-      await refresh();
+      if (action !== composer.cancelActiveTurn) await refresh();
     } catch (reason) {
       showError(reason);
     } finally {
@@ -615,29 +565,9 @@ export function createWorkspace() {
     persistTabs(nextTabs, nextTab.id);
     if (projectId) saveExpanded(new Set([...expanded(), projectId]));
   });
-  const loadOlderMessages = async () => {
-    const current = page();
-    const cursor = current?.nextBefore;
-    if (!current || cursor == null || olderLoading()) return;
-    const id = selectedSession();
-    const version = refreshVersion;
-    olderLoading.set(true);
-    try {
-      const result = await messages(id, cursor);
-      if (!disposed && selectedSession() === id && refreshVersion === version && result.runtimeId === current.runtimeId && result.sessionId === id) {
-        const visible = page();
-        if (visible && visible.items[0]?.sequence === current.items[0]?.sequence) page.set({ ...olderWindow(visible, result), atLatest: followingLatest() });
-      }
-    } catch (reason) {
-      if (!disposed && selectedSession() === id && refreshVersion === version) showError(reason);
-    } finally {
-      if (refreshVersion === version) olderLoading.set(false);
-    }
-  };
   const returnToLatest = () => {
     scrollLatestOnRefresh = true;
     followingLatest.set(true);
-    olderLoading.set(false);
     const current = page();
     if (current && !current.atLatest) page.set({ ...current, atLatest: true });
     messageList()?.scrollToEnd({ animated: false });

@@ -1,32 +1,55 @@
-import { reduceMotion, type ViewStyle } from "nsh";
+import { Animated, createAnimatedValue, Easing, reduceMotion, signal, type ViewStyle } from "nsh";
 
 /** Sidebar expand/collapse timing: 160ms smooth deceleration with zero overshoot. */
 export const SIDEBAR_DURATION_MS = 160;
-
 export const SIDEBAR_BEZIER = [0.22, 1, 0.36, 1] as const;
 
-/** Snappy critically-damped reveal spring (~140-160ms settle, zero overshoot) for Collapsible. */
-export const COLLAPSIBLE_SPRING = {
-  stiffness: 560,
-  damping: 47,
-  mass: 1,
-} as const;
+/** Snappy critically-damped reveal spring (~140–160ms settle, zero overshoot). */
+export const COLLAPSIBLE_SPRING = { stiffness: 560, damping: 47, mass: 1 } as const;
 
-/** Directional slide + opacity style for a docked side drawer shell so it clearly slides from/to its window edge. */
-export function drawerShellStyle(side: "left" | "right", open: boolean, width: number): ViewStyle {
-  const offset = open ? 0 : side === "left" ? -width : width;
-  const base: ViewStyle = {
-    width,
-    opacity: open ? 1 : 0.72,
-    translate: [offset, 0],
-    pointerEvents: open ? "auto" : "none",
+/** One native progress value drives opacity and translation; event-driven so no UI effect writes. */
+export function createDrawerMotion(side: "left" | "right", open: () => boolean, width: () => number) {
+  const present = signal(open());
+  const target = signal(open());
+  const hidden = createAnimatedValue(open() ? 0 : 1);
+  const opacity = hidden.interpolate({ inputRange: [0, 1], outputRange: [1, 0.72] });
+  let generation = 0;
+  let animation: ReturnType<typeof Animated.timing> | undefined;
+
+  const prepare = (nextOpen: boolean) => {
+    const current = ++generation;
+    animation?.stop();
+    animation = undefined;
+    target.set(nextOpen);
+    if (nextOpen) present.set(true);
+    const toValue = nextOpen ? 0 : 1;
+    if (reduceMotion()) {
+      hidden.set(toValue);
+      present.set(nextOpen);
+      return;
+    }
+    const next = Animated.timing(hidden, {
+      toValue,
+      duration: SIDEBAR_DURATION_MS,
+      easing: Easing.bezier(...SIDEBAR_BEZIER),
+    });
+    animation = next;
+    void next.start(({ finished }) => {
+      if (current !== generation || !finished || nextOpen) return;
+      present.set(false);
+      animation = undefined;
+    });
   };
-  if (reduceMotion()) return base;
+
   return {
-    ...base,
-    transitionProperty: "transform, opacity",
-    transitionDuration: SIDEBAR_DURATION_MS,
-    transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+    prepare,
+    visible: () => open() || present(),
+    style: (): ViewStyle => ({
+      width: target() ? "100%" : width(),
+      opacity,
+      translate: [hidden.mul(side === "left" ? -width() : width()), 0],
+      pointerEvents: target() ? "auto" : "none",
+    }),
   };
 }
 
@@ -54,8 +77,6 @@ export function scrollerButtonStyle(visible: boolean): ViewStyle {
     ...base,
     transitionProperty: "opacity, transform",
     transitionDuration: visible ? 200 : 280,
-    transitionTimingFunction: visible
-      ? "cubic-bezier(0.23, 1, 0.32, 1)"
-      : "cubic-bezier(0.7, 0, 0.84, 0)",
+    transitionTimingFunction: visible ? "cubic-bezier(0.23, 1, 0.32, 1)" : "cubic-bezier(0.7, 0, 0.84, 0)",
   };
 }
