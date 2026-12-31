@@ -76,7 +76,14 @@ export type SessionPage = Omit<NativeSessionPage, "items" | "dirtySequences"> & 
   items: Message[];
   dirtySequences?: DirtySequenceView[];
 };
-export type ChangeStamp = NativeChangeStamp;
+export type ChangeStamp = NativeChangeStamp & {
+  preferenceSequence: number;
+  sessionChangeOverflowSequence: number;
+  sessionContentOverflowSequence: number;
+  projectBoardOverflowSequence: number;
+  sessionContentSequences: { sessionId: string; sequence: number }[];
+  projectBoardSequences: { projectId: string; sequence: number }[];
+};
 export type Preferences = PreferenceView[];
 export type PersistentCheckpoint = PersistentCheckpointView;
 export type PersistentStatus = PersistentStatusView;

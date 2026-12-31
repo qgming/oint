@@ -394,6 +394,12 @@ pub struct SessionChangeStamp {
 }
 
 #[derive(Clone, Debug, JsObject)]
+pub struct ProjectBoardChangeStamp {
+    pub project_id: String,
+    pub sequence: u32,
+}
+
+#[derive(Clone, Debug, JsObject)]
 pub struct ChangeStamp {
     pub runtime_id: String,
     pub sequence: u32,
@@ -401,7 +407,13 @@ pub struct ChangeStamp {
     pub catalog_sequence: u32,
     pub index_sequence: u32,
     pub global_sequence: u32,
+    pub preference_sequence: u32,
+    pub session_change_overflow_sequence: u32,
+    pub session_content_overflow_sequence: u32,
+    pub project_board_overflow_sequence: u32,
     pub session_sequences: Vec<SessionChangeStamp>,
+    pub session_content_sequences: Vec<SessionChangeStamp>,
+    pub project_board_sequences: Vec<ProjectBoardChangeStamp>,
 }
 
 #[derive(Clone, Debug, JsObject)]

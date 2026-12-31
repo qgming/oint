@@ -143,7 +143,7 @@ for (const width of [860, 1180, 1600]) {
 
 test("native panel resize updates content immediately and commits only on release", async () => {
   const app = await open("fixtures/panels.tsx", { platform: "windows", width: 1400, height: 800 });
-  expect(app.count("role:adjustable")).toBe(2);
+  expect(app.count("role:splitter")).toBe(2);
   expect(app.layout("id:sidebar-content")!.width).toBe(239);
   await app.dragAndHold("id:workbench-resize-sidebar", { x: 40, y: 0 });
   expect(app.layout("id:sidebar-content")!.width).toBe(279);
@@ -166,10 +166,10 @@ test("panel reset callbacks and saved widths survive collapse and reopen", async
   await app.drag("id:workbench-resize-inspector", { x: -60, y: 0 });
   await app.press("id:toggle-inspector");
   await app.wait(220);
-  expect(app.count("role:adjustable")).toBe(1);
+  expect(app.count("role:splitter")).toBe(1);
   await app.press("id:toggle-inspector");
   await app.wait(220);
-  expect(app.count("role:adjustable")).toBe(2);
+  expect(app.count("role:splitter")).toBe(2);
   expect(app.texts()).toContain("Widths 240 420");
   await app.press("id:workbench-resize-inspector");
   await app.press("id:workbench-resize-inspector");
@@ -184,15 +184,15 @@ test("native handles honor dynamic limits and stay available with either panel h
   expect(app.texts()).toContain("Widths 260 360");
   await app.press("id:toggle-sidebar");
   await app.wait(220);
-  expect(app.count("role:adjustable")).toBe(1);
+  expect(app.count("role:splitter")).toBe(1);
   await app.drag("id:workbench-resize-inspector", { x: -200, y: 0 });
   expect(app.texts()).toContain("Widths 260 380");
   await app.press("id:toggle-inspector");
   await app.wait(220);
-  expect(app.count("role:adjustable")).toBe(0);
+  expect(app.count("role:splitter")).toBe(0);
   await app.press("id:toggle-sidebar");
   await app.wait(220);
-  expect(app.count("role:adjustable")).toBe(1);
+  expect(app.count("role:splitter")).toBe(1);
   await app.drag("id:workbench-resize-sidebar", { x: -200, y: 0 });
   expect(app.texts()).toContain("Widths 180 380");
 });

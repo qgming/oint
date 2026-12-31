@@ -7,7 +7,10 @@ mount(() => {
   const project = { id: "project-1", name: "project", path: "C:/fixture/project", icon: "folder" };
   return (
     <View class="flex-1 justify-end gap-2 bg-background p-3">
-      <Button testID="show-composer-metrics" class="self-start" onPress={() => speedSource.set(speedSource() ? "reported" : "estimated")}>
+      <Button testID="show-composer-metrics" class="self-start" onPress={() => {
+        speedSource.set("estimated");
+        setTimeout(() => speedSource.set("reported"), 1_000);
+      }}>
         <Text>{speedSource() ? "显示后端统计" : "显示指标"}</Text>
       </Button>
       <ComposerWorkspaceStatus

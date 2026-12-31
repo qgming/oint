@@ -56,7 +56,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      NSH_VERSION: v0.11.1
+      NSH_VERSION: v0.12.0
     defaults:
       run:
         shell: pwsh

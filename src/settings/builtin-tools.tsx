@@ -171,12 +171,8 @@ export function BuiltinTools(props: BuiltinToolsProps) {
     const previous = lastStamp;
     lastStamp = stamp;
     if (!previous) return;
-    // Preference writes advance the general sequence without a workspace,
-    // catalog or index change. Avoid reading preferences on streaming events.
-    const scopedChanges = stamp.workspaceSequence - previous.workspaceSequence
-      + stamp.catalogSequence - previous.catalogSequence + stamp.indexSequence - previous.indexSequence;
-    if (stamp.runtimeId !== previous.runtimeId || stamp.sequence - previous.sequence !== scopedChanges) queuePreferenceRefresh();
-  }, "all");
+    if (stamp.runtimeId !== previous.runtimeId || stamp.preferenceSequence !== previous.preferenceSequence) queuePreferenceRefresh();
+  }, "preferences");
   cleanup(() => { disposed = true; request++; preferenceRequest++; stop(); });
   effect(() => {
     if (preferencesPending() && !loading() && !saving()) queueMicrotask(() => { void refreshPreferences(); });

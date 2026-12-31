@@ -519,6 +519,9 @@ test("renders streamed output instead of thinking and clears active status on co
   await app.press("id:send-message");
   await app.waitFor("id:cancel-turn");
   expect(app.texts()).toContain("思考中…");
+  expect(app.enabled("id:message-input")).toBe(true);
+  await app.type("id:message-input", "draft while streaming");
+  expect(app.value("id:message-input")).toBe("draft while streaming");
 
   const turnId = model.turns.get("session-2")!.activeTurnId!;
   const startedAt = Date.now();
@@ -529,20 +532,25 @@ test("renders streamed output instead of thinking and clears active status on co
     text: "Partial streamed answer", textBytes: 22, textTruncated: false,
   };
   model.messages.get("session-2")!.push(answer);
-  changed();
+  changed("content", "session-2");
   await app.waitFor("text:Partial streamed answer");
   expect(app.texts()).not.toContain("思考中…");
+  expect(app.value("id:message-input")).toBe("draft while streaming");
+  await app.type("id:message-input", " continues");
+  expect(app.value("id:message-input")).toBe("draft while streaming continues");
 
   const messages = model.messages.get("session-2")!;
   messages[messages.length - 1] = { ...answer, text: "Final streamed answer", textBytes: 21, contentVersion: 2 };
-  changed();
+  changed("content", "session-2");
   await app.waitFor("text:Final streamed answer");
+  expect(app.value("id:message-input")).toBe("draft while streaming continues");
   messages[messages.length - 1] = { ...messages[messages.length - 1]!, turnStatus: "completed", turnFinishedAt: Date.now(), contentVersion: 3 };
   model.overview.sessions[0]!.status = "completed";
   model.turns.set("session-2", { activeTurnId: null, lastStatus: "completed" });
-  changed();
+  changed("workspace", "session-2");
   await app.waitUntil(() => !app.shows("id:cancel-turn"));
   expect(app.texts()).toContain("Final streamed answer");
+  expect(app.value("id:message-input")).toBe("draft while streaming continues");
   expect(app.texts()).not.toContain("思考中…");
 });
 
@@ -609,7 +617,7 @@ test("failed queued sends stay visible until explicitly retried", async () => {
   model.failNextStarts = 1;
   model.overview.sessions[0].status = "completed";
   model.turns.set("session-2", { activeTurnId: null, lastStatus: "completed" });
-  changed();
+  changed("workspace", "session-2");
   await app.waitFor("label:重试发送待发送消息");
   expect(app.texts()).toContain("fixture send failed");
   expect(app.texts()).toContain("retry this task");
@@ -639,7 +647,7 @@ test("queued messages consume serially after a turn and stay scoped to their ses
   model.turnBehavior = "complete";
   model.overview.sessions[0].status = "completed";
   model.turns.set("session-2", { activeTurnId: null, lastStatus: "completed" });
-  changed();
+  changed("workspace", "session-2");
   await app.waitUntil(() => model.startRequests.length === 3);
   await app.waitFor("text:fixture: third task");
   expect(model.startRequests.map((item) => item.text)).toEqual(["first task", "second task", "third task"]);
@@ -738,7 +746,7 @@ test("scrolling toward history loads an exclusive page without losing the latest
       textBytes: new TextEncoder().encode(text).length, textTruncated: false,
     };
   }));
-  changed();
+  changed("content", "session-2");
   await app.waitUntil(() => model.messageRequests.length > initialRequests);
   await app.waitFor("text:fixture: bulk 22");
   expect(model.messageRequests.at(-1)?.before).toBeNull();
@@ -769,7 +777,7 @@ test("sending while reading history retains the page and fills multi-page stream
     toolName: "", toolStatus: "", toolInput: "", toolInputBytes: 0, contentVersion: 0,
   }));
   model.messages.set("session-2", history);
-  changed();
+  changed("content", "session-2");
   await app.waitFor("text:History entry 44");
   await app.scroll("id:message-list", -50000);
   await app.waitFor("text:History entry 1");
@@ -794,7 +802,7 @@ test("sending while reading history retains the page and fills multi-page stream
     };
   });
   model.messages.get("session-2")!.push(...outputs);
-  changed();
+  changed("content", "session-2");
   await app.waitUntil(() => model.messageRequests.some((request) => request.sessionId === "session-2" && request.before === 66));
   expect(app.texts()).toContain("History entry 1");
   expect(app.shows("id:latest-messages")).toBe(true);
@@ -825,7 +833,7 @@ test("streaming replies preserve the reader position until returning to latest",
   const answer = messages.at(-1)!;
   const paragraphs = Array.from({ length: 30 }, (_, index) => `Streaming response paragraph ${index + 1}. This reply has enough content to scroll while retaining the latest message window.`);
   messages[messages.length - 1] = { ...answer, text: paragraphs.join("\n\n"), contentVersion: answer.contentVersion + 1 };
-  changed();
+  changed("content", "session-2");
   await app.waitFor("text:Streaming response paragraph 30. This reply has enough content to scroll while retaining the latest message window.");
   await app.scroll("id:message-list", -350);
   await app.waitFor("id:latest-messages");
@@ -834,7 +842,7 @@ test("streaming replies preserve the reader position until returning to latest",
   const latest = messages.at(-1)!;
   const backgroundTail = "Background streamed tail stays below the reading position.";
   messages[messages.length - 1] = { ...latest, text: latest.text + "\n\n" + backgroundTail, contentVersion: latest.contentVersion + 1 };
-  changed();
+  changed("content", "session-2");
   await app.waitUntil(() => model.messageRequests.length > requestsBeforeIncoming);
   await app.wait(100);
   expect(app.shows("id:latest-messages")).toBe(true);
@@ -848,7 +856,7 @@ test("streaming replies preserve the reader position until returning to latest",
   const newest = messages.at(-1)!;
   const followingTail = "Streamed tail while following the latest reply.";
   messages[messages.length - 1] = { ...newest, text: newest.text + "\n\n" + followingTail, contentVersion: newest.contentVersion + 1 };
-  changed();
+  changed("content", "session-2");
   await app.waitFor("text:" + followingTail);
   expect(app.shows("id:latest-messages")).toBe(false);
 });

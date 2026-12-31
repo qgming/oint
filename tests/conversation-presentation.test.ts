@@ -384,17 +384,17 @@ test("streaming reasoning stays visible until the answer starts", async () => {
   const messages = model.messages.get("session-2")!;
   messages[messages.length - 1] = { ...messages[messages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" };
   messages.push(msg("stream-reasoning", 2, "reasoning", "正在分析问题。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
-  changed();
+  changed("content", "session-2");
   await app.waitFor("id:trace-content-stream-reasoning");
   expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(true);
 
   messages.push(msg("stream-progress", 3, "assistant", "检查完成，正在整理结果。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
-  changed();
+  changed("content", "session-2");
   await app.waitFor("text:检查完成，正在整理结果。");
   expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(false);
 
   messages.push(msg("stream-answer", 4, "assistant", "任务已完成。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
-  changed();
+  changed("content", "session-2");
   await app.waitFor("text:任务已完成。");
   expect(app.texts()).toContain("检查完成，正在整理结果。");
   expect(app.accessibility("id:trace-step-stream-reasoning")?.expanded).toBe(false);
@@ -403,7 +403,7 @@ test("streaming reasoning stays visible until the answer starts", async () => {
   model.messages.set("session-2", messages.map((message) => ({ ...message, turnFinishedAt: startedAt + 2_000, turnStatus: "completed" })));
   model.turns.set("session-2", { activeTurnId: null, lastStatus: "completed" });
   model.overview.sessions.find((session) => session.id === "session-2")!.status = "completed";
-  changed();
+  changed("workspace", "session-2");
   await app.waitFor("text:用时2秒");
   expect(app.shows("id:trace-content-stream-reasoning")).toBe(false);
   expect(app.accessibility("id:process-" + turnId)?.expanded).toBe(false);
@@ -427,14 +427,14 @@ test("reasoning collapses automatically when the next tool starts", async () => 
   const messages = model.messages.get("session-2")!;
   messages[messages.length - 1] = { ...messages[messages.length - 1]!, turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" };
   messages.push(msg("auto-reasoning", 2, "reasoning", "我需要先调用搜索工具。", { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running" }));
-  changed();
+  changed("content", "session-2");
   await app.waitFor("id:trace-content-auto-reasoning");
   expect(app.accessibility("id:trace-step-auto-reasoning")?.expanded).toBe(true);
 
   const toolInput = JSON.stringify({ query: "Oint 搜索" });
   const toolOutput = JSON.stringify({ query: "Oint 搜索", count: 1, results: [{ title: "示例结果", url: "https://example.com/result", snippet: "结果摘要", sources: ["bing"] }], warnings: [], note: "" });
   messages.push(msg("auto-tool", 3, "tool", toolOutput, { turnId, turnStartedAt: startedAt, turnFinishedAt: null, turnStatus: "running", toolName: "oint_search", toolStatus: "running", toolInput, toolInputBytes: toolInput.length }));
-  changed();
+  changed("content", "session-2");
   await app.waitFor("id:trace-step-auto-tool");
   expect(app.accessibility("id:trace-step-auto-reasoning")?.expanded).toBe(false);
   expect(app.shows("id:trace-content-auto-reasoning")).toBe(false);
@@ -452,17 +452,17 @@ test("an expanded live tool stays visible as a second call arrives and its outpu
   const toolInput = JSON.stringify({ command: "cargo check" });
   const call = { turnId, turnStartedAt: Date.now(), turnFinishedAt: null, turnStatus: "running", toolName: "Bash", toolStatus: "running", toolInput, toolInputBytes: toolInput.length };
   messages.push(msg("live-first", 2, "tool", "checking", call));
-  changed();
+  changed("content", "session-2");
   await app.waitFor("id:trace-step-live-first");
   await app.press("id:trace-step-live-first");
   await app.waitFor("id:tool-command-live-first");
   messages.push(msg("live-second", 3, "tool", "starting", call));
-  changed();
+  changed("content", "session-2");
   await app.waitFor("id:tool-group-live-first");
   expect(app.shows("id:tool-command-live-first")).toBe(true);
   expect(app.accessibility("id:tool-group-live-first")?.expanded).toBe(true);
   messages[2] = { ...messages[2]!, text: "finished", contentVersion: 2, toolStatus: "completed" };
-  changed();
+  changed("content", "session-2");
   await app.waitFor("id:trace-step-live-second");
   expect(app.accessibility("id:trace-step-live-first")?.expanded).toBe(true);
   await app.press("id:trace-step-live-first");
@@ -938,7 +938,7 @@ test("model picker immediately renders prewarmed CLI models, truncates long name
   await app.press("id:session-model");
   await app.waitFor("id:model-picker-footer");
   expect(app.enabled("id:model-choice-claude-opus-4-6-thinking-preview")).toBe(true);
-  changed();
+  changed("catalog");
   await app.waitFor("id:model-picker-footer");
   expect(app.shows("id:session-model")).toBe(true);
   expect(app.shows("id:session-permission")).toBe(true);

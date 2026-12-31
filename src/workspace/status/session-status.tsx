@@ -1,4 +1,4 @@
-import { computed, effect, linkedSignal, Scroll, Text, View, type Signal } from "nsh";
+import { computed, linkedSignal, Scroll, Text, untracked, View, type Signal } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { collaborationCopy, collaborationStatus } from "../../collaboration/copy";
 import { currentLanguage, t } from "../../i18n";
@@ -176,17 +176,14 @@ export interface SessionStatusProps {
 export function SessionStatus(props: SessionStatusProps) {
   const text = collaborationCopy(currentLanguage());
   const open = props.open;
-  const view = createStatusView(open, () => props.session);
+  const session = linkedSignal(() => { open(); return untracked(() => props.session); });
+  const progressPage = linkedSignal(() => { open(); return untracked(() => props.progressPage?.()); });
+  const view = createStatusView(open, session);
   const group = view.group;
-  const agents = computed(() => statusAgents(group(), props.session.id));
+  const agents = computed(() => statusAgents(group(), session().id));
   const running = computed(() => agents().filter((agent) => statusActive(agent.status)).length);
   const now = linkedSignal(() => { open(); return Date.now(); });
-  effect(() => {
-    if (!open() || !agents().some((agent) => statusActive(agent.status) && agent.startedAt !== undefined)) return;
-    const timer = setInterval(() => now.set(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  });
-  const isPersistentMode = computed(() => props.session.sessionMode === "persistent");
+  const isPersistentMode = computed(() => session().sessionMode === "persistent");
   const defaultSleep = computed(() => {
     const state = view.persistent();
     return !isPersistentMode() && state?.sleeping ? state : null;
@@ -217,8 +214,8 @@ export function SessionStatus(props: SessionStatusProps) {
   const nativePlan = computed(() => {
     const progress = view.persistent();
     if (!open() || !progress || progress.todosRecorded || progress.todos.length || progress.checkpoint || progress.checkpointConflict || progress.checkpointStale) return null;
-    const page = props.progressPage?.();
-    if (!page || page.sessionId !== props.session.id) return null;
+    const page = progressPage();
+    if (!page || page.sessionId !== session().id) return null;
     for (let index = page.items.length - 1; index >= 0; index--) {
       const message = page.items[index]!;
       if (message.role !== "tool" || !/^(?:functions\.)?(?:todowrite|update_?plan)$/i.test(message.toolName)) continue;

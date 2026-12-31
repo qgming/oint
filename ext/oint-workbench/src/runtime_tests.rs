@@ -220,7 +220,13 @@ pub(super) fn make_actor(store: Workbench, fixture: PathBuf) -> Actor {
         catalog_sequence: 1,
         index_sequence: 1,
         global_sequence: 1,
+        preference_sequence: 1,
+        session_change_overflow_sequence: 1,
+        session_content_overflow_sequence: 1,
+        project_board_overflow_sequence: 1,
         session_sequences: vec![],
+        session_content_sequences: vec![],
+        project_board_sequences: vec![],
     });
     let skills = crate::runtime::skills::SkillLibrary::open(store.data_dir()).unwrap();
     let wake = Arc::new(crate::runtime::ActorWake::default());
@@ -312,6 +318,10 @@ fn workspace_and_catalog_stamps_ignore_unrelated_preference_changes() {
     assert_eq!(preference.sequence, initial.sequence + 1);
     assert_eq!(preference.workspace_sequence, initial.workspace_sequence);
     assert_eq!(preference.catalog_sequence, initial.catalog_sequence);
+    assert_eq!(
+        preference.preference_sequence,
+        initial.preference_sequence + 1
+    );
     let catalog: AgentCatalog = case.actor.store.agent_settings().unwrap().into();
     let backend = catalog.backends[0].id.clone();
     let identity = crate::model_catalog::backend_identity(&catalog.backends[0]);
@@ -363,7 +373,11 @@ fn session_change_stamps_accumulate_and_fall_back_when_the_bounded_history_is_ev
     }
     let evicted = case.actor.changes.borrow().clone();
     assert_eq!(evicted.session_sequences.len(), 256);
-    assert_eq!(evicted.global_sequence, initial.global_sequence + 1);
+    assert_eq!(
+        evicted.session_change_overflow_sequence,
+        initial.session_change_overflow_sequence + 1
+    );
+    assert_eq!(evicted.global_sequence, initial.global_sequence);
     assert!(
         !evicted
             .session_sequences
@@ -375,6 +389,93 @@ fn session_change_stamps_accumulate_and_fall_back_when_the_bounded_history_is_ev
         case.actor.changes.borrow().global_sequence,
         evicted.global_sequence + 1
     );
+}
+
+#[test]
+fn streaming_content_advances_only_the_session_content_stamp() {
+    let case = setup();
+    let initial = case.actor.changes.borrow().clone();
+
+    case.actor.session_content_changed(&case.session_id);
+
+    let changed = case.actor.changes.borrow().clone();
+    assert_eq!(changed.sequence, initial.sequence + 1);
+    assert_eq!(changed.workspace_sequence, initial.workspace_sequence);
+    assert_eq!(changed.global_sequence, initial.global_sequence);
+    assert_eq!(
+        changed.session_sequences.len(),
+        initial.session_sequences.len()
+    );
+    assert_eq!(changed.session_content_sequences.len(), 1);
+    assert_eq!(
+        changed.session_content_sequences[0].session_id,
+        case.session_id
+    );
+    assert_eq!(
+        changed.session_content_sequences[0].sequence,
+        changed.sequence
+    );
+}
+
+#[test]
+fn streaming_content_history_overflow_does_not_change_workspace_or_session_structure() {
+    let case = setup();
+    let initial = case.actor.changes.borrow().clone();
+
+    for index in 0..257 {
+        case.actor
+            .session_content_changed(&format!("stream-session-{index}"));
+    }
+
+    let evicted = case.actor.changes.borrow().clone();
+    assert_eq!(evicted.session_content_sequences.len(), 256);
+    assert_eq!(
+        evicted.session_content_overflow_sequence,
+        initial.session_content_overflow_sequence + 1
+    );
+    assert_eq!(evicted.workspace_sequence, initial.workspace_sequence);
+    assert_eq!(evicted.global_sequence, initial.global_sequence);
+    assert_eq!(
+        evicted.session_change_overflow_sequence,
+        initial.session_change_overflow_sequence
+    );
+    assert!(
+        !evicted
+            .session_content_sequences
+            .iter()
+            .any(|entry| entry.session_id == "stream-session-0")
+    );
+}
+
+#[test]
+fn project_board_changes_advance_only_the_matching_project_stamp() {
+    let case = setup();
+    let initial = case.actor.changes.borrow().clone();
+
+    case.actor.project_board_changed("project-one");
+
+    let changed = case.actor.changes.borrow().clone();
+    assert_eq!(changed.sequence, initial.sequence + 1);
+    assert_eq!(changed.workspace_sequence, initial.workspace_sequence);
+    assert_eq!(changed.global_sequence, initial.global_sequence);
+    assert_eq!(changed.project_board_sequences.len(), 1);
+    assert_eq!(changed.project_board_sequences[0].project_id, "project-one");
+    assert_eq!(
+        changed.project_board_sequences[0].sequence,
+        changed.sequence
+    );
+
+    for index in 0..256 {
+        case.actor
+            .project_board_changed(&format!("project-{index}"));
+    }
+    let evicted = case.actor.changes.borrow().clone();
+    assert_eq!(evicted.project_board_sequences.len(), 256);
+    assert_eq!(
+        evicted.project_board_overflow_sequence,
+        initial.project_board_overflow_sequence + 1
+    );
+    assert_eq!(evicted.global_sequence, initial.global_sequence);
 }
 
 #[test]

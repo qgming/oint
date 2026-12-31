@@ -92,6 +92,8 @@ export function ComposerWorkspaceStatus(props: {
 }) {
   const gitResult = signal<{ projectId: string; overview: GitOverview | null }>({ projectId: "", overview: null });
   const metricsOpen = linkedSignal(() => { props.sessionId; return false; });
+  const metricsSnapshot = signal<Usage | null | undefined>(undefined);
+  const displayedUsage = () => metricsOpen() ? metricsSnapshot() : props.telemetry;
   const projectId = computed(() => props.project?.id ?? "");
   const git = computed(() => gitResult().projectId === projectId() ? gitResult().overview : null);
   const changes = computed(() => gitChangeCounts(git()));
@@ -150,7 +152,11 @@ export function ComposerWorkspaceStatus(props: {
       </View>
       <Popover
         open={metricsOpen()}
-        onOpenChange={({ open, reason }) => { if (!open && reason === "focus") return; metricsOpen.set(open); }}
+        onOpenChange={({ open, reason }) => {
+          if (!open && reason === "focus") return;
+          metricsSnapshot.set(open ? props.telemetry ?? null : undefined);
+          metricsOpen.set(open);
+        }}
         placement="top"
         align="end"
         offset={8}
@@ -175,7 +181,7 @@ export function ComposerWorkspaceStatus(props: {
           </Button>
         }
       >
-        <UsageDetails usage={props.telemetry} />
+        <UsageDetails usage={displayedUsage()} />
       </Popover>
     </View>
   );

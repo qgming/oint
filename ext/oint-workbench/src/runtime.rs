@@ -428,7 +428,13 @@ impl Client {
             catalog_sequence: 1,
             index_sequence: 1,
             global_sequence: 1,
+            preference_sequence: 1,
+            session_change_overflow_sequence: 1,
+            session_content_overflow_sequence: 1,
+            project_board_overflow_sequence: 1,
             session_sequences: vec![],
+            session_content_sequences: vec![],
+            project_board_sequences: vec![],
         });
         let groups = collaboration::GroupStore::load(&store)?;
         let process_stops = Arc::new(Mutex::new(Vec::new()));
@@ -653,7 +659,13 @@ mod shutdown_tests {
                 catalog_sequence: 1,
                 index_sequence: 1,
                 global_sequence: 1,
+                preference_sequence: 1,
+                session_change_overflow_sequence: 1,
+                session_content_overflow_sequence: 1,
+                project_board_overflow_sequence: 1,
                 session_sequences: vec![],
+                session_content_sequences: vec![],
+                project_board_sequences: vec![],
             })
             .1,
             model_cache: Arc::new(crate::model_catalog::CatalogCache::open(
@@ -809,15 +821,61 @@ impl Actor {
     /// Scoped notification for streaming content updates (text/reasoning/tool
     /// deltas) that do not alter the project/session list or global topology.
     fn session_content_changed(&self, session: &str) {
-        self.publish_scoped_change(true, false, Some(session));
+        self.publish_session_content_change(session);
         let root = self.groups.root_of(session);
         if root != session && self.groups.get(&root).is_some() {
-            self.publish_scoped_change(true, false, Some(&root));
+            self.publish_session_content_change(&root);
         }
+    }
+
+    fn publish_session_content_change(&self, session: &str) {
+        const MAX_SESSION_STAMPS: usize = 256;
+        let mut stamp = self.changes.borrow().clone();
+        stamp.sequence = stamp.sequence.wrapping_add(1);
+        if let Some(index) = stamp
+            .session_content_sequences
+            .iter()
+            .position(|entry| entry.session_id == session)
+        {
+            stamp.session_content_sequences.remove(index);
+        }
+        if stamp.session_content_sequences.len() >= MAX_SESSION_STAMPS {
+            stamp.session_content_sequences.remove(0);
+            stamp.session_content_overflow_sequence =
+                stamp.session_content_overflow_sequence.wrapping_add(1);
+        }
+        stamp.session_content_sequences.push(SessionChangeStamp {
+            session_id: session.into(),
+            sequence: stamp.sequence,
+        });
+        self.changes.send_replace(stamp);
     }
 
     fn publish_change(&self, workspace: bool, catalog: bool) {
         self.publish_scoped_change(workspace, catalog, None);
+    }
+
+    fn project_board_changed(&self, project: &str) {
+        const MAX_PROJECT_BOARD_STAMPS: usize = 256;
+        let mut stamp = self.changes.borrow().clone();
+        stamp.sequence = stamp.sequence.wrapping_add(1);
+        if let Some(index) = stamp
+            .project_board_sequences
+            .iter()
+            .position(|entry| entry.project_id == project)
+        {
+            stamp.project_board_sequences.remove(index);
+        }
+        if stamp.project_board_sequences.len() >= MAX_PROJECT_BOARD_STAMPS {
+            stamp.project_board_sequences.remove(0);
+            stamp.project_board_overflow_sequence =
+                stamp.project_board_overflow_sequence.wrapping_add(1);
+        }
+        stamp.project_board_sequences.push(ProjectBoardChangeStamp {
+            project_id: project.into(),
+            sequence: stamp.sequence,
+        });
+        self.changes.send_replace(stamp);
     }
 
     fn publish_scoped_change(&self, workspace: bool, catalog: bool, session: Option<&str>) {
@@ -836,7 +894,8 @@ impl Actor {
                 }
                 if stamp.session_sequences.len() >= MAX_SESSION_STAMPS {
                     stamp.session_sequences.remove(0);
-                    stamp.global_sequence = stamp.global_sequence.wrapping_add(1);
+                    stamp.session_change_overflow_sequence =
+                        stamp.session_change_overflow_sequence.wrapping_add(1);
                 }
                 let sequence = stamp.workspace_sequence;
                 stamp.session_sequences.push(SessionChangeStamp {
@@ -1276,7 +1335,10 @@ impl Actor {
                     .store
                     .set_preference(&key, &value)
                     .map(|_| {
-                        self.publish_change(false, false);
+                        let mut stamp = self.changes.borrow().clone();
+                        stamp.sequence = stamp.sequence.wrapping_add(1);
+                        stamp.preference_sequence = stamp.preference_sequence.wrapping_add(1);
+                        self.changes.send_replace(stamp);
                         true
                     })
                     .map_err(|e| e.to_string());

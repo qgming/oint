@@ -254,7 +254,7 @@ impl Actor {
             .store
             .ensure_project_board(project)
             .map_err(|error| error.to_string())?;
-        self.changed();
+        self.project_board_changed(project);
         Ok(board)
     }
 
@@ -291,6 +291,7 @@ impl Actor {
             spec
         };
         self.changed();
+        self.project_board_changed(project);
         self.get_session(&spec.id)?
             .ok_or_else(|| "会话创建失败".into())
     }
@@ -345,7 +346,7 @@ impl Actor {
         self.store
             .update_project_board_task_run(project, id, patch)
             .map_err(|error| error.to_string())?;
-        self.changed();
+        self.project_board_changed(project);
         Ok(())
     }
 
@@ -718,7 +719,7 @@ impl Actor {
                 self.store
                     .append_project_board_task_activity(project, task_id, "progress", message)
                     .map_err(|error| error.to_string())?;
-                self.changed();
+                self.project_board_changed(project);
                 None
             }
             BoardAction::GetBoard {}
@@ -740,7 +741,7 @@ impl Actor {
             self.failures.remove(&id);
             self.telemetry.remove(&id);
         }
-        self.changed();
+        self.project_board_changed(project);
         Ok(board)
     }
 }
@@ -805,7 +806,7 @@ impl Actor {
                     &config.reasoning_effort,
                 )
                 .map_err(|error| error.to_string())?;
-            self.changed();
+            self.project_board_changed(project);
         }
         Ok(session.id)
     }
@@ -910,7 +911,7 @@ fn reject(message: Option<Command>, error: &str) {
 pub(super) struct BoardJobs {
     pending: Option<BoardJob>,
     running: HashMap<String, RunningTask>,
-    scanned: Option<(u32, usize, usize)>,
+    scanned: Option<(u32, u32, usize, usize)>,
 }
 
 impl BoardJobs {
@@ -1161,8 +1162,20 @@ impl BoardJobs {
             .values()
             .filter(|connection| connection.turn.is_some())
             .count();
+        let board_stamp = {
+            let stamp = actor.changes.borrow();
+            (
+                stamp.project_board_overflow_sequence,
+                stamp
+                    .project_board_sequences
+                    .last()
+                    .map(|entry| entry.sequence)
+                    .unwrap_or_default(),
+            )
+        };
         let sequence = (
-            actor.changes.borrow().global_sequence,
+            board_stamp.0,
+            board_stamp.1,
             active,
             actor.attachment_starts.len(),
         );

@@ -83,7 +83,13 @@ pub(in crate::runtime::collaboration) fn setup() -> Case {
         catalog_sequence: 1,
         index_sequence: 1,
         global_sequence: 1,
+        preference_sequence: 1,
+        session_change_overflow_sequence: 1,
+        session_content_overflow_sequence: 1,
+        project_board_overflow_sequence: 1,
         session_sequences: vec![],
+        session_content_sequences: vec![],
+        project_board_sequences: vec![],
     });
     let skills = crate::runtime::skills::SkillLibrary::open(store.data_dir()).unwrap();
     let wake = Arc::new(crate::runtime::ActorWake::default());

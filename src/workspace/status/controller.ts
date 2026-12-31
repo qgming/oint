@@ -2,8 +2,6 @@ import { batch, cleanup, computed, effect, signal } from "nsh";
 import { collaborationState, persistentStatus, resolveProgress, type PersistentStatus, type Session } from "../../workbench";
 import { reconcileCollaborationState, type CollaborationState } from "../../collaboration/types";
 
-const STATUS_POLL_MS = 2_500;
-
 export function createStatusView(open: () => boolean, session: () => Session) {
   const group = signal<CollaborationState | null>(null);
   const persistent = signal<PersistentStatus | null>(null);
@@ -31,8 +29,7 @@ export function createStatusView(open: () => boolean, session: () => Session) {
       if (token === generation) resolving.set(false);
     }
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  cleanup(() => { generation++; if (timer) clearTimeout(timer); });
+  cleanup(() => { generation++; });
   effect(() => {
     const visible = open();
     if (!visible) return;
@@ -62,7 +59,6 @@ export function createStatusView(open: () => boolean, session: () => Session) {
       ]);
       if (!active || token !== generation) return;
       loaded.set(true);
-      timer = setTimeout(() => { timer = undefined; void refresh(); }, STATUS_POLL_MS);
     }
     queueMicrotask(() => {
       if (!active || token !== generation) return;
@@ -78,7 +74,7 @@ export function createStatusView(open: () => boolean, session: () => Session) {
       }
       void refresh();
     });
-    return () => { active = false; generation++; if (timer) clearTimeout(timer); timer = undefined; };
+    return () => { active = false; generation++; };
   });
   return { group, persistent, resolving, resolutionError, selectProgress, groupError, loaded };
 }

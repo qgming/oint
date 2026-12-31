@@ -33,7 +33,7 @@ import { createWorkspace } from "./src/workspace/controller";
 import { createKeyedListSource } from "./src/list-source";
 import {
   agentCatalog, answerApproval, archiveSession, backendVersion, builtinToolDefinition, cancelTurn, configureBackend, messages, preferences,
-  refreshAgents, renameSession, removeSearchCredential, searchCredentialConfigured, setDefaults, setPreference, setSearchCredential, skills, readSkill, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled, updateProject, type Message,
+  refreshAgents, renameSession, removeSearchCredential, searchCredentialConfigured, setDefaults, setPreference, setSearchCredential, skills, readSkill, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled, updateProject, watch, type Message,
 } from "./src/workbench";
 import { Hint } from "./src/design/hint";
 import { AppErrorBoundary } from "./src/design/app-error-boundary";
@@ -115,6 +115,7 @@ function App() {
     projectId: boardProjectId,
     selectProject: selectBoardProject,
     revision: () => JSON.stringify([state().runtimeId, state().workspaceSequence]),
+    watchProjectBoard: (projectId, listener) => watch(listener, { projectId: () => projectId() ?? "" }, false),
     onWillTogglePanel: (open) => boardAnimator.prepare(open),
     onAddProject: () => { void addProjectFromPicker(); },
   });

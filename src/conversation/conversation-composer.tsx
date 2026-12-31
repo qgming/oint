@@ -262,7 +262,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           onFocus={() => inputFocused.set(true)}
           onBlur={() => inputFocused.set(false)}
           onSubmit={submit}
-          disabled={disabled()}
+          readonly={props.session.archived}
         />
         {!!props.error && (
           <Text class="px-3 pb-1.5 text-xs text-destructive" accessibilityLiveRegion="polite">

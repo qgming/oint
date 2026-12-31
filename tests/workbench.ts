@@ -36,7 +36,13 @@ export function fakeWorkbench() {
   let catalogSequence = 1;
   let indexSequence = 1;
   let globalSequence = 1;
+  let preferenceSequence = 1;
+  let sessionChangeOverflowSequence = 1;
+  let sessionContentOverflowSequence = 1;
+  let projectBoardOverflowSequence = 1;
   const sessionSequences = new Map<string, number>();
+  const sessionContentSequences = new Map<string, number>();
+  const projectBoardSequences = new Map<string, number>();
   let nextId = 1;
   let nextHomeSession = 1;
   // Tests assert the Chinese UI; production follows the device until a
@@ -140,19 +146,35 @@ export function fakeWorkbench() {
     defaultChanges: [] as { backend: string; permissionMode: string }[],
     sessionChanges: [] as { sessionId: string; backend: string; model: string; permissionMode: string; reasoningEffort: string; sessionMode: string }[],
   };
-  const stamp = (): ChangeStamp => ({ runtimeId: model.overview.runtimeId, sequence, workspaceSequence, catalogSequence, indexSequence, globalSequence, sessionSequences: [...sessionSequences].map(([sessionId, sequence]) => ({ sessionId, sequence })) });
-  const changed = (scope: "workspace" | "catalog" | "index" | "preferences" = "workspace", sessionId?: string) => {
+  const stamp = (): ChangeStamp => ({ runtimeId: model.overview.runtimeId, sequence, workspaceSequence, catalogSequence, indexSequence, globalSequence,
+    preferenceSequence, sessionChangeOverflowSequence, sessionContentOverflowSequence, projectBoardOverflowSequence,
+    sessionSequences: [...sessionSequences].map(([sessionId, sequence]) => ({ sessionId, sequence })),
+    sessionContentSequences: [...sessionContentSequences].map(([sessionId, sequence]) => ({ sessionId, sequence })),
+    projectBoardSequences: [...projectBoardSequences].map(([projectId, sequence]) => ({ projectId, sequence })) });
+  const rememberScopedChange = (entries: Map<string, number>, id: string, version: number, onOverflow: () => void) => {
+    entries.delete(id);
+    if (entries.size >= 256) {
+      const oldest = entries.keys().next().value;
+      if (oldest !== undefined) entries.delete(oldest);
+      onOverflow();
+    }
+    entries.set(id, version);
+  };
+  const changed = (scope: "workspace" | "catalog" | "index" | "preferences" | "content" | "board" = "workspace", sessionId?: string) => {
     sequence += 1;
     if (scope === "workspace") {
       workspaceSequence += 1;
-      if (sessionId) sessionSequences.set(sessionId, workspaceSequence);
+      if (sessionId) rememberScopedChange(sessionSequences, sessionId, workspaceSequence, () => { sessionChangeOverflowSequence += 1; });
       else globalSequence += 1;
     }
+    if (scope === "content" && sessionId) rememberScopedChange(sessionContentSequences, sessionId, sequence, () => { sessionContentOverflowSequence += 1; });
+    if (scope === "board" && sessionId) rememberScopedChange(projectBoardSequences, sessionId, sequence, () => { projectBoardOverflowSequence += 1; });
+    if (scope === "preferences") preferenceSequence += 1;
     if (scope === "catalog") catalogSequence += 1;
     if (scope === "index") indexSequence += 1;
     model.overview.sequence = sequence;
     model.overview.workspaceSequence = workspaceSequence;
-    model.overview.revision += 1;
+    if (scope === "workspace") model.overview.revision += 1;
     for (const listener of listeners) listener(stamp());
   };
   const getPage = (sessionId: string, before?: number): SessionPage => {
@@ -329,7 +351,7 @@ export function fakeWorkbench() {
       case "stop_task": task!.runStatus = "stopped"; break;
       case "complete_task": task!.runStatus = "completed"; task!.statusId = "completed"; break;
     }
-    changed();
+    changed("board", projectId);
     return snapshotBoard(board);
   };
   const modules = {

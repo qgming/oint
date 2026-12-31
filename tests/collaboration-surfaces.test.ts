@@ -268,7 +268,8 @@ test("collaboration UI: child history retains its viewport across snapshots and 
   const messagesBeforeRefresh = model.messageRequests.filter((request) => request.sessionId === "isolated-child").length;
   model.collaborations.set("session-2", isolatedState({ agents: [isolatedAgent({ status: "running" })], tasks: [{ ...task, status: "running", result: "协作快照更新后。" }] }));
   model.messages.get("isolated-child")!.push(isolatedMessage("stable-agent-message-46", 46, "assistant", "子代理新增回复不会打断历史阅读。", { turnId: "stable-agent-turn-46" }));
-  changed();
+  changed("workspace", "session-2");
+  changed("content", "isolated-child");
   await app.waitFor("text:协作快照更新后。");
   await app.waitUntil(() => model.messageRequests.filter((request) => request.sessionId === "isolated-child").length > messagesBeforeRefresh);
   expect(app.shows("id:message-stable-agent-message-1")).toBe(true);
@@ -342,7 +343,7 @@ test("collaboration UI: managed and native agents keep completed status dots aft
     ...group, agents: group.agents.map((agent) => ({ ...agent, status: "completed" })),
     nativeAgents: group.nativeAgents!.map((agent) => ({ ...agent, status: "completed", updatedAt: 2 })),
   });
-  changed();
+  changed("workspace", "session-2");
   await app.waitUntil(() => app.viewStyle(managedDot)?.backgroundColor !== runningColor);
   const completedColor = app.viewStyle(managedDot)!.backgroundColor;
   expect(completedColor).toBeTruthy();

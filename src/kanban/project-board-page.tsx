@@ -35,6 +35,7 @@ interface BoardOptions {
   projectId(): string;
   selectProject(id: string): void;
   revision(): number | string;
+  watchProjectBoard(projectId: () => string | undefined, listener: (stamp: import("../workbench").ChangeStamp) => void): () => void;
   onWillTogglePanel?(open: boolean): void;
   onAddProject?(): void;
 }
@@ -76,6 +77,8 @@ export function createProjectBoardPage(options: BoardOptions) {
   let request = 0;
   let disposed = false;
   let observedProjectId = projectId();
+  let loadedProjectId: string | undefined;
+  let wasActive = false;
   let internalProjectId: string | undefined;
   cleanup(() => { disposed = true; request++; confirmation()?.finish?.(); });
 
@@ -126,8 +129,12 @@ export function createProjectBoardPage(options: BoardOptions) {
       if (token === request && projectId() === id) loadError.set(message(reason));
     }
   };
+  effect(() => options.watchProjectBoard(projectId, () => {
+    if (options.active()) void refresh();
+  }));
   effect(() => {
     const selectedProjectId = projectId();
+    const active = options.active();
     if (selectedProjectId !== observedProjectId) {
       observedProjectId = selectedProjectId;
       const wasInternalSelection = !!selectedProjectId && selectedProjectId === internalProjectId;
@@ -135,9 +142,15 @@ export function createProjectBoardPage(options: BoardOptions) {
       if (!wasInternalSelection) untracked(clearSelection);
     }
     if (!selectedProjectId) { untracked(clearSelection); return; }
-    if (!options.active()) return;
-    options.revision();
-    void refresh();
+    if (!active) {
+      wasActive = false;
+      return;
+    }
+    if (!wasActive || loadedProjectId !== selectedProjectId) {
+      wasActive = true;
+      loadedProjectId = selectedProjectId;
+      void refresh();
+    }
   });
   const submit = async (input: BoardAction) => {
     const id = board()?.projectId;

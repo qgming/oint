@@ -1,6 +1,10 @@
 import { Workbench, type ChangeStamp } from "oint-workbench";
 
-export type ChangeScope = "workspace" | "catalog" | "index" | "all" | { sessionId: string | (() => string) };
+export type ChangeScope = "workspace" | "catalog" | "index" | "preferences" | "all"
+  | { sessionStructureId: string | (() => string) }
+  | { sessionContentId: string | (() => string) }
+  | { sessionId: string | (() => string) }
+  | { projectId: string | (() => string) };
 type ChangeListener = { scope: ChangeScope; immediate: boolean };
 interface WorkbenchChangeBridge {
   changeStamp(): ChangeStamp | Promise<ChangeStamp>;
@@ -9,18 +13,44 @@ interface WorkbenchChangeBridge {
 
 export function hasWorkbenchChange(next: ChangeStamp, previous: ChangeStamp | undefined, scope: ChangeScope = "workspace") {
   if (!previous || next.runtimeId !== previous.runtimeId) return true;
-  if (typeof scope !== "string") {
-    if (!hasWorkbenchChange(next, previous, "workspace")) return false;
+  if (typeof scope === "object") {
+    if ("projectId" in scope) {
+      const projectId = typeof scope.projectId === "function" ? scope.projectId() : scope.projectId;
+      if (!projectId) return false;
+      if (next.projectBoardOverflowSequence !== previous.projectBoardOverflowSequence) return true;
+      if (!next.projectBoardSequences || !previous.projectBoardSequences) return true;
+      const version = (entries: ChangeStamp["projectBoardSequences"]) => entries.find((entry) => entry.projectId === projectId)?.sequence ?? 0;
+      return version(next.projectBoardSequences) !== version(previous.projectBoardSequences);
+    }
+    if ("sessionContentId" in scope) {
+      const sessionId = typeof scope.sessionContentId === "function" ? scope.sessionContentId() : scope.sessionContentId;
+      if (!sessionId) return false;
+      if (next.sessionContentOverflowSequence !== previous.sessionContentOverflowSequence) return true;
+      if (!next.sessionContentSequences || !previous.sessionContentSequences) return true;
+      const version = (entries: ChangeStamp["sessionContentSequences"]) => entries.find((entry) => entry.sessionId === sessionId)?.sequence ?? 0;
+      return version(next.sessionContentSequences) !== version(previous.sessionContentSequences);
+    }
+    if ("sessionStructureId" in scope) {
+      const sessionId = typeof scope.sessionStructureId === "function" ? scope.sessionStructureId() : scope.sessionStructureId;
+      if (!sessionId) return false;
+      if (next.sessionChangeOverflowSequence !== previous.sessionChangeOverflowSequence) return true;
+      if (!next.sessionSequences || !previous.sessionSequences) return true;
+      const version = (entries: ChangeStamp["sessionSequences"]) => entries.find((entry) => entry.sessionId === sessionId)?.sequence ?? 0;
+      return version(next.sessionSequences) !== version(previous.sessionSequences);
+    }
     const sessionId = typeof scope.sessionId === "function" ? scope.sessionId() : scope.sessionId;
     if (!sessionId) return false;
-    if (next.globalSequence == null || previous.globalSequence == null || !next.sessionSequences || !previous.sessionSequences) return true;
-    if (next.globalSequence !== previous.globalSequence) return true;
-    const version = (stamp: ChangeStamp) => stamp.sessionSequences.find((entry) => entry.sessionId === sessionId)?.sequence ?? 0;
-    return version(next) !== version(previous);
+    if (next.sessionChangeOverflowSequence !== previous.sessionChangeOverflowSequence
+      || next.sessionContentOverflowSequence !== previous.sessionContentOverflowSequence) return true;
+    if (!next.sessionSequences || !previous.sessionSequences || !next.sessionContentSequences || !previous.sessionContentSequences) return true;
+    const version = (entries: ChangeStamp["sessionSequences"]) => entries.find((entry) => entry.sessionId === sessionId)?.sequence ?? 0;
+    return version(next.sessionSequences) !== version(previous.sessionSequences)
+      || version(next.sessionContentSequences) !== version(previous.sessionContentSequences);
   }
   const version = (stamp: ChangeStamp) => scope === "workspace" ? stamp.workspaceSequence ?? stamp.sequence
     : scope === "catalog" ? stamp.catalogSequence ?? stamp.sequence
-    : scope === "index" ? stamp.indexSequence ?? stamp.sequence : stamp.sequence;
+    : scope === "index" ? stamp.indexSequence ?? stamp.sequence
+    : scope === "preferences" ? stamp.preferenceSequence ?? stamp.sequence : stamp.sequence;
   return version(next) !== version(previous);
 }
 

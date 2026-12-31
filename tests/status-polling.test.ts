@@ -100,7 +100,7 @@ test("session status loads collaboration only after opening the menu", async () 
   expect(app.shows("id:session-status-panel")).toBe(true);
 });
 
-test("session status stays open and refreshes the latest session snapshot", async () => {
+test("session status keeps its open snapshot and refreshes after reopening", async () => {
   const { app, model, changed } = await openApp();
   await createProjectAndSession(app);
   await app.waitUntil(() => model.gitRequests > 0);
@@ -117,16 +117,21 @@ test("session status stays open and refreshes the latest session snapshot", asyn
       : session),
   };
   changed("workspace", "session-2");
-  await app.waitUntil(() => app.texts().includes("运行中的最新会话快照"));
+  await new Promise<void>((resolve) => setTimeout(resolve, 40));
 
   expect(app.shows("id:session-status-panel")).toBe(true);
   expect(app.shows("id:session-status-workspace")).toBe(false);
   expect(model.collaborationReads).toHaveLength(initialCollaborationReads);
   expect(model.gitRequests).toBe(composerGitRequests);
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-panel", { state: "gone" });
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-panel");
+  expect(model.collaborationReads.length).toBeGreaterThan(initialCollaborationReads);
 });
 
-test("session status preserves collaboration snapshots when a later poll fails", async () => {
-  const { app, model } = await openApp((model) => {
+test("session status preserves its snapshot during streaming and after a later open fails", async () => {
+  const { app, model, changed } = await openApp((model) => {
     model.collaborations.set("session-2", {
       root: "session-2", agents: [{ id: "visible-child", parent: "session-2", name: "reviewer", backend: "pi", model: "", member: false, stopped: false, cwd: "C:/fixture/project", status: "running", role: "worker", group: "", lastReadSeq: 0, lastWokenSeq: 0, lastActivityAt: 0 }],
       tasks: [], swarm: null, posts: [], nextSeq: 0, mailbox: [], board: [], receipts: [],
@@ -135,8 +140,19 @@ test("session status preserves collaboration snapshots when a later poll fails",
   await createProjectAndSession(app);
   await app.press("id:session-status");
   await app.waitFor("id:session-status-agent-visible-child");
+  const initialReads = model.collaborationReads.length;
   model.collaborationError = "Collaboration fixture unavailable";
+  model.collaborations.set("session-2", { root: "session-2", agents: [], tasks: [], swarm: null, posts: [], nextSeq: 0, board: [], mailbox: [], receipts: [] });
+  changed("content", "session-2");
+  await new Promise<void>((resolve) => setTimeout(resolve, 40));
+  expect(model.collaborationReads.length).toBe(initialReads);
+  expect(app.shows("id:session-status-agent-visible-child")).toBe(true);
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-panel", { state: "gone" });
+  expect(model.collaborationReads.length).toBe(initialReads);
+  await app.press("id:session-status");
   await app.waitFor("id:session-status-group-error");
+  expect(model.collaborationReads.length).toBe(initialReads + 1);
   expect(app.shows("id:session-status-branch")).toBe(false);
   expect(app.shows("id:session-status-agent-visible-child")).toBe(true);
 });
@@ -176,7 +192,7 @@ test("session status descendants sort active native agents and use only their re
   expect(statusElapsed(row, 0)).toBe("1d 1h");
 });
 
-test("session status shows waits and the same tasks across modes and limits checkpoints to persistent mode", async () => {
+test("session status holds opened details until the user closes and reopens it", async () => {
   const { app, model, changed } = await openApp((m) => {
     m.persistentStatuses.set("session-2", {
       sessionMode: "persistent",
@@ -223,32 +239,50 @@ test("session status shows waits and the same tasks across modes and limits chec
   expect(app.shows("id:session-status-persistent")).toBe(false);
   expect(app.shows("id:session-status-todos")).toBe(true);
 
-  // Enable persistent mode on the session and refresh workspace state.
+  const initialPersistentReads = model.persistentReads.length;
+  // New status data arrives while the user is still reading the open panel.
   model.overview = {
     ...model.overview,
     sessions: model.overview.sessions.map((item) => item.id === "session-2" ? { ...item, sessionMode: "persistent" } : item),
   };
+  model.persistentStatuses.set("session-2", fixtureProgress({
+    sessionMode: "persistent",
+    active: true,
+    checkpointEnabled: true,
+    checkpoint: { ...savedCheckpoint, goal: "后台新进度" },
+  }));
   changed("workspace", "session-2");
+  await new Promise<void>((resolve) => setTimeout(resolve, 40));
 
-  await app.waitFor("id:session-status-persistent");
-  expect(model.persistentReads).toContain("session-2");
-  expect(app.shows("id:session-status-persistent-badge")).toBe(true);
-  expect(app.shows("id:session-status-sleep")).toBe(false);
-  expect(app.shows("id:session-status-persistent-sleep")).toBe(true);
-  expect(app.shows("id:session-status-persistent-checkpoint")).toBe(true);
+  expect(model.persistentReads.length).toBe(initialPersistentReads);
+  expect(app.shows("id:session-status-persistent")).toBe(false);
+  expect(app.shows("id:session-status-sleep")).toBe(true);
+  expect(app.texts()).not.toContain("后台新进度");
+  expect(app.shows("id:session-status-persistent-checkpoint")).toBe(false);
   expect(app.shows("id:session-status-todo-check")).toBe(true);
   expect(app.shows("id:session-status-todos")).toBe(true);
-  expect(app.texts()).toContain("持续模式");
+  expect(app.texts()).not.toContain("持续模式");
   expect(app.texts()).toContain("待办");
   expect(app.texts()).toContain("2/3");
-  expect(app.texts()).toContain("定时等待");
+  expect(app.texts()).not.toContain("持续模式");
   expect(app.texts()).toContain("等待构建队列完成");
-  expect(app.texts()).toContain("完成端到端回归测试");
-  expect(app.texts()).toContain("检查点 #4");
-  expect(app.texts()).toContain("已通过核心单元测试");
-  expect(app.texts()).toContain("实现状态查询");
-  expect(app.texts()).toContain("优化卡片布局");
-  expect(app.texts()).toContain("执行完整测试集并核对所有边界条件");
+  expect(app.texts()).not.toContain("完成端到端回归测试");
+  expect(app.texts()).not.toContain("检查点 #4");
+  expect(app.texts()).not.toContain("已通过核心单元测试");
+  expect(app.texts("id:session-status-persistent-checkpoint")).toEqual([]);
+  expect(app.texts("id:session-status-todo-query")).toContain("实现状态查询");
+  expect(app.texts("id:session-status-todo-card")).toContain("优化卡片布局");
+  expect(app.texts("id:session-status-todo-check")).toContain("执行完整测试集并核对所有边界条件");
+
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-panel", { state: "gone" });
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-persistent");
+  expect(model.persistentReads.length).toBe(initialPersistentReads + 1);
+  expect(app.shows("id:session-status-persistent-badge")).toBe(true);
+  await app.waitFor("text:后台新进度");
+  expect(app.shows("id:session-status-persistent-checkpoint")).toBe(true);
+  expect(app.texts("id:session-status-persistent-checkpoint").join(" ")).toContain("后台新进度");
 });
 
 test("session status does not show Git errors after Git details move below the composer", async () => {
@@ -266,7 +300,7 @@ test("session status does not show Git errors after Git details move below the c
   expect(model.gitRequests).toBe(composerGitRequests);
 });
 
-test("composer telemetry shows the latest values and opens details above the trigger", async () => {
+test("composer telemetry keeps the open details snapshot until reopened", async () => {
   const app = await open("./fixtures/composer-status.tsx", { platform: "windows", width: 800, height: 360, localeSettings: { languages: ["zh-CN"] } });
   await app.waitFor("id:composer-project-folder");
   expect(app.texts()).toContain("project");
@@ -288,10 +322,10 @@ test("composer telemetry shows the latest values and opens details above the tri
   const trigger = app.layout("id:composer-api-metrics")!;
   const popover = app.layout("id:composer-api-metrics-popover")!;
   expect(popover.y + popover.height).toBeLessThan(trigger.y);
+  await app.waitFor("text:150 tok/s");
+  expect(app.texts("id:composer-api-speed-detail")).toContain("≈132 tok/s");
   await app.keyboard.press("escape");
   await app.waitFor("id:composer-api-metrics-popover", { state: "gone" });
-  await app.press("id:show-composer-metrics");
-  expect(app.texts("id:composer-api-speed")).toContain("150 tok/s");
   await app.press("id:composer-api-metrics");
   await app.waitFor("id:composer-api-metrics-popover");
   expect(app.texts("id:composer-api-speed-detail")).toContain("150 tok/s");
@@ -331,7 +365,7 @@ for (const source of ["todos", "checkpoint"] as const) {
 
 for (const backend of ["claude", "codex"]) {
   test("session status shows only the latest successful native plan from " + backend + " until Oint records progress", async () => {
-    const { app, model } = await openApp();
+    const { app, model, changed } = await openApp();
     await createProjectAndSession(app);
     const current = backend === "claude"
       ? planEvent("TodoWrite", { todos: [{ content: "界面原生计划", status: "completed" }] }, 2)
@@ -348,9 +382,22 @@ for (const backend of ["claude", "codex"]) {
     expect(app.texts()).toContain("界面原生计划");
     expect(model.persistentStatuses.has("session-2")).toBe(false);
     model.persistentStatuses.set("session-2", fixtureProgress({ todosRecorded: true, todos: [{ id: "oint", content: "正式进度", status: "pending" }] }));
+    changed("workspace", "session-2");
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    expect(app.shows("id:session-status-todo-native-plan-2-0")).toBe(true);
+    expect(app.shows("id:session-status-todo-oint")).toBe(false);
+    await app.press("id:session-status");
+    await app.waitFor("id:session-status-panel", { state: "gone" });
+    await app.press("id:session-status");
     await app.waitFor("id:session-status-todo-oint");
     expect(app.shows("id:session-status-todo-native-plan-2-0")).toBe(false);
     model.persistentStatuses.set("session-2", fixtureProgress({ todosRecorded: true }));
+    changed("workspace", "session-2");
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    expect(app.shows("id:session-status-todo-oint")).toBe(true);
+    await app.press("id:session-status");
+    await app.waitFor("id:session-status-panel", { state: "gone" });
+    await app.press("id:session-status");
     await app.waitUntil(() => !app.shows("id:session-status-todos"));
     expect(app.shows("id:session-status-panel")).toBe(true);
   });
@@ -363,6 +410,7 @@ test("session status never revives a cleared list from stale or disabled checkpo
   const progress = fixtureProgress({ sessionMode: "persistent", todosRecorded: true, checkpointEnabled: true, checkpoint: savedCheckpoint, checkpointStale: true });
   model.persistentStatuses.set("session-2", progress);
   changed("workspace", "session-2");
+  await app.waitFor("text:持续");
   await app.press("id:session-status");
   await app.waitFor("id:session-status-checkpoint-stale");
   expect(app.shows("id:session-status-checkpoint-stale-goal")).toBe(true);
@@ -372,6 +420,12 @@ test("session status never revives a cleared list from stale or disabled checkpo
   expect(app.shows("id:session-status-persistent-checkpoint")).toBe(false);
   expect(app.shows("id:session-status-todos")).toBe(false);
   model.persistentStatuses.set("session-2", { ...progress, checkpointEnabled: false, checkpointStale: false });
+  changed("workspace", "session-2");
+  await new Promise<void>((resolve) => setTimeout(resolve, 40));
+  expect(app.shows("id:session-status-checkpoint-stale")).toBe(true);
+  await app.press("id:session-status");
+  await app.waitFor("id:session-status-panel", { state: "gone" });
+  await app.press("id:session-status");
   await app.waitUntil(() => !app.shows("id:session-status-checkpoint-stale"));
   expect(app.shows("id:session-status-persistent")).toBe(true);
   expect(app.shows("id:session-status-persistent-checkpoint")).toBe(false);

@@ -1337,7 +1337,7 @@ impl Actor {
                 // forced through the timeline's active-turn requirement.
                 NativeEvent::ModelResponseStarted => continue,
                 NativeEvent::TokenUsage { .. } => {
-                    structural_changed = true;
+                    content_changed = true;
                     continue;
                 }
                 other => {

@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-nsh-core = "=0.11.1"
+nsh-core = "=0.12.0"
 notify = "=9.0.1"
 oint-core = { path = "../../crates/oint-core" }
 oint-cli = { path = "../../crates/oint-cli" }

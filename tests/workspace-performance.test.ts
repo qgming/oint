@@ -130,7 +130,7 @@ test("sidebar, project expansion and inspector toggles do not reload messages", 
   expect(model.overviewRequests).toBe(overviewReads);
 });
 
-test("catalog updates refresh only the catalog while real workspace changes still reload messages", async () => {
+test("catalog and session metadata updates do not reread the selected transcript", async () => {
   const { app, model, changed } = await openApp();
   await createProjectAndSession(app);
   await app.wait(200);
@@ -148,7 +148,8 @@ test("catalog updates refresh only the catalog while real workspace changes stil
   changed("preferences");
   changed("catalog");
   await app.waitFor("text:Updated session");
-  await app.waitUntil(() => model.messageRequests.length > messageReads);
+  await app.wait(180);
+  expect(model.messageRequests).toHaveLength(messageReads);
   expect(model.overviewRequests > overviewReads).toBe(true);
 });
 

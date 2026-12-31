@@ -74,6 +74,7 @@ export function createWorkspace() {
   let errorClearTimer: ReturnType<typeof setTimeout> | undefined;
   let activityRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let workbenchRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let contentRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let lastActivityRefresh = 0;
   let persistChain: Promise<void> = Promise.resolve();
   const touchedPreferences = new Set<string>();
@@ -446,22 +447,36 @@ export function createWorkspace() {
       if (!disposed) void refresh(true, needsMessages);
     }, 16);
   };
+  const scheduleContentRefresh = () => {
+    if (disposed || contentRefreshTimer) return;
+    contentRefreshTimer = setTimeout(() => {
+      contentRefreshTimer = undefined;
+      if (!disposed) void refresh(false, true);
+    }, 16);
+  };
 
   effect(() => {
     let stop: (() => void) | undefined;
     initialize().then(async (initial) => {
       if (disposed) return;
       batch(() => { state.set(initial); ready.set(true); });
-      let lastStamp: ChangeStamp = { runtimeId: initial.runtimeId, sequence: initial.sequence, workspaceSequence: initial.workspaceSequence, catalogSequence: 0, indexSequence: 0, globalSequence: 0, sessionSequences: [] };
+      let lastStamp: ChangeStamp = {
+        runtimeId: initial.runtimeId, sequence: initial.sequence, workspaceSequence: initial.workspaceSequence,
+        catalogSequence: 0, indexSequence: 0, globalSequence: 0, preferenceSequence: 0,
+        sessionChangeOverflowSequence: 0, sessionContentOverflowSequence: 0, projectBoardOverflowSequence: 0,
+        sessionSequences: [], sessionContentSequences: [], projectBoardSequences: [],
+      };
       try { lastStamp = { ...await Promise.resolve(changeStamp()), runtimeId: initial.runtimeId, workspaceSequence: initial.workspaceSequence }; } catch {}
       if (disposed) return;
       stop = watch((stamp) => {
         if (disposed) return;
         const workspaceChanged = hasWorkbenchChange(stamp, lastStamp);
         const catalogChanged = hasWorkbenchChange(stamp, lastStamp, "catalog");
-        const sessionChanged = hasWorkbenchChange(stamp, lastStamp, { sessionId: selectedSession() });
+        const sessionChanged = hasWorkbenchChange(stamp, lastStamp, { sessionStructureId: () => selectedSession() });
+        const contentChanged = hasWorkbenchChange(stamp, lastStamp, { sessionContentId: () => selectedSession() });
         lastStamp = stamp;
         if (workspaceChanged) scheduleWorkbenchRefresh(sessionChanged);
+        if (contentChanged) scheduleContentRefresh();
         if (catalogChanged) void loadCatalog();
       }, "all");
       void loadCatalog();
@@ -543,6 +558,7 @@ export function createWorkspace() {
       if (errorClearTimer) clearTimeout(errorClearTimer);
       if (activityRefreshTimer) clearTimeout(activityRefreshTimer);
       if (workbenchRefreshTimer) clearTimeout(workbenchRefreshTimer);
+      if (contentRefreshTimer) clearTimeout(contentRefreshTimer);
       stop?.();
     };
   });

@@ -73,6 +73,28 @@ test("task form prefers the configured usable CLI and can reassign an existing t
   expect(task.agent).toBe("codex");
 });
 
+test("a streaming update keeps an open task edit dialog and its draft mounted", async () => {
+  const fixture = await openApp();
+  const { app, changed } = fixture;
+  await createProjectAndSession(app);
+  await app.press("id:navigation-project-board");
+  await app.waitFor("id:project-board-view-project-1");
+  const task = await createTask(fixture, "project-1", "Stable task title");
+  await app.press("id:project-board-task-" + task.id);
+  await app.waitFor("id:project-task-edit");
+  await app.press("id:project-task-edit");
+  await app.waitFor("id:project-task-dialog");
+  await app.type("id:project-task-title", " title draft");
+
+  changed("board", "project-1");
+
+  await app.waitUntil(() => app.value("id:project-task-title") === "Stable task title title draft");
+  expect(app.shows("id:project-task-dialog")).toBe(true);
+  expect(app.value("id:project-task-title")).toBe("Stable task title title draft");
+  await app.press("id:project-task-dialog-cancel");
+  await app.waitFor("id:project-task-dialog", { state: "gone" });
+});
+
 test("project board cards move across columns and reorder above a card in the same column", async () => {
   const fixture = await openApp();
   const { app, model } = fixture;
