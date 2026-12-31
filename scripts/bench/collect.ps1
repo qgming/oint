@@ -1,11 +1,12 @@
 <#
-Run from the repo: ./scripts/bench/collect.ps1 [-Revision v1.3.2] [-LogPath a.log,b.log]
+Run from the repo: ./scripts/bench/collect.ps1 [-Revision v1.3.2] [-ByModule] [-LogPath a.log,b.log]
+-ByModule adds production totals by crate, extension or first-level UI module.
 Without -Revision, include tracked and non-ignored untracked files on disk.
 Count physical lines (including blanks, comments and an unterminated last line).
 Tests are classified by path below; inline Rust #[cfg(test)] in production files
 stays in production. No host is started. Logs are independent of -Revision.
 #>
-param([string]$Revision, [string[]]$LogPath)
+param([string]$Revision, [string[]]$LogPath, [switch]$ByModule)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $source = 'workingTree'
@@ -28,6 +29,7 @@ if ($LASTEXITCODE -gt 1) { throw 'Cannot count source lines' }
 foreach ($row in $counts) {
     if ($row -match '^(?:[0-9a-f]+:)?(.+):(\d+)$') { $lines[$Matches[1]] = [int]$Matches[2] }
 }
+$modules = @{}
 $code = [ordered]@{}
 foreach ($key in 'ts_tsx.production', 'ts_tsx.test', 'rust.production', 'rust.test') {
     $code[$key] = [ordered]@{ files = 0; lines = 0 }
@@ -40,6 +42,14 @@ foreach ($path in $paths) {
     $kind = if ($test) { 'test' } else { 'production' }
     $code["$language.$kind"].files++
     $code["$language.$kind"].lines += [int]$lines[$path]
+    if ($ByModule -and !$test) {
+        $module = if ($path -match '^((?:crates|ext|src)/[^/]+)/') { $Matches[1] } else { $path }
+        if (!$modules.ContainsKey($module)) {
+            $modules[$module] = [pscustomobject]@{ module = $module; files = 0; lines = 0 }
+        }
+        $modules[$module].files++
+        $modules[$module].lines += [int]$lines[$path]
+    }
 }
 
 # Only emit known labels from oint-git and oint-workbench, never raw log fields.
@@ -64,7 +74,7 @@ $profile = foreach ($group in ($samples.Keys | Sort-Object)) {
     }
     $stats
 }
-[ordered]@{
+$report = [ordered]@{
     source = $source
     code = $code
     profile = @($profile)
@@ -72,4 +82,8 @@ $profile = foreach ($group in ($samples.Keys | Sort-Object)) {
         'Physical lines including blanks/comments. File-based test split; inline tests remain in production.'
         'Nearest-rank ms from supplied logs only. Actor logs cover slow events only; no samples means no estimate.'
     )
-} | ConvertTo-Json -Depth 4
+}
+if ($ByModule) {
+    $report.productionModules = @($modules.Values | Sort-Object @{ Expression = 'lines'; Descending = $true }, module)
+}
+$report | ConvertTo-Json -Depth 4
