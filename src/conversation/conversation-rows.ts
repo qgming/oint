@@ -35,6 +35,15 @@ export function displayedSessionError(page: Pick<SessionPage, "error" | "items">
 }
 
 interface TurnRows { id: string; user?: Message; activity: Message[]; last: Message }
+
+// The caller owns the array. Only the final answer is outside the timeline.
+function responseRow(id: string, process: Message[], source: Message, active: boolean): ConversationRow {
+  const last = process.at(-1);
+  const message = last?.role === "assistant" || last?.role === "error" ? process.pop()!
+    : { ...source, id: `activity-${id}`, role: "assistant", text: "", textBytes: 0, textTruncated: false };
+  return { key: `response-${id}`, message, process, timeline: process, active };
+}
+
 type CollaborationTask = CollaborationState["tasks"][number];
 type TurnRange = { startedAt: number; finishedAt: number | null };
 interface MessageIndexes {
@@ -270,15 +279,7 @@ export function conversationRows(messages: Message[], activeTurnId?: string | nu
     if (!turn) continue;
     const active = turn.id === (activeTurnId ?? "");
     if (turn.user) rows.push({ key: turn.user.id, message: turn.user, process: [], timeline: [], active: false });
-    const lastActivity = turn.activity.at(-1);
-    const answerIndex = lastActivity && ["assistant", "error"].includes(lastActivity.role) ? turn.activity.length - 1 : -1;
-    const answer = answerIndex >= 0 ? turn.activity[answerIndex] : undefined;
-    const process = turn.activity.filter((message, index) => index !== answerIndex);
-    if (answer || active || process.length) {
-      const source = answer ?? turn.last;
-      const message: ConversationMessage = answer ?? { ...source, id: `activity-${turn.id}`, role: "assistant", text: "", textBytes: 0, textTruncated: false };
-      rows.push({ key: `response-${turn.id}`, message, process, timeline: process, active });
-    }
+    if (active || turn.activity.length) rows.push(responseRow(turn.id, turn.activity, turn.last, active));
   }
   if (!previous) return rows;
   const savedRows = new Map(previous.map((row) => [row.key, row]));
@@ -322,8 +323,7 @@ export function createConversationRows() {
           if (row.message === previous) next = [...savedRows.slice(0, -1), { ...row, message: incoming! }];
           else if (row.message.id === `activity-${incoming!.turnId}` && row.process.at(-1) === previous && row.timeline === row.process) {
             const process = [...row.process.slice(0, -1), incoming!];
-            const message: ConversationMessage = { ...incoming!, id: row.message.id, role: "assistant", text: "", textBytes: 0, textTruncated: false };
-            next = [...savedRows.slice(0, -1), { ...row, message, process, timeline: process }];
+            next = [...savedRows.slice(0, -1), responseRow(incoming!.turnId, process, incoming!, row.active)];
           }
         }
       } else if (changedAt === savedMessages.length && messages.length > savedMessages.length && !collaboration?.tasks.length && !collaboration?.mailbox.length) {
@@ -337,14 +337,10 @@ export function createConversationRows() {
               && (message.createdAt > before.createdAt || message.createdAt === before.createdAt && message.sequence >= before.sequence);
           });
         if (sameTurn && row) {
-          let response = row;
-          for (const message of appended) {
-            const process = response.message.id === "activity-" + message.turnId ? [...response.process] : [...response.process, response.message];
-            const answer = message.role === "assistant" || message.role === "error";
-            if (!answer) process.push(message);
-            response = { ...response, process, timeline: process, message: answer ? message : { ...message, id: "activity-" + message.turnId, role: "assistant", text: "", textBytes: 0, textTruncated: false } };
-          }
-          next = [...savedRows.slice(0, -1), response];
+          const id = previous!.turnId;
+          const process = row.message.id === `activity-${id}`
+            ? row.process.concat(appended) : row.process.concat(row.message, appended);
+          next = [...savedRows.slice(0, -1), responseRow(id, process, appended.at(-1)!, row.active)];
         }
       }
     }

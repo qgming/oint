@@ -49,6 +49,21 @@ test("incremental turn appends match full grouping and preserve earlier rows", (
   }
 });
 
+test("mixed same-turn batches keep intermediate answers and do not mutate prior snapshots", () => {
+  const build = createConversationRows();
+  let items = [message("user", "user"), message("first", "assistant", { sequence: 1 })];
+  let rows = build(items, "turn-1");
+  for (const roles of [["tool", "assistant", "error", "tool"], ["reasoning", "assistant"], ["tool", "error"]]) {
+    const previous = rows.at(-1)!;
+    const saved = [...previous.process];
+    for (const role of roles) items = [...items, message(`step-${items.length}`, role, { sequence: items.length })];
+    rows = build(items, "turn-1");
+    expect(rows).toEqual(conversationRows(items, "turn-1"));
+    expect(previous.process).toEqual(saved);
+    expect(rows.at(-1)!.process).toBe(rows.at(-1)!.timeline);
+  }
+});
+
 test("streaming tools update the existing timeline while out of order appends use full grouping", () => {
   const build = createConversationRows();
   const tool = message("tool", "tool", { turnStatus: "running", turnFinishedAt: null, toolStatus: "running", createdAt: 200 });
