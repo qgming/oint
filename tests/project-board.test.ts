@@ -51,6 +51,45 @@ test("project board opens outside workspace tabs and keeps each project's tasks 
   await app.waitFor("id:project-board-task-" + task.id);
 });
 
+test("explicit host acceptance queues the selected test without exposing manual merge", async () => {
+  const { app, model } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:navigation-project-board");
+  await app.waitFor("id:project-board-view-project-1");
+  await app.press("id:project-board-new-task");
+  await app.type("id:project-task-title", "Verify on host");
+  await app.press("id:project-task-verification");
+  await app.press("id:project-task-verification-option-cargo");
+  await app.press("id:project-task-dialog-confirm");
+  const task = model.boards.get("project-1")!.tasks[0]!;
+  expect(task).toMatchObject({ statusId: "todo", runStatus: "queued", verification: "cargo" });
+  await app.press(`id:project-board-task-${task.id}`);
+  await app.waitFor("id:project-task-stop");
+  expect(app.shows("id:project-task-complete")).toBe(false);
+  await app.press("id:project-task-conversation");
+  await app.waitFor("id:side-session-readonly");
+  expect(app.shows("id:side-session-input")).toBe(false);
+});
+
+test("an existing task runs the chosen offline preset only after explicit authorization", async () => {
+  const fixture = await openApp();
+  const { app, model } = fixture;
+  await createProjectAndSession(app);
+  await app.press("id:navigation-project-board");
+  await app.waitFor("id:project-board-view-project-1");
+  const task = await createTask(fixture, "project-1", "Test an existing task");
+  await app.press(`id:project-board-task-${task.id}`);
+  await app.waitFor("id:project-task-verification");
+  await app.press("id:project-task-verification");
+  await app.press("id:project-task-verification-option-nsh");
+  expect(task.runStatus).toBe("idle");
+  expect(task.verification).toBe("");
+  expect(app.shows("id:project-task-complete")).toBe(false);
+  await app.press("id:project-task-run");
+  await app.waitFor("id:project-task-stop");
+  expect(model.boardActions.at(-1)).toEqual({ action: "run_verified", taskId: task.id, verification: "nsh" });
+});
+
 test("task form prefers the configured usable CLI and can reassign an existing task", async () => {
   const fixture = await openApp((model) => {
     model.catalog.defaultBackend = "pi";

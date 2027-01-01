@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { reconcileOverview } from "../src/workspace/overview";
-import { groupSortedHistory, groupHistory, visibleSessions } from "../src/navigation/navigation";
+import { groupSortedHistory, visibleSessions } from "../src/navigation/navigation";
 import { UI_PREFERENCE_MIGRATION_KEY, UI_PREFERENCE_PREFIX } from "../src/preferences";
 import { sessionTabId } from "../src/workspace/tabs";
 import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
@@ -212,5 +212,9 @@ test("sorted history grouping keeps the same calendar groups without sorting twi
   const second = await bridge["Workbench.createSession"](project.id);
   const now = new Date(2026, 11, 18, 12).getTime();
   const rows = [{ ...first, updatedAt: now - 10 * 86_400_000 }, { ...second, updatedAt: now }];
-  expect(groupSortedHistory(visibleSessions(rows), now)).toEqual(groupHistory(rows, now));
+  const groups = groupSortedHistory(visibleSessions(rows), now);
+  expect(groups.map((group) => [group.id, group.sessions.map((session) => session.id)])).toEqual([
+    ["today", [second.id]],
+    ["month", [first.id]],
+  ]);
 });

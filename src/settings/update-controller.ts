@@ -155,19 +155,27 @@ function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-function isUpdateNotDownloadedError(reason: unknown): boolean {
+// Walks reason -> cause chains up to depth 4 (cycle-safe), yielding each non-null link.
+function causeChain(reason: unknown): unknown[] {
+  const chain: unknown[] = [];
   const seen = new Set<unknown>();
-  const inspect = (value: unknown, depth: number): boolean => {
-    if (value == null || depth > 4 || seen.has(value)) return false;
+  for (let current = reason, depth = 0; current != null && depth <= 4 && !seen.has(current); depth++) {
+    seen.add(current);
+    chain.push(current);
+    if (typeof current !== "object") break;
+    current = (current as Record<string, unknown>).cause;
+  }
+  return chain;
+}
+
+function isUpdateNotDownloadedError(reason: unknown): boolean {
+  return causeChain(reason).some((value) => {
     if (typeof value === "string") return value.includes("ERR_NSH_UPDATE_NOT_DOWNLOADED");
     if (typeof value !== "object") return false;
-    seen.add(value);
     const candidate = value as Record<string, unknown>;
-    if (candidate.code === "ERR_NSH_UPDATE_NOT_DOWNLOADED") return true;
-    if (typeof candidate.message === "string" && candidate.message.includes("ERR_NSH_UPDATE_NOT_DOWNLOADED")) return true;
-    return inspect(candidate.cause, depth + 1);
-  };
-  return inspect(reason, 0);
+    return candidate.code === "ERR_NSH_UPDATE_NOT_DOWNLOADED"
+      || (typeof candidate.message === "string" && candidate.message.includes("ERR_NSH_UPDATE_NOT_DOWNLOADED"));
+  });
 }
 
 function updateCheckErrorMessage(reason: unknown): string {
@@ -178,24 +186,12 @@ function updateCheckErrorMessage(reason: unknown): string {
 
 function isNetworkError(reason: unknown): boolean {
   const values: string[] = [];
-  const seen = new Set<unknown>();
-  const collect = (value: unknown, depth: number) => {
-    if (value == null || depth > 4 || seen.has(value)) return;
-    if (typeof value === "string") {
-      values.push(value);
-      return;
-    }
-    if (typeof value !== "object") {
-      values.push(String(value));
-      return;
-    }
-    seen.add(value);
+  for (const value of causeChain(reason)) {
+    if (typeof value !== "object") { values.push(String(value)); continue; }
     const candidate = value as Record<string, unknown>;
     for (const key of ["name", "code", "message"]) {
       if (candidate[key] != null) values.push(String(candidate[key]));
     }
-    collect(candidate.cause, depth + 1);
-  };
-  collect(reason, 0);
+  }
   return /(?:tim(?:e|ed)[ -]?out|timeout|deadline|超时|stalled|host not found|econnreset|econnrefused|enotfound|eai_again|network(?: unreachable| error| failure| stack)?|connection (?:reset|refused|failed|timed out)|forcibly closed|connect proxy failed|invalid proxy|无法连接|不可达|dns|name resolution|failed to fetch|HTTP 5\d\d)/i.test(values.join(" "));
 }

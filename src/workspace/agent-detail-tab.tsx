@@ -1,6 +1,6 @@
 import { batch, cleanup, computed, effect, linkedSignal, List, Scroll, signal, Text, View, type ListRef, type PasteEvent, type ScrollEvent } from "nsh";
 import { Button, Collapsible, TextView } from "nsh/base";
-import { createAgentTimeline } from "../collaboration/agent-timeline";
+import { createWatchedHistory } from "../conversation/watched-history";
 import { createCollaborationView } from "../collaboration/controller";
 import { collaborationCopy, collaborationStatus } from "../collaboration/copy";
 import { StatusDot } from "../collaboration/controls";
@@ -9,7 +9,7 @@ import { activeDelegation, descendantNativeAgents, reconcileCollaborationState, 
 import { ApprovalPanel } from "../conversation/approval-panel";
 import { MAX_TOTAL_ATTACHMENT_BYTES, pasteAttachments, pickAttachments, pickImageAttachments } from "../conversation/attachments";
 import { ConversationComposer } from "../conversation/conversation-composer";
-import { createConversationRows, displayedSessionError, type ConversationRow } from "../conversation/conversation-rows";
+import { createConversationRows, displayedSessionError } from "../conversation/conversation-rows";
 import { ConversationMessageRow } from "../conversation/message-row";
 import { FOCUS, QUIET_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
@@ -17,7 +17,6 @@ import { Icon } from "../design/icons";
 import { chevronStyle, COLLAPSIBLE_SPRING, scrollerButtonStyle } from "../design/motion";
 import { t } from "../i18n";
 import { agentDetailMessages } from "../inspector/agents-surface";
-import { createKeyedListSource } from "../list-source";
 import { reuseRows } from "../records";
 import {
   answerApproval,
@@ -79,7 +78,7 @@ export function ManagedAgentDetailTab(props: {
   const text = () => collaborationCopy(props.language);
   const view = createCollaborationView(() => props.parentSession);
   const expanded = linkedSignal<Set<string>>(() => new Set(props.expandedTasksByAgent?.get(props.agentId)));
-  const timeline = createAgentTimeline(() => props.agentId);
+  const timeline = createWatchedHistory(() => props.agentId, { loadAllOnOpen: true });
   const messageList = signal<ListRef | undefined>(undefined);
   const followingLatest = linkedSignal(() => { props.agentId; return true; });
   const drafts = signal<Record<string, string>>({});
@@ -174,8 +173,6 @@ export function ManagedAgentDetailTab(props: {
     const displayedError = current?.error ? displayedSessionError(current, conversation()) : "";
     return actionError() || timeline.loadError() || (displayedError ? "" : current?.error ?? "");
   };
-  const snapshotRows = createKeyedListSource<ConversationRow>((row) => row.key);
-  const conversationList = computed(() => snapshotRows(conversation()));
   const showLatestButton = computed(() => conversation().length > 0 && !followingLatest());
 
   const agentSession = computed<Session>(() => {
@@ -474,7 +471,7 @@ export function ManagedAgentDetailTab(props: {
           testID="agent-messages"
           class="min-h-0 min-w-0 flex-1"
           contentClass="gap-6 pt-6 pb-8"
-          each={conversationList()}
+          each={conversation()}
           keyExtractor={(row) => row.key}
           ref={(value) => messageList.set(value)}
           initialScrollAtEnd
@@ -519,7 +516,7 @@ export function ManagedAgentDetailTab(props: {
         >
           {(row) => (
             <ConversationMessageRow
-              row={row().value()}
+              row={row()}
               sessionId={props.agentId}
               projectId={agentSession().projectId || props.parentSession?.projectId}
               projectPath={project()?.path}

@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
+import { batch, cleanup, effect, linkedSignal, openUrl, resource, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input, Switch, TextView } from "nsh/base";
 import { watch, type SkillView } from "../workbench";
 import { Icon } from "../design/icons";
@@ -18,51 +18,37 @@ interface SkillsLibraryProps {
 }
 
 export function SkillsLibrary(props: SkillsLibraryProps) {
-  const items = signal<SkillView[]>([]);
-  const loading = signal(false);
+  const catalogTick = signal(0);
   const busy = signal("");
-  const error = signal("");
+  const actionError = signal("");
   const status = signal("");
   let disposed = false;
-  let request = 0;
 
-  const load = async () => {
-    const token = ++request;
-    loading.set(true);
-    error.set("");
-    try {
-      const next = await props.actions.listSkills();
-      if (disposed || token !== request) return;
-      items.set([...next].sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name)));
-    } catch (reason) {
-      if (!disposed && token === request) error.set(message(reason));
-    } finally {
-      if (!disposed && token === request) loading.set(false);
-    }
-  };
-  const stop = watch(() => { if (props.active) void load(); }, "catalog", false);
-  cleanup(() => { disposed = true; request++; stop(); });
-  effect(() => {
-    if (!props.active) return;
-    queueMicrotask(() => { if (!disposed && props.active) void load(); });
+  const loaded = resource(() => (props.active ? catalogTick() : null), async () => {
+    const next = await props.actions.listSkills();
+    return [...next].sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name));
   });
+  const items = () => loaded() ?? [];
+  const error = () => actionError() || (loaded.loading() || loaded.error() === undefined ? "" : message(loaded.error()));
+  const stop = watch(() => { if (props.active) catalogTick.update((n) => n + 1); }, "catalog", false);
+  cleanup(() => { disposed = true; stop(); });
 
   const toggle = async (skill: SkillView) => {
     if (busy()) return;
     const previous = skill.enabled;
-    items.update((current) => current.map((entry) => entry.id === skill.id ? { ...entry, enabled: !previous } : entry));
+    loaded.mutate(items().map((entry) => entry.id === skill.id ? { ...entry, enabled: !previous } : entry));
     busy.set(skill.id);
-    error.set("");
+    actionError.set("");
     status.set("");
     try {
       const updated = await props.actions.setSkillEnabled(skill.id, !previous);
       if (disposed) return;
-      items.update((current) => current.map((entry) => entry.id === updated.id ? updated : entry));
+      loaded.mutate(items().map((entry) => entry.id === updated.id ? updated : entry));
       status.set(t(updated.enabled ? "settings.skills.enabled" : "settings.skills.disabled", { name: updated.name }));
     } catch (reason) {
       if (!disposed) {
-        items.update((current) => current.map((entry) => entry.id === skill.id ? { ...entry, enabled: previous } : entry));
-        error.set(message(reason));
+        loaded.mutate(items().map((entry) => entry.id === skill.id ? { ...entry, enabled: previous } : entry));
+        actionError.set(message(reason));
       }
     } finally {
       if (!disposed) busy.set("");
@@ -72,7 +58,7 @@ export function SkillsLibrary(props: SkillsLibraryProps) {
   return <View testID="skills-library" class="gap-5">
     {!!error() && <Text testID="skills-error" role="alert" class="rounded-md bg-destructive/10 px-3 py-2 text-sm leading-5 text-destructive">{error()}</Text>}
     {!!status() && <Text testID="skills-status" accessibilityLiveRegion="polite" class="text-sm leading-5 text-muted-foreground">{status()}</Text>}
-    {loading() && items().length === 0 ? <Text testID="skills-loading" class="py-3 text-sm text-muted-foreground">{t("settings.skills.loading")}</Text> : <>
+    {loaded.loading() && items().length === 0 ? <Text testID="skills-loading" class="py-3 text-sm text-muted-foreground">{t("settings.skills.loading")}</Text> : <>
       <SkillGroup title={t("settings.skills.builtin")} skills={items().filter((skill) => skill.builtin)} busy={busy()} onView={(skill) => props.onOpenSkillDetails?.(skill.id)} onToggle={toggle} emptyText={t("settings.skills.empty")} />
       <SkillGroup title={t("settings.skills.yours")} skills={items().filter((skill) => !skill.builtin)} busy={busy()} onView={(skill) => props.onOpenSkillDetails?.(skill.id)} onToggle={toggle} emptyText={t("settings.skills.emptyUser")} />
     </>}
@@ -121,22 +107,40 @@ export interface SkillDetailsPageProps {
 }
 
 export function SkillDetailsPage(props: SkillDetailsPageProps) {
-  const skill = signal<SkillView | undefined>();
-  const content = signal("");
-  const path = signal("SKILL.md");
-  const loading = signal(true);
+  const filePath = linkedSignal(() => {
+    props.skillId;
+    return "SKILL.md";
+  });
   const busy = signal(false);
-  const error = signal("");
-  const status = signal("");
-  const editing = signal(false);
+  const actionError = linkedSignal(() => { props.skillId; return ""; });
+  const status = linkedSignal(() => { props.skillId; return ""; });
+  const editing = linkedSignal(() => { props.skillId; return false; });
   const name = signal("");
   const description = signal("");
   const draft = signal("");
-  const deleteOpen = signal(false);
-  const collapsed = signal<string[]>([]);
+  const deleteOpen = linkedSignal(() => { props.skillId; return false; });
+  const collapsed = linkedSignal(() => { props.skillId; return [] as string[]; });
   let disposed = false;
-  let readRequest = 0;
   let pendingRefresh = false;
+
+  const loaded = resource(() => [props.skillId, filePath()] as const, async ([id, nextPath]) => {
+    const result = await props.actions.readSkill(id, nextPath);
+    return { forId: id, skill: result.skill, content: result.content, path: result.path || "SKILL.md" };
+  });
+  const doc = () => {
+    const value = loaded();
+    return value && value.forId === props.skillId ? value : undefined;
+  };
+  const skill = () => doc()?.skill;
+  const content = () => doc()?.content ?? "";
+  const path = () => doc()?.path ?? "SKILL.md";
+  const loading = () => loaded.loading() || (!doc() && loaded.error() === undefined);
+  const error = () => actionError() || (loaded.loading() || loaded.error() === undefined ? "" : message(loaded.error()));
+  const reloadCurrent = () => {
+    actionError.set("");
+    if (filePath() !== path()) filePath.set(path());
+    else loaded.refetch();
+  };
 
   effect(() => {
     const current = skill();
@@ -147,38 +151,15 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
     const value = busy();
     queueMicrotask(() => { if (!disposed) props.onBusyChange?.(value); });
   });
-
-  const read = async (id: string, nextPath = "SKILL.md") => {
-    const token = ++readRequest;
-    loading.set(true);
-    error.set("");
-    try {
-      const result = await props.actions.readSkill(id, nextPath);
-      if (disposed || token !== readRequest) return;
-      batch(() => { skill.set(result.skill); content.set(result.content); path.set(result.path || "SKILL.md"); });
-    } catch (reason) {
-      if (!disposed && token === readRequest) error.set(message(reason));
-    } finally {
-      if (!disposed && token === readRequest) loading.set(false);
-    }
-  };
-  effect(() => {
-    const id = props.skillId;
-    untracked(() => {
-      readRequest++;
-      batch(() => { skill.set(undefined); editing.set(false); deleteOpen.set(false); collapsed.set([]); status.set(""); content.set(""); path.set("SKILL.md"); });
-      void read(id);
-    });
-  });
   const stop = watch(() => {
     if (editing() || busy()) { pendingRefresh = true; return; }
-    void read(skill()?.id ?? props.skillId, path());
+    reloadCurrent();
   }, "catalog", false);
-  cleanup(() => { disposed = true; readRequest++; stop(); props.onDirtyChange?.(false); props.onBusyChange?.(false); });
+  cleanup(() => { disposed = true; stop(); props.onDirtyChange?.(false); props.onBusyChange?.(false); });
 
   const cancelEdit = () => {
     editing.set(false);
-    if (pendingRefresh) { pendingRefresh = false; void read(skill()?.id ?? props.skillId, path()); }
+    if (pendingRefresh) { pendingRefresh = false; reloadCurrent(); }
   };
   const beginEdit = () => {
     const current = skill();
@@ -189,16 +170,22 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
     const current = skill();
     if (!current || !name().trim() || !description().trim() || !draft().trim() || busy()) return;
     busy.set(true);
-    error.set("");
+    actionError.set("");
     status.set("");
+    const savedDraft = draft();
     try {
-      const updated = await props.actions.updateSkill(current.id, name().trim(), description().trim(), draft());
+      const updated = await props.actions.updateSkill(current.id, name().trim(), description().trim(), savedDraft);
       if (disposed) return;
-      batch(() => { skill.set(updated); content.set(draft()); editing.set(false); status.set(t("settings.skills.saved", { name: updated.name })); });
       pendingRefresh = false;
-      await read(updated.id, "SKILL.md");
+      batch(() => {
+        if (filePath() !== "SKILL.md") filePath.set("SKILL.md");
+        loaded.mutate({ forId: updated.id, skill: updated, content: savedDraft, path: "SKILL.md" });
+        editing.set(false);
+        status.set(t("settings.skills.saved", { name: updated.name }));
+      });
+      loaded.refetch();
     } catch (reason) {
-      if (!disposed) error.set(message(reason));
+      if (!disposed) actionError.set(message(reason));
     } finally {
       if (!disposed) busy.set(false);
     }
@@ -207,12 +194,15 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
     const current = skill();
     if (!current || busy()) return;
     busy.set(true);
-    error.set("");
+    actionError.set("");
     try {
       const updated = await props.actions.setSkillEnabled(current.id, !current.enabled);
-      if (!disposed) skill.set(updated);
+      if (!disposed) {
+        const currentDoc = doc();
+        if (currentDoc) loaded.mutate({ ...currentDoc, skill: updated });
+      }
     } catch (reason) {
-      if (!disposed) error.set(message(reason));
+      if (!disposed) actionError.set(message(reason));
     } finally {
       if (!disposed) busy.set(false);
     }
@@ -221,14 +211,14 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
     const current = skill();
     if (!current || busy()) return;
     busy.set(true);
-    error.set("");
+    actionError.set("");
     try {
       if (!await props.actions.deleteSkill(current.id)) throw new Error(t("settings.skills.deleteFailed"));
       if (disposed) return;
       deleteOpen.set(false);
       props.onClose?.();
     } catch (reason) {
-      if (!disposed) error.set(message(reason));
+      if (!disposed) actionError.set(message(reason));
     } finally {
       if (!disposed) busy.set(false);
     }
@@ -236,7 +226,9 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
   const selectFile = (nextPath: string) => {
     if (editing() || busy() || nextPath === path()) return;
     status.set("");
-    void read(skill()?.id ?? props.skillId, nextPath);
+    actionError.set("");
+    if (filePath() === nextPath) loaded.refetch();
+    else filePath.set(nextPath);
   };
   const toggleDirectory = (directory: string) => collapsed.update((current) => current.includes(directory) ? current.filter((entry) => entry !== directory) : [...current, directory]);
   const visibleFiles = () => fileEntries(skill()?.files ?? []).filter((entry) => !collapsed().some((directory) => entry.path.startsWith(directory + "/")));
@@ -257,7 +249,7 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
   };
 
   return <WindowPage testID="skill-details-page" title={skill()?.name ?? t("settings.skills.details")} windowControls>
-    {!!error() && <View class="shrink-0 flex-row items-center gap-3 border-b border-border bg-destructive/10 px-4 py-2"><Text testID="skill-details-error" role="alert" class="min-w-0 flex-1 text-sm leading-5 text-destructive">{error()}</Text><Button testID="skill-details-retry" class={QUIET_BUTTON + " text-sm"} disabled={busy()} onPress={() => { void read(skill()?.id ?? props.skillId, path()); }}>{t("settings.reload")}</Button></View>}
+    {!!error() && <View class="shrink-0 flex-row items-center gap-3 border-b border-border bg-destructive/10 px-4 py-2"><Text testID="skill-details-error" role="alert" class="min-w-0 flex-1 text-sm leading-5 text-destructive">{error()}</Text><Button testID="skill-details-retry" class={QUIET_BUTTON + " text-sm"} disabled={busy()} onPress={reloadCurrent}>{t("settings.reload")}</Button></View>}
     {loading() && !skill() ? <Text testID="skill-details-loading" class="p-4 text-sm text-muted-foreground">{t("settings.skills.loading")}</Text> : skill() && <View testID="skill-workspace" class="min-h-0 min-w-0 flex-1 flex-row overflow-hidden">
       <Scroll testID="skill-file-list" class="min-h-0 w-[208px] shrink-0 border-r border-border bg-sidebar" contentClass="gap-0.5 p-2">
         {visibleFiles().map((entry) => <Button testID={(entry.directory ? "skill-directory-" : "skill-file-") + entry.path.replace(/[^a-zA-Z0-9_-]/g, "-")} selected={!entry.directory && path() === entry.path} expanded={entry.directory ? !collapsed().includes(entry.path) : undefined} disabled={!entry.directory && (editing() || busy())} accessibilityLabel={entry.path} class="min-h-8 flex-row items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-hover focus-visible:bg-hover selected:bg-accent selected:text-accent-foreground disabled:opacity-50" style={{ paddingLeft: 8 + entry.depth * 14 }} onPress={() => entry.directory ? toggleDirectory(entry.path) : selectFile(entry.path)}>

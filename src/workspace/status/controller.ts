@@ -37,31 +37,30 @@ export function createStatusView(open: () => boolean, session: () => Session) {
     const sessionChanged = currentSessionId !== lastSessionId;
     lastSessionId = currentSessionId;
     const token = ++generation;
-    let active = true;
     async function refresh() {
-      if (!active || token !== generation) return;
+      if (token !== generation) return;
       const version = progressVersion;
       await Promise.all([
         collaborationState(currentSessionId).then(
           (value) => {
-            if (!active || token !== generation) return;
+            if (token !== generation) return;
             batch(() => {
               group.set(reconcileCollaborationState(group(), value));
               groupError.set("");
             });
           },
-          (error) => { if (active && token === generation) groupError.set(String(error)); },
+          (error) => { if (token === generation) groupError.set(String(error)); },
         ),
         persistentStatus(currentSessionId).then(
-          (value) => { if (active && token === generation && version === progressVersion) persistent.set(value); },
+          (value) => { if (token === generation && version === progressVersion) persistent.set(value); },
           () => {},
         ),
       ]);
-      if (!active || token !== generation) return;
+      if (token !== generation) return;
       loaded.set(true);
     }
     queueMicrotask(() => {
-      if (!active || token !== generation) return;
+      if (token !== generation) return;
       resolving.set(false);
       resolutionError.set("");
       if (sessionChanged) {
@@ -74,7 +73,7 @@ export function createStatusView(open: () => boolean, session: () => Session) {
       }
       void refresh();
     });
-    return () => { active = false; generation++; };
+    return () => { generation++; };
   });
   return { group, persistent, resolving, resolutionError, selectProgress, groupError, loaded };
 }

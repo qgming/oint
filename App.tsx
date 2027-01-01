@@ -6,7 +6,7 @@ import { ConversationComposer } from "./src/conversation/conversation-composer";
 import { ApprovalPanel } from "./src/conversation/approval-panel";
 import { ConversationMessageRow } from "./src/conversation/message-row";
 import { ConversationFiles } from "./src/conversation/timeline/markdown-view";
-import { createConversationRows, displayedSessionError, type ConversationRow } from "./src/conversation/conversation-rows";
+import { createConversationRows, displayedSessionError } from "./src/conversation/conversation-rows";
 import { InspectorPanel } from "./src/inspector/inspector-panel";
 import { createSideSession } from "./src/inspector/side-session";
 import { currentLanguage, t } from "./src/i18n";
@@ -30,9 +30,8 @@ import { ManagedAgentDetailTab, NativeAgentDetailTab } from "./src/workspace/age
 import { descendantNativeAgents } from "./src/collaboration/types";
 import { createProjectBoardPage, ProjectBoardPage, ProjectBoardPanel } from "./src/kanban/project-board-page";
 import { createWorkspace } from "./src/workspace/controller";
-import { createKeyedListSource } from "./src/list-source";
 import {
-  agentCatalog, answerApproval, archiveSession, backendVersion, builtinToolDefinition, cancelTurn, configureBackend, messages, preferences,
+  agentCatalog, answerApproval, archiveSession, backendVersion, builtinToolDefinition, configureBackend, messages, preferences,
   refreshAgents, renameSession, removeSearchCredential, searchCredentialConfigured, setDefaults, setPreference, setSearchCredential, skills, readSkill, importSkill, createSkill, copySkill, updateSkill, deleteSkill, setSkillEnabled, updateProject, watch, type Message,
 } from "./src/workbench";
 import { Hint } from "./src/design/hint";
@@ -114,19 +113,19 @@ function App() {
     catalog,
     projectId: boardProjectId,
     selectProject: selectBoardProject,
-    revision: () => JSON.stringify([state().runtimeId, state().workspaceSequence]),
     watchProjectBoard: (projectId, listener) => watch(listener, { projectId: () => projectId() ?? "" }, false),
     onWillTogglePanel: (open) => boardAnimator.prepare(open),
     onAddProject: () => { void addProjectFromPicker(); },
   });
-  const boardAnimator = createDrawerAnimator(board.panelOpen);
   const rightOpen = () => boardActive() ? board.panelOpen() : inspectorOpen();
+  const sizes = computed(() => panelLayout(rightOpen()));
+  const boardAnimator = createDrawerAnimator(board.panelOpen, "right", () => sizes().inspector);
   const rightAnimator = {
     mounted: () => inspectorAnimator.mounted() || boardAnimator.mounted(),
     visible: () => (boardActive() ? boardAnimator : inspectorAnimator).visible(),
     prepare: (open: boolean) => (boardActive() ? boardAnimator : inspectorAnimator).prepare(open),
+    style: () => (boardActive() ? boardAnimator : inspectorAnimator).style(),
   };
-  const sizes = computed(() => panelLayout(rightOpen()));
   const ownedNoticeRegistry = createOwnedNoticeRegistry();
   const ownedNotices = computed(() => ownedNoticeRegistry.update(state(), {
     sideSessionId: !boardActive() && inspectorOpen() && panel() === "side-session" && viewedSideSession() === side.session()?.id
@@ -341,8 +340,6 @@ function App() {
     return current?.error ? displayedSessionError(current, rows()) : "";
   });
   const composerError = () => error() || (displayedError() ? "" : sessionPage()?.error ?? "");
-  const snapshotRows = createKeyedListSource<ConversationRow>((row) => row.key);
-  const list = computed(() => snapshotRows(rows()));
   const showLatestButton = () => Boolean(page() && !followingLatest());
 
   return <Window id="main" title="Oint" titleBar={{ style: "hidden", height: TITLE_HEIGHT, controlsOffset: { x: 8, y: imageLightboxOpen() || drawingBoardOpen() ? 12 : 3 }, controls: imageLightboxOpen() || drawingBoardOpen() ? "app" : "system" }}>
@@ -518,7 +515,7 @@ function App() {
 
           <If when={!!activeSessionTab()}>
             <View testID="conversation-canvas" class="relative min-h-0 min-w-0 flex-1 bg-background">
-              <List each={list()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} testID="message-list" class="min-h-0 min-w-0 flex-1" contentClass="gap-6 pt-6 pb-8" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }} loadMoreAtStartThreshold={0.25}
+              <List each={rows()} keyExtractor={(row) => row.key} ref={(value) => messageList.set(value)} testID="message-list" class="min-h-0 min-w-0 flex-1" contentClass="gap-6 pt-6 pb-8" initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }} loadMoreAtStartThreshold={0.25}
                 onLoadMoreAtStart={() => { if (page()?.nextBefore != null && !olderLoading()) void loadOlderMessages(); }}
                 onScrollDragStart={() => { draggingMessages = true; }}
                 onScrollDragEnd={() => { draggingMessages = false; }}
@@ -543,7 +540,7 @@ function App() {
                 }}
                 header={() => <View class="items-center">{page()?.nextBefore != null && <Button testID="older-messages" class={`${QUIET_BUTTON} my-2 text-muted-foreground`} disabled={olderLoading()} onPress={() => { setFollowingLatest(false); void loadOlderMessages(); }}>{olderLoading() ? t("conversation.olderLoading") : t("conversation.loadOlder")}</Button>}</View>}
                 empty={() => <EmptySessionPrompt catalog={catalog()} projectName={currentProject()?.name} />} >
-                {(row) => <ConversationMessageRow row={row().value()} sessionId={selectedSession()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspectAgent} />}
+                {(row) => <ConversationMessageRow row={row()} sessionId={selectedSession()} projectId={currentProjectId()} projectPath={currentProject()?.path} collaboration={collaboration()} onInspectAgent={inspectAgent} />}
               </List>
               <View
                 class="absolute bottom-4 left-1/2 z-10 -translate-x-1/2"

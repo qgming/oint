@@ -5,8 +5,6 @@ import { Icon } from "../../design/icons";
 import type { ChangeStats, Project } from "../../workbench";
 import { GitBranchMenu } from "./branch-menu";
 import { createGitView } from "./controller";
-import type { ChangeRow } from "./changes";
-import { listSnapshot, type ListSnapshot } from "../../list-source";
 import { Hint } from "../../design/hint";
 import { t } from "../../i18n";
 import { InspectorEmptyState } from "../empty-state";
@@ -42,9 +40,9 @@ function statusTone(code: string) {
 
 export function GitSurface(props: { project?: Project | null; readOnly?: boolean }) {
   const grouped = signal(true);
-  const view = createGitView(() => props.project?.id ?? "", () => grouped());
+  const laidOut = signal(false);
+  const view = createGitView(() => props.project?.id ?? "", grouped, laidOut);
   const { selected, busy, initializing, summary, error, patch, rows, commitMessage, amend } = view;
-  const list = computed((previous: ListSnapshot<ChangeRow> | undefined) => listSnapshot(rows(), previous));
   const split = signal(false);
   const diffStats = linkedSignal<DiffStats | null>(() => {
     selected();
@@ -85,7 +83,8 @@ export function GitSurface(props: { project?: Project | null; readOnly?: boolean
 
   const emptyCentered = () => !selected() && !busy() && (missingRepo() || (!error() && (!props.project || !rows().length)));
 
-  return <View testID="git-surface" class="min-h-0 min-w-0 flex-1">
+  return <View testID="git-surface" class="min-h-0 min-w-0 flex-1"
+    onLayout={({ bounds }) => laidOut.set(bounds.size.width > 0 && bounds.size.height > 0)}>
     <View class="min-h-10 min-w-0 flex-row items-center gap-1.5 border-b border-border px-2">
       {selected() ? (
         <>
@@ -108,7 +107,6 @@ export function GitSurface(props: { project?: Project | null; readOnly?: boolean
             ahead={summary()!.ahead}
             behind={summary()!.behind}
             disabled={busy()}
-            onUpdated={view.applyOverview}
             onError={view.setError}
           />}
           <View class="min-w-0 flex-1" />
@@ -168,9 +166,9 @@ export function GitSurface(props: { project?: Project | null; readOnly?: boolean
           )}
         </InspectorEmptyState>
       )
-      : <List testID="git-files" class="min-h-0 flex-1" contentClass="px-2 pb-4" each={list()} keyExtractor={(item) => item.mode + ":" + item.file.path}>
+      : <List testID="git-files" class="min-h-0 flex-1" contentClass="px-2 pb-4" each={rows()} keyExtractor={(item) => item.mode + ":" + item.file.path}>
         {(item) => {
-          const parts = splitPath(item().file.path);
+          const parts = () => splitPath(item().file.path);
           const showUnstageAll = () => !props.readOnly && grouped() && item().groupKind === "staged";
           const showStageAll = () => !props.readOnly && grouped() && (item().groupKind === "changes" || (item().groupKind === "untracked" && !hasChangesGroup()));
           return <View class="min-w-0">
@@ -213,10 +211,10 @@ export function GitSurface(props: { project?: Project | null; readOnly?: boolean
               </Button>}
               <Button testID={"git-file-" + item().mode + "-" + item().file.path} class={ROW + " min-w-0 flex-1 gap-1.5"}
                 tooltip={<Hint text={item().file.oldPath ? `${item().file.oldPath} → ${item().file.path}` : item().file.path} />}
-                onPress={() => view.preview(item())}>
+                onPress={() => { void view.preview(item()); }}>
                 <View class="min-w-0 flex-1 flex-row items-baseline gap-1.5">
-                  <Text class="shrink-0 text-xs font-medium text-foreground">{parts.name}</Text>
-                  {!!parts.dir && <Text class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">{parts.dir}</Text>}
+                  <Text class="shrink-0 text-xs font-medium text-foreground">{parts().name}</Text>
+                  {!!parts().dir && <Text class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">{parts().dir}</Text>}
                 </View>
                 <Counts value={item().stats} />
                 <Text class={`w-3.5 shrink-0 text-right font-mono text-[11px] font-medium ${statusTone(item().code)}`}>{item().code}</Text>

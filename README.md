@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 1.3.3" src="https://img.shields.io/badge/version-1.3.3-171717?style=flat-square" />
+  <img alt="Version 1.3.4" src="https://img.shields.io/badge/version-1.3.4-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -92,7 +92,12 @@ Oint 提供**默认**和**持续**两种会话模式。两者共享 `oint_tools`
 
 在左侧「新建会话」下点击「看板」，选择项目后即可打开该项目的唯一看板。可以创建任务、选择负责的 Agent CLI、搜索和筛选卡片，以及拖动任务调整状态和顺序。点击卡片打开右侧任务详情，在详情里访问任务会话。看板右栏还提供项目看板会话、Git 和文件，拖动分割线可以调整宽度。
 
-进入开启自动启动的状态后，已指派的任务使用独立 Git worktree 运行。交付后在「待评审」查看成果，明确完成任务时自动合并。若项目目录有未提交修改或目标分支未检出，任务保留成果并等待重试。收起侧栏或切换页面后，任务仍在后台运行。升级后原有普通会话与项目仍可访问，新看板从空状态开始。
+进入开启自动启动的状态后，已指派的任务使用独立 Git worktree 运行。收起侧栏或切换页面后，任务仍在后台运行。
+
+- **人工评审（默认）**：在「待评审」查看成果，确认完成时合并。若项目目录有未提交修改或目标分支未检出，任务保留成果并等待重试。
+- **自动验收（Windows）**：新建任务或启动已有任务时，在「验收测试」选择 `cargo test --locked --offline` 或 `nsh test --offline`，点击「授权测试并启动任务」。工作台在任务工作区生成候选提交，独立运行所选测试。失败后将诊断交给 Agent，最多自动返工两次，仍未通过则标为阻塞。通过后将已验证的提交保存到本地 `oint/result-…` 分支，任务详情显示分支和提交。工作台不会切换、合并或推送项目分支。
+
+仅对可信项目授权。测试会执行工作区中的代码，包括 Agent 的改动，并使用当前 Windows 账户的权限。`--offline` 限制工具下载依赖，测试代码仍可访问本机资源和网络。验收授权不会为 Agent 开启额外的 shell 权限。可以在任务详情停止验收。
 
 从普通会话的右栏选择「侧边会话」即可开启关联对话。它独立保存历史和草稿，可读取主会话上下文。每次打开会恢复同一条关联会话。
 
@@ -178,7 +183,7 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
 
 ## 数据与恢复
 
-新版使用应用标识 `com.qgming.oint` 对应的 NSH 数据目录及当前 schema。开发或隔离测试时可以设置绝对路径环境变量 `OINT_NSH_DATA_HOME` 覆盖工作台数据根目录。项目、会话和 CLI 原生上下文按各自协议恢复；中断的工作不会被静默重发，过期审批必须重新确认。未知 schema、损坏数据库及写入失败会明确报错并保留诊断，不静默清空数据。
+新版使用应用标识 `com.qgming.oint` 对应的 NSH 数据目录及当前 schema（版本 7；打开 schema 6 数据库时自动幂等补齐 `project_board_tasks.verification` 列并保留全部既有数据，未知更高版本或不受支持的 schema 会拒绝打开且不修改原文件）。开发或隔离测试时可以设置绝对路径环境变量 `OINT_NSH_DATA_HOME` 覆盖工作台数据根目录（例如设为当前检出的 `.nsh/dev-data` 绝对路径后执行 `nsh dev --target windows --auto-reload`）。项目、会话和 CLI 原生上下文按各自协议恢复；中断的工作不会被静默重发，过期审批必须重新确认。未知 schema、损坏数据库及写入失败会明确报错并保留诊断，不静默清空数据。
 
 语言、主题、面板、工作区标签和模型目录快照等界面偏好由 NSH `Storage` 保存；首次使用时导入旧数据库中通过校验的界面偏好，不覆盖已有 Storage 值。内置工具开关与执行设置继续由 Rust 校验和持久化。
 
@@ -197,8 +202,8 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
 将要发布的代码提交并推送到 GitHub 后，推送一个新的 SemVer Tag：
 
 ```powershell
-git tag -a v1.3.3 -m "Oint 1.3.3"
-git push origin v1.3.3
+git tag -a v1.3.4 -m "Oint 1.3.4"
+git push origin v1.3.4
 ```
 
 `.github/workflows/release.yml` 在 Windows runner 上固定使用 Rust 1.97.0 与 NSH 0.12.0，通过发布准备与打包脚本回归后构建 Windows x64 应用并创建 GitHub Release；完整 Rust 与 NSH 检查由发布前验证和独立 CI 负责：
@@ -247,7 +252,7 @@ NSH updater 根据当前安装版本与清单中的可用基线选择增量补�
 
 ### 性能回归
 
-- 主会话、Agent/原生转录、Git 与团队邮件列表使用 NSH 的不可变 `ReadonlyListSource` 快照，只按索引读取可见范围，并报告追加、前插、替换与删除的变化跨度。
+- 主会话、Agent/原生转录、Git、导航、搜索与看板列表直接把普通数组交给 NSH 原生 `<List>`，由内核按稳定 key 做差分并复用可见 cell；应用状态按业务 ID 保存，未知或可变消息输入保留安全回退。
 - 未变化的消息、协作行与工作区记录保留对象身份；工具展示使用随消息释放的缓存，输入、正文或状态变化时重新计算。
 - 邮箱轮次、原生委派与 Agent 父子关系通过索引查询，避免逐封邮件或逐层代理重复扫描；Git 衍生数据使用 `computed`。
 - 外部 CLI 合并相邻同源文本与同一工具的增量输出，不跨生命周期或权限边界合并；每连接按时间及帧数限制处理预算，命令按批处理，空闲轮询降频，工作区变更在 16 ms 窗口内合并刷新。
@@ -256,6 +261,7 @@ NSH updater 根据当前安装版本与清单中的可用基线选择增量补�
 - 工作台错误边界提供明确的错误与恢复入口；退出先持久化活动任务的中断状态，再在有限等待时间内关闭运行层、Windows Job 与 PTY 终端。
 - `nsh test` 覆盖一万行原生列表的局部读取和更新、四千条消息与八百封邮件、深层/循环代理关系以及协作行缓存失效等回归。
 - 性能收益需在相同运行环境和样本下测量；单一热点的加速倍数不代表整个应用，真实 CLI、磁盘、网络及图形渲染仍需独立采样。
+- `cargo test --locked --release -p oint-core --test project_board bench_board_reads -- --ignored --nocapture` 在相同数据上对照整板查找与按 ID 查询，先核对调度字段，再取预热后 21 次读取的中位数。`./scripts/bench/collect.ps1` 统计工作区源码行数，可用 `-Revision <提交>` 对照历史版本，或用 `-LogPath <日志路径>` 汇总性能日志。
 - 可设置 `OINT_PROFILE_GIT=1` 在标准错误输出中记录 Git 操作类别、参数数量、耗时和退出状态。`OINT_PROFILE_ACTOR=1` 记录 Workbench 的慢速调度。
 
 ## 许可

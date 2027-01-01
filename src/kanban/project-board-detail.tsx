@@ -9,7 +9,7 @@ import { gitProbe, type AgentCatalog, type BoardAction, type BoardLane, type Boa
 
 const DEFAULT_KINDS = ["backlog", "todo", "inProgress", "review", "blocked", "completed", "cancelled"] as const;
 export const PRIORITIES = ["none", "low", "medium", "high", "urgent"] as const;
-const RUN_STATES = ["idle", "queued", "running", "awaitingApproval", "delivered", "failed", "stopped", "interrupted", "merging", "waitingMerge", "mergeConflict", "merged", "completed"] as const;
+const RUN_STATES = ["idle", "queued", "running", "awaitingApproval", "delivered", "failed", "stopped", "interrupted", "merging", "waitingMerge", "mergeConflict", "merged", "completed", "verifying", "published"] as const;
 
 export function laneLabel(lane: BoardLane): string {
   const kind = DEFAULT_KINDS.find((item) => item === lane.kind);
@@ -29,7 +29,7 @@ export function runLabel(status: string): string {
 }
 
 export function activeRun(status: string) {
-  return ["queued", "running", "awaitingApproval"].includes(status);
+  return ["queued", "running", "awaitingApproval", "verifying"].includes(status);
 }
 
 export function completionLabel(task: BoardTask) {
@@ -79,6 +79,15 @@ function TaskSelect(props: {
   </View>;
 }
 
+function VerificationPicker(props: { value: string; disabled: boolean; onChange(value: string): void }) {
+  return <View class="gap-1.5">
+    <TaskSelect testID="project-task-verification" label={t("projectBoard.task.acceptance")} disabled={props.disabled}
+      items={[{ value: "", title: t("projectBoard.task.noCheck") }, { value: "cargo", title: "cargo test --locked --offline" }, { value: "nsh", title: "nsh test --offline" }]}
+      value={props.value} onChange={props.onChange} />
+    {!!props.value && <Text class="text-xs leading-5 text-warning">{t("projectBoard.task.acceptanceHint")}</Text>}
+  </View>;
+}
+
 export function ProjectTaskDialog(props: TaskDialogProps) {
   return <Each of={props.open() ? [props.task?.id ?? props.statusId] : []}>
     {() => <TaskForm board={props.board} catalog={props.catalog} task={props.task} statusId={props.statusId} defaultAgent={props.defaultAgent}
@@ -88,6 +97,7 @@ export function ProjectTaskDialog(props: TaskDialogProps) {
 
 function TaskForm(props: TaskDialogProps) {
   const initial = props.task;
+  const verification = signal("");
   const title = signal(initial?.title ?? "");
   const description = signal(initial?.description ?? "");
   const statusId = signal(initial?.statusId ?? props.statusId);
@@ -119,7 +129,7 @@ function TaskForm(props: TaskDialogProps) {
     };
   });
   const canEnter = (item?: BoardLane) => !!item && (item.kind !== "completed" || item.id === initial?.statusId);
-  const canSave = () => !!title().trim() && canEnter(lane()) && Object.keys(changes()).length > 0;
+  const canSave = () => !!title().trim() && canEnter(lane()) && Object.keys(changes()).length > 0 && (!verification() || !!agent());
   const save = async () => {
     if (saving() || !canSave()) return;
     const date = deadline().trim();
@@ -130,7 +140,7 @@ function TaskForm(props: TaskDialogProps) {
     saving.set(true);
     error.set("");
     try {
-      await props.onAction(initial ? { action: "update_task", taskId: initial.id, ...changes() } : { action: "create_task", ...fields() });
+      await props.onAction(initial ? { action: "update_task", taskId: initial.id, ...changes() } : { action: "create_task", ...fields(), ...(verification() && { verification: verification(), statusId: "todo" }) });
       props.onClose();
     } catch (reason) {
       error.set(reason instanceof Error ? reason.message : String(reason));
@@ -141,7 +151,7 @@ function TaskForm(props: TaskDialogProps) {
 
   return <ModalDialog testID="project-task-dialog" open={props.open} state={{ saving, error }}
     title={() => initial ? t("projectBoard.task.edit") : t("projectBoard.task.new")}
-    confirmLabel={() => initial ? t("common.save") : t("projectBoard.task.create")}
+    confirmLabel={() => initial ? t("common.save") : verification() ? t("projectBoard.task.authorize") : t("projectBoard.task.create")}
     onOpen={() => titleInput?.focus()} onClose={props.onClose} onConfirm={() => { void save(); }} confirmDisabled={() => !canSave()}>
     <Input ref={(input) => { titleInput = input; }} testID="project-task-title" autoFocus disabled={saving()}
       class={`${FIELD} font-medium`} accessibilityLabel={t("projectBoard.task.title")} placeholder={t("projectBoard.task.title")}
@@ -150,7 +160,7 @@ function TaskForm(props: TaskDialogProps) {
       accessibilityLabel={t("projectBoard.task.description")} placeholder={t("projectBoard.task.prompt")}
       value={description()} onChange={({ value }) => description.set(value)} />
     <View class="flex-row gap-3">
-      <TaskSelect testID="project-task-status" label={t("projectBoard.task.status")} value={statusId()} disabled={saving()}
+      <TaskSelect testID="project-task-status" label={t("projectBoard.task.status")} value={verification() ? "todo" : statusId()} disabled={saving() || !!verification()}
         items={props.board.lanes.map((item) => ({ value: item.id, title: laneLabel(item), disabled: !canEnter(item) }))} onChange={statusId.set} />
       <TaskSelect testID="project-task-priority" label={t("projectBoard.task.priority")} value={priority()} disabled={saving()}
         items={PRIORITIES.map((value) => ({ value, title: priorityLabel(value) }))} onChange={priority.set} />
@@ -169,7 +179,8 @@ function TaskForm(props: TaskDialogProps) {
       <Input testID="project-task-tags" class={FIELD} disabled={saving()} accessibilityLabel={t("projectBoard.task.tags")}
         placeholder={t("projectBoard.task.tagHint")} value={tags()} onChange={({ value }) => tags.set(value)} />
     </View>
-    {lane()?.autoStart && !!agent() && (statusId() !== initial?.statusId || agent() !== initial?.agent) &&
+    {!initial && <VerificationPicker value={verification()} disabled={saving()} onChange={verification.set} />}
+    {!verification() && !initial?.verification && lane()?.autoStart && !!agent() && (statusId() !== initial?.statusId || agent() !== initial?.agent) &&
       <Text class="text-xs leading-5 text-muted-foreground">{t("projectBoard.task.autoStart")}</Text>}
   </ModalDialog>;
 }
@@ -178,6 +189,7 @@ interface TaskDetailProps extends TaskActions {
   task: BoardTask;
   onOpenConversation(): void;
   onInitGit(): Promise<void>;
+  onEditTask(): void;
   onDeleteTask(): void;
 }
 
@@ -195,14 +207,6 @@ function TaskProperty(props: { icon: IconName; label: string; value: string; mon
 }
 
 export function ProjectBoardDetail(props: TaskDetailProps) {
-  return <Each of={[props.task]} key={(task) => task.id}>
-    {(task) => <TaskContent task={task()} board={props.board} catalog={props.catalog} onAction={props.onAction}
-      onOpenConversation={props.onOpenConversation} onInitGit={props.onInitGit} onDeleteTask={props.onDeleteTask} />}
-  </Each>;
-}
-
-function TaskContent(props: TaskDetailProps) {
-  const editing = signal(false);
   const busy = signal(false);
   const error = signal("");
   const lane = () => props.board.lanes.find((item) => item.id === props.task.statusId);
@@ -211,8 +215,10 @@ function TaskContent(props: TaskDetailProps) {
   const active = () => activeRun(status());
   const ready = () => ["delivered", "waitingMerge", "mergeConflict"].includes(status());
   const closed = () => completed() || lane()?.kind === "cancelled";
+  const locked = () => !!props.task.verification && (active() || status() === "published");
   const canRun = () => !closed() && ["idle", "failed", "interrupted", "stopped"].includes(status());
-  const canComplete = () => !closed() && !active() && status() !== "merging";
+  const verification = signal("");
+  const canComplete = () => !verification() && !props.task.verification && !closed() && !active() && status() !== "merging";
   const git = resource(() => !props.task.worktreePath && canRun() ? props.board.projectId : null, gitProbe);
   const needsGit = () => canRun() && !!git() && (!git()!.isGitRepo || git()!.unborn);
   const dates = computed(() => new Intl.DateTimeFormat(locale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
@@ -224,6 +230,8 @@ function TaskContent(props: TaskDetailProps) {
       if (action === "init_git") {
         await props.onInitGit();
         git.refetch();
+      } else if (action === "run_task" && verification() && !props.task.verification) {
+        await props.onAction({ action: "run_verified", taskId: props.task.id, verification: verification() });
       } else if (action === "reopen") {
         await props.onAction({ action: "update_task", taskId: props.task.id, statusId: "backlog" });
       } else {
@@ -244,8 +252,8 @@ function TaskContent(props: TaskDetailProps) {
           <View class="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: current().color }} />
           <Text class="min-w-0 flex-1 truncate text-xs">{laneLabel(current())}</Text>
         </View>}</If>
-        <IconButton testID="project-task-edit" icon="pencil" label={t("projectBoard.task.edit")} disabled={busy()} onPress={() => editing.set(true)} />
-        <IconButton testID="project-task-delete" icon="trash" label={t("projectBoard.task.delete")} disabled={busy() || status() === "merging"} onPress={props.onDeleteTask} />
+        <IconButton testID="project-task-edit" icon="pencil" label={t("projectBoard.task.edit")} disabled={busy() || locked()} onPress={props.onEditTask} />
+        <IconButton testID="project-task-delete" icon="trash" label={t("projectBoard.task.delete")} disabled={busy() || status() === "merging" || status() === "verifying"} onPress={props.onDeleteTask} />
       </View>
       <View selectable><Text role="header" class="text-base font-semibold leading-6">{props.task.title}</Text></View>
       {!!props.task.tags.length && <View class="flex-row flex-wrap items-center gap-1.5">
@@ -258,6 +266,8 @@ function TaskContent(props: TaskDetailProps) {
         <Text class="text-xs font-semibold">{runLabel(status())}</Text>
       </View>
       {!!props.task.runMessage && <View selectable accessibilityLiveRegion="polite"><Text class="text-xs leading-5 text-muted-foreground">{props.task.runMessage}</Text></View>}
+      {canRun() && !needsGit() && !props.task.verification && <VerificationPicker value={verification()} disabled={busy()} onChange={verification.set} />}
+      {!!props.task.verification && <Text class="font-mono text-xs text-muted-foreground">{props.task.verification === "cargo" ? "cargo test --locked --offline" : "nsh test --offline"}</Text>}
       {needsGit() && <Text class="text-xs leading-5 text-muted-foreground">{t("projectBoard.task.gitHint")}</Text>}
       {canRun() && !props.task.agent && <Text class="text-xs leading-5 text-muted-foreground">{t("projectBoard.task.assignHint")}</Text>}
       <View class="flex-row flex-wrap items-center gap-2">
@@ -266,7 +276,7 @@ function TaskContent(props: TaskDetailProps) {
         </Button>}
         {canRun() && !needsGit() && <Button testID="project-task-run" class={PRIMARY_BUTTON + " flex-row gap-1.5"} disabled={busy() || !props.task.agent} onPress={() => { void act("run_task"); }}>
           <Icon name={status() === "idle" ? "play" : "rotateCcw"} size={13} />
-          <Text>{status() === "idle" ? t("projectBoard.task.run") : t("projectBoard.task.retry")}</Text>
+          <Text>{verification() && !props.task.verification ? t("projectBoard.task.authorize") : status() === "idle" ? t("projectBoard.task.run") : t("projectBoard.task.retry")}</Text>
         </Button>}
         {active() && <Button testID="project-task-stop" class={OUTLINE_BUTTON + " text-destructive"} disabled={busy()} onPress={() => { void act("stop_task"); }}>
           <Icon name="stop" size={13} /><Text>{t("projectBoard.task.stop")}</Text>
@@ -275,7 +285,7 @@ function TaskContent(props: TaskDetailProps) {
           <Icon name={props.task.worktreePath ? "gitMerge" : "completed"} size={13} />
           <Text>{completionLabel(props.task)}</Text>
         </Button>}
-        {(closed() || status() === "merged") && !active() && status() !== "merging" && <Button testID="project-task-reopen" class={OUTLINE_BUTTON} disabled={busy()} onPress={() => { void act("reopen"); }}>
+        {status() !== "published" && (closed() || status() === "merged") && !active() && status() !== "merging" && <Button testID="project-task-reopen" class={OUTLINE_BUTTON} disabled={busy()} onPress={() => { void act("reopen"); }}>
           <Icon name="rotateCcw" size={13} /><Text>{t("projectBoard.task.reopen")}</Text>
         </Button>}
         <Button testID="project-task-conversation" class={OUTLINE_BUTTON} onPress={props.onOpenConversation}>
@@ -307,7 +317,5 @@ function TaskContent(props: TaskDetailProps) {
         </View>}
       </Each>
     </View>
-    <ProjectTaskDialog board={props.board} task={props.task} catalog={props.catalog} statusId={props.task.statusId}
-      open={editing} onAction={props.onAction} onClose={() => editing.set(false)} />
   </Scroll>;
 }

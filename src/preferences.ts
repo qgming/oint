@@ -73,45 +73,50 @@ type RuntimePreferences = {
 };
 
 export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "setItem">, runtime: RuntimePreferences) {
-  let request: Promise<PreferenceView[]> | undefined;
-  let runtimeRequest: Promise<PreferenceView[]> | undefined;
+  const coalesce = <T>(run: (fresh: boolean) => Promise<T>) => {
+    let current: Promise<T> | undefined;
+    return (fresh = false): Promise<T> =>
+      fresh ? run(true) : current ??= run(false).finally(() => { current = undefined; });
+  };
+  const readRuntime = coalesce(() => runtime.read());
   let migration: Promise<void> | undefined;
-
-  const readRuntime = (fresh = false) => fresh
-    ? runtime.read()
-    : runtimeRequest ??= runtime.read().finally(() => { runtimeRequest = undefined; });
   const migrate = (saved?: PreferenceView[]): Promise<void> => {
     if (migration) return migration;
     migration = (async () => {
-      if (await storage.getItem(UI_PREFERENCE_MIGRATION_KEY) === "1") return;
-      const legacy = saved ?? await readRuntime();
-      for (const { key, value } of legacy) {
-        if (!isUiPreference(key)) continue;
-        try { validateUiPreference(key, value); } catch { continue; }
-        const storageKey = UI_PREFERENCE_PREFIX + key;
-        if (await storage.getItem(storageKey) === null) await storage.setItem(storageKey, value);
+      if (await storage.getItem(UI_PREFERENCE_MIGRATION_KEY) !== "1") {
+        for (const { key, value } of saved ?? (await readRuntime())) {
+          if (!isUiPreference(key)) continue;
+          try { validateUiPreference(key, value); } catch { continue; }
+          const storageKey = UI_PREFERENCE_PREFIX + key;
+          if (await storage.getItem(storageKey) === null) await storage.setItem(storageKey, value);
+        }
+        await storage.setItem(UI_PREFERENCE_MIGRATION_KEY, "1");
       }
-      await storage.setItem(UI_PREFERENCE_MIGRATION_KEY, "1");
     })().catch((error) => { migration = undefined; throw error; });
     return migration;
   };
-  const readAll = async (fresh = false): Promise<PreferenceView[]> => {
+  const readAll = async (fresh: boolean): Promise<PreferenceView[]> => {
     const saved = await readRuntime(fresh);
     await migrate(saved);
-    const uiPreferences = await Promise.all(UI_PREFERENCE_KEYS.map(async (key): Promise<PreferenceView | undefined> => {
+    const entries = await Promise.all(UI_PREFERENCE_KEYS.map(async (key): Promise<PreferenceView | undefined> => {
       const value = await storage.getItem(UI_PREFERENCE_PREFIX + key);
       if (value === null) return undefined;
-      try { validateUiPreference(key, value); } catch { return undefined; }
-      return { key, value };
+      try { validateUiPreference(key, value); return { key, value }; } catch { return undefined; }
     }));
-    return [...saved.filter(({ key }) => !isUiPreference(key)), ...uiPreferences.filter((entry): entry is PreferenceView => entry !== undefined)];
+    return [...saved.filter(({ key }) => !isUiPreference(key)), ...entries.filter((entry): entry is PreferenceView => entry !== undefined)];
+  };
+  const readUi = async (key: string): Promise<string | undefined> => {
+    if (!isUiPreference(key)) return undefined;
+    await migrate();
+    const value = await storage.getItem(UI_PREFERENCE_PREFIX + key);
+    if (value === null) return undefined;
+    try { validateUiPreference(key, value); return value; } catch { return undefined; }
   };
   return {
     // Change notifications must read after the write they announce, even if an
     // earlier snapshot is still waiting for UI storage. Ordinary reads coalesce.
-    read: (fresh = false): Promise<PreferenceView[]> => fresh
-      ? readAll(true)
-      : request ??= readAll().finally(() => { request = undefined; }),
+    read: coalesce(readAll),
+    readUi,
     write: async (key: string, value: string): Promise<boolean> => {
       if (!isUiPreference(key)) return runtime.write(key, value);
       validateUiPreference(key, value);

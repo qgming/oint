@@ -42,14 +42,12 @@ export function createWorkspaceComposer(dependencies: WorkspaceComposerDependenc
   const pendingCommands = signal<Record<string, PendingCommand[]>>({});
   let queueTask = false;
 
-  const commandId = (prefix: string) => prefix + "-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+  const nextCommandId = (prefix: string) => prefix + "-" + Date.now() + "-" + Math.random().toString(36).slice(2);
   const saveDraft = (sessionId: string, value: string) => {
     if (selectedSession() === sessionId) draft.set(value);
     drafts.update((current) => ({ ...current, [sessionId]: value }));
   };
-  const saveAttachments = (sessionId: string, value: Attachment[]) => {
-    attachmentDrafts.update((current) => ({ ...current, [sessionId]: value }));
-  };
+  const saveAttachments = (sessionId: string, value: Attachment[]) => attachmentDrafts.update((current) => ({ ...current, [sessionId]: value }));
   const restoreDraft = (sessionId: string) => draft.set(drafts()[sessionId] ?? EMPTY);
   const saveSelectedDraft = () => {
     const id = selectedSession();
@@ -65,11 +63,12 @@ export function createWorkspaceComposer(dependencies: WorkspaceComposerDependenc
     clearPendingHome();
   };
   const removeSessions = (ids: Set<string>) => {
-    drafts.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
-    attachmentDrafts.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
-    queued.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
-    pausedQueues.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
-    pendingCommands.update((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id))));
+    const keepOthers = <T,>(current: Record<string, T>) => Object.fromEntries(Object.entries(current).filter(([id]) => !ids.has(id)));
+    drafts.update(keepOthers);
+    attachmentDrafts.update(keepOthers);
+    queued.update(keepOthers);
+    pausedQueues.update(keepOthers);
+    pendingCommands.update(keepOthers);
   };
   const resetSelectedDraft = () => draft.set(EMPTY);
   const sessionAvailable = (sessionId: string) => {
@@ -84,40 +83,36 @@ export function createWorkspaceComposer(dependencies: WorkspaceComposerDependenc
     if (merged.reduce((total, attachment) => total + attachment.size, 0) > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error(message("workspace.error.attachmentTotal"));
     return merged;
   };
-  const addAttachmentsWith = async (pick: (existing: Attachment[]) => Promise<Attachment[]>, id = selectedSession()) => {
-    if (!id || disposed() || pickingSession() || !sessionAvailable(id) || busy() || configurationBusy()) return false;
+  const withPicking = async (id: string, task: () => Promise<void>) => {
     pickingSession.set(id);
     error.set(EMPTY);
-    try {
+    try { await task(); }
+    catch (reason) { if (!disposed() && selectedSession() === id) showError(reason); }
+    finally { if (!disposed() && pickingSession() === id) pickingSession.set(EMPTY); }
+  };
+  const addAttachmentsWith = async (pick: (existing: Attachment[]) => Promise<Attachment[]>, id = selectedSession()): Promise<boolean> => {
+    if (!id || disposed() || pickingSession() || !sessionAvailable(id) || busy() || configurationBusy()) return false;
+    let added = false;
+    await withPicking(id, async () => {
       const picked = await pick(attachmentDrafts()[id] ?? []);
-      if (disposed() || !sessionAvailable(id)) return false;
+      if (disposed() || !sessionAvailable(id)) return;
       saveAttachments(id, mergeAttachments(attachmentDrafts()[id] ?? [], picked));
-      return true;
-    } catch (reason) {
-      if (!disposed() && selectedSession() === id) showError(reason);
-      return false;
-    } finally {
-      if (!disposed() && pickingSession() === id) pickingSession.set(EMPTY);
-    }
+      added = true;
+    });
+    return added;
   };
   const addAttachments = () => addAttachmentsWith(pickAttachments);
   const addImageAttachments = () => addAttachmentsWith(pickImageAttachments);
   const addDrawingAttachment = async (sessionId: string, file: File) => addAttachmentsWith((existing) => importAttachments(existing, [file]), sessionId);
-  const pasteAttachmentFiles = async (paste: PasteEvent, pasteMaxSize: number) => {
+  const pasteAttachmentFiles = async (paste: PasteEvent, pasteMaxSize: number): Promise<void> => {
     const id = selectedSession();
     if (!id || disposed() || pickingSession() || selected()?.archived || busy() || configurationBusy()) return;
-    pickingSession.set(id);
-    error.set(EMPTY);
-    try {
+    await withPicking(id, async () => {
       const existing = attachmentDrafts()[id] ?? [];
       const pasted = await pasteAttachments(existing, paste, pasteMaxSize);
       if (disposed() || !sessionAvailable(id)) return;
       saveAttachments(id, mergeAttachments(existing, pasted));
-    } catch (reason) {
-      if (!disposed() && selectedSession() === id) showError(reason);
-    } finally {
-      if (!disposed() && pickingSession() === id) pickingSession.set(EMPTY);
-    }
+    });
   };
   const removeAttachment = (attachmentId: string) => {
     const id = selectedSession();
@@ -137,7 +132,7 @@ export function createWorkspaceComposer(dependencies: WorkspaceComposerDependenc
       files = attachmentDrafts()[id] ?? [];
     }
     const pending = pendingCommands()[id] ?? [];
-    const current = pending.find((entry) => entry.text === text && entry.attachmentsKey === attachmentsKey) ?? { commandId: commandId("ui"), text, attachmentsKey, files };
+    const current = pending.find((entry) => entry.text === text && entry.attachmentsKey === attachmentsKey) ?? { commandId: nextCommandId("ui"), text, attachmentsKey, files };
     pendingCommands.update((commands) => ({ ...commands, [id]: pending.some((entry) => entry.commandId === current.commandId) ? pending : [...pending, current] }));
     await startTurn(id, current.commandId, text, current.files);
     pendingCommands.update((commands) => ({ ...commands, [id]: (commands[id] ?? []).filter((entry) => entry.commandId !== current.commandId) }));
@@ -150,33 +145,33 @@ export function createWorkspaceComposer(dependencies: WorkspaceComposerDependenc
     const files = attachmentDrafts()[id] ?? [];
     if (!id || (!text.trim() && !files.length) || pickingAttachments() || selected()?.archived || !isActive(selected()?.status ?? "")) return;
     batch(() => {
-      queued.update((current) => ({ ...current, [id]: [...(current[id] ?? []), { id: commandId("queued"), text, attachments: files, status: "queued" }] }));
+      queued.update((current) => ({ ...current, [id]: [...(current[id] ?? []), { id: nextCommandId("queued"), text, attachments: files, status: "queued" }] }));
       saveDraft(id, EMPTY);
       saveAttachments(id, []);
     });
   };
+  const updateQueue = (id: string, change: (items: QueuedMessage[]) => QueuedMessage[]) => queued.update((current) => ({ ...current, [id]: change(current[id] ?? []) }));
+  const patchQueued = (id: string, messageId: string, patch: Partial<QueuedMessage>, match: (item: QueuedMessage) => boolean = () => true) =>
+    updateQueue(id, (items) => items.map((item) => item.id === messageId && match(item) ? { ...item, ...patch } : item));
+  const dropQueued = (id: string, messageId: string) => updateQueue(id, (items) => items.filter((item) => item.id !== messageId));
+  const queueOwnerOf = (messageId: string) => Object.entries(queued()).find(([, messages]) => messages.some((item) => item.id === messageId))?.[0];
   const editQueued = (message: { id: string; text: string; attachments?: Attachment[] }) => {
-    const owner = Object.entries(queued()).find(([, messages]) => messages.some((item) => item.id === message.id));
-    if (!owner) return;
-    const [id] = owner;
+    const id = queueOwnerOf(message.id);
+    if (id === undefined) return;
     const current = drafts()[id] ?? EMPTY;
     const next = current && current !== message.text ? current + "\n\n" + message.text : current || message.text;
     try {
       const files = mergeAttachments(attachmentDrafts()[id] ?? [], message.attachments ?? []);
-      batch(() => { saveDraft(id, next); saveAttachments(id, files); queued.update((messages) => ({ ...messages, [id]: (messages[id] ?? []).filter((item) => item.id !== message.id) })); });
+      batch(() => { saveDraft(id, next); saveAttachments(id, files); dropQueued(id, message.id); });
     } catch (reason) { showError(reason); }
   };
   const removeQueued = (messageId: string) => {
-    const owner = Object.entries(queued()).find(([, messages]) => messages.some((item) => item.id === messageId));
-    if (!owner) return;
-    const [id] = owner;
-    queued.update((messages) => ({ ...messages, [id]: (messages[id] ?? []).filter((item) => item.id !== messageId) }));
+    const id = queueOwnerOf(messageId);
+    if (id !== undefined) dropQueued(id, messageId);
   };
   const retryQueued = (messageId: string) => {
-    const owner = Object.entries(queued()).find(([, messages]) => messages.some((item) => item.id === messageId));
-    if (!owner) return;
-    const [id] = owner;
-    queued.update((messages) => ({ ...messages, [id]: (messages[id] ?? []).map((item) => item.id === messageId && item.status === "failed" ? { ...item, status: "queued", error: EMPTY } : item) }));
+    const id = queueOwnerOf(messageId);
+    if (id !== undefined) patchQueued(id, messageId, { status: "queued", error: EMPTY }, (item) => item.status === "failed");
   };
   const resumeQueued = () => {
     const id = selectedSession();
@@ -190,27 +185,33 @@ export function createWorkspaceComposer(dependencies: WorkspaceComposerDependenc
     await cancelTurn(current.sessionId, current.activeTurnId);
     await refresh();
   };
-  const runQueued = async (id: string, item: QueuedMessage) => {
-    if (queueTask || disposed()) return;
-    const session = state().sessions.find((entry) => entry.id === id);
-    if (!id || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || !session || session.archived || isActive(session.status) || pausedQueues()[id] || item.status !== "queued") return;
+  const assertQueueReady = (id: string, errorKey: TranslationKey) => {
+    const current = state().sessions.find((entry) => entry.id === id);
+    if (!current || current.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(current.status)) throw new Error(message(errorKey));
+  };
+  const executeQueueItem = async (id: string, item: QueuedMessage, prepare: () => Promise<void>) => {
     queueTask = true;
-    const command = item.commandId ?? commandId("queue");
-    queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === item.id ? { ...entry, commandId: command, status: "sending", error: EMPTY } : entry) }));
+    const command = item.commandId ?? nextCommandId("queue");
+    patchQueued(id, item.id, { commandId: command, status: "sending", error: EMPTY });
     busy.set(true);
     error.set(EMPTY);
     try {
-      const currentSession = state().sessions.find((entry) => entry.id === id);
-      if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) throw new Error(message("workspace.error.stateChanged"));
+      await prepare();
       await startTurn(id, command, item.text, item.attachments ?? []);
-      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== item.id) }));
+      dropQueued(id, item.id);
       if (selectedSession() === id) { markScrollLatest(); invalidateMessages(); }
       await refresh();
     } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason);
-      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === item.id ? { ...entry, commandId: command, status: "failed", error: message } : entry) }));
+      const detail = reason instanceof Error ? reason.message : String(reason);
+      patchQueued(id, item.id, { commandId: command, status: "failed", error: detail });
       if (selectedSession() === id) showError(reason);
     } finally { queueTask = false; if (!disposed()) busy.set(false); }
+  };
+  const runQueued = async (id: string, item: QueuedMessage): Promise<void> => {
+    if (queueTask || disposed()) return;
+    const session = state().sessions.find((entry) => entry.id === id);
+    if (!id || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || !session || session.archived || isActive(session.status) || pausedQueues()[id] || item.status !== "queued") return;
+    await executeQueueItem(id, item, async () => assertQueueReady(id, "workspace.error.stateChanged"));
   };
   const waitForTurnToStop = async (id: string) => {
     for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -221,35 +222,20 @@ export function createWorkspaceComposer(dependencies: WorkspaceComposerDependenc
     }
     throw new Error(message("workspace.error.stillStopping"));
   };
-  const sendQueuedNow = async (messageId: string) => {
+  const sendQueuedNow = async (messageId: string): Promise<void> => {
     if (queueTask || disposed()) return;
     const id = selectedSession();
     const item = queued()[id]?.find((entry) => entry.id === messageId);
     const session = state().sessions.find((entry) => entry.id === id);
     if (!id || !item || item.status === "sending" || !session || session.archived) return;
-    queueTask = true;
-    busy.set(true);
-    error.set(EMPTY);
-    const command = item.commandId ?? commandId("queue");
-    queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === messageId ? { ...entry, commandId: command, status: "sending", error: EMPTY } : entry) }));
-    try {
+    await executeQueueItem(id, item, async () => {
       const activeTurnId = page()?.sessionId === id ? page()?.activeTurnId : null;
       if (activeTurnId) {
-        const cancelled = await cancelTurn(id, activeTurnId);
-        if (!cancelled) throw new Error(message("workspace.error.stopFailed"));
+        if (!await cancelTurn(id, activeTurnId)) throw new Error(message("workspace.error.stopFailed"));
         await waitForTurnToStop(id);
       } else await refresh();
-      const currentSession = state().sessions.find((entry) => entry.id === id);
-      if (!currentSession || currentSession.archived || selectedSession() !== id || page()?.sessionId !== id || page()?.activeTurnId || isActive(currentSession.status)) throw new Error(message("workspace.error.stillProcessing"));
-      await startTurn(id, command, item.text, item.attachments ?? []);
-      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).filter((entry) => entry.id !== messageId) }));
-      if (selectedSession() === id) { markScrollLatest(); invalidateMessages(); }
-      await refresh();
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason);
-      queued.update((current) => ({ ...current, [id]: (current[id] ?? []).map((entry) => entry.id === messageId ? { ...entry, commandId: command, status: "failed", error: message } : entry) }));
-      if (selectedSession() === id) showError(reason);
-    } finally { queueTask = false; if (!disposed()) busy.set(false); }
+      assertQueueReady(id, "workspace.error.stillProcessing");
+    });
   };
   effect(() => {
     const id = selectedSession();

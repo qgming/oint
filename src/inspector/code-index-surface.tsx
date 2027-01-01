@@ -1,4 +1,4 @@
-import { cleanup, computed, resource, Scroll, signal, Text, View } from "nsh";
+import { cleanup, resource, Scroll, signal, Text, View } from "nsh";
 import { Button, Progress } from "nsh/base";
 import { ICON_BUTTON, OUTLINE_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
@@ -54,44 +54,16 @@ function phaseLabel(phase: string): string {
   }
 }
 
-function statusPillMeta(
-  view: ProjectIndexStatusView | null,
-): { label: string; dot: string; pill: string } {
+function statusPillMeta(view: ProjectIndexStatusView | null): { label: string; dot: string; pill: string } {
   const state = view?.state ?? "idle";
-  if (state === "indexing") {
-    return {
-      label: t("inspector.codeIndex.statusIndexing"),
-      dot: "bg-primary",
-      pill: "bg-primary/15 text-primary",
-    };
-  }
-  if (state === "error") {
-    return {
-      label: t("inspector.codeIndex.statusError"),
-      dot: "bg-destructive",
-      pill: "bg-destructive/15 text-destructive",
-    };
-  }
+  if (state === "indexing") return { label: t("inspector.codeIndex.statusIndexing"), dot: "bg-primary", pill: "bg-primary/15 text-primary" };
+  if (state === "error") return { label: t("inspector.codeIndex.statusError"), dot: "bg-destructive", pill: "bg-destructive/15 text-destructive" };
+  const stale = view?.staleFiles ?? 0;
   if (state === "ready" || view?.indexed) {
-    const stale = view?.staleFiles ?? 0;
-    if (stale > 0) {
-      return {
-        label: `${t("inspector.codeIndex.statusStale")} · ${stale}`,
-        dot: "bg-amber-500",
-        pill: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
-      };
-    }
-    return {
-      label: t("inspector.codeIndex.statusReady"),
-      dot: "bg-emerald-500",
-      pill: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
-    };
+    if (stale > 0) return { label: `${t("inspector.codeIndex.statusStale")} · ${stale}`, dot: "bg-amber-500", pill: "bg-amber-500/15 text-amber-700 dark:text-amber-400" };
+    return { label: t("inspector.codeIndex.statusReady"), dot: "bg-emerald-500", pill: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" };
   }
-  return {
-    label: t("inspector.codeIndex.statusUnindexed"),
-    dot: "bg-muted-foreground/60",
-    pill: "bg-muted text-muted-foreground",
-  };
+  return { label: t("inspector.codeIndex.statusUnindexed"), dot: "bg-muted-foreground/60", pill: "bg-muted text-muted-foreground" };
 }
 
 export function CodeIndexSurface(props: { project?: Project | null }) {
@@ -153,17 +125,17 @@ function ProjectIndex(props: { project: Project }) {
   };
   const handleStart = (full: boolean) => runAction(() => startProjectIndex(pid, full));
 
-  const progressRatio = computed(() => {
+  const progressRatio = () => {
     const p = status()?.progress;
     if (!p || !p.totalFiles || p.totalFiles <= 0) return 0;
     return Math.min(100, Math.max(4, Math.round((p.scannedFiles / p.totalFiles) * 100)));
-  });
+  };
 
   const isIndexing = () => status()?.state === "indexing";
   const hasIndex = () => Boolean(status()?.indexed) || (status()?.totalFiles ?? 0) > 0;
   const staleCount = () => status()?.staleFiles ?? 0;
   const pill = () => statusPillMeta(status());
-  const topLangFiles = computed(() => Math.max(1, status()?.totalFiles ?? 1));
+  const topLangFiles = () => Math.max(1, status()?.totalFiles ?? 1);
 
   return (
     <View testID="inspector-code-index" class="min-h-0 min-w-0 flex-1 flex-col">
@@ -198,30 +170,21 @@ function ProjectIndex(props: { project: Project }) {
             </Button>
           ) : (
             <>
-              {hasIndex() && (
+              {hasIndex() && ([
+                { testID: "code-index-build", full: false, icon: "play" as const, label: "inspector.codeIndex.update" as const, highlight: staleCount() > 0 },
+                { testID: "code-index-rebuild", full: true, icon: "rotateCcw" as const, label: "inspector.codeIndex.rebuild" as const, highlight: false },
+              ]).map(({ testID, full, icon, label, highlight }) => (
                 <Button
-                  testID="code-index-build"
+                  testID={testID}
                   disabled={actionBusy() || loading()}
-                  class={`${ICON_BUTTON} h-6 w-6 ${staleCount() > 0 ? "text-primary hover:bg-primary/10 hover:text-primary" : ""}`}
-                  accessibilityLabel={t("inspector.codeIndex.update")}
-                  tooltip={<Hint text={t("inspector.codeIndex.update")} />}
-                  onPress={() => { void handleStart(false); }}
+                  class={`${ICON_BUTTON} h-6 w-6 ${highlight ? "text-primary hover:bg-primary/10 hover:text-primary" : ""}`}
+                  accessibilityLabel={t(label)}
+                  tooltip={<Hint text={t(label)} />}
+                  onPress={() => { void handleStart(full); }}
                 >
-                  <Icon name="play" size={12} />
+                  <Icon name={icon} size={12} />
                 </Button>
-              )}
-              {hasIndex() && (
-                <Button
-                  testID="code-index-rebuild"
-                  disabled={actionBusy() || loading()}
-                  class={`${ICON_BUTTON} h-6 w-6`}
-                  accessibilityLabel={t("inspector.codeIndex.rebuild")}
-                  tooltip={<Hint text={t("inspector.codeIndex.rebuild")} />}
-                  onPress={() => { void handleStart(true); }}
-                >
-                  <Icon name="rotateCcw" size={12} />
-                </Button>
-              )}
+              ))}
               <Button
                 testID="code-index-refresh"
                 disabled={loading() || actionBusy()}
@@ -326,34 +289,25 @@ function ProjectIndex(props: { project: Project }) {
         <Scroll class="min-h-0 min-w-0 flex-1" contentClass="gap-3 p-3">
           {/* Metrics grid */}
           <View class="gap-1.5">
-            <View class="flex-row gap-1.5">
-              <View class="min-w-0 flex-1 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2">
-                <Text class="text-[10px] text-muted-foreground">{t("inspector.codeIndex.files")}</Text>
-                <Text testID="code-index-stat-files" class="mt-0.5 font-mono text-sm font-semibold">
-                  {(status()?.totalFiles ?? 0).toLocaleString()}
-                </Text>
+            {[
+              [
+                { label: "inspector.codeIndex.files" as const, testID: "code-index-stat-files", value: () => (status()?.totalFiles ?? 0).toLocaleString() },
+                { label: "inspector.codeIndex.symbols" as const, testID: "code-index-stat-symbols", value: () => (status()?.totalSymbols ?? 0).toLocaleString() },
+              ],
+              [
+                { label: "inspector.codeIndex.edges" as const, testID: undefined, value: () => (status()?.totalEdges ?? 0).toLocaleString() },
+                { label: "inspector.codeIndex.lines" as const, testID: undefined, value: () => (status()?.totalLines ?? 0).toLocaleString() },
+              ],
+            ].map((row) => (
+              <View class="flex-row gap-1.5">
+                {row.map(({ label, testID, value }) => (
+                  <View class="min-w-0 flex-1 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2">
+                    <Text class="text-[10px] text-muted-foreground">{t(label)}</Text>
+                    <Text testID={testID} class="mt-0.5 font-mono text-sm font-semibold">{value()}</Text>
+                  </View>
+                ))}
               </View>
-              <View class="min-w-0 flex-1 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2">
-                <Text class="text-[10px] text-muted-foreground">{t("inspector.codeIndex.symbols")}</Text>
-                <Text testID="code-index-stat-symbols" class="mt-0.5 font-mono text-sm font-semibold">
-                  {(status()?.totalSymbols ?? 0).toLocaleString()}
-                </Text>
-              </View>
-            </View>
-            <View class="flex-row gap-1.5">
-              <View class="min-w-0 flex-1 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2">
-                <Text class="text-[10px] text-muted-foreground">{t("inspector.codeIndex.edges")}</Text>
-                <Text class="mt-0.5 font-mono text-sm font-semibold">
-                  {(status()?.totalEdges ?? 0).toLocaleString()}
-                </Text>
-              </View>
-              <View class="min-w-0 flex-1 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2">
-                <Text class="text-[10px] text-muted-foreground">{t("inspector.codeIndex.lines")}</Text>
-                <Text class="mt-0.5 font-mono text-sm font-semibold">
-                  {(status()?.totalLines ?? 0).toLocaleString()}
-                </Text>
-              </View>
-            </View>
+            ))}
           </View>
 
           {/* Build metadata strip */}

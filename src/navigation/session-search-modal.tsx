@@ -1,4 +1,4 @@
-import { computed, linkedSignal, Scroll, Text, View, windowSize, type InputRef } from "nsh";
+import { computed, effect, keymap, linkedSignal, List, signal, Text, View, windowSize, type InputRef, type ListRef } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import { AgentIcon, Icon } from "../design/icons";
 import { FOCUS, ICON_BUTTON } from "../design/controls";
@@ -69,10 +69,21 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
   });
   let searchInput: InputRef | undefined;
   let composing = false;
+  const resultList = signal<ListRef>();
+  const inputFocused = signal(false);
+  let viewable = { first: 0, last: -1 };
 
   const projectNames = computed(() => new Map(props.projects().map((project) => [project.id, project.name])));
   const hasQuery = computed(() => query().trim().length > 0);
   const matches = computed(() => searchSessions(props.sessions(), query(), props.projects(), props.hiddenSessionIds?.()));
+  const highlightedIndex = computed(() => Math.min(Math.max(activeIndex(), 0), Math.max(0, matches().length - 1)));
+  effect(() => {
+    const list = resultList();
+    const index = highlightedIndex();
+    if (props.open() && matches().length && (index < viewable.first || index > viewable.last)) {
+      list?.scrollToIndex({ index, animated: false, viewPosition: index < viewable.first ? 0 : 1 });
+    }
+  });
 
   const close = () => {
     composing = false;
@@ -91,21 +102,18 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
     if (composing) return;
     const list = matches();
     if (list.length === 0) return;
-    const index = Math.min(Math.max(activeIndex(), 0), list.length - 1);
-    openSession(list[index]!.id);
+    openSession(list[highlightedIndex()]!.id);
   };
 
-  const handleKeyDown = (event: { key: string; preventDefault?: () => void }) => {
+  const moveActive = (direction: number) => {
     if (composing) return;
     const list = matches();
-    if (event.key === "ArrowDown" && list.length > 0) {
-      event.preventDefault?.();
-      activeIndex.set((activeIndex() + 1) % list.length);
-    } else if (event.key === "ArrowUp" && list.length > 0) {
-      event.preventDefault?.();
-      activeIndex.set((activeIndex() - 1 + list.length) % list.length);
-    }
+    if (list.length) activeIndex.set((highlightedIndex() + direction + list.length) % list.length);
   };
+  effect(() => {
+    if (!props.open() || !inputFocused() || !matches().length) return;
+    return keymap.bind({ up: () => moveActive(-1), down: () => moveActive(1) }, { forFocus: true, when: "always", repeat: true });
+  });
 
   const topOffset = () => Math.round(Math.max(56, Math.min(140, windowSize().height * 0.16)));
   const maxResultsHeight = () => Math.max(160, Math.min(360, windowSize().height * 0.48));
@@ -148,8 +156,9 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
               activeIndex.set(0);
             }}
             onCompositionChange={({ composing: value }) => { composing = value; }}
+            onFocus={() => inputFocused.set(true)}
+            onBlur={() => inputFocused.set(false)}
             onSubmit={submitActive}
-            onKeyDown={handleKeyDown}
           />
           {query().length > 0 && (
             <Button
@@ -175,17 +184,24 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                 {t("navigation.noMatchingSessions")}
               </Text>
             ) : (
-              <Scroll
+              <List
                 testID="session-search-results"
+                ref={(list) => resultList.set(list)}
+                each={matches()}
+                keyExtractor={(session) => session.id}
+                estimatedItemSize={40}
                 class="min-h-0"
-                style={{ maxHeight: maxResultsHeight() }}
+                style={{ height: Math.min(maxResultsHeight(), matches().length * 42 + 10) }}
                 contentClass="gap-0.5 p-1.5"
+                onViewableItemsChange={({ viewableItems }) => {
+                  viewable = { first: viewableItems[0]?.index ?? 0, last: viewableItems.at(-1)?.index ?? -1 };
+                }}
               >
-                <Each of={matches()} key={(session) => session.id}>
-                  {(session, index) => {
+                  {(row, index) => <Each of={[row().id]}>{() => {
+                    const session = () => row();
                     const projectName = () => projectNames().get(session().projectId);
                     const selected = () => props.selectedSessionId?.() === session().id;
-                    const highlighted = () => index() === activeIndex();
+                    const highlighted = () => index() === highlightedIndex();
                     const notice = () => selected() ? undefined : props.sessionNotices?.()[session().id];
                     const indicator = () => sessionIndicator(session().status, notice(), selected());
                     const active = () => isActive(session().status);
@@ -193,9 +209,10 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                     return (
                       <Button
                         testID={`session-search-item-${session().id}`}
-                        class={`min-h-10 w-full flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS} ${highlighted() ? "bg-accent text-accent-foreground" : "hover:bg-hover focus-visible:bg-hover"}`}
+                        class={`h-10 w-full flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS} ${highlighted() ? "bg-accent text-accent-foreground" : "hover:bg-hover focus-visible:bg-hover"}`}
                         accessibilityLabel={session().title}
                         accessibilityDescription={description() || undefined}
+                        accessibilityState={{ selected: highlighted() }}
                         onPress={() => openSession(session().id)}
                       >
                         <AgentIcon backend={session().backend} size={16} />
@@ -215,9 +232,8 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                         </View>
                       </Button>
                     );
-                  }}
-                </Each>
-              </Scroll>
+                  }}</Each>}
+              </List>
             )}
           </View>
         )}

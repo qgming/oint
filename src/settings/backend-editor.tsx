@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, resource, signal, Text, View } from "nsh";
 import { Button, Input, Switch } from "nsh/base";
 import { AntigravitySettings } from "./antigravity";
 import { AgentIcon, Icon } from "../design/icons";
@@ -25,12 +25,20 @@ export function BackendEditor(props: {
   const editing = signal(false);
   const pending = signal(false);
   const error = signal("");
-  const version = signal("");
+  const version = resource(() => {
+    const backend = props.backend();
+    return backend.enabled && backend.available ? backend : undefined;
+  }, async (backend) => ({ id: backend.id, value: pureVersion(await props.getVersion(backend.id)) }),
+  { initialValue: { id: props.backend().id, value: "" } });
+  const versionLabel = () => {
+    const current = props.backend();
+    const loaded = version();
+    return current.enabled && current.available && loaded.id === current.id ? loaded.value : "";
+  };
   let disposed = false;
-  let versionRequest = 0;
   let baseline = { path: path(), enabled: enabled(), launchMode: launchMode(), magpieExecutable: magpieExecutable(), resetKey: props.resetKey };
   const dirty = () => path() !== props.backend().configuredPath || enabled() !== props.backend().enabled || launchMode() !== props.backend().launchMode || magpieExecutable() !== props.backend().magpieExecutable;
-  cleanup(() => { disposed = true; versionRequest++; props.onDirtyChanged(false); });
+  cleanup(() => { disposed = true; props.onDirtyChanged(false); });
   effect(() => {
     const next = props.backend();
     const resetKey = props.resetKey;
@@ -57,18 +65,6 @@ export function BackendEditor(props: {
   effect(() => {
     const value = dirty();
     queueMicrotask(() => { if (!disposed) props.onDirtyChanged(value); });
-  });
-  effect(() => {
-    const backend = props.backend();
-    const request = ++versionRequest;
-    queueMicrotask(() => {
-      if (disposed || request !== versionRequest) return;
-      version.set("");
-      if (!backend.enabled || !backend.available) return;
-      void props.getVersion(backend.id).then((value) => {
-        if (!disposed && request === versionRequest) version.set(pureVersion(value));
-      }).catch(() => {});
-    });
   });
   const edited = () => { error.set(""); };
   const save = async () => {
@@ -115,7 +111,7 @@ export function BackendEditor(props: {
     <View class="min-w-0 flex-1 gap-1">
       <View class="flex-row items-center gap-2">
         <Text class="shrink-0 text-[13px] font-semibold">{label()}</Text>
-        <Text testID={"backend-version-" + props.backend().id} class="shrink-0 text-[11px] text-muted-foreground">{version()}</Text>
+        <Text testID={"backend-version-" + props.backend().id} class="shrink-0 text-[11px] text-muted-foreground">{versionLabel()}</Text>
       </View>
       <Text class="line-clamp-1 text-[11px] text-muted-foreground">{displayPath()}</Text>
     </View>

@@ -28,7 +28,7 @@ pub(crate) fn initialize_or_check_schema(connection: &Connection) -> Result<()> 
                  key TEXT PRIMARY KEY NOT NULL,
                  value TEXT NOT NULL
              );
-             INSERT INTO meta(key, value) VALUES ('schema_version', '6');
+             INSERT INTO meta(key, value) VALUES ('schema_version', '7');
              INSERT INTO meta(key, value) VALUES ('revision', '0');
              CREATE TABLE projects (
                  id TEXT PRIMARY KEY NOT NULL,
@@ -233,6 +233,7 @@ fn create_owned_session_schema(transaction: &Transaction<'_>) -> Result<()> {
             tags_json TEXT NOT NULL DEFAULT '[]',
             run_status TEXT NOT NULL DEFAULT 'idle',
             run_message TEXT NOT NULL DEFAULT '',
+            verification TEXT NOT NULL DEFAULT '',
             worktree_path TEXT NOT NULL DEFAULT '',
             workspace_json TEXT NOT NULL DEFAULT '',
             target_branch TEXT NOT NULL DEFAULT '',
@@ -279,6 +280,12 @@ fn create_owned_session_schema(transaction: &Transaction<'_>) -> Result<()> {
             session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
         );",
     )?;
+    // Existing tasks are never implicitly authorised to run project tests.
+    if !table_has_column(transaction, "project_board_tasks", "verification")? {
+        transaction.execute_batch(
+            "ALTER TABLE project_board_tasks ADD COLUMN verification TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
     // The v5 development build already stored side conversations. Preserve the
     // binding and timestamp it from the child rather than creating a duplicate.
     if !table_has_column(transaction, "side_sessions", "created_at")? {

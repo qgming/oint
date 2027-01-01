@@ -146,6 +146,21 @@ test("failed slash directories expose a retry without sending or showing stale c
   expect(model.startRequests).toHaveLength(0);
 });
 
+test("a failed manual refresh removes commands already shown and blocks execution", async () => {
+  const { app, model } = await openApp((model) => model.commandCatalogs.set("pi", catalog(command("review"))));
+  await createProjectAndSession(app);
+  await app.type("id:message-input", "/rev");
+  await app.waitFor("id:slash-command-review");
+  model.commandError = "Refresh failed";
+  await app.press("id:slash-command-refresh");
+  await app.waitFor("text:Refresh failed");
+  expect(app.shows("id:slash-command-review")).toBe(false);
+  expect(app.enabled("id:slash-command-execute")).toBe(false);
+  await app.submit("id:message-input");
+  expect(model.startRequests).toHaveLength(0);
+  expect(app.value("id:message-input")).toBe("/rev");
+});
+
 test("CLI catalog notifications replace same-name command metadata without a refresh loop", async () => {
   const { app, model, changed } = await openApp((model) => model.commandCatalogs.set("pi", catalog(command("review"))));
   await createProjectAndSession(app);

@@ -113,6 +113,7 @@ export function fakeWorkbench() {
     uiPreferences,
     storage,
     preferenceWrites: [] as { key: string; value: string }[],
+    preferenceWriteError: "",
     toolDefinitionRequests: [] as string[],
     toolDefinitions: new Map<string, Record<string, unknown>>(),
     toolDefinitionError: "",
@@ -121,9 +122,11 @@ export function fakeWorkbench() {
     catalogGate: undefined as Promise<void> | undefined,
     catalogError: "",
     catalogRequests: 0,
+    versionGates: new Map<string, Promise<string>>(),
     modelCatalogs: new Map<string, ModelCatalog>(),
     modelRequests: [] as { projectId: string; backend: string; model: string; refresh: boolean }[],
     modelError: "",
+    modelGates: new Map<string, Promise<void>>(),
     commandCatalogs: new Map<string, CommandCatalog>(),
     commandRequests: [] as { sessionId: string; backend: string; refresh: boolean }[],
     commandError: "",
@@ -309,14 +312,18 @@ export function fakeWorkbench() {
           id: `task-${nextId++}`, number: Math.max(0, ...board.tasks.map((item) => item.number)) + 1,
           statusId: input.statusId ?? "backlog", title: input.title, description: input.description ?? "",
           priority: input.priority ?? "none", agent: input.agent ?? model.catalog.defaultBackend,
-          deadline: input.deadline ?? "", tags: input.tags ?? [], sessionId: null, runStatus: "idle", runMessage: "",
+          verification: input.verification ?? "", deadline: input.deadline ?? "", tags: input.tags ?? [], sessionId: null, runStatus: input.verification ? "queued" : "idle", runMessage: "",
           worktreePath: "", targetBranch: "", mergedCommit: "",
           activities: [{ id: `activity-${nextId++}`, kind: "created", message: "Task created", at: Date.now() }],
         } satisfies BoardTask);
         break;
+      case "run_verified":
+        task!.verification = input.verification;
+        task!.runStatus = "queued";
+        break;
       case "update_task": {
         const { action: _action, taskId: _taskId, ...patch } = input;
-        Object.assign(task!, patch);
+        Object.assign(task!, Object.fromEntries(Object.entries(patch).filter(([, value]) => value != null)));
         break;
       }
       case "move_task": {
@@ -336,7 +343,7 @@ export function fakeWorkbench() {
         break;
       case "update_status": {
         const { action: _action, statusId: _statusId, position, ...patch } = input;
-        Object.assign(lane!, patch);
+        Object.assign(lane!, Object.fromEntries(Object.entries(patch).filter(([, value]) => value != null)));
         if (position != null) {
           board.lanes = board.lanes.filter((item) => item !== lane);
           board.lanes.splice(position, 0, lane!);
@@ -353,6 +360,20 @@ export function fakeWorkbench() {
     }
     changed("board", projectId);
     return snapshotBoard(board);
+  };
+  // Mirrors the native message_text/tool_input nsh-native: envelope routing and
+  // dispatches native reads through modules["oint-workbench"].nativeTranscriptText
+  // so tests overriding that mock method still intercept native body reads.
+  const readMockBody = (id: string, offset: number, toolInput: boolean): Promise<string> => {
+    if (id.startsWith("nsh-native:")) {
+      const parts: unknown = JSON.parse(decodeURIComponent(id.slice("nsh-native:".length)));
+      if (!Array.isArray(parts) || parts.length !== 4 || !parts.every((part) => typeof part === "string")) throw new Error("原生消息标识无效");
+      const [owner, backend, agent, message] = parts as string[];
+      return modules["oint-workbench"]["Workbench.nativeTranscriptText"](owner, backend, agent, message, offset, toolInput);
+    }
+    const found = [...model.messages.values()].flat().find((item) => item.id === id);
+    const bytes = new TextEncoder().encode(found ? toolInput ? found.toolInput : found.text : "");
+    return Promise.resolve(new TextDecoder().decode(bytes.slice(offset, offset + 128 * 1024), { stream: true }));
   };
   const modules = {
     "nsh": {
@@ -394,7 +415,7 @@ export function fakeWorkbench() {
         if (model.catalogError) throw new Error(model.catalogError);
         return model.catalog;
       },
-      "Workbench.backendVersion": async () => "v1.2.3",
+      "Workbench.backendVersion": async (backend: string) => await model.versionGates.get(backend) ?? "v1.2.3",
       "Workbench.refreshAgents": async () => {
         model.catalogRefreshes += 1;
         await model.catalogGate;
@@ -404,6 +425,8 @@ export function fakeWorkbench() {
       },
       "Workbench.backendModels": async (projectId: string, backend: string, selection: string, refresh: boolean) => {
         model.modelRequests.push({ projectId, backend, model: selection, refresh });
+        const gate = model.modelGates.get(backend);
+        if (gate) await gate;
         if (model.modelError) throw new Error(model.modelError);
         const agent = model.catalog.backends.find((item) => item.id === backend)!;
         const catalog = model.modelCatalogs.get(backend) ?? { models: agent.models, defaultModel: agent.defaultModel, defaultReasoningEffort: agent.defaultReasoningEffort };
@@ -419,12 +442,9 @@ export function fakeWorkbench() {
         const catalog = model.commandCatalogs.get(sessionId) ?? model.commandCatalogs.get(session.backend) ?? { commands: [], supported: false, notice: "" };
         const error = model.commandError;
         if (error) throw new Error(error);
-        const managedSkills = model.skills.filter((skill) => skill.enabled).sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name)).map((skill) => ({
-          name: skill.name, description: skill.description, argumentHint: "", insertText: "/" + skill.name, source: "oint-skill",
-        }));
-        return { ...catalog, commands: [...managedSkills, ...catalog.commands], supported: catalog.supported || managedSkills.length > 0 };
+        return catalog;
       },
-      "Workbench.skills": async () => model.skills,
+      "Workbench.skills": async () => [...model.skills].sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.name.localeCompare(b.name)),
       "Workbench.readSkill": async (id: string, path?: string | null) => {
         model.skillReads.push({ id, path: path ?? undefined });
         const skill = model.skills.find((entry) => entry.id === id);
@@ -512,6 +532,7 @@ export function fakeWorkbench() {
 
       "Workbench.setPreference": async (key: string, value: string) => {
         model.preferenceWrites.push({ key, value });
+        if (model.preferenceWriteError) throw new Error(model.preferenceWriteError);
         savedPreferences.set(key, value);
         changed("preferences");
         return true;
@@ -585,7 +606,7 @@ export function fakeWorkbench() {
         changed();
         return session;
       },
-      "Workbench.listDirectory": async (projectId: string, path: string) => {
+      "Workbench.listDirectory": async (_projectId: string, path: string) => {
         const entries = path === ""
           ? [
               { name: "README.md", path: "README.md", directory: false, link: false, bytes: 18 },
@@ -601,7 +622,7 @@ export function fakeWorkbench() {
         if (model.gitError) throw new Error(model.gitError);
         return model.git;
       },
-      "Workbench.gitPatch": async (project: string, path: string, mode: string) => {
+      "Workbench.gitPatch": async (_project: string, path: string, mode: string) => {
         model.patches.push(mode);
         return "--- a/" + path + "\n+++ b/" + path + "\n@@ -1 +1 @@\n-old\n+new\n";
       },
@@ -622,7 +643,7 @@ export function fakeWorkbench() {
           truncated: false,
         };
       },
-      "Workbench.readImage": async (projectId: string, path: string) => {
+      "Workbench.readImage": async (_projectId: string, _path: string) => {
         model.imageReads++;
         return model.imageSource;
       },
@@ -703,6 +724,8 @@ export function fakeWorkbench() {
         const bytes = new TextEncoder().encode(item ? toolInput ? item.toolInput : item.text : "");
         return new TextDecoder().decode(bytes.slice(offset, offset + 128 * 1024), { stream: true });
       },
+      "Workbench.messageText": (id: string, offset: number) => readMockBody(id, offset, false),
+      "Workbench.toolInput": (id: string, offset: number) => readMockBody(id, offset, true),
       "Workbench.collaborationState": async (sessionId: string) => {
         model.collaborationReads.push(sessionId);
         if (model.collaborationError) throw new Error(model.collaborationError);
@@ -736,7 +759,7 @@ export function fakeWorkbench() {
       },
       "Workbench.startTurn": async (sessionId: string, commandId: string, text: string) => startFixtureTurn(sessionId, commandId, text),
       "Workbench.startTurnWithAttachments": async (sessionId: string, commandId: string, text: string, attachments: Attachment[]) => startFixtureTurn(sessionId, commandId, text, attachments),
-      "Workbench.answerApproval": async (sessionId: string, approvalId: string, turnId: string, answer: { choice: string }) => {
+      "Workbench.answerApproval": async (sessionId: string, _approvalId: string, _turnId: string, answer: { choice: string }) => {
         const allow = answer.choice === "allow";
         model.approvals.set(sessionId, []);
         findSession(sessionId)!.status = allow ? "completed" : "failed";
@@ -745,7 +768,7 @@ export function fakeWorkbench() {
         changed();
         return true;
       },
-      "Workbench.cancelTurn": async (sessionId: string, turnId: string) => {
+      "Workbench.cancelTurn": async (sessionId: string, _turnId: string) => {
         findSession(sessionId)!.status = "cancelled";
         model.turns.set(sessionId, { activeTurnId: null, lastStatus: "cancelled" });
         changed();
@@ -766,8 +789,7 @@ export function fakeWorkbench() {
         return probe;
       },
       "Workbench.projectBoard": async (projectId: string) => snapshotBoard(readBoard(projectId)),
-      "Workbench.projectBoardAction": async (projectId: string, input: string | BoardAction) =>
-        boardAction(projectId, typeof input === "string" ? JSON.parse(input) : input),
+      "Workbench.projectBoardAction": async (projectId: string, input: BoardAction) => boardAction(projectId, input),
       "Workbench.openBoardConversation": async (projectId: string, taskId?: string | null) => {
         const board = readBoard(projectId);
         const task = taskId ? board.tasks.find((item) => item.id === taskId) : undefined;
@@ -869,7 +891,7 @@ export async function openApp(setup?: (model: ReturnType<typeof fakeWorkbench>["
   return { app, model: fake.model, changed: fake.changed };
 }
 
-export async function openSkillDetailsFixture(skillId = "skill-3") {
+export async function openSkillDetailsFixture() {
   const fake = fakeWorkbench();
   const app = await open("./fixtures/skill-details.tsx", {
     width: 1080,

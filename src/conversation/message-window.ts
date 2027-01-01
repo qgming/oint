@@ -5,9 +5,102 @@ import { t } from "../i18n";
 
 export type MessageWindow = SessionPage & { atLatest: boolean; seenDirtyRevisions?: Record<number, number> };
 
+const ordered = new WeakSet<readonly Message[]>();
 function orderedMessages(messages: Message[]): Message[] {
-  return messages.every((message, position) => position === 0 || message.sequence > messages[position - 1].sequence) ? messages
+  if (ordered.has(messages)) return messages;
+  const result = messages.every((message, position) => position === 0 || message.sequence > messages[position - 1].sequence) ? messages
     : [...new Map(messages.map((message) => [message.sequence, message])).values()].sort((first, second) => first.sequence - second.sequence);
+  // Array and sequence-bearing records must both be immutable before caching order.
+  if (Object.isFrozen(result) && result.every((item) => Object.isFrozen(item) && (!item.attachments || (Object.isFrozen(item.attachments) && item.attachments.every(Object.isFrozen))))) ordered.add(result);
+  return result;
+}
+
+type Activity = { turns: Map<string, Set<number>>; tools: Map<string, Set<number>>; bySequence: Map<number, Message> };
+const activities = new WeakMap<readonly Message[], Activity>();
+const runningTools = new Set(["running", "queued", "pending", "dispatching", "input-available"]);
+
+function indexMessage(index: Activity, item: Message, previous?: Message) {
+  if (previous) index.bySequence.delete(previous.sequence);
+  index.bySequence.set(item.sequence, item);
+  if (previous?.turnId) {
+    const turn = index.turns.get(previous.turnId);
+    if (turn?.delete(previous.sequence) && !turn.size) index.turns.delete(previous.turnId);
+    const tools = index.tools.get(previous.turnId);
+    if (tools?.delete(previous.sequence) && !tools.size) index.tools.delete(previous.turnId);
+  }
+  if (!item.turnId) return;
+  if (item.turnStatus === "running" || item.turnStatus === "awaitingApproval") {
+    let turn = index.turns.get(item.turnId);
+    if (!turn) index.turns.set(item.turnId, turn = new Set());
+    turn.add(item.sequence);
+  }
+  if (item.role === "tool" && runningTools.has(item.toolStatus)) {
+    let tools = index.tools.get(item.turnId);
+    if (!tools) index.tools.set(item.turnId, tools = new Set());
+    tools.add(item.sequence);
+  }
+}
+
+function activityIndex(items: readonly Message[]): Activity {
+  let index = activities.get(items);
+  if (!index) {
+    index = { turns: new Map(), tools: new Map(), bySequence: new Map() };
+    for (const item of items) { index.bySequence.set(item.sequence, item); indexMessage(index, item); }
+    activities.set(items, index);
+  }
+  return index;
+}
+
+function inheritIndex(previous: readonly Message[], items: readonly Message[]) {
+  const index = activities.get(previous);
+  if (index) { activities.delete(previous); activities.set(items, index); }
+  return index;
+}
+
+const hasOwn = Object.prototype.hasOwnProperty;
+
+// Compares own enumerable fields other than attachments without allocating
+// normalized copies (attachments are compared separately by the caller).
+function sameMessageFields(previous: Message, incoming: Message): boolean {
+  let fields = 0;
+  for (const field in previous) {
+    if (field === "attachments" || !hasOwn.call(previous, field)) continue;
+    fields += 1;
+    if (!hasOwn.call(incoming, field) || !Object.is(previous[field as keyof Message], incoming[field as keyof Message])) return false;
+  }
+  let incomingFields = 0;
+  for (const field in incoming) if (field !== "attachments" && hasOwn.call(incoming, field)) incomingFields += 1;
+  return fields === incomingFields;
+}
+
+type MessageSpan = readonly [number, number, number];
+interface MergeMark { token: object; previous?: object; change?: MessageSpan }
+const mergeMarks = new WeakMap<readonly Message[], MergeMark>();
+const orderedSnapshots = new WeakSet<readonly Message[]>();
+function markMerged(next: Message[], previous?: object, change?: MessageSpan): Message[] {
+  Object.freeze(next);
+  orderedSnapshots.add(next);
+  mergeMarks.set(next, previous ? { token: {}, previous, change } : { token: {} });
+  return next;
+}
+
+function stableSnapshot(messages: Message[]): Message[] {
+  if (orderedSnapshots.has(messages)) return messages;
+  const sorted = orderedMessages(messages);
+  const immutable = sorted === messages && Object.isFrozen(messages)
+    && messages.every((item) => Object.isFrozen(item) && (!item.attachments
+      || Object.isFrozen(item.attachments) && item.attachments.every(Object.isFrozen)));
+  if (immutable) return markMerged(messages);
+  const snapshot: Message[] = sorted.map((item) => {
+    const copy: Message = { ...item };
+    if (item.attachments) copy.attachments = Object.freeze(item.attachments.map((attachment) => Object.freeze({ ...attachment }) as typeof attachment)) as unknown as Message["attachments"];
+    return Object.freeze(copy) as Message;
+  });
+  return markMerged(snapshot);
+}
+export function messageChangeSpan(previous: readonly Message[], incoming: readonly Message[]): MessageSpan | undefined {
+  const from = mergeMarks.get(previous), to = mergeMarks.get(incoming);
+  return from && to?.previous === from.token ? to.change : undefined;
 }
 
 function reuseMessage(previous: Message, incoming: Message): Message {
@@ -15,47 +108,57 @@ function reuseMessage(previous: Message, incoming: Message): Message {
   const savedAttachments = previous.attachments ?? [];
   const nextAttachments = incoming.attachments ?? [];
   if (savedAttachments.length !== nextAttachments.length || !nextAttachments.every((attachment, position) => sameRecord(savedAttachments[position]!, attachment))) return incoming;
-  const normalized = { ...incoming, attachments: previous.attachments };
-  return sameRecord({ ...previous, attachments: previous.attachments }, normalized) ? previous : normalized;
+  return sameMessageFields(previous, incoming) ? previous : { ...incoming, attachments: previous.attachments };
 }
 
 export function mergeMessages(current: Message[], incoming: Message[]): Message[] {
-  if (incoming.length === 0) return current;
-  const previous = orderedMessages(current);
+  if (!incoming.length) return current;
+  const previous = mergeMarks.has(current) || ordered.has(current) ? current : orderedMessages(current);
   const latest = orderedMessages(incoming);
-  let low = 0;
-  let high = previous.length;
+  let low = 0, high = previous.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
-    if (previous[middle]!.sequence < latest[0]!.sequence) low = middle + 1;
-    else high = middle;
+    if (previous[middle]!.sequence < latest[0]!.sequence) low = middle + 1; else high = middle;
   }
-  let items: Message[] | undefined;
-  let previousIndex = low;
-  let latestIndex = 0;
+  let items: Message[] | undefined, previousIndex = low, latestIndex = 0, changeStart = -1, suffixPrev = 0;
+  let index: Activity | undefined;
   while (previousIndex < previous.length && latestIndex < latest.length) {
-    const saved = previous[previousIndex];
-    const next = latest[latestIndex];
-    if (saved.sequence < next.sequence) { items?.push(saved); previousIndex++; }
-    else if (saved.sequence > next.sequence) {
-      items ??= previous.slice(0, previousIndex);
+    const saved = previous[previousIndex]!, next = latest[latestIndex]!;
+    if (saved.sequence < next.sequence) { items?.push(saved); previousIndex += 1; continue; }
+    if (saved.sequence > next.sequence) {
+      if (!items) { items = previous.slice(0, previousIndex); index = inheritIndex(previous, items); }
+      if (changeStart < 0) changeStart = previousIndex;
       items.push(next);
-      latestIndex++;
-    } else {
-      const message = reuseMessage(saved, next);
-      if (message !== saved) items ??= previous.slice(0, previousIndex);
-      items?.push(message);
-      previousIndex++;
-      latestIndex++;
+      if (index) indexMessage(index, next);
+      latestIndex += 1; suffixPrev = previousIndex;
+      continue;
     }
+    const message = reuseMessage(saved, next);
+    if (message !== saved) {
+      if (!items) { items = previous.slice(0, previousIndex); index = inheritIndex(previous, items); }
+      if (index) indexMessage(index, message, saved);
+      if (changeStart < 0) changeStart = previousIndex;
+      suffixPrev = previousIndex + 1;
+    } else if (!items) suffixPrev = previousIndex + 1;
+    items?.push(message);
+    previousIndex += 1;
+    latestIndex += 1;
   }
   if (latestIndex < latest.length) {
-    items ??= previous.slice(0, previousIndex);
-    while (latestIndex < latest.length) items.push(latest[latestIndex++]);
+    if (!items) { items = previous.slice(0, previousIndex); index = inheritIndex(previous, items); }
+    if (changeStart < 0) changeStart = previousIndex;
+    while (latestIndex < latest.length) {
+      const item = latest[latestIndex++]!;
+      items.push(item);
+      if (index) indexMessage(index, item);
+    }
+    suffixPrev = previousIndex;
   }
   if (!items) return previous;
-  while (previousIndex < previous.length) items.push(previous[previousIndex++]);
-  return items;
+  while (previousIndex < previous.length) items.push(previous[previousIndex++]!);
+  const token = mergeMarks.get(previous)?.token;
+  const change = token ? [changeStart, suffixPrev - changeStart, items.length - (previous.length - suffixPrev) - changeStart] as const : undefined;
+  return markMerged(items, token, change);
 }
 
 export async function fillLatestGap<Page extends { items: { sequence: number }[]; nextBefore?: number | null }>(
@@ -88,22 +191,35 @@ export async function refreshCachedActivity(
   current: MessageWindow | null | undefined,
   readOlder: (before: number) => Promise<SessionPage>,
   includeRunning = true,
+  onPendingTool?: (pending: boolean) => void,
 ): Promise<SessionPage> {
   if (!current || current.runtimeId !== latest.runtimeId || current.sessionId !== latest.sessionId) return latest;
   const known = new Set(latest.items.map((item) => item.sequence));
   const dirtyRevisions = new Map((latest.dirtySequences ?? []).map((entry) => [entry.sequence, entry.revision]));
   const seenDirty = current.seenDirtyRevisions ?? {};
-  const targets = current.items.filter((item) => !known.has(item.sequence) && (
-    (item.turnId && item.turnId !== latest.activeTurnId && ["running", "awaitingApproval"].includes(item.turnStatus)) ||
-    (includeRunning && item.turnId && item.turnId === latest.activeTurnId && item.role === "tool" && ["running", "queued", "pending", "dispatching", "input-available"].includes(item.toolStatus)) ||
-    ((dirtyRevisions.get(item.sequence) ?? 0) > (seenDirty[item.sequence] ?? 0))
-  )).map((item) => item.sequence).sort((left, right) => right - left);
-  if (targets.length === 0) return latest;
+  const index = activityIndex(current.items);
+  const { turns, tools } = index;
+  const targets = new Set<number>();
+  let pendingTool = false;
+  for (const [turnId, sequences] of turns) {
+    if (turnId === latest.activeTurnId) continue;
+    for (const sequence of sequences) if (!known.has(sequence)) targets.add(sequence);
+  }
+  for (const sequence of tools.get(latest.activeTurnId ?? "") ?? []) {
+    if (known.has(sequence)) continue;
+    pendingTool = true;
+    if (includeRunning) targets.add(sequence);
+  }
+  for (const [sequence, revision] of dirtyRevisions) {
+    if (!known.has(sequence) && revision > (seenDirty[sequence] ?? 0) && index.bySequence.has(sequence)) targets.add(sequence);
+  }
+  onPendingTool?.(pendingTool);
+  if (!targets.size) return latest;
   const items = new Map(latest.items.map((item) => [item.sequence, item]));
   let first = Math.min(latest.items[0]?.sequence ?? Number.POSITIVE_INFINITY, current.items[0]?.sequence ?? Number.POSITIVE_INFINITY);
   let nextBefore = latest.nextBefore;
   let previousBefore = Number.POSITIVE_INFINITY;
-  for (const target of targets) {
+  for (const target of [...targets].sort((first, second) => second - first)) {
     if (items.has(target)) continue;
     const before = target + 1;
     if (before >= previousBefore) throw new Error(t("conversation.pagination.noProgress"));
@@ -140,29 +256,45 @@ function mergeSeenDirtyRevisions(
       hasAny = true;
     }
   }
-  return hasAny ? next : undefined;
+  if (!hasAny) return undefined;
+  return sameRecord(previous, next) ? previous : next;
 }
 
 export function latestWindow(latest: SessionPage, current?: MessageWindow | null): MessageWindow {
   const seenDirtyRevisions = mergeSeenDirtyRevisions(latest, current);
+  const incoming = stableSnapshot(latest.items);
   if (!current || current.runtimeId !== latest.runtimeId || current.sessionId !== latest.sessionId) {
-    return { ...latest, atLatest: true, ...(seenDirtyRevisions ? { seenDirtyRevisions } : {}) };
+    activityIndex(incoming);
+    return { ...latest, items: incoming, atLatest: true, ...(seenDirtyRevisions ? { seenDirtyRevisions } : {}) };
   }
-  const extendsHistory = latest.items[0] != null && (current.items[0] == null || latest.items[0].sequence < current.items[0].sequence);
-  return {
+  const extendsHistory = incoming[0] != null && (current.items[0] == null || incoming[0].sequence < current.items[0].sequence);
+  const next: MessageWindow = {
     ...latest,
-    collaborationState: reconcileCollaborationState(current.collaborationState, latest.collaborationState),
-    items: mergeMessages(current.items, latest.items),
+    items: mergeMessages(current.items, incoming),
     nextBefore: extendsHistory ? latest.nextBefore : current.nextBefore,
     atLatest: current.atLatest,
     ...(seenDirtyRevisions ? { seenDirtyRevisions } : {}),
   };
+  if (latest.collaborationState !== undefined || current.collaborationState !== undefined) {
+    const collaboration = reconcileCollaborationState(current.collaborationState, latest.collaborationState);
+    next.collaborationState = current.collaborationState && collaboration && sameRecord(current.collaborationState, collaboration)
+      ? current.collaborationState : collaboration;
+  }
+  if (!latest.approvals.length && !current.approvals.length) next.approvals = current.approvals;
+  if (latest.dirtySequences && current.dirtySequences?.length === latest.dirtySequences.length
+    && latest.dirtySequences.every((entry, i) => sameRecord(current.dirtySequences![i]!, entry))) next.dirtySequences = current.dirtySequences;
+  return sameRecord(current, next) ? current : next;
 }
 
 export function olderWindow(current: MessageWindow, older: SessionPage): MessageWindow {
-  if (current.runtimeId !== older.runtimeId || current.sessionId !== older.sessionId || older.items.length === 0) return current;
+  if (current.runtimeId !== older.runtimeId || current.sessionId !== older.sessionId) return current;
+  if (older.items.length === 0) return current.nextBefore === older.nextBefore ? current : { ...current, nextBefore: older.nextBefore };
   const first = current.items[0]?.sequence ?? Number.POSITIVE_INFINITY;
-  const items = [...older.items.filter((item) => item.sequence < first), ...current.items];
+  const prefix = orderedMessages(older.items).filter((item) => item.sequence < first);
+  if (!prefix.length) return current.nextBefore === older.nextBefore ? current : { ...current, nextBefore: older.nextBefore };
+  const items = prefix.concat(current.items);
+  const index = inheritIndex(current.items, items);
+  if (index) for (const item of prefix) indexMessage(index, item);
   return {
     ...current,
     collaborationState: reconcileCollaborationState(current.collaborationState, older.collaborationState),

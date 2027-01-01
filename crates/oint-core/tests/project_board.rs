@@ -30,7 +30,15 @@ fn create_task<'spec>(
     status_id: &'spec str,
     agent: Option<&'spec str>,
 ) -> Action<'spec> {
-    Action::CreateTask(ProjectBoardTaskSpec {
+    Action::CreateTask(task_spec(id, status_id, agent))
+}
+
+fn task_spec<'spec>(
+    id: &'spec str,
+    status_id: &'spec str,
+    agent: Option<&'spec str>,
+) -> ProjectBoardTaskSpec<'spec> {
+    ProjectBoardTaskSpec {
         id,
         title: id,
         description: "",
@@ -39,7 +47,7 @@ fn create_task<'spec>(
         agent,
         deadline: "",
         tags: &[],
-    })
+    }
 }
 
 fn task<'board>(board: &'board ProjectBoard, id: &str) -> &'board BoardTask {
@@ -56,6 +64,80 @@ fn owned_session(id: &str, project_id: &str) -> OwnedSessionSpec {
         reasoning_effort: "high".into(),
         permission_mode: PermissionMode::FullAccess,
     }
+}
+
+// cargo test -p oint-core --release --test project_board bench_board_reads -- --ignored --nocapture
+#[test]
+#[ignore = "benchmark"]
+fn bench_board_reads() -> oint_core::Result<()> {
+    fn median(mut read: impl FnMut()) -> std::time::Duration {
+        read(); // Warm the statement and page caches.
+        let mut samples = [std::time::Duration::ZERO; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            read();
+            *sample = start.elapsed();
+        }
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    }
+
+    let directory = TestDirectory::new();
+    let store = directory.open();
+    let project = store.add_project("C:/board-bench", "Bench")?.id;
+    store.ensure_project_board(&project)?;
+    let connection = Connection::open(directory.0.join("workbench.sqlite3"))?;
+    connection.execute(
+        "WITH RECURSIVE cards(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM cards WHERE n < 256)
+         INSERT INTO project_board_tasks(project_id, id, number, status_id, ordinal, title,
+                                         description, agent, run_status, created_at, updated_at)
+         SELECT ?1, 'task-'||n, n, 'todo', n, 'Task', '', 'fixture', 'queued', 0, 0 FROM cards",
+        [&project],
+    )?;
+    let mut previous = 0;
+    for depth in [1, 64, 1024] {
+        connection.execute(
+            "WITH RECURSIVE events(n) AS (VALUES(?2+1) UNION ALL SELECT n+1 FROM events WHERE n < ?3)
+             INSERT INTO project_board_activities(id, project_id, task_id, kind, message, at)
+             SELECT id||':'||n, project_id, id, 'note', 'Activity '||n, n
+             FROM events CROSS JOIN project_board_tasks WHERE project_id = ?1",
+            params![project, previous, depth],
+        )?;
+        previous = depth;
+        let board = median(|| {
+            let board = store.project_board(&project).unwrap();
+            assert_eq!(board.tasks.len(), 256);
+            assert_eq!(board.tasks[0].activities.len(), depth.min(64) as usize);
+        });
+        let status = median(|| {
+            let tasks = store.project_board_tasks_with_status(&["queued"]).unwrap();
+            assert_eq!(tasks.len(), 256);
+        });
+        // Reproduce the former Actor::task lookup on the same database and
+        // compare every field consumed by the scheduler (no activity history).
+        let via_board = || {
+            let mut selected = store
+                .project_board(&project)
+                .unwrap()
+                .tasks
+                .into_iter()
+                .find(|task| task.id == "task-128")
+                .unwrap();
+            selected.activities.clear();
+            selected
+        };
+        assert_eq!(via_board(), store.project_board_task(&project, "task-128")?);
+        let scan = median(|| assert_eq!(via_board().number, 128));
+        let point = median(|| {
+            let task = store.project_board_task(&project, "task-128").unwrap();
+            assert_eq!(task.number, 128);
+        });
+        println!(
+            "256 tasks x {depth} events: board={board:?}, status={status:?}, scan={scan:?}, id={point:?}, lookup={:.1}x",
+            scan.as_secs_f64() / point.as_secs_f64()
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -234,6 +316,66 @@ fn same_lane_reordering_keeps_relative_order_and_places_at_end() -> oint_core::R
 }
 
 #[test]
+fn board_batches_recent_events_and_lightweight_reads_skip_them() -> oint_core::Result<()> {
+    let directory = TestDirectory::new();
+    let store = directory.open();
+    let project = store.add_project("C:/board-events", "Events")?.id;
+    let other = store.add_project("C:/board-other", "Other")?.id;
+    store.project_board_action(&other, create_task("one", "backlog", None))?;
+    for id in ["two", "one", "short"] {
+        store.project_board_action(&project, create_task(id, "todo", Some("fixture")))?;
+    }
+    store.create_project_board_task_session(&project, "one", &owned_session("worker", &project))?;
+    let connection = Connection::open(directory.0.join("workbench.sqlite3"))?;
+    // Interleaved events, with timestamps going backwards: insertion order wins.
+    connection.execute(
+        "WITH RECURSIVE events(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM events WHERE n < 70)
+         INSERT INTO project_board_activities(id, project_id, task_id, kind, message, at)
+         SELECT id||n, project_id, id, 'note', id||n, 100-n
+         FROM events CROSS JOIN project_board_tasks WHERE project_id = ?1 AND id != 'short'",
+        [&project],
+    )?;
+    let board = store.project_board(&project)?;
+    assert_eq!(board.tasks[0].id, "two");
+    for id in ["one", "two"] {
+        assert_eq!(
+            &store.project_board_task_detail(&project, id)?,
+            task(&board, id)
+        );
+        let events = &task(&board, id).activities;
+        assert_eq!(events.len(), 64);
+        for (event, n) in events.iter().zip(7..=70) {
+            assert_eq!(event.message, format!("{id}{n}"));
+        }
+    }
+    assert_eq!(task(&board, "short").activities.len(), 1);
+    assert_eq!(store.project_board(&other)?.tasks[0].activities.len(), 1);
+    // Neither lightweight path should even prepare a query against the activity table.
+    connection.execute("DROP TABLE project_board_activities", [])?;
+    let queued = store.project_board_tasks_with_status(&["queued"])?;
+    assert_eq!(queued.len(), 3);
+    for ((owner, item), mut expected) in queued.into_iter().zip(board.tasks) {
+        expected.activities.clear();
+        assert_eq!(owner, project);
+        assert_eq!(item, expected);
+        assert_eq!(store.project_board_task(&project, &item.id)?, expected);
+    }
+    assert!(matches!(
+        store.project_board_task(&other, "two"),
+        Err(Error::NotFound(_))
+    ));
+    assert!(matches!(
+        store.project_board_task("", "one"),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.project_board_task(&project, ""),
+        Err(Error::InvalidInput(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn failed_or_waiting_tasks_do_not_restart_on_metadata_edits_or_runtime_moves()
 -> oint_core::Result<()> {
     let directory = TestDirectory::new();
@@ -284,6 +426,190 @@ fn failed_or_waiting_tasks_do_not_restart_on_metadata_edits_or_runtime_moves()
             .project_board_tasks_with_status(&["queued"])?
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn verification_configuration_is_validated_and_idempotent() -> oint_core::Result<()> {
+    let directory = TestDirectory::new();
+    let store = directory.open();
+    let project = store.add_project("C:/board-check", "Check")?.id;
+    let apply = |action| store.project_board_action(&project, action);
+    let agent = Some("fixture");
+    for (lane, owner, check) in [
+        ("todo", agent, ""),
+        ("todo", agent, "other"),
+        ("todo", None, "cargo"),
+        ("todo", Some(""), "nsh"),
+        ("completed", agent, "cargo"),
+        ("cancelled", agent, "nsh"),
+    ] {
+        assert!(
+            apply(Action::CreateVerifiedTask(
+                task_spec("task", lane, owner),
+                check
+            ))
+            .is_err()
+        );
+    }
+    let board = apply(create_task("task", "backlog", agent))?;
+    assert_eq!(board.tasks[0].number, 1);
+    assert!(board.tasks[0].verification.is_empty());
+    apply(create_task("unowned", "todo", None))?;
+    apply(create_task("cancelled", "cancelled", agent))?;
+    let configure =
+        |id, check| store.configure_project_board_task_verification(&project, id, check);
+    assert!(configure("unowned", "cargo").is_err());
+    assert!(configure("cancelled", "nsh").is_err());
+    assert!(configure("task", "other").is_err());
+    configure("task", "nsh")?;
+    let revision = store.overview()?.revision;
+    configure("task", "nsh")?;
+    assert_eq!(store.overview()?.revision, revision);
+    let task = store.project_board_task(&project, "task")?;
+    assert_eq!(task.verification, "nsh");
+    assert_eq!(task.run_status, "idle");
+    apply(create_task("queued", "todo", agent))?;
+    configure("queued", "cargo")?;
+    configure("queued", "cargo")?;
+    assert!(configure("queued", "nsh").is_err());
+    assert_eq!(
+        store.project_board_tasks_with_status(&["queued"])?[0]
+            .1
+            .verification,
+        "cargo"
+    );
+    Ok(())
+}
+
+#[test]
+fn migrating_a_stopped_verified_task_does_not_restart_host_tests() -> oint_core::Result<()> {
+    let directory = TestDirectory::new();
+    let store = directory.open();
+    let project = store.add_project("C:/board-migration", "Migration")?.id;
+    let apply = |action| store.project_board_action(&project, action);
+    apply(Action::AddStatus {
+        id: "custom",
+        title: "Custom",
+        color: "#123456",
+        auto_start: false,
+    })?;
+    apply(Action::CreateVerifiedTask(
+        task_spec("task", "custom", Some("fixture")),
+        "cargo",
+    ))?;
+    store.update_project_board_task_run(
+        &project,
+        "task",
+        BoardTaskRunPatch {
+            run_status: "stopped",
+            run_message: "stopped",
+            workspace: None,
+            merged_commit: None,
+            move_to_status: None,
+            expected_status_revision: None,
+        },
+    )?;
+    let board = apply(Action::DeleteStatus {
+        id: "custom",
+        move_to_status_id: Some("todo"),
+    })?;
+    assert_eq!(task(&board, "task").status_id, "todo");
+    assert_eq!(task(&board, "task").run_status, "stopped");
+    Ok(())
+}
+
+#[test]
+fn verified_tasks_allow_runtime_transitions_but_not_manual_restarts() -> oint_core::Result<()> {
+    let directory = TestDirectory::new();
+    let store = directory.open();
+    let project = store.add_project("C:/board-verified", "Verified")?.id;
+    let apply = |action| store.project_board_action(&project, action);
+    apply(Action::AddStatus {
+        id: "custom",
+        title: "Custom",
+        color: "#123456",
+        auto_start: false,
+    })?;
+    apply(create_task("other", "custom", None))?;
+    let board = apply(Action::CreateVerifiedTask(
+        task_spec("task", "custom", Some("fixture")),
+        "cargo",
+    ))?;
+    let initial = task(&board, "task");
+    assert_eq!(initial.verification, "cargo");
+    assert_eq!(initial.run_status, "queued");
+    let transition = |run_status, move_to_status| {
+        store.update_project_board_task_run(
+            &project,
+            "task",
+            BoardTaskRunPatch {
+                run_status,
+                run_message: run_status,
+                workspace: None,
+                merged_commit: None,
+                move_to_status,
+                expected_status_revision: Some(initial.status_revision),
+            },
+        )
+    };
+    for status in ["queued", "running", "verifying", "published"] {
+        if status != "queued" {
+            transition(status, (status == "published").then_some("completed"))?;
+            assert!(
+                store
+                    .configure_project_board_task_verification(&project, "task", "nsh")
+                    .is_err()
+            );
+        }
+        let current = store.project_board_task(&project, "task")?;
+        assert_eq!(
+            store.project_board_tasks_with_status(&[status])?[0].1,
+            current
+        );
+        let same_lane = if status == "published" {
+            "completed"
+        } else {
+            assert!(
+                apply(Action::DeleteStatus {
+                    id: "custom",
+                    move_to_status_id: Some("backlog"),
+                })
+                .is_err()
+            );
+            "custom"
+        };
+        assert_eq!(current.status_id, same_lane);
+        if status == "verifying" {
+            assert!(apply(Action::DeleteTask { id: "task" }).is_err());
+            assert!(transition("verifying", Some("completed")).is_err());
+        }
+        assert!(
+            apply(Action::UpdateTask {
+                id: "task",
+                patch: ProjectBoardTaskPatch {
+                    title: Some("changed"),
+                    ..Default::default()
+                },
+            })
+            .is_err()
+        );
+        assert!(
+            apply(Action::MoveTask {
+                id: "task",
+                status_id: "todo",
+                before_task_id: None
+            })
+            .is_err()
+        );
+        let board = apply(Action::MoveTask {
+            id: "task",
+            status_id: same_lane,
+            before_task_id: None,
+        })?;
+        assert_eq!(task(&board, "other").status_id, "custom");
+        assert_eq!(store.project_board_task(&project, "task")?, current);
+    }
     Ok(())
 }
 

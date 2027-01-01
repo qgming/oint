@@ -1,7 +1,7 @@
 import { computed, List, signal, Text, View, type ListRef, type ScrollEvent } from "nsh";
 import { Button } from "nsh/base";
 import { ConversationMessageRow } from "../../conversation/message-row";
-import { createConversationRows, type ConversationRow } from "../../conversation/conversation-rows";
+import { createConversationRows } from "../../conversation/conversation-rows";
 import { activeDelegation, type CollaborationState } from "../types";
 import type { CollaborationCopy } from "../copy";
 import { nativeInstructionMessages, type NativeAgent } from "./types";
@@ -13,7 +13,6 @@ import { scrollerButtonStyle } from "../../design/motion";
 import { t } from "../../i18n";
 import { reuseRows } from "../../records";
 import type { Message } from "../../workbench";
-import { createKeyedListSource } from "../../list-source";
 
 export function NativeTranscript(props: {
   agent: NativeAgent;
@@ -46,8 +45,6 @@ export function NativeTranscript(props: {
     const transcript = messages();
     return buildRows(transcript, activeDelegation(props.agent.status) ? transcript.at(-1)?.turnId : null);
   });
-  const snapshotRows = createKeyedListSource<ConversationRow>((row) => row.key);
-  const list = computed(() => snapshotRows(rows()));
   const showLatestButton = computed(() => !props.embedded && rows().length > 0 && !followingLatest());
   const bannerClass = () => props.embedded ? "w-full px-3 py-2" : "mx-auto w-full max-w-3xl px-8 py-2";
 
@@ -71,7 +68,7 @@ export function NativeTranscript(props: {
         testID="native-agent-messages"
         class="min-h-0 min-w-0 flex-1"
         contentClass={props.embedded ? "gap-5 py-4" : "gap-6 pt-6 pb-8"}
-        each={list()}
+        each={rows()}
         keyExtractor={(row) => row.key}
         ref={(value) => messageList.set(value)}
         initialScrollAtEnd
@@ -116,7 +113,7 @@ export function NativeTranscript(props: {
       >
         {(row) => (
           <ConversationMessageRow
-            row={row().value()}
+            row={row()}
             sessionId={props.agent.owner}
             collaboration={props.collaboration}
             onInspectAgent={props.onInspectAgent}

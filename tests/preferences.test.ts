@@ -50,6 +50,24 @@ test("Storage values win over legacy rows and UI writes never call Rust", async 
   expect(value.runtimeWrites).toEqual([]);
 });
 
+test("a single UI read uses only the requested Storage key after migration", async () => {
+  const reads: string[] = [];
+  const key = "oint:model-catalogs:v1";
+  const store = createPreferenceStore({
+    getItem: async (name) => {
+      reads.push(name);
+      return name === UI_PREFERENCE_MIGRATION_KEY ? "1" : name === UI_PREFERENCE_PREFIX + key ? "[]" : "broken";
+    },
+    setItem: async () => { throw new Error("unexpected write"); },
+  }, {
+    read: async () => { throw new Error("unexpected runtime read"); },
+    write: async () => false,
+  });
+  expect(await store.readUi(key)).toBe("[]");
+  expect(await store.readUi("sidebarWidth")).toBeUndefined();
+  expect(reads).toEqual([UI_PREFERENCE_MIGRATION_KEY, UI_PREFERENCE_PREFIX + key, UI_PREFERENCE_PREFIX + "sidebarWidth"]);
+});
+
 test("invalid UI values reject and failed migrations can retry", async () => {
   const value = fixture();
   await expect(value.store.write("sidebarWidth", "12")).rejects.toThrow("面板宽度超出范围");

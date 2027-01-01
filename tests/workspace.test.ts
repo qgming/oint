@@ -5,7 +5,7 @@ import { pathToFileURL } from "url";
 import { pasteAttachments } from "../src/conversation/attachments";
 import { clearBackendModelCacheForTests } from "../src/agents/models";
 import type { Message, Project, Session, SessionPage } from "../src/workbench";
-import { groupHistory, isActive, sessionStatus, visibleSessions } from "../src/navigation/navigation";
+import { groupSortedHistory, isActive, sessionStatus, visibleSessions } from "../src/navigation/navigation";
 import { latestWindow, olderWindow, type MessageWindow } from "../src/conversation/message-window";
 import { backendChoices, sessionDefaults } from "../src/configuration";
 import { applyLanguage } from "../src/i18n";
@@ -188,6 +188,20 @@ test("built-in web search settings persist free sources, language and timeout", 
   await app.waitFor("text:15 秒");
   await app.press("text:15 秒");
   await app.waitUntil(() => model.preferences.get("builtinTool.oint_search.timeoutSeconds") === "15");
+});
+
+test("built-in tool search setting rolls back when its preference write fails", async () => {
+  const { app, model } = await openApp();
+  await app.press("id:navigation-settings");
+  await app.press("id:settings-tab-tools");
+  await app.press("id:builtin-tool-oint_search");
+  await app.press("id:builtin-tool-tab-configuration");
+  await app.waitFor("id:toggle-search-source-360");
+  model.preferenceWriteError = "fixture preference write failed";
+  await app.press("id:toggle-search-source-360");
+  await app.waitFor("text:fixture preference write failed");
+  expect(app.accessibility("id:toggle-search-source-360")?.checked).toBe("true");
+  expect(model.preferences.get("builtinTool.oint_search.sources")).toBeUndefined();
 });
 
 test("tool definitions retry failures and refresh when a detail window is reused", async () => {
@@ -1051,6 +1065,24 @@ test("backend path model and enablement edits survive refresh and settings reope
   expect(model.catalog.backends.find((item) => item.id === "claude")!.enabled).toBe(false);
 });
 
+test("a late backend version cannot reappear after the CLI is disabled", async () => {
+  let release!: (value: string) => void;
+  const gate = new Promise<string>((resolve) => { release = resolve; });
+  const { app } = await openApp((model) => {
+    const claude = model.catalog.backends.find((item) => item.id === "claude")!;
+    Object.assign(claude, { available: true, enabled: true, executablePath: "C:/fixture/claude.exe", status: "available" });
+    model.versionGates.set("claude", gate);
+  });
+  await openCliSettings(app);
+  await app.waitFor("id:backend-row-claude");
+  await app.press("id:toggle-backend-claude");
+  await app.waitUntil(() => app.accessibility("id:toggle-backend-claude")?.checked === "false");
+  release("claude 99.8.7");
+  await app.wait(10);
+  expect(app.texts("id:backend-row-claude")).not.toContain("99.8.7");
+  expect(app.texts("id:backend-row-claude")).not.toContain("1.2.3");
+});
+
 test("CLI settings group enabled, disabled and supported backends in order", async () => {
   const { app, model } = await openApp((model) => {
     const claude = model.catalog.backends.find((item) => item.id === "claude")!;
@@ -1078,6 +1110,7 @@ test("CLI settings group enabled, disabled and supported backends in order", asy
 
   await app.press("id:toggle-backend-pi");
   await app.waitUntil(() => model.catalog.backends.find((item) => item.id === "pi")?.enabled === false);
+  await app.waitUntil(() => app.layout("id:backend-row-pi")!.y > app.layout("id:cli-group-disabled-title")!.y);
   expect(app.layout("id:backend-row-pi")!.y).toBeGreaterThan(app.layout("id:cli-group-disabled-title")!.y);
   expect(app.layout("id:backend-row-pi")!.y).toBeLessThan(app.layout("id:cli-group-supported-title")!.y);
 });
@@ -1131,6 +1164,38 @@ test("model picker serves persisted catalogs while quietly refreshing", async ()
   expect(app.texts()).not.toContain("正在读取 CLI 选项…");
   await app.press("id:model-dismiss");
   clearBackendModelCacheForTests();
+});
+
+test("a late CLI catalog cannot replace the selected Magpie models or exceed the UTF-8 cache budget", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { app, model } = await openApp((model) => {
+    model.catalog.defaultBackend = "pi";
+    model.modelGates.set("pi", gate);
+    const agy = model.catalog.backends.find((item) => item.id === "antigravity")!;
+    Object.assign(agy, { available: true, launchMode: "magpie", defaultModel: "magpie/first", executablePath: "C:/fixture/agy.exe" });
+    const choice = (id: string) => ({ id, label: id, description: "目录".repeat(200), aliases: [], reasoningEfforts: [], defaultReasoningEffort: "" });
+    model.modelCatalogs.set("pi", { models: [choice("late-pi")], defaultModel: "late-pi", defaultReasoningEffort: "" });
+    model.modelCatalogs.set("antigravity", { models: [choice("magpie/first"), ...Array.from({ length: 20 }, (_, i) => choice(`magpie/extra-${i}`))], defaultModel: "magpie/first", defaultReasoningEffort: "" });
+  });
+  const cache = () => model.uiPreferences.get("oint:model-catalogs:v1") ?? "";
+  try {
+    await createProjectAndSession(app);
+    await app.press("id:session-model");
+    await app.waitUntil(() => model.modelRequests.some((request) => request.backend === "pi"));
+    await app.press("id:session-backend-choice-antigravity");
+    await app.waitUntil(() => app.enabled("id:model-choice-magpie/first"));
+    await app.waitUntil(() => cache().includes("magpie/first"));
+    expect(new TextEncoder().encode(cache()).length).toBeLessThan(15 * 1024 + 1);
+    expect(JSON.parse(cache())[0][1].catalog.models.length).toBeLessThan(21);
+    await app.type("id:model-search", "extra-19");
+    await app.waitFor("id:model-choice-magpie/extra-19");
+    await app.clear("id:model-search");
+  } finally { release(); }
+  await app.waitUntil(() => cache().includes("late-pi"));
+  expect(app.enabled("id:model-choice-magpie/first")).toBe(true);
+  expect(app.shows("id:model-choice-late-pi")).toBe(false);
+  expect(model.sessionChanges).toHaveLength(0);
 });
 
 test("model picker rechecks Rust when returning to a source and preserves its snapshot on failure", async () => {
@@ -1327,6 +1392,17 @@ test("cancelling an external avatar pick keeps the draft unchanged", async () =>
   expect(model.overview.projects[0]!.icon).toBe("folder");
 });
 
+test("settings reopen starts a fresh catalog resource request", async () => {
+  const { app, model } = await openApp();
+  await openCliSettings(app);
+  const initial = model.catalogRequests;
+  await app.window("settings").pressClose();
+  await app.waitUntil(() => app.window("settings").state() === null);
+  await openCliSettings(app);
+  await app.waitUntil(() => model.catalogRequests > initial);
+  expect(app.shows("id:cli-group-enabled-title")).toBe(true);
+});
+
 test("catalog failures are visible and can be retried without changing saved defaults", async () => {
   const { app, model } = await openApp();
   model.catalogError = "passive discovery failed";
@@ -1378,7 +1454,7 @@ test("navigation filters by project and archive state and groups local calendar 
   expect(visibleSessions(items, "alpha", false, [project]).map((item) => item.id)).toEqual(["a", "b"]);
   expect(visibleSessions(items, "", true, [project]).map((item) => item.id)).toEqual(["old"]);
   expect(items.map((item) => item.id)).toEqual(["b", "a", "old", "child"]);
-  const groups = groupHistory(items.filter((item) => !item.collaborationRootId), today);
+  const groups = groupSortedHistory([...visibleSessions(items), ...visibleSessions(items, "", true)], today);
   expect(groups[0].label).toBe("今天");
   expect(groups[0].sessions.map((item) => item.id)).toEqual(["a", "b"]);
   expect(groups[1].label).toBe("昨天");

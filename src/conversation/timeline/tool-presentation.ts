@@ -13,196 +13,55 @@ export type ToolImage = { source: string; name: string };
 export type ToolFetch = { url: string; title: string; content: string; characters: number; deferred?: boolean };
 export type ToolSearchFile = { path: string; snippet: string };
 export type ToolClock = {
-  currentTimeUtc: string;
-  sessionElapsedSeconds?: number;
-  turnElapsedSeconds?: number;
-  budgetSeconds?: number;
-  budgetRemainingSeconds?: number;
-  budgetDeadlineUtc: string;
-  compactionsObserved?: number;
-  checkpoint?: {
-    revision: number;
-    status: string;
-    goal: string;
-    completedCount: number;
-    nextStepsCount: number;
-    updatedAtUtc: string;
-  };
+  currentTimeUtc: string; sessionElapsedSeconds?: number; turnElapsedSeconds?: number; budgetSeconds?: number; budgetRemainingSeconds?: number;
+  budgetDeadlineUtc: string; compactionsObserved?: number;
+  checkpoint?: { revision: number; status: string; goal: string; completedCount: number; nextStepsCount: number; updatedAtUtc: string };
 };
 export type ToolSleep = {
-  requestedSeconds?: number;
-  elapsedSeconds?: number;
-  reason: string;
-  state: "running" | "completed" | "woken" | "error";
-  wokenBy: string;
-  currentTimeUtc: string;
-  budgetRemainingSeconds?: number;
+  requestedSeconds?: number; elapsedSeconds?: number; reason: string; state: "running" | "completed" | "woken" | "error";
+  wokenBy: string; currentTimeUtc: string; budgetRemainingSeconds?: number;
 };
 export type ToolCheckpoint = {
-  action: "save" | "read" | "clear";
-  exists: boolean;
-  cleared?: boolean;
-  goal: string;
-  status: string;
-  completed: string[];
-  nextSteps: string[];
-  notes: string;
-  revision?: number;
-  updatedAtUtc: string;
+  action: "save" | "read" | "clear"; exists: boolean; cleared?: boolean; goal: string; status: string;
+  completed: string[]; nextSteps: string[]; notes: string; revision?: number; updatedAtUtc: string;
 };
-export type ToolReadMeta = {
-  path: string;
-  offset?: number;
-  limit?: number;
-};
+export type ToolReadMeta = { path: string; offset?: number; limit?: number };
 export type ToolCompactionMeta = {
-  compactionId?: string;
-  trigger?: string;
-  tokensBefore?: number;
-  tokensAfter?: number;
-  hasSummary?: boolean;
-  backend?: string;
+  compactionId?: string; trigger?: string; tokensBefore?: number; tokensAfter?: number; hasSummary?: boolean; backend?: string;
 };
 export type ToolDeliveryMode = "queue" | "steer" | "follow_up";
 export type ToolCapabilityBackend = {
-  id: string;
-  label: string;
-  enabled: boolean;
-  available: boolean;
-  status: string;
-  defaultModel?: string;
-  modelCount: number;
-  models: string[];
-  liveSteering?: boolean;
-  error?: string;
+  id: string; label: string; enabled: boolean; available: boolean; status: string; defaultModel?: string; modelCount: number;
+  models: string[]; liveSteering?: boolean; error?: string;
 };
-export type ToolCapabilities = {
-  backends: ToolCapabilityBackend[];
-  sendModes: string[];
-  workspaces: string[];
-  defaultPermission?: string;
-};
-export type ToolDelegateTaskItem = {
-  taskId: string;
-  childSessionId: string;
-  name: string;
-  backend: string;
-  status: string;
-  task: string;
-};
-export type ToolDelegateAgentItem = {
-  id: string;
-  name: string;
-  backend: string;
-  role: string;
-  status: string;
-  model?: string;
-};
-export type ToolDelegateList = {
-  tasks: ToolDelegateTaskItem[];
-  agents: ToolDelegateAgentItem[];
-};
-export type ToolSwarmMember = {
-  id: string;
-  name: string;
-  role: string;
-  backend: string;
-  status: string;
-  model?: string;
-  brief?: string;
-};
-export type ToolSwarmTask = {
-  id: string;
-  title: string;
-  status: string;
-  assignee?: string;
-  description?: string;
-};
+export type ToolCapabilities = { backends: ToolCapabilityBackend[]; sendModes: string[]; workspaces: string[]; defaultPermission?: string };
+export type ToolDelegateTaskItem = { taskId: string; childSessionId: string; name: string; backend: string; status: string; task: string };
+export type ToolDelegateAgentItem = { id: string; name: string; backend: string; role: string; status: string; model?: string };
+export type ToolDelegateList = { tasks: ToolDelegateTaskItem[]; agents: ToolDelegateAgentItem[] };
+export type ToolSwarmMember = { id: string; name: string; role: string; backend: string; status: string; model?: string; brief?: string };
+export type ToolSwarmTask = { id: string; title: string; status: string; assignee?: string; description?: string };
 export type ToolBoardPostItem = {
-  seq?: number;
-  channel: string;
-  kind: string;
-  author: string;
-  text: string;
-  mentions: string[];
-  fyi?: boolean;
-  mentioned?: boolean;
-  createdAt?: number;
+  seq?: number; channel: string; kind: string; author: string; text: string; mentions: string[];
+  fyi?: boolean; mentioned?: boolean; createdAt?: number;
 };
 export type ToolSwarmPresentation = {
-  action: string;
-  swarmId?: string;
-  status?: string;
-  goal?: string;
-  text?: string;
-  minutes?: number;
-  enabledClis?: string[];
-  latestSeq?: number;
-  readSeq?: number;
-  unreadCount?: number;
-  members: ToolSwarmMember[];
-  tasks: ToolSwarmTask[];
-  recentPosts: ToolBoardPostItem[];
+  action: string; swarmId?: string; status?: string; goal?: string; text?: string; minutes?: number; enabledClis?: string[];
+  latestSeq?: number; readSeq?: number; unreadCount?: number; members: ToolSwarmMember[]; tasks: ToolSwarmTask[]; recentPosts: ToolBoardPostItem[];
 };
 export type ToolBoardPresentation = {
-  mode: "post" | "read" | "wake";
-  channel?: string;
-  kind?: string;
-  text?: string;
-  seq?: number;
-  latestSeq?: number;
-  readSeq?: number;
-  hasMore?: boolean;
-  mentions: string[];
-  woken: string[];
-  posts: ToolBoardPostItem[];
-  onboarding?: boolean;
+  mode: "post" | "read" | "wake"; channel?: string; kind?: string; text?: string; seq?: number; latestSeq?: number; readSeq?: number;
+  hasMore?: boolean; mentions: string[]; woken: string[]; posts: ToolBoardPostItem[]; onboarding?: boolean;
 };
-export type ToolKanbanTask = {
-  id: string;
-  title: string;
-  statusId?: string;
-  statusTitle?: string;
-  runStatus?: string;
-  agent?: string;
-  description?: string;
-};
+export type ToolKanbanTask = { id: string; title: string; statusId?: string; statusTitle?: string; runStatus?: string; agent?: string; description?: string };
 export type ToolKanbanPresentation = {
-  action: string;
-  target?: string;
-  message?: string;
-  laneCount?: number;
-  taskCount?: number;
-  task?: ToolKanbanTask;
-  tasks?: ToolKanbanTask[];
+  action: string; target?: string; message?: string; laneCount?: number; taskCount?: number; task?: ToolKanbanTask; tasks?: ToolKanbanTask[];
 };
-export type ToolCodeIndexPresentation = {
-  action: string;
-  target?: string;
-  output: string;
-};
+export type ToolCodeIndexPresentation = { action: string; target?: string; output: string };
 export type ToolAgentPresentation = {
-  action: "dispatch" | "received" | "sent" | "other";
-  name: string;
-  backend?: string;
-  mode?: string;
-  note?: string;
-  content: string;
-  task: string;
-  taskId: string;
-  requestId: string;
-  childSessionId: string;
-  status: string;
-  result: string;
-  source?: string;
-  deliveryMode?: ToolDeliveryMode;
-  degradedFrom?: ToolDeliveryMode;
-  isAsync?: boolean;
-  channel?: string;
-  mentions?: string[];
-  postCount?: number;
-  latestSeq?: number;
-  swarmAction?: string;
+  action: "dispatch" | "received" | "sent" | "other"; name: string; backend?: string; mode?: string; note?: string; content: string;
+  task: string; taskId: string; requestId: string; childSessionId: string; status: string; result: string; source?: string;
+  deliveryMode?: ToolDeliveryMode; degradedFrom?: ToolDeliveryMode; isAsync?: boolean; channel?: string; mentions?: string[];
+  postCount?: number; latestSeq?: number; swarmAction?: string;
 };
 export type ToolStatus = "running" | "pending" | "error" | "stopped" | "completed";
 export interface ToolPresentation {
@@ -216,17 +75,21 @@ export interface ToolPresentation {
   images: ToolImage[]; imagePath?: string; agent?: ToolAgentPresentation;
 }
 
+type Fields = Record<string, unknown>;
+type ManagedTool = "delegate" | "swarm" | "board_post" | "board_read";
+type DiffLineKind = ToolDiff["lines"][number]["kind"];
+type StructuredDetails = {
+  capabilities?: ToolCapabilities; delegateList?: ToolDelegateList; swarm?: ToolSwarmPresentation; kanban?: ToolKanbanPresentation;
+};
+
 const icons: Record<ToolKind, IconName> = {
-  terminal: "terminal", read: "fileText", write: "write", edit: "edit", delete: "trash",
-  search: "search", web: "webSearch", fetch: "webFetch", agent: "inspectorAgents",
-  capabilities: "cpu", swarm: "usersRound", kanban: "kanban",
-  image: "images", plan: "plan", message: "messageSquare", mcp: "plug", compaction: "brain",
-  clock: "clock", sleep: "clock3", checkpoint: "notebook", connection: "refresh", tool: "wrench",
+  terminal: "terminal", read: "fileText", write: "write", edit: "edit", delete: "trash", search: "search", web: "webSearch", fetch: "webFetch",
+  agent: "inspectorAgents", capabilities: "cpu", swarm: "usersRound", kanban: "kanban", image: "images", plan: "plan", message: "messageSquare",
+  mcp: "plug", compaction: "brain", clock: "clock", sleep: "clock3", checkpoint: "notebook", connection: "refresh", tool: "wrench",
 };
 const labels: Record<ToolKind, TranslationKey> = {
-  terminal: "timeline.tool.terminal", read: "timeline.tool.read", write: "timeline.tool.write", edit: "timeline.tool.edit", delete: "timeline.tool.delete",
-  search: "timeline.tool.search", web: "timeline.tool.web", fetch: "timeline.tool.fetch", agent: "timeline.tool.agent",
-  capabilities: "timeline.tool.capabilities", swarm: "timeline.tool.swarm", kanban: "timeline.tool.kanban",
+  terminal: "timeline.tool.terminal", read: "timeline.tool.read", write: "timeline.tool.write", edit: "timeline.tool.edit", delete: "timeline.tool.delete", search: "timeline.tool.search",
+  web: "timeline.tool.web", fetch: "timeline.tool.fetch", agent: "timeline.tool.agent", capabilities: "timeline.tool.capabilities", swarm: "timeline.tool.swarm", kanban: "timeline.tool.kanban",
   image: "timeline.tool.image", plan: "timeline.tool.plan", message: "timeline.tool.message", mcp: "timeline.tool.mcp", compaction: "timeline.tool.compaction",
   clock: "timeline.tool.clock", sleep: "timeline.tool.sleep", checkpoint: "timeline.tool.checkpoint", connection: "timeline.tool.connectionRetry", tool: "timeline.tool.fallback",
 };
@@ -236,74 +99,112 @@ const MAX_DIFF_TEXT = 160_000;
 const MAX_DIFF_LINES = 1_200;
 const MAX_IMAGE_BASE64 = Math.ceil((20 * 1024 * 1024 * 4) / 3) + 4;
 
-const DELEGATE_TOOL = /(?:^|__|\s*\/\s*|\.)oint_delegate$/i;
-const SWARM_TOOL = /(?:^|__|\s*\/\s*|\.)oint_swarm$/i;
-const BOARD_POST_TOOL = /(?:^|__|\s*\/\s*|\.)oint_board_post$/i;
-const BOARD_READ_TOOL = /(?:^|__|\s*\/\s*|\.)oint_board_read$/i;
+const MANAGED_TOOL_PATTERNS: [ManagedTool, RegExp][] = [
+  ["delegate", /(?:^|__|\s*\/\s*|\.)oint_delegate$/i],
+  ["swarm", /(?:^|__|\s*\/\s*|\.)oint_swarm$/i],
+  ["board_post", /(?:^|__|\s*\/\s*|\.)oint_board_post$/i],
+  ["board_read", /(?:^|__|\s*\/\s*|\.)oint_board_read$/i],
+];
+const CONTEXT_WRAPPER_TOOLS = ["execute", "ctx_execute", "ctx_search", "search_context"];
+const FETCH_TOOLS = ["oint_fetch", "webfetch", "web_fetch", "fetch", "read_url", "browse", "open_url"];
+const SEARCH_FILES_RE = /^(?:glob|grep|search|find|codebase_search|search_files|file_search|ripgrep)$/i;
+const PI_EDIT_RE = /^(?:edit|multiedit|multi_edit)$/i;
+const SUFFIX_KINDS: [string, ToolKind][] = [["oint_clock", "clock"], ["oint_sleep", "sleep"], ["oint_checkpoint", "checkpoint"], ["oint_kanban", "kanban"]];
+const JSON_BODY_RE = /^\s*[\[{]/;
+const PATH_KEYS = ["file_path", "filePath", "target_file", "path", "file"];
+const AGENT_METADATA_TYPES = ["collabAgentToolCall", "subAgentActivity"];
 
-function managedTool(name: string): "delegate" | "swarm" | "board_post" | "board_read" | undefined {
-  if (DELEGATE_TOOL.test(name)) return "delegate";
-  if (SWARM_TOOL.test(name)) return "swarm";
-  if (BOARD_POST_TOOL.test(name)) return "board_post";
-  if (BOARD_READ_TOOL.test(name)) return "board_read";
+function isString(value: unknown): value is string { return typeof value === "string"; }
+function defined<T>(value: T | undefined): value is T { return value !== undefined; }
+
+/** Spreads as `...(value !== undefined ? { key: value } : {})` for each entry (keeps false, 0 and ""). */
+function definedProps<T extends Fields>(value: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
+}
+
+/** Spreads as `...(value ? { key: value } : {})` for each entry. */
+function truthyProps<T extends Fields>(value: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item)) as { [K in keyof T]?: Exclude<T[K], undefined> };
+}
+
+function boolField(value: unknown, ...names: string[]): boolean | undefined {
+  const fields = record(value);
+  if (fields) for (const name of names) if (typeof fields[name] === "boolean") return fields[name] as boolean;
   return undefined;
 }
 
-function isContextWrapperName(name: string): boolean {
-  return ["execute", "ctx_execute", "ctx_search", "search_context"].some((tool) => matchesToolSuffix(name, tool));
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter(isString) : [];
 }
 
-function extractBalancedJson(text: string, start: number): string | undefined {
-  if (text[start] !== "{") return undefined;
+function nonBlankStrings(value: unknown): string[] {
+  return strings(value).filter((item) => !!item.trim());
+}
+
+function stringList(value: unknown): string[] {
+  return nonBlankStrings(value).slice(0, 64);
+}
+
+function mapItems<T>(value: unknown, map: (entry: unknown) => T | undefined): T[] {
+  return Array.isArray(value) ? value.map(map).filter(defined) : [];
+}
+
+function firstArray(...values: unknown[]): unknown[] {
+  for (const value of values) if (Array.isArray(value)) return value;
+  return [];
+}
+
+const arrayLength = (value: unknown): number => Array.isArray(value) ? value.length : 0;
+const lowerToolName = (name: string) => name.toLowerCase().replace(/^functions\./, "");
+const isAgentMetadataType = (value: unknown) => AGENT_METADATA_TYPES.includes(field(value, "type"));
+const isSwarmWakeName = (name: string) => name.toLowerCase() === "oint_swarm.wake";
+
+function managedTool(name: string): ManagedTool | undefined {
+  return MANAGED_TOOL_PATTERNS.find(([, pattern]) => pattern.test(name))?.[0];
+}
+
+function extractBalancedJson(source: string, start: number): string | undefined {
+  if (source[start] !== "{") return undefined;
   let depth = 0;
   let inString = false;
   let escape = false;
-  const limit = Math.min(text.length, start + 500_000);
+  const limit = Math.min(source.length, start + 500_000);
   for (let index = start; index < limit; index += 1) {
-    const character = text[index];
+    const character = source[index];
     if (inString) {
       if (escape) escape = false;
       else if (character === "\\") escape = true;
       else if (character === '"') inString = false;
       continue;
     }
-    if (character === '"') { inString = true; continue; }
-    if (character === "{") depth += 1;
-    else if (character === "}") {
-      depth -= 1;
-      if (depth === 0) return text.slice(start, index + 1);
-    }
+    if (character === '"') inString = true;
+    else if (character === "{") depth += 1;
+    else if (character === "}" && --depth === 0) return source.slice(start, index + 1);
   }
   return undefined;
 }
 
-function embeddedOintPayloads(text: string): { searches: Record<string, unknown>[]; fetches: Record<string, unknown>[] } {
-  const searches: Record<string, unknown>[] = [];
-  const fetches: Record<string, unknown>[] = [];
-  if (!text) return { searches, fetches };
-  const collect = (fields: Record<string, unknown>) => {
+function embeddedOintPayloads(source: string): { searches: Fields[]; fetches: Fields[] } {
+  const searches: Fields[] = [];
+  const fetches: Fields[] = [];
+  if (!source) return { searches, fetches };
+  const collect = (fields: Fields) => {
     const search = record(fields.search);
+    const fetched = record(fields.fetch);
     if (search && Array.isArray(search.results)) searches.push(search);
     if (Array.isArray(fields.results) && ("count" in fields || "query" in fields)) searches.push(fields);
-    const fetched = record(fields.fetch);
-    if (fetched && typeof fetched.url === "string" && typeof fetched.content === "string") fetches.push(fetched);
-    if (typeof fields.url === "string" && typeof fields.content === "string" && typeof fields.characters === "number") fetches.push(fields);
+    if (fetched && isString(fetched.url) && isString(fetched.content)) fetches.push(fetched);
+    if (isString(fields.url) && isString(fields.content) && typeof fields.characters === "number") fetches.push(fields);
   };
   const pattern = /\{\s*"(?:search|fetch|count|characters|query)"/g;
   const starts: number[] = [];
-  while (starts.length < 8) {
-    const match = pattern.exec(text);
-    if (!match) break;
-    starts.push(match.index);
-  }
+  for (let match = pattern.exec(source); match && starts.length < 8; match = pattern.exec(source)) starts.push(match.index);
   let consumedUntil = -1;
   for (const start of starts) {
     if (start < consumedUntil) continue;
-    const raw = extractBalancedJson(text, start);
+    const raw = extractBalancedJson(source, start);
     if (!raw) continue;
-    let parsed: unknown;
-    try { parsed = JSON.parse(raw); } catch { continue; }
-    const fields = record(parsed);
+    const fields = record(parse(raw));
     if (!fields) continue;
     consumedUntil = start + raw.length;
     collect(fields);
@@ -311,7 +212,12 @@ function embeddedOintPayloads(text: string): { searches: Record<string, unknown>
   return { searches, fetches };
 }
 
-function mergeSearchPayloads(payloads: Record<string, unknown>[]): Record<string, unknown> {
+function contextPayloads(name: string, output: unknown): { wrapper: boolean; searches: Fields[]; fetches: Fields[] } {
+  if (!matchesAnySuffix(name, CONTEXT_WRAPPER_TOOLS)) return { wrapper: false, searches: [], fetches: [] };
+  return { wrapper: true, ...embeddedOintPayloads(rawTextContent(output)) };
+}
+
+function mergeSearchPayloads(payloads: Fields[]): Fields {
   if (payloads.length === 1) return payloads[0]!;
   const results: unknown[] = [];
   const warnings: string[] = [];
@@ -321,18 +227,9 @@ function mergeSearchPayloads(payloads: Record<string, unknown>[]): Record<string
     if (!query) query = field(payload, "query");
     if (!note) note = field(payload, "note");
     if (Array.isArray(payload.results)) results.push(...payload.results.slice(0, 64));
-    if (Array.isArray(payload.warnings)) warnings.push(...payload.warnings.filter((item): item is string => typeof item === "string"));
+    warnings.push(...strings(payload.warnings));
   }
   return { query, note, results, warnings: warnings.slice(0, 20), count: results.length };
-}
-
-function executeIntent(name: string, input: unknown): { query: string; url: string } | undefined {
-  if (!matchesToolSuffix(name, "execute") && !matchesToolSuffix(name, "ctx_execute")) return undefined;
-  const code = field(record(input), "code", "script", "command");
-  if (!code) return undefined;
-  const query = code.includes("oint_search") ? jsStringProperty(code, "oint_search", "query") : "";
-  const url = code.includes("oint_fetch") ? jsStringProperty(code, "oint_fetch", "url") : "";
-  return query || url ? { query, url } : undefined;
 }
 
 const propertyPatterns = new Map<string, RegExp>();
@@ -362,40 +259,17 @@ function matchesToolSuffix(name: string, tool: string): boolean {
   return pattern.test(name.trim());
 }
 
-function isOintSearchName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_search");
+function matchesAnySuffix(name: string, tools: readonly string[]): boolean {
+  return tools.some((tool) => matchesToolSuffix(name, tool));
 }
 
-function isOintCodeIndexName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_code_index");
-}
-
-function isOintClockName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_clock");
-}
-
-function isOintSleepName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_sleep");
-}
-
-function isOintCheckpointName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_checkpoint");
-}
-
-function isOintTodoName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_todo");
-}
-
-function isOintKanbanName(name: string): boolean {
-  return matchesToolSuffix(name, "oint_kanban");
-}
-
-function isSwarmWakeName(name: string): boolean {
-  return name.toLowerCase() === "oint_swarm.wake";
-}
-
-function isFetchToolName(name: string): boolean {
-  return ["oint_fetch", "webfetch", "web_fetch", "fetch", "read_url", "browse", "open_url"].some((tool) => matchesToolSuffix(name, tool));
+function executeIntent(name: string, input: unknown): { query: string; url: string } | undefined {
+  if (!matchesAnySuffix(name, ["execute", "ctx_execute"])) return undefined;
+  const code = field(record(input), "code", "script", "command");
+  if (!code) return undefined;
+  const query = code.includes("oint_search") ? jsStringProperty(code, "oint_search", "query") : "";
+  const url = code.includes("oint_fetch") ? jsStringProperty(code, "oint_fetch", "url") : "";
+  return query || url ? { query, url } : undefined;
 }
 
 export function safeUrl(value: unknown): string {
@@ -407,10 +281,8 @@ export function safeUrl(value: unknown): string {
 }
 
 function outputBody(value: unknown): string {
-  if (Array.isArray(value)) {
-    const chunks = contentTexts(value);
-    if (chunks.length) return chunks.join("\n");
-  }
+  const arrayChunks = Array.isArray(value) ? contentTexts(value) : [];
+  if (arrayChunks.length) return arrayChunks.join("\n");
   const fields = record(value);
   for (const key of ["aggregatedOutput", "aggregated_output", "output", "stdout", "stderr", "content"]) {
     if (typeof fields?.[key] === "string") return fields[key] as string;
@@ -420,6 +292,22 @@ function outputBody(value: unknown): string {
     if (chunks.length) return chunks.join("\n");
   }
   return text(value);
+}
+
+function shellArguments(value: unknown): string {
+  if (!Array.isArray(value) || !value.length || !value.every(isString)) return "";
+  return value.map((item: string) => /[\s\"'`]/.test(item) ? JSON.stringify(item) : item).join(" ");
+}
+
+function shellCommand(input: unknown): string {
+  const fields = record(input);
+  if (!fields) return "";
+  for (const name of ["command", "cmd", "CommandLine", "script", "code"]) {
+    if (isString(fields[name]) && fields[name]) return fields[name] as string;
+    const command = shellArguments(fields[name]);
+    if (command) return command;
+  }
+  return shellArguments(fields.argv) || shellArguments(fields.args);
 }
 
 function shellDetails(name: string, input: unknown, output: unknown) {
@@ -432,23 +320,7 @@ function shellDetails(name: string, input: unknown, output: unknown) {
   const resultText = outputBody(output);
   const exitCode = numberField(fields, "exitCode", "exit_code", "code", "returnCode", "return_code");
   const outputText = field(fields, "aggregatedOutput", "aggregated_output", "output") || [stdout, stderr].filter((part) => part !== "").join("\n") || resultText;
-  return { command, cwd: field(input, "cwd", "workdir", "workingDirectory", "Cwd"), output: outputText, ...(exitCode === undefined ? {} : { exitCode }) };
-}
-
-function shellArguments(value: unknown): string {
-  if (!Array.isArray(value) || !value.length || !value.every((item) => typeof item === "string")) return "";
-  return value.map((item: string) => /[\s\"'`]/.test(item) ? JSON.stringify(item) : item).join(" ");
-}
-
-function shellCommand(input: unknown): string {
-  const fields = record(input);
-  if (!fields) return "";
-  for (const name of ["command", "cmd", "CommandLine", "script", "code"]) {
-    if (typeof fields[name] === "string" && fields[name]) return fields[name];
-    const command = shellArguments(fields[name]);
-    if (command) return command;
-  }
-  return shellArguments(fields.argv) || shellArguments(fields.args);
+  return { command, cwd: field(input, "cwd", "workdir", "workingDirectory", "Cwd"), output: outputText, ...definedProps({ exitCode }) };
 }
 
 function displayShellCommand(command: string): string {
@@ -457,12 +329,9 @@ function displayShellCommand(command: string): string {
   if (!/^(?:pwsh|powershell|cmd|bash|zsh|sh)(?:\.exe)?$/i.test(executable ?? "")) return command;
   const args = invocation?.[4] ?? "";
   const shell = executable?.replace(/\.exe$/i, "").toLowerCase();
-  const powershell = shell === "pwsh" || shell === "powershell";
-  const commandOption = powershell
+  const commandOption = shell === "pwsh" || shell === "powershell"
     ? args.match(/^(?:(?:-NoLogo|-NoProfile|-NonInteractive|-NoExit)\s+|(?:-ExecutionPolicy|-InputFormat|-OutputFormat)\s+(?:"[^"]*"|'[^']*'|\S+)\s+)*-(?:command|c)\s+([\s\S]*)$/i)
-    : shell === "cmd"
-      ? args.match(/^(?:(?:\/d|\/s|\/q)\s+)*\/c\s+([\s\S]*)$/i)
-      : args.match(/^(?:(?:-l|-i|--login)\s+)*-(?:[il]*c)\s+([\s\S]*)$/i);
+    : shell === "cmd" ? args.match(/^(?:(?:\/d|\/s|\/q)\s+)*\/c\s+([\s\S]*)$/i) : args.match(/^(?:(?:-l|-i|--login)\s+)*-(?:[il]*c)\s+([\s\S]*)$/i);
   const payload = commandOption?.[1];
   if (!payload) return command;
   let inner = payload.trim();
@@ -479,15 +348,23 @@ function displayShellCommand(command: string): string {
   return inner || command;
 }
 
+const normalizeNewlines = (raw: string) => raw.replace(/\r\n/g, "\n");
+const splitBodyLines = (raw: string) => normalizeNewlines(raw).replace(/\n$/, "").split("\n");
+const diffLineKind = (marker: string | undefined): DiffLineKind => marker === "+" ? "added" : marker === "-" ? "removed" : "context";
+
 function diff(path: string, lines: ToolDiff["lines"]): ToolDiff | null {
-  const additions = lines.filter((line) => line.kind === "added").length;
-  const deletions = lines.filter((line) => line.kind === "removed").length;
+  let additions = 0;
+  let deletions = 0;
+  for (const line of lines) {
+    if (line.kind === "added") additions += 1;
+    else if (line.kind === "removed") deletions += 1;
+  }
   return additions + deletions ? { path, lines, additions, deletions } : null;
 }
 
 function patchDiff(raw: string, filename = ""): ToolDiff[] {
   if (raw.length > MAX_DIFF_TEXT) return [];
-  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const lines = normalizeNewlines(raw).split("\n");
   if (lines.length > MAX_DIFF_LINES) return [];
   const applyPatch = lines[0] === "*** Begin Patch" && lines.at(-1)?.trim() === "*** End Patch";
   if (!applyPatch && !lines.some((line) => /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line))) return [];
@@ -502,7 +379,7 @@ function patchDiff(raw: string, filename = ""): ToolDiff[] {
     else if (!applyPatch && line.startsWith("--- ")) { flush(); path = line.slice(4).split("\t")[0]?.replace(/^a\//, "") || path; inHunk = false; }
     else if (!applyPatch && line.startsWith("+++ ")) { if (line.slice(4) !== "/dev/null") path = line.slice(4).split("\t")[0]?.replace(/^b\//, "") || path; inHunk = false; }
     else if (line.startsWith("@@")) { inHunk = true; current.push({ kind: "context", text: line }); }
-    else if (inHunk && /^[+\- ]/.test(line)) current.push({ kind: line[0] === "+" ? "added" : line[0] === "-" ? "removed" : "context", text: line.slice(1) });
+    else if (inHunk && /^[+\- ]/.test(line)) current.push({ kind: diffLineKind(line[0]), text: line.slice(1) });
     else if (line === "\\ No newline at end of file") current.push({ kind: "context", text: line });
     else if (applyPatch && line.startsWith("*** Move to: ")) path = line.slice(13);
     else if (line && !line.startsWith("*** ")) inHunk = false;
@@ -513,50 +390,54 @@ function patchDiff(raw: string, filename = ""): ToolDiff[] {
 
 function piDiff(raw: string, filename: string): ToolDiff | null {
   if (raw.length > MAX_DIFF_TEXT) return null;
-  const rawLines = raw.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  const rawLines = splitBodyLines(raw);
   if (!rawLines.length || rawLines.length > MAX_DIFF_LINES) return null;
   const lines: ToolDiff["lines"] = [];
   for (const line of rawLines) {
     if (/^ +\.\.\.$/.test(line)) { lines.push({ kind: "context", text: "…" }); continue; }
     const match = line.match(/^([+\- ])( *[1-9]\d*) (.*)$/);
     if (!match) return null;
-    lines.push({ kind: match[1] === "+" ? "added" : match[1] === "-" ? "removed" : "context", text: match[3] ?? "" });
+    lines.push({ kind: diffLineKind(match[1]), text: match[3] ?? "" });
   }
   return diff(filename, lines);
 }
 
-function replacement(value: Record<string, unknown>, filename: string): ToolDiff | null {
+function parsePatchText(raw: string, filename: string, allowPi: boolean): ToolDiff[] {
+  const parsed = patchDiff(raw, filename);
+  if (parsed.length) return parsed;
+  const parsedPi = allowPi ? piDiff(raw, filename) : null;
+  return parsedPi ? [parsedPi] : [];
+}
+
+function replacement(value: Fields, filename: string): ToolDiff | null {
   const oldText = value.old_string ?? value.oldText ?? value.old_text;
   const newText = value.new_string ?? value.newText ?? value.new_text;
   if (typeof oldText !== "string" || typeof newText !== "string" || oldText === newText || oldText.length + newText.length > MAX_DIFF_TEXT) return null;
-  const before = oldText ? oldText.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
-  const after = newText ? newText.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
+  const before = oldText ? splitBodyLines(oldText) : [];
+  const after = newText ? splitBodyLines(newText) : [];
   if (before.length + after.length > MAX_DIFF_LINES) return null;
   let prefix = 0;
   while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1;
   let suffix = 0;
   while (suffix < before.length - prefix && suffix < after.length - prefix && before.at(-suffix - 1) === after.at(-suffix - 1)) suffix += 1;
+  const tag = (items: string[], kind: DiffLineKind) => items.map((text) => ({ kind, text }));
   const lines: ToolDiff["lines"] = [
-    ...before.slice(Math.max(0, prefix - 4), prefix).map((line) => ({ kind: "context" as const, text: line })),
-    ...before.slice(prefix, before.length - suffix).map((line) => ({ kind: "removed" as const, text: line })),
-    ...after.slice(prefix, after.length - suffix).map((line) => ({ kind: "added" as const, text: line })),
-    ...after.slice(after.length - suffix, after.length - suffix + 4).map((line) => ({ kind: "context" as const, text: line })),
+    ...tag(before.slice(Math.max(0, prefix - 4), prefix), "context"), ...tag(before.slice(prefix, before.length - suffix), "removed"),
+    ...tag(after.slice(prefix, after.length - suffix), "added"), ...tag(after.slice(after.length - suffix, after.length - suffix + 4), "context"),
   ];
-  return diff(filename || field(value, "path", "file_path", "file"), lines);
+  return diff(filename || field(value, ...PATH_KEYS), lines);
 }
 
 function editDiffs(name: string, input: unknown, output: unknown): ToolDiff[] {
   if (!/(?:edit|write|patch|file.?change|apply_patch|multiedit|replace|create_file)/i.test(name)) return [];
-  const args = record(input);
-  const filename = field(args, "file_path", "filePath", "target_file", "path", "file");
-  const result = record(output);
+  const args = record(input), result = record(output), filename = field(args, ...PATH_KEYS), allowPi = PI_EDIT_RE.test(name);
   const nativeDiff = field(result?.details, "diff") || field(result, "patch", "diff");
-  if (nativeDiff) { const parsed = patchDiff(nativeDiff, filename); if (parsed.length) return parsed; if (/^(?:edit|multiedit|multi_edit)$/i.test(name)) { const parsedPi = piDiff(nativeDiff, filename); if (parsedPi) return [parsedPi]; } }
+  if (nativeDiff) { const parsed = parsePatchText(nativeDiff, filename, allowPi); if (parsed.length) return parsed; }
   const entries = Array.isArray(input) ? input : Array.isArray(args?.changes) ? args.changes : Array.isArray(args?.edits) ? args.edits : [input];
   const diffs: ToolDiff[] = [];
   for (const entry of entries.slice(0, 12)) {
     const item = record(entry);
-    const path = field(item, "file_path", "filePath", "target_file", "path", "file") || filename;
+    const path = field(item, ...PATH_KEYS) || filename;
     const patch = typeof entry === "string" ? entry : field(item, "patch", "diff", "input", "unified_diff");
     if (patch) diffs.push(...patchDiff(patch, path));
     const changes = Array.isArray(item?.edits) ? item.edits : [item];
@@ -565,38 +446,31 @@ function editDiffs(name: string, input: unknown, output: unknown): ToolDiff[] {
   }
   if (diffs.length) return diffs.slice(0, 12);
   const resultPatch = field(result, "patch", "diff");
-  if (resultPatch) {
-    const parsed = patchDiff(resultPatch, filename);
-    if (parsed.length) return parsed;
-    if (/^(?:edit|multiedit|multi_edit)$/i.test(name)) { const parsedPi = piDiff(resultPatch, filename); if (parsedPi) return [parsedPi]; }
-  }
-  if (/(?:write|create_file)/i.test(name)) {
-    const contents = field(args, "content", "contents", "text", "new_string", "newText");
-    if (contents.length <= MAX_DIFF_TEXT && contents) {
-      const created = diff(filename, contents.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").map((line) => ({ kind: "added" as const, text: line })));
-      return created ? [created] : [];
-    }
-  }
-  if (/(?:delete|remove|unlink)/i.test(name)) {
-    const contents = field(args, "content", "contents", "old_string", "oldText");
-    if (contents.length <= MAX_DIFF_TEXT && contents) return [diff(filename, contents.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").map((line) => ({ kind: "removed" as const, text: line })))].filter((item): item is ToolDiff => item !== null);
-  }
+  if (resultPatch) { const parsed = parsePatchText(resultPatch, filename, allowPi); if (parsed.length) return parsed; }
+  const bodyDiff = (keys: string[], kind: DiffLineKind) => {
+    const contents = field(args, ...keys);
+    return contents && contents.length <= MAX_DIFF_TEXT ? diff(filename, splitBodyLines(contents).map((text) => ({ kind, text }))) : null;
+  };
+  if (/(?:write|create_file)/i.test(name)) { const created = bodyDiff(["content", "contents", "text", "new_string", "newText"], "added"); return created ? [created] : []; }
+  if (/(?:delete|remove|unlink)/i.test(name)) { const removed = bodyDiff(["content", "contents", "old_string", "oldText"], "removed"); return removed ? [removed] : []; }
   return [];
 }
+
+const RASTER_SIGNATURES: Record<string, (signature: string, bytes: number[]) => boolean> = {
+  "image/png": (_s, b) => b.slice(0, 8).join() === "137,80,78,71,13,10,26,10",
+  "image/jpeg": (_s, b) => b[0] === 255 && b[1] === 216 && b[2] === 255,
+  "image/gif": (s) => s.startsWith("GIF87a") || s.startsWith("GIF89a"),
+  "image/webp": (s) => s.startsWith("RIFF") && s.slice(8, 12) === "WEBP",
+  "image/avif": (s) => s.slice(4, 8) === "ftyp" && /avif|avis/.test(s.slice(8, 40)),
+  "image/bmp": (s) => s.startsWith("BM"),
+};
 
 function validRaster(mime: string, data: string): boolean {
   if (!rasterTypes.has(mime) || !data || data.length > MAX_IMAGE_BASE64 || data.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return false;
   try {
     const signature = atob(data.slice(0, 64));
-    const bytes = [...signature].map((character) => character.charCodeAt(0));
-    if (mime === "image/png") return bytes.slice(0, 8).join() === "137,80,78,71,13,10,26,10";
-    if (mime === "image/jpeg") return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
-    if (mime === "image/gif") return signature.startsWith("GIF87a") || signature.startsWith("GIF89a");
-    if (mime === "image/webp") return signature.startsWith("RIFF") && signature.slice(8, 12) === "WEBP";
-    if (mime === "image/avif") return signature.slice(4, 8) === "ftyp" && /avif|avis/.test(signature.slice(8, 40));
-    if (mime === "image/bmp") return signature.startsWith("BM");
+    return RASTER_SIGNATURES[mime]!(signature, [...signature].map((character) => character.charCodeAt(0)));
   } catch { return false; }
-  return false;
 }
 
 function inlineRaster(value: unknown): string {
@@ -642,74 +516,62 @@ function planSteps(name: string, input: unknown, output: unknown): { steps: Tool
   return { steps: mapped.map((step) => ({ ...step, status: step.status === "inProgress" ? "in_progress" : step.status })), explanation: field(result, "explanation") || field(args, "explanation") };
 }
 
+const isFetchPayload = (value: Fields | undefined): value is Fields =>
+  !!value && isString(value.url) && isString(value.content) && typeof value.characters === "number";
+
 function searchResults(name: string, input: unknown, output: unknown) {
-  const lowered = name.toLowerCase().replace(/^functions\./, "");
-  const searchFiles = /^(?:glob|grep|search|find|codebase_search|search_files|file_search|ripgrep)$/i.test(lowered);
-  const contextWrapper = isContextWrapperName(name);
+  const lowered = lowerToolName(name);
+  const searchFiles = SEARCH_FILES_RE.test(lowered);
+  const embedded = contextPayloads(name, output);
   const result = structuredOutput(output);
-  const directWeb = !!result
-    && Array.isArray(result.results)
+  const directWeb = !!result && Array.isArray(result.results)
     && ("count" in result || "query" in result || "note" in result || "warnings" in result)
-    && result.results.some((row) => {
-      const item = record(row);
-      return !!item && typeof item.url === "string" && typeof item.title === "string";
-    });
-  const embedded = contextWrapper ? embeddedOintPayloads(rawTextContent(output)) : { searches: [], fetches: [] };
-  const intent = contextWrapper ? executeIntent(name, input) : undefined;
+    && result.results.some((row) => isString(record(row)?.url) && isString(record(row)?.title));
+  const intent = embedded.wrapper ? executeIntent(name, input) : undefined;
   const searchPayload = directWeb ? result : (embedded.searches.length ? mergeSearchPayloads(embedded.searches) : undefined);
   const isWebPayload = directWeb || !!searchPayload;
-  const searchLike = isOintSearchName(name) || /(?:websearch|web_search|search_web)/i.test(lowered) || isWebPayload || !!intent?.query;
+  const searchLike = matchesToolSuffix(name, "oint_search") || /(?:websearch|web_search|search_web)/i.test(lowered) || isWebPayload || !!intent?.query;
   if (!searchLike && !searchFiles) return { queries: [] as string[], page: "", results: [] as ToolSearchResult[], files: [] as ToolSearchFile[], warnings: [] as string[], note: "", web: false, deferred: false };
   const args = record(input);
   const native = result?.type === "webSearch" ? result : args;
   const action = record(native?.action);
   const payload = searchPayload ?? result;
-  const queryValues = [field(payload, "query") || field(result, "query") || field(args, "query", "pattern", "glob", "regex"), intent?.query || "", field(action, "query"), ...(Array.isArray(action?.queries) ? action.queries.slice(0, 20).filter((item): item is string => typeof item === "string") : [])];
+  const actionQueries = Array.isArray(action?.queries) ? action.queries.slice(0, 20).filter(isString) : [];
+  const queryValues = [field(payload, "query") || field(result, "query") || field(args, "query", "pattern", "glob", "regex"), intent?.query || "", field(action, "query"), ...actionQueries];
   const queries = queryValues.filter((item, index, all) => !!item && item.length <= 8_192 && all.indexOf(item) === index).slice(0, 20);
   const page = safeUrl(field(action, "url") || (searchLike ? "" : field(args, "url")));
-  const nested = record(result?.tool_use_result);
-  const sourceRows = Array.isArray(payload?.results) ? payload.results : Array.isArray(result?.results) ? result.results : Array.isArray(args?.results) ? args.results : Array.isArray(nested?.results) ? nested.results : [];
+  const sourceRows = firstArray(payload?.results, result?.results, args?.results, record(result?.tool_use_result)?.results);
   const sources: ToolSearchResult[] = [];
   const seen = new Set<string>();
   const add = (value: unknown) => {
     const url = safeUrl(field(value, "url", "uri"));
     if (!url || seen.has(url) || sources.length >= 24) return;
     seen.add(url);
-    const item = record(value);
-    const names = Array.isArray(item?.sources) ? item.sources.filter((source): source is string => typeof source === "string").slice(0, 6) : [];
-    sources.push({ url, title: field(item, "title", "name") || new URL(url).hostname, snippet: field(item, "snippet", "description", "text").slice(0, 8_192), ...(names.length ? { sources: names } : {}) });
+    const names = strings(record(value)?.sources).slice(0, 6);
+    sources.push({ url, title: field(value, "title", "name") || new URL(url).hostname, snippet: field(value, "snippet", "description", "text").slice(0, 8_192), ...definedProps({ sources: names.length ? names : undefined }) });
   };
   for (const item of sourceRows.slice(0, 64)) {
     add(item);
     const group = record(item);
     if (Array.isArray(group?.content)) for (const hit of group.content.slice(0, 64)) add(hit);
   }
-  const fileRows = Array.isArray(result?.files) ? result.files : Array.isArray(result?.matches) ? result.matches : Array.isArray(args?.files) ? args.files : [];
-  const files = fileRows.slice(0, 64).flatMap((value): ToolSearchFile[] => {
+  const files = firstArray(result?.files, result?.matches, args?.files).slice(0, 64).flatMap((value): ToolSearchFile[] => {
     const path = field(value, "path", "file_path", "filePath", "name");
     if (!path || path.length > 4_096 || path.startsWith("/") || /^[a-z]:[\\/]/i.test(path) || path.split(/[\\/]/).includes("..")) return [];
     return [{ path, snippet: field(value, "snippet", "text", "content").slice(0, 8_192) }];
   });
-  const warnings = Array.isArray(payload?.warnings) ? payload.warnings.filter((item): item is string => typeof item === "string" && !!item.trim()).slice(0, 20) : [];
+  const warnings = nonBlankStrings(payload?.warnings).slice(0, 20);
   const deferred = !searchPayload && !!intent?.query && sources.length === 0;
   return { queries, page, results: sources, files, warnings, note: field(payload, "note"), web: searchLike, deferred };
 }
 
 function fetchDetails(name: string, input: unknown, output: unknown): ToolFetch | undefined {
-  const contextWrapper = isContextWrapperName(name);
   const converted = structuredOutput(output);
-  const directFetch = !!converted
-    && typeof converted.url === "string"
-    && typeof converted.content === "string"
-    && typeof converted.characters === "number";
-  const embedded = contextWrapper ? embeddedOintPayloads(rawTextContent(output)) : { searches: [], fetches: [] };
+  const directFetch = isFetchPayload(converted);
+  const embedded = contextPayloads(name, output);
   const result = directFetch ? converted : embedded.fetches[0];
-  const intent = contextWrapper ? executeIntent(name, input) : undefined;
-  const looksLikeFetch = !!result
-    && typeof result.url === "string"
-    && typeof result.content === "string"
-    && typeof result.characters === "number";
-  if (!isFetchToolName(name) && !looksLikeFetch && !intent?.url) return undefined;
+  const intent = embedded.wrapper ? executeIntent(name, input) : undefined;
+  if (!isFetchToolName(name) && !isFetchPayload(result) && !intent?.url) return undefined;
   const args = record(input);
   const rawUrl = field(args, "url", "uri").slice(0, 4_096);
   const resultUrl = result ? field(result, "url", "uri") : "";
@@ -722,411 +584,211 @@ function fetchDetails(name: string, input: unknown, output: unknown): ToolFetch 
   return { url: url || intent?.url || rawUrl, title, content, characters, ...(deferred ? { deferred: true } : {}) };
 }
 
-function stringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string" && !!item.trim()).slice(0, 64);
+function isFetchToolName(name: string): boolean {
+  return matchesAnySuffix(name, FETCH_TOOLS);
 }
 
 function clockDetails(output: unknown): ToolClock | undefined {
   const result = structuredOutput(output);
   if (!result) return undefined;
-  const currentTimeUtc = field(result, "currentTimeUtc", "current_time_utc", "now_utc");
-  const sessionElapsedSeconds = numberField(result, "sessionElapsedSeconds", "session_elapsed_seconds");
-  const turnElapsedSeconds = numberField(result, "turnElapsedSeconds", "turn_elapsed_seconds");
-  const budgetSeconds = numberField(result, "budgetSeconds", "budget_seconds");
-  const budgetRemainingSeconds = numberField(result, "budgetRemainingSeconds", "budget_remaining_seconds");
-  const budgetDeadlineUtc = field(result, "budgetDeadlineUtc", "budget_deadline_utc");
+  const currentTimeUtc = field(result, "currentTimeUtc", "current_time_utc", "now_utc"), budgetDeadlineUtc = field(result, "budgetDeadlineUtc", "budget_deadline_utc");
+  const sessionElapsedSeconds = numberField(result, "sessionElapsedSeconds", "session_elapsed_seconds"), turnElapsedSeconds = numberField(result, "turnElapsedSeconds", "turn_elapsed_seconds");
+  const budgetSeconds = numberField(result, "budgetSeconds", "budget_seconds"), budgetRemainingSeconds = numberField(result, "budgetRemainingSeconds", "budget_remaining_seconds");
   const compactionsObserved = numberField(result, "compactionsObserved", "compactions_observed", "compactionCount");
   if (!currentTimeUtc && sessionElapsedSeconds === undefined && budgetRemainingSeconds === undefined) return undefined;
   const cp = record(result.checkpoint);
   const checkpoint = cp ? {
-    revision: numberField(cp, "revision") ?? 0,
-    status: field(cp, "status") || "in_progress",
-    goal: field(cp, "goal"),
-    completedCount: numberField(cp, "completedCount", "completed_count") ?? (Array.isArray(cp.completed) ? cp.completed.length : 0),
-    nextStepsCount: numberField(cp, "nextStepsCount", "next_steps_count") ?? (Array.isArray(cp.nextSteps) ? cp.nextSteps.length : 0),
+    revision: numberField(cp, "revision") ?? 0, status: field(cp, "status") || "in_progress", goal: field(cp, "goal"),
+    completedCount: numberField(cp, "completedCount", "completed_count") ?? arrayLength(cp.completed),
+    nextStepsCount: numberField(cp, "nextStepsCount", "next_steps_count") ?? arrayLength(cp.nextSteps),
     updatedAtUtc: field(cp, "updatedAtUtc", "updated_at_utc"),
   } : undefined;
-  return {
-    currentTimeUtc,
-    sessionElapsedSeconds,
-    turnElapsedSeconds,
-    budgetSeconds,
-    budgetRemainingSeconds,
-    budgetDeadlineUtc,
-    compactionsObserved,
-    ...(checkpoint ? { checkpoint } : {}),
-  };
+  return { currentTimeUtc, sessionElapsedSeconds, turnElapsedSeconds, budgetSeconds, budgetRemainingSeconds, budgetDeadlineUtc, compactionsObserved, ...definedProps({ checkpoint }) };
 }
 
 function sleepDetails(input: unknown, output: unknown, status: ToolStatus): ToolSleep | undefined {
-  const args = record(input);
-  const result = structuredOutput(output);
+  const args = record(input), result = structuredOutput(output);
   const requestedSeconds = numberField(result, "requestedSeconds", "requested_seconds") ?? numberField(args, "seconds", "duration");
-  const elapsedSeconds = numberField(result, "elapsedSeconds", "elapsed_seconds");
-  const reason = field(result, "reason") || field(args, "reason");
-  const wokenBy = field(result, "wokenBy", "woken_by");
-  const currentTimeUtc = field(result, "currentTimeUtc", "current_time_utc");
-  const budgetRemainingSeconds = numberField(result, "budgetRemainingSeconds", "budget_remaining_seconds");
-  const resultStatus = field(result, "status").toLowerCase();
+  const elapsedSeconds = numberField(result, "elapsedSeconds", "elapsed_seconds"), reason = field(result, "reason") || field(args, "reason");
+  const wokenBy = field(result, "wokenBy", "woken_by"), currentTimeUtc = field(result, "currentTimeUtc", "current_time_utc");
+  const budgetRemainingSeconds = numberField(result, "budgetRemainingSeconds", "budget_remaining_seconds"), resultStatus = field(result, "status").toLowerCase();
   if (requestedSeconds === undefined && elapsedSeconds === undefined && !reason && !resultStatus) return undefined;
-  const state: ToolSleep["state"] = status === "error"
-    ? "error"
-    : resultStatus === "woken" || !!wokenBy
-      ? "woken"
-      : resultStatus === "completed" || status === "completed"
-        ? "completed"
-        : "running";
-  return {
-    requestedSeconds,
-    elapsedSeconds,
-    reason,
-    state,
-    wokenBy,
-    currentTimeUtc,
-    budgetRemainingSeconds,
-  };
+  const state: ToolSleep["state"] = status === "error" ? "error" : resultStatus === "woken" || !!wokenBy ? "woken" : resultStatus === "completed" || status === "completed" ? "completed" : "running";
+  return { requestedSeconds, elapsedSeconds, reason, state, wokenBy, currentTimeUtc, budgetRemainingSeconds };
 }
 
 function checkpointDetails(input: unknown, output: unknown): ToolCheckpoint | undefined {
-  const args = record(input);
-  const result = structuredOutput(output);
-  const cp = record(result?.checkpoint);
+  const args = record(input), result = structuredOutput(output), cp = record(result?.checkpoint);
   const rawAction = (field(result, "action") || field(args, "action")).toLowerCase();
-  const action: ToolCheckpoint["action"] = rawAction === "clear"
-    ? "clear"
-    : rawAction === "save"
-      ? "save"
-      : rawAction === "read"
-        ? "read"
-        : (args && ("goal" in args || "status" in args || "completed" in args || "nextSteps" in args || "notes" in args))
-          ? "save"
-          : "read";
-  const goal = field(cp, "goal") || field(args, "goal");
-  const status = field(cp, "status") || field(args, "status");
+  const action: ToolCheckpoint["action"] = rawAction === "clear" || rawAction === "save" || rawAction === "read" ? rawAction
+    : args && ("goal" in args || "status" in args || "completed" in args || "nextSteps" in args || "notes" in args) ? "save" : "read";
+  const goal = field(cp, "goal") || field(args, "goal"), status = field(cp, "status") || field(args, "status");
   const completed = cp ? stringList(cp.completed) : stringList(args?.completed);
   const nextSteps = cp ? stringList(cp.nextSteps ?? cp.next_steps) : stringList(args?.nextSteps ?? args?.next_steps);
-  const notes = field(cp, "notes") || field(args, "notes");
-  const revision = numberField(cp, "revision");
-  const updatedAtUtc = field(cp, "updatedAtUtc", "updated_at_utc");
-  const exists = typeof result?.exists === "boolean"
-    ? result.exists
-    : Boolean(cp || goal || completed.length || nextSteps.length || notes);
-  const cleared = typeof result?.cleared === "boolean" ? result.cleared : undefined;
-  return {
-    action,
-    exists,
-    ...(cleared !== undefined ? { cleared } : {}),
-    goal,
-    status,
-    completed,
-    nextSteps,
-    notes,
-    ...(revision !== undefined ? { revision } : {}),
-    updatedAtUtc,
-  };
+  const notes = field(cp, "notes") || field(args, "notes"), updatedAtUtc = field(cp, "updatedAtUtc", "updated_at_utc"), revision = numberField(cp, "revision");
+  const exists = boolField(result, "exists") ?? Boolean(cp || goal || completed.length || nextSteps.length || notes);
+  return { action, exists, ...definedProps({ cleared: boolField(result, "cleared") }), goal, status, completed, nextSteps, notes, ...definedProps({ revision }), updatedAtUtc };
 }
 
 function readMetaDetails(input: unknown): ToolReadMeta | undefined {
-  const args = record(input);
-  const path = field(args, "file_path", "filePath", "target_file", "path", "file");
+  const args = record(input), path = field(args, ...PATH_KEYS);
   if (!path) return undefined;
-  const offset = numberField(args, "offset", "start_line", "startLine", "line");
-  const limit = numberField(args, "limit", "lines", "max_lines", "maxLines");
-  return { path, ...(offset !== undefined ? { offset } : {}), ...(limit !== undefined ? { limit } : {}) };
+  return { path, ...definedProps({ offset: numberField(args, "offset", "start_line", "startLine", "line"), limit: numberField(args, "limit", "lines", "max_lines", "maxLines") }) };
 }
 
-type ParsedToolMeta =
-  | { kind: "agent"; fields: Record<string, unknown> }
-  | { kind: "compaction"; meta: ToolCompactionMeta };
+type ParsedToolMeta = { kind: "agent"; fields: Fields } | { kind: "compaction"; meta: ToolCompactionMeta };
 
 function parseDeliveryMode(value: unknown): ToolDeliveryMode | undefined {
-  if (value === "queue" || value === "steer" || value === "follow_up") return value;
-  return undefined;
+  return value === "queue" || value === "steer" || value === "follow_up" ? value : undefined;
 }
 
 function parseToolMeta(raw?: string): ParsedToolMeta | undefined {
-  if (!raw) return undefined;
-  const parsed = record(parse(raw));
+  const parsed = raw ? record(parse(raw)) : undefined;
   if (!parsed) return undefined;
   if (parsed.kind === "agent") return { kind: "agent", fields: parsed };
-  if (parsed.kind === "compaction") {
-    const compactionId = nonEmptyField(parsed, "compactionId") || undefined;
-    const trigger = nonEmptyField(parsed, "trigger") || undefined;
-    const tokensBefore = numberField(parsed, "tokensBefore");
-    const tokensAfter = numberField(parsed, "tokensAfter");
-    const hasSummary = typeof parsed.hasSummary === "boolean" ? parsed.hasSummary : undefined;
-    const backend = nonEmptyField(parsed, "backend") || undefined;
-    return {
-      kind: "compaction",
-      meta: {
-        ...(compactionId ? { compactionId } : {}),
-        ...(trigger ? { trigger } : {}),
-        ...(tokensBefore !== undefined ? { tokensBefore } : {}),
-        ...(tokensAfter !== undefined ? { tokensAfter } : {}),
-        ...(hasSummary !== undefined ? { hasSummary } : {}),
-        ...(backend ? { backend } : {}),
-      },
-    };
-  }
-  return undefined;
+  if (parsed.kind !== "compaction") return undefined;
+  return {
+    kind: "compaction",
+    meta: {
+      ...truthyProps({ compactionId: nonEmptyField(parsed, "compactionId"), trigger: nonEmptyField(parsed, "trigger"), backend: nonEmptyField(parsed, "backend") }),
+      ...definedProps({ tokensBefore: numberField(parsed, "tokensBefore"), tokensAfter: numberField(parsed, "tokensAfter"), hasSummary: boolField(parsed, "hasSummary") }),
+    },
+  };
+}
+
+function parseCapabilityBackend(entry: unknown): ToolCapabilityBackend | undefined {
+  const item = record(entry);
+  if (!item) return undefined;
+  const id = nonEmptyField(item, "id", "backend");
+  if (!id) return undefined;
+  const rawModels = Array.isArray(item.models) ? item.models : [];
+  const models = rawModels.map((model) => typeof model === "string" ? model.trim() : nonEmptyField(model, "label", "id")).filter(Boolean).slice(0, 12);
+  return {
+    id, label: nonEmptyField(item, "label") || id, enabled: item.enabled !== false, available: item.available !== false,
+    status: nonEmptyField(item, "status") || (item.available !== false ? "ready" : "unavailable"), modelCount: rawModels.length, models,
+    ...truthyProps({ defaultModel: nonEmptyField(item, "defaultModel", "default_model"), error: nonEmptyField(item, "error", "optionsError") }),
+    ...definedProps({ liveSteering: boolField(item, "liveSteering") }),
+  };
 }
 
 function capabilitiesDetails(output: unknown): ToolCapabilities | undefined {
   const result = managedOutput(output);
   if (!result || !Array.isArray(result.backends)) return undefined;
-  const backends: ToolCapabilityBackend[] = [];
-  for (const entry of result.backends) {
-    const item = record(entry);
-    if (!item) continue;
-    const id = nonEmptyField(item, "id", "backend");
-    if (!id) continue;
-    const rawModels = Array.isArray(item.models) ? item.models : [];
-    const models = rawModels
-      .map((model) => {
-        if (typeof model === "string") return model.trim();
-        const m = record(model);
-        return m ? nonEmptyField(m, "label", "id") : "";
-      })
-      .filter(Boolean)
-      .slice(0, 12);
-    const defaultModel = nonEmptyField(item, "defaultModel", "default_model") || undefined;
-    const error = nonEmptyField(item, "error", "optionsError") || undefined;
-    backends.push({
-      id,
-      label: nonEmptyField(item, "label") || id,
-      enabled: item.enabled !== false,
-      available: item.available !== false,
-      status: nonEmptyField(item, "status") || (item.available !== false ? "ready" : "unavailable"),
-      ...(defaultModel ? { defaultModel } : {}),
-      modelCount: rawModels.length,
-      models,
-      ...(typeof item.liveSteering === "boolean" ? { liveSteering: item.liveSteering } : {}),
-      ...(error ? { error } : {}),
-    });
-  }
+  const backends = mapItems(result.backends, parseCapabilityBackend);
   if (!backends.length) return undefined;
-  const defaultPermission = nonEmptyField(result, "defaultPermission", "default_permission") || undefined;
+  return { backends, sendModes: stringList(result.sendModes), workspaces: stringList(result.workspaces), ...truthyProps({ defaultPermission: nonEmptyField(result, "defaultPermission", "default_permission") }) };
+}
+
+function parseDelegateTaskItem(entry: unknown): ToolDelegateTaskItem | undefined {
+  const item = record(entry);
+  if (!item) return undefined;
   return {
-    backends,
-    sendModes: stringList(result.sendModes),
-    workspaces: stringList(result.workspaces),
-    ...(defaultPermission ? { defaultPermission } : {}),
+    taskId: nonEmptyField(item, "taskId", "task_id", "id"), childSessionId: nonEmptyField(item, "childSessionId", "child_session_id"),
+    name: nonEmptyField(item, "agentName", "name"), backend: nonEmptyField(item, "backend"),
+    status: nonEmptyField(item, "status") || "unknown", task: nonEmptyField(item, "task", "prompt", "description"),
+  };
+}
+
+function parseDelegateAgentItem(entry: unknown): ToolDelegateAgentItem | undefined {
+  const item = record(entry);
+  if (!item) return undefined;
+  return {
+    id: nonEmptyField(item, "id", "sessionId"), name: nonEmptyField(item, "name") || nonEmptyField(item, "id"), backend: nonEmptyField(item, "backend"),
+    role: nonEmptyField(item, "role"), status: nonEmptyField(item, "status") || "idle", ...truthyProps({ model: nonEmptyField(item, "model") }),
   };
 }
 
 function delegateListDetails(output: unknown): ToolDelegateList | undefined {
   const result = managedOutput(output);
-  if (!result) return undefined;
-  const rawTasks = Array.isArray(result.tasks) ? result.tasks : [];
-  const rawAgents = Array.isArray(result.agents) ? result.agents : [];
-  if (!Array.isArray(result.tasks) && !Array.isArray(result.agents)) return undefined;
-  const tasks: ToolDelegateTaskItem[] = rawTasks
-    .map((entry) => {
-      const item = record(entry);
-      if (!item) return undefined;
-      return {
-        taskId: nonEmptyField(item, "taskId", "task_id", "id"),
-        childSessionId: nonEmptyField(item, "childSessionId", "child_session_id"),
-        name: nonEmptyField(item, "agentName", "name"),
-        backend: nonEmptyField(item, "backend"),
-        status: nonEmptyField(item, "status") || "unknown",
-        task: nonEmptyField(item, "task", "prompt", "description"),
-      };
-    })
-    .filter((item): item is ToolDelegateTaskItem => Boolean(item));
-  const agents: ToolDelegateAgentItem[] = rawAgents
-    .map((entry) => {
-      const item = record(entry);
-      if (!item) return undefined;
-      const model = nonEmptyField(item, "model") || undefined;
-      return {
-        id: nonEmptyField(item, "id", "sessionId"),
-        name: nonEmptyField(item, "name") || nonEmptyField(item, "id"),
-        backend: nonEmptyField(item, "backend"),
-        role: nonEmptyField(item, "role"),
-        status: nonEmptyField(item, "status") || "idle",
-        ...(model ? { model } : {}),
-      };
-    })
-    .filter((item): item is ToolDelegateAgentItem => Boolean(item));
-  return { tasks, agents };
+  if (!result || (!Array.isArray(result.tasks) && !Array.isArray(result.agents))) return undefined;
+  return { tasks: mapItems(result.tasks, parseDelegateTaskItem), agents: mapItems(result.agents, parseDelegateAgentItem) };
 }
 
 function parseBoardPostItem(entry: unknown): ToolBoardPostItem | undefined {
   const item = record(entry);
   if (!item) return undefined;
-  const text = nonEmptyField(item, "text", "message", "body");
-  const channel = nonEmptyField(item, "channel") || "general";
-  const author = nonEmptyField(item, "authorName", "author_name", "author") || "";
-  const seq = numberField(item, "seq");
-  const createdAt = numberField(item, "createdAt", "created_at");
+  const text = nonEmptyField(item, "text", "message", "body"), author = nonEmptyField(item, "authorName", "author_name", "author"), seq = numberField(item, "seq");
   if (!text && !author && seq === undefined) return undefined;
   return {
-    ...(seq !== undefined ? { seq } : {}),
-    channel,
-    kind: nonEmptyField(item, "kind") || "update",
-    author,
-    text,
-    mentions: stringList(item.mentions),
-    ...(typeof item.fyi === "boolean" ? { fyi: item.fyi } : {}),
-    ...(typeof item.mentioned === "boolean" ? { mentioned: item.mentioned } : {}),
-    ...(createdAt !== undefined ? { createdAt } : {}),
+    channel: nonEmptyField(item, "channel") || "general", kind: nonEmptyField(item, "kind") || "update", author, text, mentions: stringList(item.mentions),
+    ...definedProps({ seq, fyi: boolField(item, "fyi"), mentioned: boolField(item, "mentioned"), createdAt: numberField(item, "createdAt", "created_at") }),
   };
 }
 
 function parseSwarmMember(entry: unknown): ToolSwarmMember | undefined {
   const item = record(entry);
   if (!item) return undefined;
-  const id = nonEmptyField(item, "id", "sessionId", "childSessionId");
-  const name = nonEmptyField(item, "name") || id;
+  const id = nonEmptyField(item, "id", "sessionId", "childSessionId"), name = nonEmptyField(item, "name") || id;
   if (!id && !name) return undefined;
-  const model = nonEmptyField(item, "model") || undefined;
-  const brief = nonEmptyField(item, "brief", "task") || undefined;
   return {
-    id,
-    name,
-    role: nonEmptyField(item, "role"),
-    backend: nonEmptyField(item, "backend"),
-    status: nonEmptyField(item, "status") || "running",
-    ...(model ? { model } : {}),
-    ...(brief ? { brief } : {}),
+    id, name, role: nonEmptyField(item, "role"), backend: nonEmptyField(item, "backend"), status: nonEmptyField(item, "status") || "running",
+    ...truthyProps({ model: nonEmptyField(item, "model"), brief: nonEmptyField(item, "brief", "task") }),
   };
 }
 
 function parseSwarmTask(entry: unknown): ToolSwarmTask | undefined {
   const item = record(entry);
   if (!item) return undefined;
-  const title = nonEmptyField(item, "title", "name", "description");
-  const id = nonEmptyField(item, "id", "taskId");
+  const title = nonEmptyField(item, "title", "name", "description"), id = nonEmptyField(item, "id", "taskId"), description = nonEmptyField(item, "description", "notes");
   if (!id && !title) return undefined;
-  const assignee = nonEmptyField(item, "assignee", "owner", "memberName") || undefined;
-  const description = nonEmptyField(item, "description", "notes") || undefined;
   return {
-    id,
-    title: title || id,
-    status: nonEmptyField(item, "status") || "pending",
-    ...(assignee ? { assignee } : {}),
-    ...(description && description !== title ? { description } : {}),
+    id, title: title || id, status: nonEmptyField(item, "status") || "pending",
+    ...truthyProps({ assignee: nonEmptyField(item, "assignee", "owner", "memberName") }), ...(description && description !== title ? { description } : {}),
   };
 }
 
-function swarmDetails(input: unknown, output: unknown, agentMeta?: Record<string, unknown>): ToolSwarmPresentation | undefined {
-  const args = record(input);
-  const result = managedOutput(output);
+const singleAndList = (single: unknown, list: unknown): unknown[] => [...(single ? [single] : []), ...(Array.isArray(list) ? list : [])];
+
+function swarmDetails(input: unknown, output: unknown, agentMeta?: Fields): ToolSwarmPresentation | undefined {
+  const args = record(input), result = managedOutput(output), swarmObj = record(result?.swarm);
   const action = (nonEmptyField(args, "action") || nonEmptyField(agentMeta, "swarmAction") || "status").toLowerCase();
-  const swarmObj = record(result?.swarm);
-  const rawMembers: unknown[] = [];
-  if (result?.member) rawMembers.push(result.member);
-  if (Array.isArray(result?.members)) rawMembers.push(...result.members);
-  const seenMembers = new Set<string>();
-  const members: ToolSwarmMember[] = [];
-  for (const entry of rawMembers) {
+  const seenMembers = new Set<string>(), members: ToolSwarmMember[] = [];
+  for (const entry of singleAndList(result?.member, result?.members)) {
     const parsed = parseSwarmMember(entry);
-    if (!parsed) continue;
-    const key = parsed.id || parsed.name;
-    if (seenMembers.has(key)) continue;
-    seenMembers.add(key);
+    if (!parsed || seenMembers.has(parsed.id || parsed.name)) continue;
+    seenMembers.add(parsed.id || parsed.name);
     members.push(parsed);
   }
-  const rawTasks: unknown[] = [];
-  if (result?.task) rawTasks.push(result.task);
-  if (Array.isArray(result?.tasks)) rawTasks.push(...result.tasks);
-  const tasks = rawTasks.map(parseSwarmTask).filter((item): item is ToolSwarmTask => Boolean(item));
-  const recentPosts = Array.isArray(result?.recentPosts)
-    ? result.recentPosts.map(parseBoardPostItem).filter((item): item is ToolBoardPostItem => Boolean(item))
-    : [];
-  const swarmId = nonEmptyField(result, "swarmId") || nonEmptyField(swarmObj, "id") || undefined;
-  const status = nonEmptyField(result, "status") || nonEmptyField(swarmObj, "status") || undefined;
-  const goal = nonEmptyField(swarmObj, "goal") || nonEmptyField(swarmObj, "name") || nonEmptyField(args, "goal") || undefined;
-  const text = nonEmptyField(result, "text", "summary") || nonEmptyField(agentMeta, "resultPreview") || undefined;
-  const minutes = numberField(result, "minutes") ?? numberField(args, "minutes");
-  const enabledClis = stringList(result?.enabledClis);
-  const latestSeq = numberField(result, "latestSeq") ?? numberField(record(result?.board), "nextSeq") ?? numberField(agentMeta, "latestSeq");
-  const readSeq = numberField(result, "readSeq");
-  const unreadCount = numberField(result, "unreadCount");
+  const tasks = mapItems(singleAndList(result?.task, result?.tasks), parseSwarmTask), recentPosts = mapItems(result?.recentPosts, parseBoardPostItem);
+  const swarmId = nonEmptyField(result, "swarmId") || nonEmptyField(swarmObj, "id"), status = nonEmptyField(result, "status") || nonEmptyField(swarmObj, "status");
+  const goal = nonEmptyField(swarmObj, "goal") || nonEmptyField(swarmObj, "name") || nonEmptyField(args, "goal");
+  const text = nonEmptyField(result, "text", "summary") || nonEmptyField(agentMeta, "resultPreview"), minutes = numberField(result, "minutes") ?? numberField(args, "minutes");
+  const enabledClis = stringList(result?.enabledClis), latestSeq = numberField(result, "latestSeq") ?? numberField(record(result?.board), "nextSeq") ?? numberField(agentMeta, "latestSeq");
   return {
-    action,
-    ...(swarmId ? { swarmId } : {}),
-    ...(status ? { status } : {}),
-    ...(goal ? { goal } : {}),
-    ...(text ? { text } : {}),
-    ...(minutes !== undefined ? { minutes } : {}),
+    action, members, tasks, recentPosts, ...truthyProps({ swarmId, status, goal, text }),
+    ...definedProps({ minutes, latestSeq, readSeq: numberField(result, "readSeq"), unreadCount: numberField(result, "unreadCount") }),
     ...(enabledClis.length ? { enabledClis } : {}),
-    ...(latestSeq !== undefined ? { latestSeq } : {}),
-    ...(readSeq !== undefined ? { readSeq } : {}),
-    ...(unreadCount !== undefined ? { unreadCount } : {}),
-    members,
-    tasks,
-    recentPosts,
   };
 }
 
-function boardDetails(mode: "post" | "read" | "wake", input: unknown, output: unknown, agentMeta?: Record<string, unknown>): ToolBoardPresentation | undefined {
-  const args = record(input);
-  const result = mode === "wake" ? record(output) : managedOutput(output);
+function boardDetails(mode: "post" | "read" | "wake", input: unknown, output: unknown, agentMeta?: Fields): ToolBoardPresentation | undefined {
+  const args = record(input), result = mode === "wake" ? record(output) : managedOutput(output);
   if (mode === "wake") {
-    const rawPosts = Array.isArray(args?.posts) ? args.posts : [];
-    const posts = rawPosts.map(parseBoardPostItem).filter((item): item is ToolBoardPostItem => Boolean(item));
-    return {
-      mode: "wake",
-      mentions: [],
-      woken: [],
-      posts,
-      onboarding: args?.kind === "onboarding",
-    };
+    return { mode: "wake", mentions: [], woken: [], posts: mapItems(args?.posts, parseBoardPostItem), onboarding: args?.kind === "onboarding" };
   }
   if (mode === "post") {
-    const post = record(result?.post);
-    const channel = nonEmptyField(post, "channel") || nonEmptyField(args, "channel") || nonEmptyField(agentMeta, "channel") || "general";
-    const kind = nonEmptyField(post, "kind") || nonEmptyField(args, "kind") || "update";
-    const text = nonEmptyField(post, "text") || nonEmptyField(args, "text", "message") || nonEmptyField(agentMeta, "messagePreview") || "";
-    const seq = numberField(post, "seq") ?? numberField(result, "seq") ?? numberField(result, "latestSeq") ?? numberField(agentMeta, "latestSeq");
-    const mentions = stringList(post?.mentions ?? result?.mentions ?? agentMeta?.mentions);
-    const woken = stringList(result?.woken);
+    const post = record(result?.post), seq = numberField(post, "seq") ?? numberField(result, "seq") ?? numberField(result, "latestSeq") ?? numberField(agentMeta, "latestSeq");
     return {
-      mode: "post",
-      channel,
-      kind,
-      text,
-      ...(seq !== undefined ? { seq } : {}),
-      mentions,
-      woken,
-      posts: [],
+      mode: "post", mentions: stringList(post?.mentions ?? result?.mentions ?? agentMeta?.mentions), woken: stringList(result?.woken), posts: [],
+      channel: nonEmptyField(post, "channel") || nonEmptyField(args, "channel") || nonEmptyField(agentMeta, "channel") || "general",
+      kind: nonEmptyField(post, "kind") || nonEmptyField(args, "kind") || "update",
+      text: nonEmptyField(post, "text") || nonEmptyField(args, "text", "message") || nonEmptyField(agentMeta, "messagePreview"), ...definedProps({ seq }),
     };
   }
-  const channel = nonEmptyField(args, "channel") || nonEmptyField(agentMeta, "channel") || undefined;
-  const posts = Array.isArray(result?.posts)
-    ? result.posts.map(parseBoardPostItem).filter((item): item is ToolBoardPostItem => Boolean(item))
-    : [];
-  const latestSeq = numberField(result, "latestSeq") ?? numberField(agentMeta, "latestSeq");
-  const readSeq = numberField(result, "readSeq");
-  const hasMore = typeof result?.hasMore === "boolean" ? result.hasMore : undefined;
   return {
-    mode: "read",
-    ...(channel ? { channel } : {}),
-    ...(latestSeq !== undefined ? { latestSeq } : {}),
-    ...(readSeq !== undefined ? { readSeq } : {}),
-    ...(hasMore !== undefined ? { hasMore } : {}),
-    mentions: [],
-    woken: [],
-    posts,
+    mode: "read", mentions: [], woken: [], posts: mapItems(result?.posts, parseBoardPostItem),
+    ...truthyProps({ channel: nonEmptyField(args, "channel") || nonEmptyField(agentMeta, "channel") }),
+    ...definedProps({
+      latestSeq: numberField(result, "latestSeq") ?? numberField(agentMeta, "latestSeq"), readSeq: numberField(result, "readSeq"), hasMore: boolField(result, "hasMore"),
+    }),
   };
 }
 
 const KANBAN_ACTION_KEYS: Record<string, TranslationKey> = {
-  get_board: "timeline.kanbanAction.get_board",
-  list_tasks: "timeline.kanbanAction.list_tasks",
-  get_task: "timeline.kanbanAction.get_task",
-  create_task: "timeline.kanbanAction.create_task",
-  update_task: "timeline.kanbanAction.update_task",
-  move_task: "timeline.kanbanAction.move_task",
-  add_status: "timeline.kanbanAction.add_status",
-  update_status: "timeline.kanbanAction.update_status",
-  delete_status: "timeline.kanbanAction.delete_status",
-  delete_task: "timeline.kanbanAction.delete_task",
-  run_task: "timeline.kanbanAction.run_task",
-  stop_task: "timeline.kanbanAction.stop_task",
+  get_board: "timeline.kanbanAction.get_board", list_tasks: "timeline.kanbanAction.list_tasks", get_task: "timeline.kanbanAction.get_task",
+  create_task: "timeline.kanbanAction.create_task", update_task: "timeline.kanbanAction.update_task", move_task: "timeline.kanbanAction.move_task",
+  add_status: "timeline.kanbanAction.add_status", update_status: "timeline.kanbanAction.update_status", delete_status: "timeline.kanbanAction.delete_status",
+  delete_task: "timeline.kanbanAction.delete_task", run_task: "timeline.kanbanAction.run_task", stop_task: "timeline.kanbanAction.stop_task",
   report_progress: "timeline.kanbanAction.report_progress",
 };
 
@@ -1141,7 +803,6 @@ function kanbanDetails(input: unknown, output: unknown): ToolKanbanPresentation 
   const result = managedOutput(output);
   const action = (nonEmptyField(input, "action") || nonEmptyField(result, "action") || "get_board").trim().toLowerCase();
   if (!Object.hasOwn(KANBAN_ACTION_KEYS, action)) return undefined;
-
   const lanes = Array.isArray(result?.lanes) ? result.lanes : undefined;
   const tasks = Array.isArray(result?.tasks) ? result.tasks : undefined;
   const laneTitle = (statusId: string) => {
@@ -1156,165 +817,133 @@ function kanbanDetails(input: unknown, output: unknown): ToolKanbanPresentation 
     if (!id) return undefined;
     const statusId = nonEmptyField(value, "statusId") || undefined;
     return {
-      id,
-      title: nonEmptyField(value, "title") || id,
-      statusId,
-      statusTitle: statusId ? laneTitle(statusId) || undefined : undefined,
-      runStatus: nonEmptyField(value, "runStatus") || undefined,
-      agent: nonEmptyField(value, "agent") || undefined,
+      id, title: nonEmptyField(value, "title") || id, statusId, statusTitle: statusId ? laneTitle(statusId) || undefined : undefined,
+      runStatus: nonEmptyField(value, "runStatus") || undefined, agent: nonEmptyField(value, "agent") || undefined,
       description: action === "get_task" ? nonEmptyField(value, "description") || undefined : undefined,
     };
   };
-
   if (action === "get_board") return { action, laneCount: lanes?.length, taskCount: tasks?.length };
   if (action === "list_tasks") {
-    return {
-      action,
-      target: nonEmptyField(input, "query") || undefined,
-      taskCount: tasks?.length,
-      tasks: tasks?.slice(0, 12).map(parseTask).filter((task): task is ToolKanbanTask => task !== undefined),
-    };
+    return { action, target: nonEmptyField(input, "query") || undefined, taskCount: tasks?.length, tasks: tasks?.slice(0, 12).map(parseTask).filter(defined) };
   }
-
   const statusId = nonEmptyField(input, "statusId");
-  if (action.endsWith("_status")) {
-    return { action, target: nonEmptyField(input, "title") || laneTitle(statusId) || statusId || undefined };
-  }
-
-  const taskId = nonEmptyField(result, "taskId") || nonEmptyField(input, "taskId");
-  const task = parseTask(result?.task ?? tasks?.find((entry) => field(entry, "id") === taskId));
+  if (action.endsWith("_status")) return { action, target: nonEmptyField(input, "title") || laneTitle(statusId) || statusId || undefined };
+  const taskId = nonEmptyField(result, "taskId") || nonEmptyField(input, "taskId"), task = parseTask(result?.task ?? tasks?.find((entry) => field(entry, "id") === taskId));
   return {
-    action,
-    target: task?.title || nonEmptyField(input, "title") || taskId || undefined,
-    task,
+    action, target: task?.title || nonEmptyField(input, "title") || taskId || undefined, task,
     message: action === "report_progress" ? nonEmptyField(input, "message") || undefined : undefined,
   };
 }
 
-function kindFor(name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], plan: ReturnType<typeof planSteps>, search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, images: ToolImage[], imagePath?: string, toolMeta?: ParsedToolMeta): ToolKind {
-  const lowered = name.toLowerCase().replace(/^functions\./, "");
+function kindFor(
+  name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[],
+  plan: ReturnType<typeof planSteps>, search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined,
+  images: ToolImage[], imagePath?: string, toolMeta?: ParsedToolMeta,
+): ToolKind {
+  const lowered = lowerToolName(name);
   const action = field(input, "action").toLowerCase();
   if (lowered === "connection_retry") return "connection";
   if (toolMeta?.kind === "compaction" || lowered === "context_compaction" || lowered === "contextcompaction") return "compaction";
-  if (isOintClockName(name)) return "clock";
-  if (isOintSleepName(name)) return "sleep";
-  if (isOintCheckpointName(name)) return "checkpoint";
-  if (isOintKanbanName(name)) return "kanban";
+  const suffixKind = SUFFIX_KINDS.find(([suffix]) => matchesToolSuffix(name, suffix))?.[1];
+  if (suffixKind) return suffixKind;
   if (isSwarmWakeName(name)) return "agent";
   if (images.length || imagePath || /^(?:image|imageview|imagegeneration|view_image|read_image)$/.test(lowered)) return "image";
   if (shell) return "terminal";
   if (/^(?:delete|delete_file|remove|remove_file|unlink|trash)$/.test(lowered)) return "delete";
   if (/^(?:write|write_file|writefile|create_file|createfile)$/.test(lowered)) return "write";
   if (diffs.length || /^(?:edit|edit_file|multiedit|multi_edit|apply_patch|patch|file_change|replace)$/.test(lowered)) return "edit";
-  if (plan || isOintTodoName(name) || /^(?:todowrite|todoread|update_plan|updateplan|plan)$/i.test(lowered)) return "plan";
-  if (isOintCodeIndexName(name)) return "search";
+  if (plan || matchesToolSuffix(name, "oint_todo") || /^(?:todowrite|todoread|update_plan|updateplan|plan)$/i.test(lowered)) return "plan";
+  if (matchesToolSuffix(name, "oint_code_index")) return "search";
   if (search.files.length) return "search";
   if (search.web || search.results.length || search.page) return "web";
   if (fetch || isFetchToolName(name)) return "fetch";
   if (/^(?:read|read_file|readfile|read_text_file|view_file|open_file)$/.test(lowered)) return "read";
-  if (/^(?:glob|grep|search|find|codebase_search|search_files|file_search|ripgrep)$/.test(lowered)) return "search";
+  if (SEARCH_FILES_RE.test(lowered)) return "search";
   const managed = managedTool(name);
   if (managed === "delegate" && action === "capabilities") return "capabilities";
   if (managed === "board_post" || managed === "board_read") return "message";
   if (managed === "swarm") {
     const swarmAct = action || (toolMeta?.kind === "agent" ? nonEmptyField(toolMeta.fields, "swarmAction").toLowerCase() : "");
-    if (!swarmAct || swarmAct === "spawn" || swarmAct === "respawn") return "agent";
-    return "swarm";
+    return !swarmAct || swarmAct === "spawn" || swarmAct === "respawn" ? "agent" : "swarm";
   }
   if (managed === "delegate" || toolMeta?.kind === "agent" || lowered === "think" && !!field(input, "agent")) return "agent";
-  if (/delegate|sub.?agent|spawn.?agent|send.?message|send.?input|follow.?up.?task|wait.?agent|collabagent|\bagent\b|^(?:task|wait)$/i.test(lowered) || field(outputRecord(output), "childSessionId", "child_session_id", "taskId") || ["collabAgentToolCall", "subAgentActivity"].includes(field(input, "type")) || ["collabAgentToolCall", "subAgentActivity"].includes(field(outputRecord(output), "type"))) return "agent";
+  const outputFields = outputRecord(output);
+  if (/delegate|sub.?agent|spawn.?agent|send.?message|send.?input|follow.?up.?task|wait.?agent|collabagent|\bagent\b|^(?:task|wait)$/i.test(lowered)
+    || field(outputFields, "childSessionId", "child_session_id", "taskId") || isAgentMetadataType(input) || isAgentMetadataType(outputFields)) return "agent";
   if (/(?:team|swarm).*send|board_post|board_read|message|send.*agent|receive.*agent/i.test(name) || /^(?:send|broadcast|message|receive|reply)$/.test(action)) return "message";
   if (lowered.startsWith("mcp__") || lowered.includes("mcp")) return "mcp";
   if (/file|read|view/i.test(name) && field(input, "path", "file_path", "filePath")) return "read";
   return "tool";
 }
 
-function retryStateLabel(status: ToolStatus): string {
-  return status === "completed" ? t("timeline.connectionRetry.resumed")
-    : status === "error" ? t("timeline.connectionRetry.failed")
-      : status === "stopped" ? t("timeline.connectionRetry.cancelled")
-        : status === "running" ? t("timeline.connectionRetry.running")
-          : t("timeline.connectionRetry.waiting");
-}
+const RETRY_STATE_KEYS: Record<ToolStatus, TranslationKey> = {
+  completed: "timeline.connectionRetry.resumed", error: "timeline.connectionRetry.failed", stopped: "timeline.connectionRetry.cancelled", running: "timeline.connectionRetry.running", pending: "timeline.connectionRetry.waiting",
+};
+const COMPACTION_TITLE_KEYS: Record<ToolStatus, TranslationKey> = {
+  completed: "timeline.compaction.completed", error: "timeline.compaction.failed", stopped: "timeline.compaction.stopped", running: "timeline.compaction.running", pending: "timeline.compaction.running",
+};
+const retryStateLabel = (status: ToolStatus): string => t(RETRY_STATE_KEYS[status] ?? RETRY_STATE_KEYS.pending);
 
-function titleFor(kind: ToolKind, name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[], search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, agentTask: string, rawPath: string, status: ToolStatus, agentMeta?: Record<string, unknown>, structured?: { capabilities?: ToolCapabilities; delegateList?: ToolDelegateList; swarm?: ToolSwarmPresentation; kanban?: ToolKanbanPresentation }): string {
+const simpleLine = (value: string) => (value.split(/\r?\n/, 1)[0] ?? "").trim().slice(0, 240);
+
+function titleFor(
+  kind: ToolKind, name: string, input: unknown, output: unknown, shell: ToolPresentation["shell"], diffs: ToolDiff[],
+  search: ReturnType<typeof searchResults>, fetch: ToolFetch | undefined, agentTask: string, rawPath: string, status: ToolStatus,
+  agentMeta?: Fields, structured?: StructuredDetails,
+): string {
   const item = record(input);
   const file = field(item, "file_path", "filePath", "target_file", "notebook_path", "path", "file");
-  const simple = (value: string) => (value.split(/\r?\n/, 1)[0] ?? "").trim().slice(0, 240);
   if (kind === "connection") {
-    const attempt = numberField(item, "attempt");
-    const maximum = numberField(item, "maxAttempts") ?? 5;
-    const delay = numberField(item, "delaySeconds");
-    return [
-      retryStateLabel(status),
-      attempt && attempt > 0 ? t("timeline.connectionRetry.attempt", { count: attempt, max: maximum }) : "",
-      status === "pending" && delay && delay > 0 ? t("timeline.connectionRetry.delay", { seconds: delay }) : "",
-    ].filter(Boolean).join(" · ");
+    const attempt = numberField(item, "attempt"), maximum = numberField(item, "maxAttempts") ?? 5, delay = numberField(item, "delaySeconds");
+    return [retryStateLabel(status), attempt && attempt > 0 ? t("timeline.connectionRetry.attempt", { count: attempt, max: maximum }) : "", status === "pending" && delay && delay > 0 ? t("timeline.connectionRetry.delay", { seconds: delay }) : ""].filter(Boolean).join(" · ");
   }
-  if (kind === "compaction") return status === "completed" ? t("timeline.compaction.completed") : status === "error" ? t("timeline.compaction.failed") : status === "stopped" ? t("timeline.compaction.stopped") : t("timeline.compaction.running");
+  if (kind === "compaction") return t(COMPACTION_TITLE_KEYS[status] ?? COMPACTION_TITLE_KEYS.running);
   if (kind === "capabilities") {
     const backends = structured?.capabilities?.backends ?? [];
-    if (backends.length) {
-      const ready = backends.filter((b) => b.enabled && b.available);
-      return ready.length ? ready.map((b) => b.label).join(" · ") : `${ready.length}/${backends.length}`;
-    }
-    return "";
+    if (!backends.length) return "";
+    const ready = backends.filter((b) => b.enabled && b.available);
+    return ready.length ? ready.map((b) => b.label).join(" · ") : `${ready.length}/${backends.length}`;
   }
   if (kind === "swarm") {
     const sw = structured?.swarm;
     const act = sw?.action || field(item, "action") || "status";
     if (act === "status") {
-      const parts = [
-        sw?.members.length ? `${sw.members.length} ${t("timeline.detail.swarmMembers")}` : "",
-        sw?.tasks.length ? `${sw.tasks.length} ${t("timeline.detail.swarmTasks")}` : "",
-        sw?.unreadCount ? t("timeline.detail.swarmUnread", { count: sw.unreadCount }) : "",
-      ].filter(Boolean);
+      const parts = [sw?.members.length ? `${sw.members.length} ${t("timeline.detail.swarmMembers")}` : "", sw?.tasks.length ? `${sw.tasks.length} ${t("timeline.detail.swarmTasks")}` : "", sw?.unreadCount ? t("timeline.detail.swarmUnread", { count: sw.unreadCount }) : ""].filter(Boolean);
       return parts.join(" · ") || sw?.goal || sw?.status || "status";
     }
-    if (act === "task_create" || act === "task_update" || act === "task_get") {
-      return simple(sw?.tasks[0]?.title || field(item, "title", "taskId", "id")) || act;
-    }
-    if (act === "task_list") {
-      return sw?.tasks.length ? `${sw.tasks.length} ${t("timeline.detail.swarmTasks")}` : t("timeline.detail.swarmNoTasks");
-    }
+    if (act === "task_create" || act === "task_update" || act === "task_get") return simpleLine(sw?.tasks[0]?.title || field(item, "title", "taskId", "id")) || act;
+    if (act === "task_list") return sw?.tasks.length ? `${sw.tasks.length} ${t("timeline.detail.swarmTasks")}` : t("timeline.detail.swarmNoTasks");
     if (act === "pause" && sw?.minutes) return `${act} · ${sw.minutes}m`;
-    return simple(sw?.text || field(item, "reason", "name")) || act;
+    return simpleLine(sw?.text || field(item, "reason", "name")) || act;
   }
   if (kind === "kanban") {
     const kanban = structured?.kanban;
     const actLabel = kanbanActionLabel(kanban?.action || field(item, "action") || "get_board");
-    const target = simple(kanban?.target || "");
+    const target = simpleLine(kanban?.target || "");
     return target ? `${actLabel} · ${target}` : actLabel;
   }
   if (kind === "clock") return field(structuredOutput(output), "currentTimeUtc", "now_utc") || "";
   if (kind === "sleep") {
     const seconds = numberField(item, "seconds");
-    const reason = simple(field(item, "reason"));
+    const reason = simpleLine(field(item, "reason"));
     if (reason && seconds !== undefined) return `${reason} (${seconds}s)`;
-    if (reason) return reason;
-    return seconds !== undefined ? `${seconds}s` : "";
+    return reason || (seconds !== undefined ? `${seconds}s` : "");
   }
   if (kind === "checkpoint") {
     const out = structuredOutput(output);
-    const goal = simple(field(item, "goal") || field(record(out?.checkpoint), "goal"));
-    const action = field(item, "action") || field(out, "action");
-    return goal || action || "";
+    return simpleLine(field(item, "goal") || field(out?.checkpoint, "goal")) || field(item, "action") || field(out, "action") || "";
   }
-  if (kind === "terminal") return simple(displayShellCommand(shell?.command ?? ""));
+  if (kind === "terminal") return simpleLine(displayShellCommand(shell?.command ?? ""));
   if (kind === "edit" || kind === "write" || kind === "delete" || kind === "read") return file || diffs[0]?.path || name;
   if (kind === "web" || kind === "search") {
-    if (isOintCodeIndexName(name)) {
+    if (matchesToolSuffix(name, "oint_code_index")) {
       const action = field(item, "action") || "status";
-      const target = simple(field(item, "query", "pattern", "name", "symbol", "path"));
+      const target = simpleLine(field(item, "query", "pattern", "name", "symbol", "path"));
       if (target) return `${action} · ${target}`;
-      const batchCount =
-        (Array.isArray(item?.symbolIds) ? item.symbolIds.length : 0)
-        + (Array.isArray(item?.names) ? item.names.length : 0)
-        + (Array.isArray(item?.ranges) ? item.ranges.length : 0);
+      const batchCount = arrayLength(item?.symbolIds) + arrayLength(item?.names) + arrayLength(item?.ranges);
       if (action === "batch_symbols" && batchCount > 0) return `${action} · ${batchCount}`;
       const symId = numberField(item, "symbolId");
-      if (symId !== undefined) return `${action} · #${symId}`;
-      return action;
+      return symId !== undefined ? `${action} · #${symId}` : action;
     }
     return search.queries[0] || search.page || search.files[0]?.path || field(item, "pattern", "glob", "regex") || name;
   }
@@ -1323,20 +952,17 @@ function titleFor(kind: ToolKind, name: string, input: unknown, output: unknown,
   if (kind === "agent") {
     if (structured?.delegateList) {
       const { tasks, agents } = structured.delegateList;
-      const parts = [
-        agents.length ? `${agents.length} ${t("timeline.detail.delegateAgents")}` : "",
-        tasks.length ? `${tasks.length} ${t("timeline.detail.delegateTasks")}` : "",
-      ].filter(Boolean);
+      const parts = [agents.length ? `${agents.length} ${t("timeline.detail.delegateAgents")}` : "", tasks.length ? `${tasks.length} ${t("timeline.detail.delegateTasks")}` : ""].filter(Boolean);
       return parts.join(" · ") || t("timeline.tool.delegateList");
     }
-    return simple(agentTask) || field(item, "description", "name") || field(agentMeta, "agentName", "swarmAction") || name;
+    return simpleLine(agentTask) || field(item, "description", "name") || field(agentMeta, "agentName", "swarmAction") || name;
   }
   if (kind === "plan") return "";
   if (kind === "message") {
     const managed = managedTool(name);
     if (managed === "board_post") {
       const channel = field(item, "channel") || field(agentMeta, "channel") || "general";
-      const snippet = simple(field(item, "text", "message") || field(agentMeta, "messagePreview"));
+      const snippet = simpleLine(field(item, "text", "message") || field(agentMeta, "messagePreview"));
       return snippet ? `#${channel} · ${snippet}` : `#${channel}`;
     }
     if (managed === "board_read") {
@@ -1351,15 +977,26 @@ function titleFor(kind: ToolKind, name: string, input: unknown, output: unknown,
   return field(item, "command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url") || name || t("timeline.tool.fallback");
 }
 
+const DENIED_STATUS_VALUES = ["denied", "output-denied", "rejected"];
+const DENIED_TEXT_RE = /(?:approval|permission).{0,24}(?:denied|rejected)|(?:denied|rejected).{0,24}(?:approval|permission)/i;
+const ERROR_STATUS_VALUES = ["error", "failed", "errored", "failure"];
+const STOPPED_STATUS_VALUES = ["cancelled", "canceled", "interrupted", "stopped", "killed"];
+const RUNNING_STATUS_VALUES = new Set(["running", "in_progress", "inprogress"]);
+const PENDING_STATUS_VALUES = new Set(["pending", "queued", "dispatching", "starting"]);
+const COMPLETED_STATUS_VALUES = ["completed", "complete", "success", "succeeded", "done"];
+
 function statusFor(message: Message, output: unknown, shell?: ToolPresentation["shell"]): { status: ToolStatus; label: string } {
-  const native = field(record(output)?.native_task, "status");
+  const fields = record(output);
+  const native = field(fields?.native_task, "status");
   const explicit = (message.toolStatus || native || field(output, "status") || message.turnStatus).toLowerCase();
-  if (["denied", "output-denied", "rejected"].includes(explicit) || /(?:approval|permission).{0,24}(?:denied|rejected)|(?:denied|rejected).{0,24}(?:approval|permission)/i.test(text(output))) return { status: "error", label: t("timeline.status.rejected") };
-  if (message.role === "error" || ["error", "failed", "errored", "failure"].includes(explicit) || record(output)?.isError === true || record(output)?.is_error === true || !!field(output, "error") || (shell?.exitCode !== undefined && shell.exitCode !== 0)) return { status: "error", label: t("timeline.status.toolFailed") };
-  if (["cancelled", "canceled", "interrupted", "stopped", "killed"].includes(explicit)) return { status: "stopped", label: t("timeline.status.toolStopped") };
-  if (["running", "in_progress", "inprogress", "pending", "queued", "dispatching", "starting"].includes(explicit)) return { status: explicit === "running" || explicit === "in_progress" || explicit === "inprogress" ? "running" : "pending", label: explicit === "running" || explicit === "in_progress" || explicit === "inprogress" ? t("timeline.status.toolRunning") : t("timeline.status.toolWaiting") };
-  if (["completed", "complete", "success", "succeeded", "done"].includes(explicit)) return { status: "completed", label: t("timeline.status.completed") };
-  if (shell?.exitCode === 0) return { status: "completed", label: t("timeline.status.completed") };
+  if (DENIED_STATUS_VALUES.includes(explicit) || DENIED_TEXT_RE.test(text(output))) return { status: "error", label: t("timeline.status.rejected") };
+  const exitCode = shell?.exitCode;
+  if (message.role === "error" || ERROR_STATUS_VALUES.includes(explicit) || fields?.isError === true || fields?.is_error === true
+    || !!field(output, "error") || (exitCode !== undefined && exitCode !== 0)) return { status: "error", label: t("timeline.status.toolFailed") };
+  if (STOPPED_STATUS_VALUES.includes(explicit)) return { status: "stopped", label: t("timeline.status.toolStopped") };
+  if (RUNNING_STATUS_VALUES.has(explicit)) return { status: "running", label: t("timeline.status.toolRunning") };
+  if (PENDING_STATUS_VALUES.has(explicit)) return { status: "pending", label: t("timeline.status.toolWaiting") };
+  if (COMPLETED_STATUS_VALUES.includes(explicit) || exitCode === 0) return { status: "completed", label: t("timeline.status.completed") };
   return { status: "pending", label: t("timeline.status.unknown") };
 }
 
@@ -1384,6 +1021,33 @@ export function presentTool(message: Message): ToolPresentation {
   return presentation;
 }
 
+function resolveAgentAction(metaAction: string, activityKind: string, agentOperation: string, item: Fields | undefined, managed: ManagedTool | undefined): ToolAgentPresentation["action"] {
+  if (metaAction === "dispatch" || metaAction === "sent" || metaAction === "received") return metaAction;
+  if (metaAction === "status") return managed === "delegate" ? "received" : "other";
+  if (metaAction === "control" || metaAction === "other") return "other";
+  if (activityKind === "started") return "dispatch";
+  if (activityKind === "interacted") return "sent";
+  if (activityKind === "completed") return "received";
+  if (activityKind) return "other";
+  if (/(?:spawnagent|delegate)$|^(?:agent|task)$/.test(agentOperation) || managed === "swarm" && ["spawn", "respawn"].includes(agentOperation) || agentOperation === "think" && !!field(item, "agent")) return "dispatch";
+  if (/(?:sendmessage|sendinput|followuptask|send)$/.test(agentOperation)) return "sent";
+  if (/(?:subagentresult|waitagent|wait)$/.test(agentOperation) || managed === "delegate" && ["read", "status"].includes(agentOperation)) return "received";
+  return "other";
+}
+
+const SWARM_ACTION_ICONS = new Map<string, IconName>([
+  ["status", "radar"], ["pause", "pause"], ["resume", "play"], ["shutdown", "userMinus"], ["close", "power"],
+]);
+
+function swarmBodyText(agent: ToolAgentPresentation | undefined, fallback: string): string {
+  switch (agent?.action) {
+    case "dispatch": return agent.task;
+    case "received": return agent.result || agent.content;
+    case "sent": return agent.content || agent.task;
+    default: return agent?.result || agent?.content || agent?.task || fallback;
+  }
+}
+
 function createToolPresentation(message: Message): ToolPresentation {
   const toolMeta = parseToolMeta(message.toolMeta);
   const agentMeta = toolMeta?.kind === "agent" ? toolMeta.fields : undefined;
@@ -1406,210 +1070,110 @@ function createToolPresentation(message: Message): ToolPresentation {
     && (request.input === undefined || record(request.input)) ? request.tool : undefined;
   const input = target ? request?.input ?? {} : rawInput;
   if (target) message = { ...message, toolName: target };
-  const shell = shellDetails(message.toolName, input, output);
-  const diffs = editDiffs(message.toolName, input, output);
-  const planResult = planSteps(message.toolName, input, output);
-  const search = searchResults(message.toolName, input, output);
-  const fetch = fetchDetails(message.toolName, input, output);
-  const images = imageResults(output);
-  const item = record(input);
-  const resultFields = record(output);
+  const name = message.toolName, item = record(input), resultFields = record(output);
+  const shell = shellDetails(name, input, output), diffs = editDiffs(name, input, output), planResult = planSteps(name, input, output);
+  const search = searchResults(name, input, output), fetch = fetchDetails(name, input, output), images = imageResults(output);
   const rawPath = field(item, "file_path", "filePath", "path", "file", "image_path", "imagePath") || field(resultFields, "imagePath", "image_path", "path", "file_path");
-  const imagePath = imageExtensions.test(rawPath) && (/image|screenshot|read|view|photo|picture|capture|render|generate/i.test(message.toolName) || /^(?:view_image|read_image|imageview|imagegeneration)$/i.test(message.toolName.replace(/^functions\./, "")))
-    ? rawPath
-    : undefined;
-  const kind = kindFor(message.toolName, input, output, shell, diffs, planResult, search, fetch, images, imagePath, toolMeta);
+  const imagePath = imageExtensions.test(rawPath) && (/image|screenshot|read|view|photo|picture|capture|render|generate/i.test(name) || /^(?:view_image|read_image|imageview|imagegeneration)$/i.test(name.replace(/^functions\./, ""))) ? rawPath : undefined;
+  const kind = kindFor(name, input, output, shell, diffs, planResult, search, fetch, images, imagePath, toolMeta);
   // Retry output contains the original failure. Its text must not override the
   // host's actual pending/running/completed state.
   const status = statusFor(message, kind === "connection" ? undefined : output, shell);
   if (kind === "connection") status.label = retryStateLabel(status.status);
-  const managed = managedTool(message.toolName);
-  const agentValue = managed ? managedOutput(output) : record(resultFields?.tool_use_result) ?? resultFields;
+  const managed = managedTool(name), agentValue = managed ? managedOutput(output) : record(resultFields?.tool_use_result) ?? resultFields;
   const member = record(agentValue?.member) ?? (Array.isArray(agentValue?.members) ? record(agentValue.members[0]) : undefined);
   const agentActivity = field(agentValue, "type") === "subAgentActivity" ? agentValue : field(item, "type") === "subAgentActivity" ? item : undefined;
   const activityKind = field(agentActivity, "kind");
-  const agentOperation = (nonEmptyField(item, "tool", "action") || nonEmptyField(agentValue, "tool", "action") || nonEmptyField(agentMeta, "swarmAction") || message.toolName).replace(/^functions\./i, "").replace(/[_-]/g, "").toLowerCase();
-  const receiverIds = [agentValue?.receiverThreadIds, item?.receiverThreadIds].find((value) => Array.isArray(value) && value.some((id: unknown) => typeof id === "string" && !!id));
+  const agentOperation = (nonEmptyField(item, "tool", "action") || nonEmptyField(agentValue, "tool", "action") || nonEmptyField(agentMeta, "swarmAction") || name).replace(/^functions\./i, "").replace(/[_-]/g, "").toLowerCase();
+  const receiverIds = [...(Array.isArray(agentValue?.receiverThreadIds) ? agentValue.receiverThreadIds : []), ...(Array.isArray(item?.receiverThreadIds) ? item.receiverThreadIds : [])].find((id): id is string => isString(id) && !!id) ?? "";
   const agentStates = record(agentValue?.agentsStates) ?? record(item?.agentsStates);
   const childSessionId = nonEmptyField(agentMeta, "childSessionId")
-    || nonEmptyField(agentValue, "childSessionId", "child_session_id", "sessionId", "agentThreadId", "agentId", "agent_id")
-    || nonEmptyField(member, "id")
-    || nonEmptyField(record(agentValue?.metadata), "sessionID", "sessionId")
+    || nonEmptyField(agentValue, "childSessionId", "child_session_id", "sessionId", "agentThreadId", "agentId", "agent_id") || nonEmptyField(member, "id")
+    || nonEmptyField(agentValue?.metadata, "sessionID", "sessionId")
     || nonEmptyField(item, "childSessionId", "child_session_id", "sessionId", "agentThreadId", "thread_id", "agent_id")
-    || nonEmptyField(record(record(output)?.native_task), "session_id", "sessionId", "thread_id")
-    || (Array.isArray(receiverIds) ? receiverIds.find((id): id is string => typeof id === "string" && !!id) ?? "" : "")
-    || Object.keys(agentStates ?? {})[0] || "";
+    || nonEmptyField(resultFields?.native_task, "session_id", "sessionId", "thread_id") || receiverIds || Object.keys(agentStates ?? {})[0] || "";
   const agentState = record(agentStates?.[childSessionId]);
-  const metaAction = nonEmptyField(agentMeta, "action");
-  const agentAction: ToolAgentPresentation["action"] = metaAction === "dispatch" ? "dispatch"
-    : metaAction === "sent" ? "sent"
-      : metaAction === "received" ? "received"
-        : metaAction === "status" && managed === "delegate" ? "received"
-          : metaAction === "status" || metaAction === "control" || metaAction === "other" ? "other"
-            : activityKind === "started" ? "dispatch" : activityKind === "interacted" ? "sent" : activityKind === "completed" ? "received" : activityKind ? "other"
-              : /(?:spawnagent|delegate)$|^(?:agent|task)$/.test(agentOperation) || managed === "swarm" && ["spawn", "respawn"].includes(agentOperation) || agentOperation === "think" && !!field(item, "agent") ? "dispatch"
-                : /(?:sendmessage|sendinput|followuptask|send)$/.test(agentOperation) ? "sent"
-                  : /(?:subagentresult|waitagent|wait)$/.test(agentOperation) || managed === "delegate" && ["read", "status"].includes(agentOperation) ? "received" : "other";
-  const swarmNames = Array.isArray(item?.names)
-    ? item.names.filter((entry): entry is string => typeof entry === "string" && !!entry.trim()).join(", ")
-    : Array.isArray(agentMeta?.memberNames)
-      ? agentMeta.memberNames.filter((entry): entry is string => typeof entry === "string" && !!entry.trim()).join(", ")
-      : "";
+  const isWake = isSwarmWakeName(name), resolvedAgentAction: ToolAgentPresentation["action"] = isWake ? "received" : resolveAgentAction(nonEmptyField(agentMeta, "action"), activityKind, agentOperation, item, managed);
+  const sending = resolvedAgentAction === "dispatch" || resolvedAgentAction === "sent";
+  const swarmNames = (Array.isArray(item?.names) ? nonBlankStrings(item.names) : Array.isArray(agentMeta?.memberNames) ? nonBlankStrings(agentMeta.memberNames) : []).join(", ");
   const deliveryMode = parseDeliveryMode(agentMeta?.deliveryMode) ?? parseDeliveryMode(agentValue?.deliveryMode);
   const degradedFrom = parseDeliveryMode(agentMeta?.degradedFrom) ?? parseDeliveryMode(agentValue?.degradedFrom);
-  const isAsync = typeof agentMeta?.isAsync === "boolean" ? agentMeta.isAsync : undefined;
-  const swarmAction = nonEmptyField(agentMeta, "swarmAction") || (managed === "swarm" ? nonEmptyField(item, "action") : "") || undefined;
-  const channel = nonEmptyField(agentMeta, "channel") || nonEmptyField(item, "channel") || undefined;
-  const mentions = Array.isArray(agentMeta?.mentions) ? agentMeta.mentions.filter((entry): entry is string => typeof entry === "string" && !!entry.trim()) : undefined;
-  const postCount = numberField(agentMeta, "postCount");
-  const latestSeq = numberField(agentMeta, "latestSeq");
-  const agentSource = nonEmptyField(agentMeta, "source") || undefined;
-  const agentBackend = nonEmptyField(agentMeta, "backend")
-    || nonEmptyField(item, "backend", "cli")
-    || nonEmptyField(agentValue, "backend", "cli")
-    || nonEmptyField(member, "backend")
-    || undefined;
-  const agentMode = nonEmptyField(item, "mode") || undefined;
-  const agentNote = nonEmptyField(agentValue, "note") || undefined;
-  const isWake = isSwarmWakeName(message.toolName);
-  const resolvedAgentAction: ToolAgentPresentation["action"] = isWake ? "received" : agentAction;
-  const agentStatus = (resolvedAgentAction === "received" ? nonEmptyField(agentState, "status") : "")
-    || nonEmptyField(agentValue, "status", "kind") || activityKind;
+  const mentions = nonBlankStrings(agentMeta?.mentions), agentStatus = (resolvedAgentAction === "received" ? nonEmptyField(agentState, "status") : "") || nonEmptyField(agentValue, "status", "kind") || activityKind;
   const agent: ToolAgentPresentation | undefined = kind === "agent" ? {
     action: resolvedAgentAction,
     name: nonEmptyField(item, "agentName", "agent_name", "agentPath", "agent_path", "name", "recipient") || swarmNames || nonEmptyField(agentMeta, "agentName") || nonEmptyField(agentValue, "agentName", "agent_name", "agentPath", "agent_path", "name") || nonEmptyField(member, "name") || nonEmptyField(item, "agent", "subagent_type"),
-    ...(agentBackend ? { backend: agentBackend } : {}),
-    ...(agentMode ? { mode: agentMode } : {}),
-    ...(agentNote ? { note: agentNote } : {}),
-    content: resolvedAgentAction === "dispatch" || resolvedAgentAction === "sent"
+    content: sending
       ? nonEmptyField(item, "brief", "message", "prompt", "content", "task") || nonEmptyField(agentMeta, "messagePreview", "taskPreview") || nonEmptyField(agentActivity, "message", "prompt", "content", "task") || nonEmptyField(agentValue, "message", "prompt", "content", "task")
       : nonEmptyField(agentActivity, "message", "content", "summary") || nonEmptyField(agentValue, "message", "content", "summary") || field(agentState, "message") || nonEmptyField(agentMeta, "resultPreview", "messagePreview") || nonEmptyField(item, "message", "content"),
-    task: nonEmptyField(item, "brief", "task", "prompt") || (resolvedAgentAction === "dispatch" || resolvedAgentAction === "sent" ? nonEmptyField(item, "message", "content") : "") || field(item, "description") || (resolvedAgentAction === "dispatch" ? nonEmptyField(agentMeta, "taskPreview") || nonEmptyField(agentValue, "task", "prompt", "message", "content", "description") : ""),
+    task: nonEmptyField(item, "brief", "task", "prompt") || (sending ? nonEmptyField(item, "message", "content") : "") || field(item, "description") || (resolvedAgentAction === "dispatch" ? nonEmptyField(agentMeta, "taskPreview") || nonEmptyField(agentValue, "task", "prompt", "message", "content", "description") : ""),
     taskId: nonEmptyField(agentMeta, "taskId") || field(agentValue, "taskId", "task_id") || field(item, "taskId", "task_id"),
-    requestId: nonEmptyField(agentMeta, "requestId") || field(item, "requestId", "request_id"),
-    childSessionId,
-    status: agentStatus,
-    result: nonEmptyField(agentValue, "result", "message", "content") || field(agentState, "message") || nonEmptyField(agentMeta, "resultPreview") || (resolvedAgentAction === "dispatch" && !managed && typeof output === "string" && !/^\s*[\[{]/.test(output) ? output.trim() : ""),
-    ...(agentSource ? { source: agentSource } : {}),
-    ...(deliveryMode ? { deliveryMode } : {}),
-    ...(degradedFrom ? { degradedFrom } : {}),
-    ...(isAsync !== undefined ? { isAsync } : {}),
-    ...(channel ? { channel } : {}),
-    ...(mentions?.length ? { mentions } : {}),
-    ...(postCount !== undefined ? { postCount } : {}),
-    ...(latestSeq !== undefined ? { latestSeq } : {}),
-    ...(swarmAction ? { swarmAction } : {}),
+    requestId: nonEmptyField(agentMeta, "requestId") || field(item, "requestId", "request_id"), childSessionId, status: agentStatus,
+    result: nonEmptyField(agentValue, "result", "message", "content") || field(agentState, "message") || nonEmptyField(agentMeta, "resultPreview") || (resolvedAgentAction === "dispatch" && !managed && typeof output === "string" && !JSON_BODY_RE.test(output) ? output.trim() : ""),
+    ...truthyProps({
+      backend: nonEmptyField(agentMeta, "backend") || nonEmptyField(item, "backend", "cli") || nonEmptyField(agentValue, "backend", "cli") || nonEmptyField(member, "backend"),
+      mode: nonEmptyField(item, "mode"), note: nonEmptyField(agentValue, "note"), source: nonEmptyField(agentMeta, "source"), deliveryMode, degradedFrom,
+      channel: nonEmptyField(agentMeta, "channel") || nonEmptyField(item, "channel"), swarmAction: nonEmptyField(agentMeta, "swarmAction") || (managed === "swarm" ? nonEmptyField(item, "action") : ""),
+    }),
+    ...definedProps({ isAsync: boolField(agentMeta, "isAsync"), postCount: numberField(agentMeta, "postCount"), latestSeq: numberField(agentMeta, "latestSeq") }),
+    ...(mentions.length ? { mentions } : {}),
   } : undefined;
-  const capabilities = kind === "capabilities" ? capabilitiesDetails(output) : undefined;
-  const delegateList = managed === "delegate" && agentOperation === "list" ? delegateListDetails(output) : undefined;
-  const swarm = managed === "swarm" ? swarmDetails(input, output, agentMeta) : undefined;
-  const board = managed === "board_post"
-    ? boardDetails("post", input, output, agentMeta)
-    : managed === "board_read"
-      ? boardDetails("read", input, output, agentMeta)
-      : isWake
-        ? boardDetails("wake", input, output, agentMeta)
-        : undefined;
-  const kanban = kind === "kanban" ? kanbanDetails(input, output) : undefined;
-  const isMetadataJson = ["subAgentActivity", "collabAgentToolCall"].includes(field(agentValue, "type"))
-    || ["subAgentActivity", "collabAgentToolCall"].includes(field(item, "type"));
-  const nativeAgentOutput = !!managed && kind === "agent"
-    || isMetadataJson && (typeof output !== "string" || /^\s*[\[{]/.test(output))
-    || kind === "agent" && message.textTruncated && /^\s*[\[{]/.test(message.text);
+  const capabilities = kind === "capabilities" ? capabilitiesDetails(output) : undefined, delegateList = managed === "delegate" && agentOperation === "list" ? delegateListDetails(output) : undefined;
+  const swarm = managed === "swarm" ? swarmDetails(input, output, agentMeta) : undefined, kanban = kind === "kanban" ? kanbanDetails(input, output) : undefined;
+  const boardMode = managed === "board_post" ? "post" : managed === "board_read" ? "read" : isWake ? "wake" : undefined;
+  const board = boardMode ? boardDetails(boardMode, input, output, agentMeta) : undefined;
+  const isMetadataJson = isAgentMetadataType(agentValue) || isAgentMetadataType(item);
+  const nativeAgentOutput = !!managed && kind === "agent" || isMetadataJson && (typeof output !== "string" || JSON_BODY_RE.test(output)) || kind === "agent" && message.textTruncated && JSON_BODY_RE.test(message.text);
   const boardReadText = managed === "board_read" && Array.isArray(agentValue?.posts)
-    ? agentValue.posts
-      .map((entry) => {
-        const post = record(entry);
-        if (!post) return "";
-        const seq = numberField(post, "seq");
-        const author = field(post, "authorName", "author");
-        const body = field(post, "text", "message");
-        return [seq !== undefined ? `#${seq}` : "", author ? `[${author}]` : "", body].filter(Boolean).join(" ");
-      })
-      .filter(Boolean)
-      .join("\n")
-    : "";
+    ? agentValue.posts.map((entry) => {
+      const post = record(entry);
+      if (!post) return "";
+      const seq = numberField(post, "seq"), author = field(post, "authorName", "author");
+      return [seq !== undefined ? `#${seq}` : "", author ? `[${author}]` : "", field(post, "text", "message")].filter(Boolean).join(" ");
+    }).filter(Boolean).join("\n") : "";
   const rawFallbackOutput = !isMetadataJson && !message.textTruncated ? outputBody(output) : "";
-  const outputText = nativeAgentOutput
-    ? agent?.action === "dispatch"
-      ? agent.task
-      : agent?.action === "received"
-        ? agent.result || agent.content
-        : agent?.action === "sent"
-          ? agent.content || agent.task
-          : agent?.result || agent?.content || agent?.task || (managed ? rawFallbackOutput : "")
-    : managed === "board_post"
-      ? nonEmptyField(item, "text", "message") || nonEmptyField(agentMeta, "messagePreview") || outputBody(output)
-      : managed === "board_read" && boardReadText
-        ? boardReadText
-        : kind === "swarm" && swarm?.text
-          ? swarm.text
-          : outputBody(output);
-  const isCodeIndex = isOintCodeIndexName(message.toolName);
-  const codeIndex: ToolCodeIndexPresentation | undefined = isCodeIndex
-    ? {
-      action: field(item, "action") || "status",
-      ...(field(item, "query", "pattern", "name", "symbol", "path") ? { target: field(item, "query", "pattern", "name", "symbol", "path") } : {}),
-      output: outputText,
-    }
-    : undefined;
-  const clock = kind === "clock" ? clockDetails(output) : undefined;
-  const sleep = kind === "sleep" ? sleepDetails(input, output, status.status) : undefined;
-  const checkpoint = kind === "checkpoint" ? checkpointDetails(input, output) : undefined;
-  const readMeta = kind === "read" ? readMetaDetails(input) : undefined;
-  const title = titleFor(kind, message.toolName, input, output, shell, diffs, search, fetch, agent?.task ?? "", rawPath, status.status, agentMeta, { capabilities, delegateList, swarm, kanban });
-  const additions = diffs.reduce((sum, value) => sum + value.additions, 0);
-  const deletions = diffs.reduce((sum, value) => sum + value.deletions, 0);
-  const planExplanation = planResult?.explanation ?? "";
-  const completed = planResult?.steps.filter((step) => step.status === "completed").length ?? 0;
+  const outputText = nativeAgentOutput ? swarmBodyText(agent, managed ? rawFallbackOutput : "")
+    : managed === "board_post" ? nonEmptyField(item, "text", "message") || nonEmptyField(agentMeta, "messagePreview") || outputBody(output)
+      : managed === "board_read" && boardReadText ? boardReadText : kind === "swarm" && swarm?.text ? swarm.text : outputBody(output);
+  const isCodeIndex = matchesToolSuffix(name, "oint_code_index"), codeIndexTarget = field(item, "query", "pattern", "name", "symbol", "path");
+  const codeIndex: ToolCodeIndexPresentation | undefined = isCodeIndex ? { action: field(item, "action") || "status", ...truthyProps({ target: codeIndexTarget }), output: outputText } : undefined;
+  const clock = kind === "clock" ? clockDetails(output) : undefined, sleep = kind === "sleep" ? sleepDetails(input, output, status.status) : undefined;
+  const checkpoint = kind === "checkpoint" ? checkpointDetails(input, output) : undefined, readMeta = kind === "read" ? readMetaDetails(input) : undefined;
+  const title = titleFor(kind, name, input, output, shell, diffs, search, fetch, agent?.task ?? "", rawPath, status.status, agentMeta, { capabilities, delegateList, swarm, kanban });
+  const additions = diffs.reduce((sum, value) => sum + value.additions, 0), deletions = diffs.reduce((sum, value) => sum + value.deletions, 0);
+  const planExplanation = planResult?.explanation ?? "", completed = planResult?.steps.filter((step) => step.status === "completed").length ?? 0;
   const counts = additions + deletions ? "+" + additions + " / −" + deletions : planResult ? completed + "/" + planResult.steps.length : shell?.exitCode !== undefined ? t("timeline.exitCodeSubtitle", { code: shell.exitCode }) : "";
-  const loweredName = message.toolName.toLowerCase().replace(/^functions\./, "");
-  const isGlobSearch = kind === "search" && /^(?:glob|find|file_search|search_files)$/.test(loweredName);
-  const swarmIcon: IconName | undefined = kind === "swarm"
-    ? swarm?.action === "status" ? "radar"
-      : swarm?.action === "pause" ? "pause"
-        : swarm?.action === "resume" ? "play"
-          : swarm?.action === "shutdown" ? "userMinus"
-            : swarm?.action === "close" ? "power"
-              : swarm?.action?.startsWith("task") ? "listChecks"
-                : "usersRound"
-    : undefined;
-  const resolvedIcon: IconName = isCodeIndex ? "inspectorIndex"
-    : isGlobSearch ? "folderSearch"
-      : isWake ? "bell"
-        : managed === "board_post" ? "megaphone"
-          : managed === "board_read" ? "inbox"
-            : delegateList ? "listChecks"
-              : swarmIcon ?? (kind === "agent" && agent?.action === "sent" ? "send" : kind === "agent" && agent?.action === "received" ? "mail" : icons[kind]);
+  const isGlobSearch = kind === "search" && /^(?:glob|find|file_search|search_files)$/.test(lowerToolName(name)), swarmAction = swarm?.action ?? "";
+  const swarmIcon: IconName | undefined = kind === "swarm" ? swarmAction ? SWARM_ACTION_ICONS.get(swarmAction) ?? (swarmAction.startsWith("task") ? "listChecks" : "usersRound") : "usersRound" : undefined;
+  const iconOverrides: [boolean, IconName][] = [
+    [isCodeIndex, "inspectorIndex"], [isGlobSearch, "folderSearch"], [isWake, "bell"], [managed === "board_post", "megaphone"], [managed === "board_read", "inbox"], [!!delegateList, "listChecks"],
+  ];
+  const resolvedIcon = iconOverrides.find(([match]) => match)?.[1] ?? swarmIcon ?? (kind === "agent" && agent?.action === "sent" ? "send" : kind === "agent" && agent?.action === "received" ? "mail" : icons[kind]);
   const baseLabel = isCodeIndex ? t("timeline.tool.codeIndex") : t(labels[kind]);
-  const resolvedLabel = isCodeIndex ? t("timeline.tool.codeIndex")
-    : isWake ? t("timeline.tool.swarmWake")
-      : managed === "board_post" ? t("timeline.tool.boardPost")
-        : managed === "board_read" ? t("timeline.tool.boardRead")
-          : delegateList ? t("timeline.tool.delegateList")
-            : kind === "swarm" && swarm?.action === "status" ? t("timeline.tool.swarmStatus")
-              : kind === "swarm" && swarm?.action?.startsWith("task") ? t("timeline.tool.swarmTasks")
-                : t(labels[kind]);
-  return { kind, icon: resolvedIcon, title, label: baseLabel, displayLabel: resolvedLabel, status: status.status, statusLabel: status.label, ...(counts ? { subtitle: counts } : {}), ...(diffs.length ? { additions, deletions } : {}), input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}), planExplanation, queries: search.queries, ...(search.page ? { page: search.page } : {}), results: search.results, files: search.files, warnings: search.warnings, note: search.note, ...(search.deferred || fetch?.deferred ? { deferred: true } : {}), ...(fetch ? { fetch } : {}), ...(clock ? { clock } : {}), ...(sleep ? { sleep } : {}), ...(checkpoint ? { checkpoint } : {}), ...(readMeta ? { readMeta } : {}), ...(compaction ? { compaction } : {}), ...(capabilities ? { capabilities } : {}), ...(delegateList ? { delegateList } : {}), ...(swarm ? { swarm } : {}), ...(board ? { board } : {}), ...(kanban ? { kanban } : {}), ...(codeIndex ? { codeIndex } : {}), images, ...(imagePath ? { imagePath } : {}), ...(agent ? { agent } : {}) };
+  const labelOverrides: [boolean, TranslationKey][] = [
+    [isCodeIndex, "timeline.tool.codeIndex"], [isWake, "timeline.tool.swarmWake"], [managed === "board_post", "timeline.tool.boardPost"], [managed === "board_read", "timeline.tool.boardRead"],
+    [!!delegateList, "timeline.tool.delegateList"], [kind === "swarm" && swarm?.action === "status", "timeline.tool.swarmStatus"], [kind === "swarm" && !!swarm?.action?.startsWith("task"), "timeline.tool.swarmTasks"],
+  ];
+  const overrideLabel = labelOverrides.find(([match]) => match)?.[1], resolvedLabel = overrideLabel ? t(overrideLabel) : baseLabel;
+  return {
+    kind, icon: resolvedIcon, title, label: baseLabel, displayLabel: resolvedLabel, status: status.status, statusLabel: status.label, images,
+    ...truthyProps({ subtitle: counts, page: search.page, imagePath }), ...(diffs.length ? { additions, deletions } : {}),
+    input, output, outputText, shell, diffs, ...(planResult ? { plan: planResult.steps } : {}),
+    planExplanation, queries: search.queries, results: search.results, files: search.files, warnings: search.warnings, note: search.note,
+    ...(search.deferred || fetch?.deferred ? { deferred: true } : {}),
+    ...definedProps({ fetch, clock, sleep, checkpoint, readMeta, compaction, capabilities, delegateList, swarm, board, kanban, codeIndex, agent }),
+  };
 }
 
 export function relativeProjectPath(projectRoot: string, target: string): string | null {
   if (!projectRoot || !target || /[\u0000-\u001f\u007f]/.test(projectRoot + target)) return null;
   const normalize = (path: string) => {
-    const slashes = path.replace(/\\/g, "/");
-    const trimmed = slashes.replace(/\/+$/, "");
+    const slashes = path.replace(/\\/g, "/"), trimmed = slashes.replace(/\/+$/, "");
     return trimmed || (slashes.startsWith("/") ? "/" : slashes);
   };
-  const root = normalize(projectRoot);
-  const value = normalize(target);
-  const absolute = (path: string) => path.startsWith("/") || /^[a-z]:\//i.test(path) || path.startsWith("//");
-  if (/^[a-z]:[^/]/i.test(value)) return null;
-  const parts = value.split("/");
-  if (parts.some((part) => part === "..")) return null;
-  if (!absolute(value)) return parts.filter((part) => part && part !== ".").join("/") || null;
-  const windows = /^[a-z]:\//i.test(root) || root.startsWith("//");
-  const prefix = root.endsWith("/") ? root : root + "/";
-  const prefixComparable = windows ? prefix.toLowerCase() : prefix;
-  const valueComparable = windows ? value.toLowerCase() : value;
-  return valueComparable.startsWith(prefixComparable) ? value.slice(prefix.length) || null : null;
+  const root = normalize(projectRoot), value = normalize(target), parts = value.split("/");
+  if (/^[a-z]:[^/]/i.test(value) || parts.includes("..")) return null;
+  if (!value.startsWith("/") && !/^[a-z]:\//i.test(value) && !value.startsWith("//")) return parts.filter((part) => part && part !== ".").join("/") || null;
+  const windows = /^[a-z]:\//i.test(root) || root.startsWith("//"), prefix = root.endsWith("/") ? root : root + "/";
+  const comparable = (text: string) => windows ? text.toLowerCase() : text;
+  return comparable(value).startsWith(comparable(prefix)) ? value.slice(prefix.length) || null : null;
 }

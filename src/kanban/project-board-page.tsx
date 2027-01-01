@@ -1,14 +1,15 @@
-import { batch, cleanup, computed, effect, resource, Scroll, signal, Text, untracked, View, type KeyEvent } from "nsh";
-import { Button, Menu, TitleBar } from "nsh/base";
+import { batch, cleanup, computed, effect, List, resource, Scroll, signal, Text, untracked, View, type KeyEvent } from "nsh";
+import { Button, Menu, Select, TitleBar } from "nsh/base";
 import { SideConversation } from "../conversation/side-conversation";
 import { ConversationFiles } from "../conversation/timeline/markdown-view";
 import { ActionMenuItem } from "../design/action-menu";
-import { FOCUS, IconButton, MENU, OUTLINE_BUTTON, ROW } from "../design/controls";
+import { FOCUS, IconButton, MENU, MENU_ITEM, OUTLINE_BUTTON, ROW } from "../design/controls";
 import { Hint } from "../design/hint";
 import { Icon, ProjectIcon } from "../design/icons";
 import { ModalDialog } from "../design/modal-dialog";
 import { StatusDot } from "../design/status-dot";
 import { t } from "../i18n";
+import { reuseRows, sameItems, sameRecord } from "../records";
 import { createInspector } from "../inspector/controller";
 import { InspectorEmptyState } from "../inspector/empty-state";
 import { FilesSurface } from "../inspector/files-surface";
@@ -18,7 +19,7 @@ import {
   gitInitRepository, openBoardConversation, openProjectFolder, projectBoard, projectBoardAction,
   type AgentCatalog, type BoardAction, type Project, type ProjectBoard, type Session,
 } from "../workbench";
-import { activeRun, completionLabel, ProjectBoardDetail } from "./project-board-detail";
+import { activeRun, completionLabel, ProjectBoardDetail, ProjectTaskDialog } from "./project-board-detail";
 import { ProjectBoardView } from "./project-board-view";
 
 const PANEL_CHOICES = ["chat", "task", "git", "files"] as const;
@@ -34,7 +35,6 @@ interface BoardOptions {
   catalog(): AgentCatalog;
   projectId(): string;
   selectProject(id: string): void;
-  revision(): number | string;
   watchProjectBoard(projectId: () => string | undefined, listener: (stamp: import("../workbench").ChangeStamp) => void): () => void;
   onWillTogglePanel?(open: boolean): void;
   onAddProject?(): void;
@@ -54,6 +54,9 @@ export function createProjectBoardPage(options: BoardOptions) {
   const panelView = signal<PanelSurface | "menu">("menu");
   const taskId = signal("");
   const task = computed(() => board()?.tasks.find((item) => item.id === taskId()));
+  // Keep the original edit baseline outside the live card and inspector. A
+  // refresh can replace either while the user is still composing a patch.
+  const editing = signal<ReturnType<typeof task>>();
   const chat = signal<ChatTarget>();
   const renderedSession = signal<{ target: ChatTarget; id: string }>();
   const panelVisible = () => options.active() && panelOpen();
@@ -96,7 +99,7 @@ export function createProjectBoardPage(options: BoardOptions) {
   });
   const back = () => showPanel(panelView() === "task" && chat()?.taskId ? "task" : "menu");
   const onKeyDown = (event: KeyEvent) => {
-    if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && !confirmation()) closePanel();
+    if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && !confirmation() && !editing()) closePanel();
   };
   const clearSelection = () => {
     request++;
@@ -104,6 +107,7 @@ export function createProjectBoardPage(options: BoardOptions) {
     panelView.set("menu");
     chat.set(undefined);
     taskId.set("");
+    editing.set(undefined);
     taskScope.set(false);
     loaded.set(undefined);
     loadError.set("");
@@ -118,16 +122,40 @@ export function createProjectBoardPage(options: BoardOptions) {
       options.selectProject(id);
     });
   };
-  const refresh = async () => {
-    const id = projectId();
-    if (!id) return;
-    const token = ++request;
-    try {
-      const result = await projectBoard(id);
-      if (token === request && projectId() === id) batch(() => { loaded.set(result); loadError.set(""); });
-    } catch (reason) {
-      if (token === request && projectId() === id) loadError.set(message(reason));
+  const accept = (result: ProjectBoard) => batch(() => {
+    const previous = untracked(board);
+    if (previous?.projectId === result.projectId) {
+      result.lanes = reuseRows(previous.lanes, result.lanes, (lane) => lane.id);
+      result.tasks = reuseRows(previous.tasks, result.tasks, (task) => task.id, (saved, next) => {
+        if (sameItems(saved.tags, next.tags)) next.tags = saved.tags;
+        next.activities = reuseRows(saved.activities, next.activities, (entry) => entry.id);
+        return sameRecord(saved, next);
+      });
     }
+    if (!previous || !sameRecord(previous, result)) loaded.set(result);
+    if (editing() && !task()) editing.set(undefined);
+    loadError.set("");
+  });
+  let reading = false;
+  let pending = false;
+  const refresh = async () => {
+    pending = true;
+    if (reading) return;
+    reading = true;
+    try {
+      while (pending && !disposed && options.active()) {
+        pending = false;
+        const id = projectId();
+        if (!id) break;
+        const token = ++request;
+        try {
+          const result = await projectBoard(id);
+          if (!disposed && token === request && projectId() === id) accept(result);
+        } catch (reason) {
+          if (!disposed && token === request && projectId() === id) loadError.set(message(reason));
+        }
+      }
+    } finally { reading = false; }
   };
   effect(() => options.watchProjectBoard(projectId, () => {
     if (options.active()) void refresh();
@@ -158,7 +186,8 @@ export function createProjectBoardPage(options: BoardOptions) {
     const result = await projectBoardAction(id, input);
     if (!disposed && id === projectId()) {
       request++;
-      batch(() => { loaded.set(result); loadError.set(""); });
+      accept(result);
+      if (reading) pending = true;
     }
     return result;
   };
@@ -167,7 +196,7 @@ export function createProjectBoardPage(options: BoardOptions) {
     const current = board();
     const selected = current?.tasks.find((item) => item.id === input.taskId);
     if (!current || !selected) throw new Error(t("boardPage.noTask"));
-    if (activeRun(selected.runStatus)) throw new Error(t("boardPage.waitOrStop"));
+    if (selected.verification || activeRun(selected.runStatus)) throw new Error(t("boardPage.waitOrStop"));
     if (selected.runStatus === "merging") throw new Error(t("boardPage.merging"));
     return new Promise<ProjectBoard>((resolve) => {
       confirmation.set({
@@ -241,7 +270,7 @@ export function createProjectBoardPage(options: BoardOptions) {
   };
   return {
     ...options, project, selectProject, board, boardAgent, loadError, refresh, task, taskScope, worktree, scope, chatProject,
-    viewedTaskId, viewedSessionId, renderedSession,
+    viewedTaskId, viewedSessionId, renderedSession, editing,
     panelOpen, panelView, togglePanel, closePanel, openSurface, back, onKeyDown, openTask, openChat, startChat, chat, onAction, onInitGit, deleteTask, confirmation,
   };
 }
@@ -272,16 +301,19 @@ function ProjectPicker(props: { page: Page }) {
   return <Scroll testID="project-board-picker" class="min-h-0 flex-1" contentClass="grow items-center justify-center p-6">
     <View class="w-full max-w-[420px] gap-2">
       <Text role="header" class="mb-2 px-2 text-base font-semibold">{t("boardPage.choose")}</Text>
-      <Each of={page.projects()} key={(item) => item.id}>
-        {(item) => <Button testID={`project-board-pick-${item().id}`} class={ROW + " gap-3 py-2"} onPress={() => page.selectProject(item().id)}>
+      <List each={page.projects()} keyExtractor={(project) => project.id} viewport="parent" estimatedItemSize={54} contentClass="gap-2">
+        {(row) => <Each of={[row().id]}>{() => {
+          const item = () => row();
+          return <Button testID={`project-board-pick-${item().id}`} class={ROW + " gap-3 py-2"} onPress={() => page.selectProject(item().id)}>
           <ProjectIcon icon={item().icon} projectId={item().id} name={item().name} size={26} />
           <View class="min-w-0 flex-1 gap-1">
             <Text class="truncate text-[13px] font-medium">{item().name}</Text>
             <Text class="truncate text-xs text-muted-foreground">{item().path}</Text>
           </View>
           <Icon name="chevronRight" size={14} class="text-muted-foreground" />
-        </Button>}
-      </Each>
+        </Button>;
+        }}</Each>}
+      </List>
       {!page.projects().length && <Text class="px-2 text-xs text-muted-foreground">{t("boardPage.noProjects")}</Text>}
       {page.onAddProject && <Button testID="project-board-add-project" class={ROW + " text-muted-foreground"} onPress={page.onAddProject}>
         <Icon name="folderPlus" size={16} /><Text>{t("workspace.empty.addProject")}</Text>
@@ -292,21 +324,23 @@ function ProjectPicker(props: { page: Page }) {
 
 export function ProjectBoardPage(props: { page: Page; sidebarOpen: boolean; showSidebar(): void }) {
   const page = props.page;
+  const projectOptions = computed(() => page.projects().map((project) => ({ value: project.id, title: project.name })));
   return <View testID="project-board-page" onKeyDown={page.onKeyDown} class={page.active() ? "min-h-0 min-w-0 flex-1 bg-background" : "hidden"}>
     <TitleBar testID="project-board-toolbar" class="h-11 shrink-0">
       <View class="min-h-0 min-w-0 flex-1 flex-row items-center gap-2 px-2">
       {page.active() && !props.sidebarOpen && <IconButton testID="toggle-sidebar" icon="panelLeftOpen" label={t("workspace.header.expandSidebar")} onPress={props.showSidebar} />}
       <If when={page.project()} else={<Text role="header" class="px-2 text-sm font-semibold">{t("boardPage.title")}</Text>}>
-        {(current) => <Menu presentation="popover" placement="bottom" align="start" offset={6} popupClass={MENU}
-          trigger={<Button testID="project-board-selector" class={ROW + " min-w-0 max-w-[240px] " + FOCUS} accessibilityLabel={t("boardPage.choose")}>
+        {(current) => <Select testID="project-board-selector" presentation="popover" placement="bottom" align="start" offset={6} popupClass={MENU}
+          items={projectOptions()} value={current().id} itemClass={MENU_ITEM} listClass="max-h-80" accessibilityLabel={t("boardPage.choose")}
+          onChange={({ value }) => { if (value) page.selectProject(value); }}
+          renderItem={(item) => <View testID={`project-board-option-${item.value}`} class="min-w-0 flex-1 flex-row items-center gap-2.5" tooltip={<Hint text={page.projects()[item.index]?.path} />}>
+            <Icon name="folder" size={15} /><Text class="min-w-0 flex-1 truncate">{item.title}</Text>
+          </View>}
+          trigger={<View class={ROW + " min-w-0 max-w-[240px] " + FOCUS}>
             <ProjectIcon icon={current().icon} name={current().name} projectId={current().id} size={17} />
             <Text class="min-w-0 flex-1 truncate text-[13px] font-medium">{current().name}</Text>
             <Icon name="chevronDown" size={13} class="text-muted-foreground" />
-          </Button>}>
-          <Each of={page.projects()} key={(item) => item.id}>{(item) => <ActionMenuItem testID={`project-board-option-${item().id}`}
-            presentation={{ label: item().name, icon: "folder", checked: item().id === current().id, radio: true }}
-            tooltip={item().path} onSelect={() => page.selectProject(item().id)} />}</Each>
-        </Menu>}
+          </View>} />}
       </If>
       <View class="min-w-0 flex-1" />
       {page.project() && <IconButton testID="project-board-toggle-inspector"
@@ -327,6 +361,8 @@ export function ProjectBoardPage(props: { page: Page; sidebarOpen: boolean; show
       </Each>
     </>}
     <If when={page.confirmation()}>{(dialog) => <BoardConfirmation page={page} dialog={dialog()} />}</If>
+    <If when={page.editing()}>{(initial) => <ProjectTaskDialog board={page.board()!} task={initial()} catalog={page.catalog()}
+      statusId={initial().statusId} open={() => true} onAction={page.onAction} onClose={() => page.editing.set(undefined)} />}</If>
   </View>;
 }
 
@@ -357,6 +393,7 @@ function BoardConversation(props: { page: Page; target: ChatTarget }) {
     </Button>}
   </InspectorEmptyState>}>
     {(current) => <SideConversation session={current()} catalog={page.catalog()} project={page.chatProject()} onEscape={page.closePanel}
+      readOnly={!!target.taskId && !!page.task()?.verification}
       onOpenFiles={() => page.openSurface("files")} onOpenGit={() => page.openSurface("git")} />}
   </If>;
 }
@@ -441,8 +478,8 @@ export function ProjectBoardPanel(props: { page: Page; chatNotice?: SessionNotic
       : page.chat() ? <ConversationFiles.Provider value={conversationFiles}>
         <Each of={[page.chat()!]}>{(target) => <BoardConversation page={page} target={target()} />}</Each>
       </ConversationFiles.Provider>
-      : <If when={page.task()}>{(task) => <ProjectBoardDetail board={page.board()!} task={task()} catalog={page.catalog()}
-        onAction={page.onAction} onInitGit={page.onInitGit} onOpenConversation={() => page.startChat(task().id)} onDeleteTask={page.deleteTask} />}</If>}
+      : <Each of={page.task() ? [page.task()!] : []} key={(task) => task.id}>{(task) => <ProjectBoardDetail board={page.board()!} task={task()} catalog={page.catalog()}
+        onAction={page.onAction} onInitGit={page.onInitGit} onOpenConversation={() => page.startChat(task().id)} onEditTask={() => page.editing.set(task())} onDeleteTask={page.deleteTask} />}</Each>}
     </>}
   </View>;
 }

@@ -6,6 +6,7 @@ use serde_json::Value;
 pub(super) struct Access {
     pub disabled: Vec<String>,
     pub persistent: bool,
+    pub verified_task: bool,
 }
 
 impl Access {
@@ -191,15 +192,38 @@ impl Actor {
         if self.side_parent(session).is_none() {
             disabled.push("oint_parent_context".into());
         }
-        let task_owned = self
+        let task = self
             .store
             .project_board_task_for_session(session)
-            .map_err(|error| error.to_string())?
-            .is_some();
-        if task_owned {
+            .map_err(|error| error.to_string())?;
+        let verified_task = if let Some((project, id)) = &task {
             disabled.extend(["oint_delegate".to_owned(), "oint_swarm".to_owned()]);
+            !self
+                .store
+                .project_board_task(project, id)
+                .map_err(|error| error.to_string())?
+                .verification
+                .is_empty()
+        } else {
+            false
+        };
+        if verified_task {
+            disabled.extend(
+                [
+                    "oint_search",
+                    "oint_fetch",
+                    "oint_skills",
+                    "oint_board_read",
+                    "oint_board_post",
+                    "oint_todo",
+                    "oint_sleep",
+                    "oint_checkpoint",
+                    "oint_clock",
+                ]
+                .map(str::to_owned),
+            );
         }
-        if target.project_id.is_empty() || task_owned {
+        if target.project_id.is_empty() || task.is_some() {
             disabled.push("oint_code_index".into());
         } else {
             let overridden = self.groups.session_cwd(session);
@@ -222,6 +246,7 @@ impl Actor {
         Ok(Access {
             disabled,
             persistent,
+            verified_task,
         })
     }
 }
@@ -238,6 +263,9 @@ pub(super) fn route(
     name: String,
     mut request: Value,
 ) -> Result<Route, String> {
+    if access.verified_task {
+        return Err("自动验收任务仅可使用任务工作区文件工具。".into());
+    }
     if !is_gateway(&name) {
         if !access.enabled(&name) || (name == "oint_checkpoint" && !access.automatic()) {
             return Err(format!("{name} 在当前会话不可用或已关闭。"));
@@ -381,10 +409,7 @@ mod tests {
     use serde_json::json;
 
     fn access() -> Access {
-        Access {
-            disabled: Vec::new(),
-            persistent: false,
-        }
+        Access::default()
     }
 
     #[test]

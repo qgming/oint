@@ -40,6 +40,8 @@
       "urgent": { "en": "Urgent", "zh-CN": "紧急" }
     },
     "run": {
+      "verifying": { "en": "Verifying", "zh-CN": "自动验收中" },
+      "published": { "en": "Delivered to local branch", "zh-CN": "已交付独立分支" },
       "idle": { "en": "Not started", "zh-CN": "未开始" },
       "queued": { "en": "Queued", "zh-CN": "排队中" },
       "running": { "en": "Running", "zh-CN": "执行中" },
@@ -55,6 +57,11 @@
       "completed": { "en": "Completed", "zh-CN": "已完成" }
     },
     "task": {
+      "acceptance": { "en": "Acceptance test", "zh-CN": "验收测试" },
+      "readOnly": { "en": "This run is read-only. Manage it from the task details.", "zh-CN": "自动验收会话仅供查看。请在任务详情中管理运行状态。" },
+      "authorize": { "en": "Authorize test and start", "zh-CN": "授权测试并启动任务" },
+      "noCheck": { "en": "No host test", "zh-CN": "不运行宿主机测试" },
+      "acceptanceHint": { "en": "Starting authorizes the selected project test to run locally with your account, with up to two repairs. Test code can access your account's local resources. Only use trusted projects. Passing changes go to a separate local branch.", "zh-CN": "启动即授权所选项目测试使用当前账户在本机运行，失败最多自动返工两次。测试代码可访问当前账户的本地资源，请仅对可信项目授权。通过后交付至独立本地分支。" },
       "unassigned": { "en": "Unassigned", "zh-CN": "未分配" },
       "new": { "en": "New task", "zh-CN": "新建任务" },
       "edit": { "en": "Edit task", "zh-CN": "编辑任务" },

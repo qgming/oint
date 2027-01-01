@@ -99,14 +99,8 @@ impl Actor {
         if connection.bridge_approvals.contains_key(&request_id) {
             return Err("原生 CLI 重复请求同一权限身份。".into());
         }
-        if let Some(decision) = super::super::policy::automatic(
-            connection.configuration.permission_mode,
-            &connection.cwd,
-            &kind,
-            &title,
-            &input,
-            &[],
-        ) {
+        let decision = connection.permission_decision(&kind, &title, &input, &[]);
+        if let Some(decision) = decision {
             return reply
                 .send(Ok(
                     serde_json::json!({"allow":decision == ApprovalDecision::Allow}),

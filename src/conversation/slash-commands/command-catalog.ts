@@ -1,4 +1,4 @@
-import type { CliCommand, CommandCatalog } from "../../workbench";
+import type { CliCommand, CommandCatalog, SkillView } from "../../workbench";
 import { t } from "../../i18n";
 
 export interface CommandSource {
@@ -39,15 +39,30 @@ export function canExecuteCommand(value: string, context: SlashContext, command:
   return !command.argumentHint.trim() || !!value.slice(context.end).trim();
 }
 
-export function createCommandCatalogCache(
-  loader: (source: CommandSource, refresh: boolean) => Promise<CommandCatalog>,
+// The skill library already returns built-ins first. A managed skill wins over
+// a built-in action or CLI command; never rewrite a native CLI's insert text.
+export function slashCatalog(cli: CommandCatalog, skills: readonly Pick<SkillView, "name" | "description" | "enabled">[]): CommandCatalog {
+  const commands: CliCommand[] = skills.filter((skill) => skill.enabled).map(({ name, description }) => ({
+    name, description, argumentHint: "", insertText: `/${name}`, source: "oint-skill",
+  }));
+  const reserved = new Set(commands.map((command) => command.name.toLowerCase()));
+  if (!reserved.has("swarm")) {
+    commands.push({ name: "swarm", description: t("conversation.slash.swarm"), argumentHint: "<task>", insertText: "/swarm", source: "oint" });
+    reserved.add("swarm");
+  }
+  for (const command of cli.commands) if (!reserved.has(command.name.toLowerCase())) commands.push(command);
+  return { commands, supported: true, notice: cli.notice };
+}
+
+export function createCommandCatalogCache<T>(
+  loader: (source: CommandSource, refresh: boolean) => Promise<T>,
   now = Date.now,
   limit = 32,
   ttl = 60_000,
 ) {
-  const entries = new Map<string, { catalog: CommandCatalog; updatedAt: number }>();
-  const requests = new Map<string, Promise<CommandCatalog>>();
-  const peek = (source: CommandSource): CommandCatalog | undefined => {
+  const entries = new Map<string, { catalog: T; updatedAt: number }>();
+  const requests = new Map<string, Promise<T>>();
+  const peek = (source: CommandSource): T | undefined => {
     const key = commandSourceKey(source);
     const saved = entries.get(key);
     if (!saved || now() - saved.updatedAt >= ttl) return undefined;
@@ -55,7 +70,7 @@ export function createCommandCatalogCache(
     entries.set(key, saved);
     return saved.catalog;
   };
-  const read = (source: CommandSource, refresh = false): Promise<CommandCatalog> => {
+  const read = (source: CommandSource, refresh = false): Promise<T> => {
     const key = commandSourceKey(source);
     const pending = requests.get(key);
     if (pending) return pending;

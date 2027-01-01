@@ -39,10 +39,6 @@ export interface HistoryGroup {
 }
 
 // Use local calendar boundaries, not 24-hour subtraction (DST changes days).
-export function groupHistory(sessions: readonly Session[], now = Date.now()): HistoryGroup[] {
-  return groupSortedHistory([...sessions].sort(compareSessions), now);
-}
-
 export function groupSortedHistory(sessions: readonly Session[], now = Date.now()): HistoryGroup[] {
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);

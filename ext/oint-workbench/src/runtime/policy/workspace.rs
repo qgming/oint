@@ -103,23 +103,40 @@ pub(super) fn patch_paths<'a>(patch: &'a str, paths: &mut Vec<&'a str>) -> bool 
     paths.len() > before
 }
 
+pub(super) const FILE_PATH_FIELDS: &[&str] = &[
+    "path",
+    "file_path",
+    "filePath",
+    "target_file",
+    "TargetFile",
+    "AbsolutePath",
+    "notebook_path",
+];
+
 pub(super) fn collect_paths<'a>(input: &'a Value, paths: &mut Vec<&'a str>) -> bool {
-    for key in [
-        "path",
-        "file_path",
-        "filePath",
-        "target_file",
-        "TargetFile",
-        "AbsolutePath",
+    for key in FILE_PATH_FIELDS.iter().copied().chain([
         "TargetDirectory",
         "SearchPath",
-        "notebook_path",
+        "directory",
         "cwd",
         "workdir",
-    ] {
+    ]) {
         if let Some(value) = input.get(key) {
             paths.push(value.as_str().unwrap_or_default());
         }
+    }
+    if let Some(values) = input.get("paths") {
+        let Some(values) = values.as_array() else {
+            return false;
+        };
+        if values.len() > 256 {
+            return false;
+        }
+        paths.extend(
+            values
+                .iter()
+                .map(|value| value.as_str().unwrap_or_default()),
+        );
     }
     for key in ["patch", "patchText"] {
         if let Some(patch) = input.get(key)
@@ -139,7 +156,8 @@ pub(super) fn collect_paths<'a>(input: &'a Value, paths: &mut Vec<&'a str>) -> b
     paths.len() <= 256
 }
 
-pub(super) fn routine(root: &Path, command: &str) -> bool {
+/// Worktree-local read-only shell commands; never includes test/build/install.
+pub(super) fn read_only_command(root: &Path, command: &str) -> bool {
     if command.contains([
         '\n', '\r', ';', '&', '|', '<', '>', '\u{60}', '$', '(', ')', '{', '}', '[', ']', '*', '?',
         '!', '\\', '"', '\'',
@@ -162,15 +180,6 @@ pub(super) fn routine(root: &Path, command: &str) -> bool {
                     | "--no-textconv"
             )
         }),
-        [
-            "npm" | "pnpm" | "yarn" | "bun",
-            "test" | "build" | "lint" | "typecheck" | "check",
-        ]
-        | [
-            "npm" | "pnpm" | "yarn" | "bun",
-            "run",
-            "test" | "build" | "lint" | "typecheck" | "check",
-        ] => true,
         ["ls" | "cat" | "head" | "tail" | "wc", args @ ..] => args.iter().all(|arg| {
             if let Some(flags) = arg.strip_prefix('-') {
                 !flags.is_empty() && flags.chars().all(|flag| "alhn".contains(flag))

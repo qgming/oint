@@ -8,6 +8,7 @@ export const TAB_SELECTED = "bg-accent text-accent-foreground";
 export const TAB_UNSELECTED = "text-muted-foreground hover:bg-hover hover:text-foreground focus-within:bg-hover focus-within:text-foreground";
 
 const OVERFLOW_TOLERANCE = 1;
+type RevealAlign = "nearest" | "center";
 
 export function computeTabOverflow(
   currentlyOverflowing: boolean,
@@ -18,9 +19,7 @@ export function computeTabOverflow(
 ): boolean {
   if (viewportWidth <= 0 || contentWidth <= 0) return false;
   const availableWithoutButton = viewportWidth + (viewportHasButton ? buttonFootprint : 0);
-  return currentlyOverflowing
-    ? contentWidth > availableWithoutButton - OVERFLOW_TOLERANCE
-    : contentWidth > availableWithoutButton + OVERFLOW_TOLERANCE;
+  return currentlyOverflowing ? contentWidth > availableWithoutButton - OVERFLOW_TOLERANCE : contentWidth > availableWithoutButton + OVERFLOW_TOLERANCE;
 }
 
 export interface TabOverflowController {
@@ -42,13 +41,7 @@ export function createTabOverflow(options: { buttonFootprint: number; reservedWi
   let viewportHasButton = false;
 
   const update = () => {
-    const next = computeTabOverflow(
-      overflowing(),
-      viewportWidth,
-      contentWidth,
-      options.buttonFootprint,
-      viewportHasButton,
-    );
+    const next = computeTabOverflow(overflowing(), viewportWidth, contentWidth, options.buttonFootprint, viewportHasButton);
     if (next !== overflowing()) overflowing.set(next);
   };
 
@@ -78,9 +71,17 @@ export function createTabOverflow(options: { buttonFootprint: number; reservedWi
 export function createTabReveal(canReveal: () => boolean = () => true) {
   const nodes = new Map<string, ViewRef>();
   const laidOut = new Set<string>();
-  let pending: { id: string; horizontal: "nearest" | "center"; animated: boolean } | null = null;
-  let preferredAlign: "nearest" | "center" = "nearest";
+  let pending: { id: string; horizontal: RevealAlign; animated: boolean } | null = null;
+  let preferredAlign: RevealAlign = "nearest";
   let revealCount = 0;
+
+  const reveal = (id: string, horizontal: RevealAlign = "nearest", animated = true) => {
+    revealCount += 1;
+    if (canReveal() && laidOut.has(id)) {
+      pending = null;
+      nodes.get(id)?.reveal({ horizontal, animated });
+    } else pending = { id, horizontal, animated };
+  };
 
   const flush = (id: string) => {
     if (!pending || pending.id !== id || !canReveal()) return;
@@ -105,33 +106,23 @@ export function createTabReveal(canReveal: () => boolean = () => true) {
       if (width > 0) {
         laidOut.add(id);
         flush(id);
-      } else {
-        laidOut.delete(id);
-      }
+      } else laidOut.delete(id);
     },
-    reveal(id: string, horizontal: "nearest" | "center" = "nearest", animated = true) {
-      revealCount += 1;
-      if (canReveal() && laidOut.has(id)) {
-        pending = null;
-        nodes.get(id)?.reveal({ horizontal, animated });
-      } else {
-        pending = { id, horizontal, animated };
-      }
-    },
-    select(id: string, activate: () => void, horizontal: "nearest" | "center" = "center") {
+    reveal,
+    select(id: string, activate: () => void, horizontal: RevealAlign = "center") {
       preferredAlign = horizontal;
       const before = revealCount;
       activate();
       if (revealCount === before) {
         preferredAlign = "nearest";
-        this.reveal(id, horizontal, true);
+        reveal(id, horizontal, true);
       }
     },
     revealActive(id: string | null | undefined) {
       if (!id) return;
       const align = preferredAlign;
       preferredAlign = "nearest";
-      this.reveal(id, align, true);
+      reveal(id, align, true);
     },
   };
 }

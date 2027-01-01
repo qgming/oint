@@ -22,6 +22,7 @@ export interface ConversationComposerProps {
   compact?: boolean;
   onEscape?(): void;
   readonlyPermission?: boolean;
+  readOnly?: boolean;
   project?: Project;
   page?: SessionPage | null;
   catalog: AgentCatalog;
@@ -59,7 +60,7 @@ const COMPOSER_ICON_BUTTON = COMPOSER_ACTION + " bg-muted-surface text-foregroun
 const COMPOSER_SEND_BUTTON = COMPOSER_ACTION + " bg-primary-fill text-primary-foreground hover:opacity-90 disabled:bg-muted-surface disabled:text-muted-foreground";
 
 export function ConversationComposer(props: ConversationComposerProps) {
-  const disabled = () => props.session.archived || props.sending || props.pickingAttachments;
+  const disabled = () => props.session.archived || props.readOnly || props.sending || props.pickingAttachments;
   const sendDisabled = () => disabled() || props.configuring;
   const hasContent = () => !!props.value.trim() || props.attachments.length > 0;
   const configDisabled = () => disabled() || props.active || props.configuring;
@@ -248,7 +249,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           class={props.compact ? "min-h-12 max-h-32 bg-transparent px-3 pt-2.5 pb-1 text-sm leading-5" : "min-h-14 max-h-64 bg-transparent px-3 pt-3 pb-1.5 text-sm leading-5"}
           accessibilityLabel={t("conversation.composer.inputLabel")}
           placeholder={
-            props.session.archived
+            props.session.archived || props.readOnly
               ? t("conversation.composer.readOnly")
               : props.active
                 ? t("conversation.composer.queuedPlaceholder")
@@ -262,7 +263,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           onFocus={() => inputFocused.set(true)}
           onBlur={() => inputFocused.set(false)}
           onSubmit={submit}
-          readonly={props.session.archived}
+          readonly={props.session.archived || props.readOnly}
         />
         {!!props.error && (
           <Text class="px-3 pb-1.5 text-xs text-destructive" accessibilityLiveRegion="polite">

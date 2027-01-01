@@ -1,12 +1,12 @@
-import { computed, effect, linkedSignal, signal, Text, View } from "nsh";
+import { computed, effect, lifecycle, linkedSignal, signal, Text, View } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { FOCUS } from "../design/controls";
 import { Hint } from "../design/hint";
 import { Icon } from "../design/icons";
 import { t } from "../i18n";
-import { gitOverview, type GitOverview, type Project, type SessionPage } from "../workbench";
+import { gitSource } from "../git-source";
+import type { GitOverview, Project, SessionPage } from "../workbench";
 
-const STATUS_POLL_MS = 2_500;
 const STATUS_BUTTON = "h-7 min-w-0 flex-row items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-hover hover:text-foreground " + FOCUS;
 
 type Usage = Pick<SessionPage,
@@ -105,24 +105,16 @@ export function ComposerWorkspaceStatus(props: {
     return used != null && size != null && size > 0 ? formatted(used / size * 100, "%") : tokenCount(used);
   };
 
+  const laidOut = signal(false);
+  const visibleProject = computed(() => laidOut() && lifecycle() !== "background" ? projectId() : "");
   effect(() => {
-    const id = projectId();
-    if (!id) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function refresh() {
-      let overview: GitOverview | null = null;
-      try { overview = await gitOverview(id); } catch { /* The folder may not be a Git repository. */ }
-      if (!active) return;
-      gitResult.set({ projectId: id, overview });
-      timer = setTimeout(() => { void refresh(); }, STATUS_POLL_MS);
-    }
-    void refresh();
-    return () => { active = false; if (timer != null) clearTimeout(timer); };
+    const id = visibleProject();
+    if (id) return gitSource.subscribe(id, (overview) => gitResult.set({ projectId: id, overview }));
   });
 
   return (
-    <View testID="composer-workspace-status" class="mx-4 min-h-8 min-w-0 flex-row items-center justify-between gap-1 rounded-b-2xl bg-composer-status px-2.5">
+    <View testID="composer-workspace-status" class="mx-4 min-h-8 min-w-0 flex-row items-center justify-between gap-1 rounded-b-2xl bg-composer-status px-2.5"
+      onLayout={({ bounds }) => laidOut.set(bounds.size.width > 0 && bounds.size.height > 0)}>
       <View class="min-w-0 flex-1 flex-row items-center">
         <If when={props.project?.path}>
           <Button testID="composer-project-folder"

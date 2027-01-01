@@ -1,49 +1,25 @@
-import { batch, cleanup, effect, signal, untracked } from "nsh";
-import { backendModels, preferences, setPreference, type AgentCatalog, type ModelCatalog } from "../workbench";
+import { computed, resource, signal } from "nsh";
+import { backendModels, setPreference, uiPreference, type Backend, type ModelCatalog } from "../workbench";
+import { sameRecord } from "../records";
 import { utf8Bytes } from "../utf8";
 
-export interface BackendModelSource {
+interface BackendModelSource {
   projectId: string;
   backend: string;
   model: string;
-  identity?: string;
+  identity: string;
 }
 
-const EMPTY: ModelCatalog = { models: [], defaultModel: "", defaultReasoningEffort: "" };
 const STORAGE_KEY = "oint:model-catalogs:v1";
 const CACHE_LIMIT = 32;
 const CACHE_BYTES_LIMIT = 15 * 1024;
-type CachedCatalog = { catalog: ModelCatalog; createdAt: number; projectId: string; backend: string; identity?: string };
+type CachedCatalog = Omit<BackendModelSource, "model"> & { catalog: ModelCatalog; createdAt: number };
 const cache = new Map<string, CachedCatalog>();
 const requests = new Map<string, { promise: Promise<ModelCatalog>; refresh: boolean }>();
-const prewarmed = new Map<string, { catalog: ModelCatalog; identity: string }>();
 let cacheLoad: Promise<void> | undefined;
 
-export function backendCatalogIdentity(backend: { executablePath: string; configuredPath: string; defaultModel: string; launchMode: string; magpieExecutable: string }) {
+export function backendCatalogIdentity(backend: Backend) {
   return JSON.stringify([backend.executablePath, backend.configuredPath, backend.defaultModel, backend.launchMode, backend.magpieExecutable]);
-}
-
-/** Seeds instant in-memory model catalogs from Rust's prewarmed/disk-cached AgentCatalog. */
-export function seedPrewarmedCatalogs(agentCatalog: AgentCatalog) {
-  for (const backend of agentCatalog.backends) {
-    if (backend.enabled && backend.available && backend.models.length > 0) {
-      prewarmed.set(backend.id, {
-        identity: backendCatalogIdentity(backend),
-        catalog: {
-          models: backend.models,
-          defaultModel: backend.defaultModel,
-          defaultReasoningEffort: backend.defaultReasoningEffort,
-        },
-      });
-    }
-  }
-}
-
-export function prewarmedCatalogFor(backendId: string, identity?: string): ModelCatalog | undefined {
-  const entry = prewarmed.get(backendId);
-  if (!entry) return undefined;
-  if (identity && entry.identity !== identity) return undefined;
-  return entry.catalog;
 }
 
 function sourceKey(source: BackendModelSource) {
@@ -51,77 +27,62 @@ function sourceKey(source: BackendModelSource) {
 }
 
 function loadCache() {
-  if (cacheLoad) return cacheLoad;
-  cacheLoad = preferences().then((saved) => {
-    const entry = saved.find(({ key }) => key === STORAGE_KEY);
-    if (!entry) return;
-    const entries: unknown = JSON.parse(entry.value);
+  return cacheLoad ??= uiPreference(STORAGE_KEY).then((saved) => {
+    if (!saved) return;
+    const entries: unknown = JSON.parse(saved);
     if (!Array.isArray(entries)) return;
-    for (const item of entries) {
-      if (!Array.isArray(item) || typeof item[0] !== "string" || !item[1] || typeof item[1] !== "object") continue;
+    // Stored newest first; Map eviction removes the oldest insertion.
+    for (const item of entries.slice(0, CACHE_LIMIT).reverse()) {
+      if (!Array.isArray(item) || typeof item[0] !== "string" || !item[1]) continue;
       const value = item[1] as CachedCatalog;
-      if (typeof value.projectId === "string" && typeof value.backend === "string" && Number.isFinite(value.createdAt) && value.catalog && Array.isArray(value.catalog.models)) cache.set(item[0], value);
+      if (typeof value.projectId === "string" && typeof value.backend === "string" && Number.isFinite(value.createdAt)
+        && Array.isArray(value.catalog?.models)) cache.set(item[0], value);
     }
   }).catch(() => {});
-  return cacheLoad;
 }
 
+// Keep the newest prefix that fits. Encode each entry once rather than
+// serializing the whole cache again every time an older entry is dropped.
 function persistableEntries() {
-  const entries = [...cache.entries()]
-    .sort((left, right) => right[1].createdAt - left[1].createdAt)
-    .slice(0, CACHE_LIMIT);
-  while (entries.length > 0) {
-    const value = JSON.stringify(entries);
-    if (utf8Bytes(value) <= CACHE_BYTES_LIMIT) return value;
-    if (entries.length > 1) {
-      entries.pop();
-      continue;
+  const entries: string[] = [];
+  let bytes = 2; // []
+  for (const [key, entry] of [...cache].sort((a, b) => b[1].createdAt - a[1].createdAt)) {
+    let catalog = entry.catalog;
+    let encoded = JSON.stringify([key, entry]);
+    while (!entries.length && bytes + utf8Bytes(encoded) > CACHE_BYTES_LIMIT && catalog.models.length) {
+      catalog = { ...catalog, models: catalog.models.slice(0, Math.floor(catalog.models.length / 2)) };
+      encoded = JSON.stringify([key, { ...entry, catalog }]);
     }
-    const [, entry] = entries[0];
-    if (entry.catalog.models.length === 0) break;
-    entries[0] = [entries[0][0], {
-      ...entry,
-      catalog: { ...entry.catalog, models: entry.catalog.models.slice(0, Math.floor(entry.catalog.models.length / 2)) },
-    }];
+    bytes += utf8Bytes(encoded) + (entries.length ? 1 : 0);
+    if (bytes > CACHE_BYTES_LIMIT) break;
+    entries.push(encoded);
   }
-  return "[]";
+  return `[${entries.join(",")}]`;
 }
 
-async function persistCache() {
-  const saved = await setPreference(STORAGE_KEY, persistableEntries());
-  if (!saved) return;
-}
-
-function cachedFor(source: BackendModelSource): CachedCatalog | undefined {
+function cachedFor(source: BackendModelSource): ModelCatalog | undefined {
   const direct = cache.get(sourceKey(source));
-  if (direct) return direct;
+  if (direct) return direct.catalog;
   let matching: CachedCatalog | undefined;
   for (const entry of cache.values()) {
     if (entry.projectId === source.projectId && entry.backend === source.backend && entry.identity === source.identity
       && (!matching || entry.createdAt > matching.createdAt)) matching = entry;
   }
-  if (matching) return matching;
-  const seeded = prewarmedCatalogFor(source.backend, source.identity);
-  if (seeded) {
-    return {
-      catalog: seeded,
-      createdAt: 0,
-      projectId: source.projectId,
-      backend: source.backend,
-      identity: source.identity,
-    };
-  }
-  return undefined;
+  return matching?.catalog;
 }
 
 function read(source: BackendModelSource, refresh: boolean): Promise<ModelCatalog> {
   const key = sourceKey(source);
   const pending = requests.get(key);
   if (pending && (!refresh || pending.refresh)) return pending.promise;
-  const request = backendModels(source.projectId, source.backend, source.model, refresh).then((catalog) => {
-    cache.set(key, { catalog, createdAt: Date.now(), projectId: source.projectId, backend: source.backend, identity: source.identity });
-    while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
-    void persistCache().catch(() => {});
+  const { projectId, backend, model, identity } = source;
+  const request = backendModels(projectId, backend, model, refresh).then((catalog) => {
+    // A forced refresh can overtake an earlier probe for the same backend.
+    if (requests.get(key)?.promise !== request) return catalog;
+    cache.delete(key);
+    cache.set(key, { catalog, createdAt: Date.now(), projectId, backend, identity });
+    if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+    void setPreference(STORAGE_KEY, persistableEntries()).catch(() => {});
     return catalog;
   }).finally(() => {
     if (requests.get(key)?.promise === request) requests.delete(key);
@@ -131,89 +92,35 @@ function read(source: BackendModelSource, refresh: boolean): Promise<ModelCatalo
 }
 
 export function useBackendModels(source: () => BackendModelSource | undefined) {
-  const catalog = signal<ModelCatalog>(EMPTY);
-  const pending = signal(false);
-  const error = signal("");
-  const loaded = signal(false);
-  const loadedSource = signal<BackendModelSource | undefined>(undefined);
-  let generation = 0;
-  let key = "";
-  cleanup(() => { generation++; });
-
-  const refresh = async (requestSource?: BackendModelSource, force = true) => {
-    const current = requestSource ?? source();
-    if (!current) return;
-    const request = ++generation;
-    const requestKey = sourceKey(current);
-    key = requestKey;
-    pending.set(!loaded());
-    error.set("");
-    try {
-      await loadCache();
-      if (request !== generation || key !== requestKey) return;
-      if (!loaded()) {
-        const saved = cachedFor(current);
-        if (saved) {
-          batch(() => {
-            catalog.set(saved.catalog);
-            loadedSource.set(current);
-            loaded.set(true);
-            pending.set(false);
-          });
-        }
-      }
-      const next = await read(current, force);
-      if (request === generation && key === requestKey) {
-        batch(() => {
-          catalog.set(next);
-          loadedSource.set(current);
-          loaded.set(true);
-        });
-      }
-    } catch (reason) {
-      if (request === generation && key === requestKey) {
-        if (!loaded()) {
-          catalog.set(EMPTY);
-          loadedSource.set(undefined);
-        }
-        error.set(reason instanceof Error ? reason.message : String(reason));
-      }
-    } finally {
-      if (request === generation && key === requestKey) pending.set(false);
-    }
-  };
-
-  effect(() => {
-    const current = source();
-    const nextKey = current ? sourceKey(current) : "";
-    if (key === nextKey) return;
-    generation++;
-    key = nextKey;
-    const reqGen = generation;
-    queueMicrotask(() => {
-      if (reqGen !== generation) return;
-      pending.set(false);
-      error.set("");
-      if (current) {
-        const saved = cachedFor(current);
-        catalog.set(saved?.catalog ?? EMPTY);
-        loaded.set(!!saved);
-        loadedSource.set(saved ? current : undefined);
-        void refresh(current, false);
-      } else {
-        catalog.set(EMPTY);
-        loaded.set(false);
-        loadedSource.set(undefined);
-      }
-    });
+  const current = computed<BackendModelSource | undefined>((previous) => {
+    const next = source();
+    return previous && next && sameRecord(previous, next) ? previous : next;
   });
-
-  return { catalog, pending, error, loaded, loadedSource, refresh };
+  const restored = signal(false);
+  const result = resource(current, async (entry, info) => {
+    await loadCache();
+    if (info.signal.aborted) return;
+    restored.set(true);
+    return { entry, catalog: await read(entry, info.refetching) };
+  });
+  const catalog = computed(() => {
+    const entry = current();
+    if (!entry) return undefined;
+    const latest = result();
+    if (latest?.entry === entry) return latest.catalog;
+    restored(); // Recheck storage while the first live probe is still pending.
+    return cachedFor(entry);
+  });
+  const error = () => {
+    const reason = current() && !result.loading() ? result.error() : undefined;
+    return reason instanceof Error ? reason.message : String(reason ?? "");
+  };
+  return { catalog, pending: result.loading, error, refresh: result.refetch };
 }
 
 export function clearBackendModelCacheForTests() {
   cache.clear();
-  prewarmed.clear();
+  requests.clear();
   cacheLoad = undefined;
   void setPreference(STORAGE_KEY, "[]").catch(() => {});
 }

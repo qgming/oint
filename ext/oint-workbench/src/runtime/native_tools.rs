@@ -60,16 +60,31 @@ impl Actor {
                 .project_board(&project)
                 .map_err(|error| error.to_string())
         };
+        // Task text and execution policy are bound to the user's approval to
+        // run repository tests. A board agent must not repurpose that grant.
+        if let BoardAction::UpdateTask { task_id, .. }
+        | BoardAction::MoveTask { task_id, .. }
+        | BoardAction::RunTask { task_id }
+        | BoardAction::StopTask { task_id }
+        | BoardAction::DeleteTask { task_id, .. } = &action
+            && !self
+                .store
+                .project_board_task(&project, task_id)
+                .map_err(|e| e.to_string())?
+                .verification
+                .is_empty()
+        {
+            return Err("已授权验收的任务仅允许在看板界面操作。".into());
+        }
         let reply = match action {
             BoardAction::GetBoard {} => {
                 return serde_json::to_string(&read()?).map_err(|error| error.to_string());
             }
             BoardAction::GetTask { task_id } => {
-                let task = read()?
-                    .tasks
-                    .into_iter()
-                    .find(|task| task.id == task_id)
-                    .ok_or("本项目中没有此任务")?;
+                let task = self
+                    .store
+                    .project_board_task_detail(&project, &task_id)
+                    .map_err(|error| error.to_string())?;
                 BoardReply::Get {
                     task: Box::new(task),
                 }
@@ -98,6 +113,13 @@ impl Actor {
                                 .any(|field| field.to_lowercase().contains(&query)))
                 });
                 BoardReply::List { tasks }
+            }
+            BoardAction::RunVerified { .. }
+            | BoardAction::CreateTask {
+                verification: Some(_),
+                ..
+            } => {
+                return Err("只能由用户在任务中授权宿主机测试。".into());
             }
             BoardAction::CompleteTask { .. } => {
                 return Err("仅用户可以确认完成任务并合并成果。".into());
@@ -936,12 +958,26 @@ mod tests {
         .unwrap();
         assert_eq!(filtered["tasks"], created["tasks"]);
         for input in [
+            json!({"action":"create_task", "title":"Run tests", "verification":"cargo"}),
+            json!({"action":"run_verified", "taskId":task_id, "verification":"nsh"}),
             json!({"action":"complete_task", "taskId":task_id}),
             json!({"action":"delete_task", "taskId":task_id}),
             json!({"action":"move_task", "taskId":task_id, "statusId":"completed"}),
             json!({"action":"update_task", "taskId":task_id, "statusId":"completed"}),
         ] {
             assert!(call(input).is_err());
+        }
+        actor
+            .store
+            .configure_project_board_task_verification(&project.id, task_id, "cargo")
+            .unwrap();
+        for input in [
+            json!({"action":"update_task", "taskId":task_id, "title":"Changed"}),
+            json!({"action":"move_task", "taskId":task_id, "statusId":"todo"}),
+            json!({"action":"run_task", "taskId":task_id}),
+            json!({"action":"delete_task", "taskId":task_id, "confirmed":true}),
+        ] {
+            assert!(actor.project_board_tool("board", &input).is_err());
         }
         drop(actor);
         let _ = std::fs::remove_dir_all(path);

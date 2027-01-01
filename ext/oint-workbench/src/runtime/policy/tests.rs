@@ -298,6 +298,88 @@ fn opaque_options_never_choose_reject_or_ambiguous_ids() {
 }
 
 #[test]
+fn verified_board_edits_are_path_scoped_and_never_grant_test_commands() {
+    let options = [PermissionOption {
+        id: "opaque".into(),
+        label: "Allow once".into(),
+        kind: Some("allow_once".into()),
+    }];
+    for command in [
+        "cargo test --locked --offline",
+        "nsh test --offline",
+        "npm test",
+        "pnpm run build",
+        "yarn install",
+        "git status --short",
+    ] {
+        let request = json!({"command": command});
+        assert_eq!(
+            automatic_board_edit(
+                cwd(),
+                "decision",
+                "item/commandExecution/requestApproval",
+                &request,
+                &options,
+            ),
+            None,
+            "host test command must be run only by the supervised verifier: {command}"
+        );
+    }
+    let edit = json!({"tool_name":"Edit", "input":{"file_path":"src/main.rs"}});
+    assert_eq!(
+        automatic_board_edit(cwd(), "permission", "Edit", &edit, &[]),
+        Some(ApprovalDecision::Allow)
+    );
+    let outside = json!({"tool_name":"Edit", "input":{"file_path":"../outside.rs"}});
+    assert_eq!(
+        automatic_board_edit(cwd(), "permission", "Edit", &outside, &[]),
+        None
+    );
+    let question = json!({"tool_name":"AskUserQuestion", "input":{}});
+    assert_eq!(
+        automatic_board_edit(cwd(), "permission", "AskUserQuestion", &question, &[]),
+        None
+    );
+    for request in [
+        json!({"tool_name":"Edit","tool_input":{"file_path":".git/config"}}),
+        json!({"tool_name":"Bash","input":{"command":"git status"}}),
+        json!({"tool_name":"Edit","input":{"path":"src/main.rs","command":"npm test"}}),
+        json!({"tool_name":"oint_delegate","input":{}}),
+        json!({"tool_name":"Read","input":{"path":".env"}}),
+        json!({"tool_name":"Glob","input":{"pattern":"../**/*"}}),
+        json!({"tool_name":"Grep","input":{"paths":["../other"]}}),
+        json!({"tool_name":"Write","input":{"cwd":"src"}}),
+    ] {
+        assert_eq!(
+            automatic_board_edit(cwd(), "permission", "tool", &request, &[]),
+            None
+        );
+    }
+    let file_change = json!({"changes":[{"kind":"update","path":"src/main.rs"}]});
+    let approve = |request: &Value, options: &[PermissionOption]| {
+        automatic_board_edit(
+            cwd(),
+            "decision",
+            "item/fileChange/requestApproval",
+            request,
+            options,
+        )
+    };
+    assert_eq!(
+        approve(&file_change, &options),
+        Some(ApprovalDecision::Select("opaque".into()))
+    );
+    assert_eq!(approve(&file_change, &[]), None);
+    assert_eq!(
+        approve(
+            &json!({"changes":[{"kind":"update","path":"../x"}]}),
+            &options
+        ),
+        None
+    );
+}
+
+#[test]
 fn builtin_swarm_and_delegate_tools_are_allowed_without_prompt() {
     for name in [
         "oint_delegate",

@@ -3,7 +3,6 @@ import { Button } from "nsh/base";
 import { FOCUS, QUIET_BUTTON } from "../design/controls";
 import { Icon } from "../design/icons";
 import { t } from "../i18n";
-import { createKeyedListSource } from "../list-source";
 import { createWorkspaceComposer } from "../workspace/composer";
 import {
   answerApproval, configureSession, messages, watch,
@@ -11,7 +10,7 @@ import {
 } from "../workbench";
 import { ApprovalPanel } from "./approval-panel";
 import { ConversationComposer, type ConversationComposerProps } from "./conversation-composer";
-import { createConversationRows, displayedSessionError, type ConversationRow } from "./conversation-rows";
+import { createConversationRows, displayedSessionError } from "./conversation-rows";
 import { ConversationMessageRow } from "./message-row";
 import { fillLatestGap, latestWindow, olderWindow, refreshCachedActivity, type MessageWindow } from "./message-window";
 
@@ -23,6 +22,7 @@ interface SideConversationProps {
   onOpenGit(projectId: string): void;
   onInspectAgent?(id: string): void;
   readonlyPermission?: boolean;
+  readOnly?: boolean;
   onEscape?(): void;
 }
 
@@ -178,7 +178,7 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
   });
 
   const act = async (action: () => Promise<unknown>) => {
-    if (disposed || !restored() || !page() || busy() || configuring() || session().archived) return;
+    if (disposed || props.owner.readOnly || !restored() || !page() || busy() || configuring() || session().archived) return;
     submitting = action === composer.send;
     busy.set(true);
     error.set("");
@@ -189,7 +189,7 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
     finally { submitting = false; busy.set(false); }
   };
   const configure: ConversationComposerProps["onConfigure"] = async (backend, model, permission, effort, mode) => {
-    if (disposed || busy() || configuring() || session().archived || active()) return false;
+    if (disposed || props.owner.readOnly || busy() || configuring() || session().archived || active()) return false;
     configuring.set(true);
     error.set("");
     try {
@@ -203,8 +203,6 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
   };
   const buildRows = createConversationRows();
   const rows = computed(() => buildRows(page()?.items ?? [], page()?.activeTurnId, page()?.collaborationState, id));
-  const snapshot = createKeyedListSource<ConversationRow>((row) => row.key);
-  const items = computed(() => snapshot(rows()));
   const composerError = () => {
     const current = page();
     return error() || history.loadError() || (current?.error && !displayedSessionError(current, rows()) ? current.error : "");
@@ -217,9 +215,10 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
 
   return (
     <View testID="side-conversation" class="min-h-0 min-w-0 flex-1">
+      {props.owner.readOnly && <Text testID="side-session-readonly" class="shrink-0 border-b border-border px-3 py-2 text-xs text-muted-foreground">{t("projectBoard.task.readOnly")}</Text>}
       <View class="relative min-h-0 min-w-0 flex-1">
         <List testID="side-session-messages" class="min-h-0 min-w-0 flex-1" contentClass="gap-5 py-4"
-          each={items()} keyExtractor={(row) => row.key} ref={list.set} initialScrollAtEnd
+          each={rows()} keyExtractor={(row) => row.key} ref={list.set} initialScrollAtEnd
           maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }}
           loadMoreAtStartThreshold={0.25} onLoadMoreAtStart={history.loadOlder}
           onScroll={({ offset, contentSize, size }) => following.set(contentSize.height - size.height - offset.y <= 48)}
@@ -232,7 +231,7 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
               {page() ? t("workspace.header.emptyPromptNoProject") : t("conversation.olderLoading")}
             </Text>}
           </View>}>
-          {(row) => <ConversationMessageRow embedded row={row().value()} sessionId={id} projectId={props.owner.project?.id ?? session().projectId}
+          {(row) => <ConversationMessageRow embedded row={row()} sessionId={id} projectId={props.owner.project?.id ?? session().projectId}
             projectPath={props.owner.project?.path} collaboration={page()?.collaborationState} onInspectAgent={props.owner.onInspectAgent} />}
         </List>
         {!following() && !!rows().length && <Button testID="side-session-latest" accessibilityLabel={t("conversation.scrollLatest")}
@@ -241,11 +240,11 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
       </View>
       {!!history.loadError() && <Button class={QUIET_BUTTON} onPress={() => { void refresh(); }}>{t("conversation.model.retry")}</Button>}
       {!!page()?.approvals.length && <ApprovalPanel backend={session().backend} approvals={page()!.approvals}
-        disabled={busy() || session().archived} onAnswer={(request, answer) => {
+        disabled={busy() || session().archived || !!props.owner.readOnly} onAnswer={(request, answer) => {
           const pending = page()?.approvals.some((entry) => entry.id === request.id && entry.sessionId === request.sessionId && entry.turnId === request.turnId);
           if (pending) void act(() => answerApproval(request.sessionId, request.id, request.turnId, answer));
         }} />}
-      <ConversationComposer compact onEscape={props.owner.onEscape} readonlyPermission={props.owner.readonlyPermission}
+      {!props.owner.readOnly && <ConversationComposer compact onEscape={props.owner.onEscape} readonlyPermission={props.owner.readonlyPermission}
         session={session()} project={props.owner.project} page={page()} catalog={props.owner.catalog}
         value={composer.draft()} attachments={composer.attachments()} pickingAttachments={composer.pickingAttachments()}
         sending={busy() || !restored()} active={active()} configuring={configuring() || !page()} error={composerError()}
@@ -256,7 +255,7 @@ function SideSession(props: { session: Session; owner: SideConversationProps }) 
         onSend={() => { void act(composer.send); }} onCancel={() => { void act(composer.cancelActiveTurn); }}
         onQueue={composer.queueMessage} onEditQueued={composer.editQueued} onRemoveQueued={composer.removeQueued}
         onRetryQueued={composer.retryQueued} onSendQueuedNow={composer.sendQueuedNow} onResumeQueued={composer.resumeQueued}
-        onConfigure={configure} />
+        onConfigure={configure} />}
     </View>
   );
 }

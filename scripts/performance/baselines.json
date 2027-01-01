@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "code": {
+    "commit": "1a0345a4e13304f539617b276c08c6eef03cb825",
+    "productionLines": 99470,
+    "classifier": "physical-ts-tsx-rust-v1",
+    "description": "Start of the NSH deep-adaptation round; includes inline Rust tests in production files. Independent of the historical microbenchmark baseline."
+  },
+  "historicalMicrobenchmark": {
+    "ref": "v1.2.0",
+    "commit": "e63d564a798dcd628fcf6cc88c2e4c5fb135dce8",
+    "description": "Independent historical hotspot/bundle reference, not evidence of gains made during the current NSH-adaptation round."
+  }
+}
