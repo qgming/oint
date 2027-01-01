@@ -27,9 +27,11 @@ export function createMessageHistory(options: HistoryOptions) {
   let queued = false;
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let nextActivityAt = 0;
+  let failedOlderCursor: number | undefined;
 
   function invalidate() {
     generation++;
+    failedOlderCursor = undefined;
     queued = false;
     olderLoading.set(false);
     clearTimeout(activityTimer);
@@ -61,7 +63,7 @@ export function createMessageHistory(options: HistoryOptions) {
           const now = Date.now();
           const includeRunning = now >= nextActivityAt;
           let pending = false;
-          next = await refreshCachedActivity(next, current, read, includeRunning, () => { pending = true; });
+          next = await refreshCachedActivity(next, current, read, includeRunning, (value) => { pending = value; });
           if (!isCurrent()) return;
           if (!pending || includeRunning) {
             clearTimeout(activityTimer);
@@ -77,16 +79,22 @@ export function createMessageHistory(options: HistoryOptions) {
       }
       const visible = page();
       batch(() => {
-        if (before == null) page.set(latestWindow(next, visible));
+        if (before == null) {
+          failedOlderCursor = undefined;
+          page.set(latestWindow(next, visible));
+        }
         else {
           if (!visible || visible.nextBefore !== before || visible.sessionId !== id || visible.runtimeId !== runtime) return;
           if (next.nextBefore != null && next.nextBefore >= before) throw new Error(t("conversation.pagination.noProgress"));
           const older = olderWindow(visible, next);
+          if (older.nextBefore === before) throw new Error(t("conversation.pagination.noProgress"));
+          failedOlderCursor = undefined;
           page.set(options.followingLatest ? { ...older, atLatest: options.followingLatest() } : older);
         }
         options.onLoaded(before != null, isCurrent);
       });
     } catch (reason) {
+      if (before != null && isCurrent()) failedOlderCursor = before;
       if (isCurrent()) options.onError(reason);
     } finally {
       if (before != null && !disposed && generation === token) olderLoading.set(false);
@@ -106,7 +114,7 @@ export function createMessageHistory(options: HistoryOptions) {
           await load();
           while (drain && token === generation && page()?.nextBefore != null) {
             const cursor = page()!.nextBefore;
-            await loadOlder();
+            await loadOlder(true);
             // A failed read leaves the cursor available for a manual retry.
             if (cursor === page()?.nextBefore) break;
           }
@@ -118,9 +126,10 @@ export function createMessageHistory(options: HistoryOptions) {
     })();
     return task;
   }
-  async function loadOlder() {
+  async function loadOlder(automatic = false) {
     const current = page();
-    if (current?.nextBefore == null || olderLoading() || current.sessionId !== options.sessionId() || current.runtimeId !== options.runtimeId()) return;
+    if (current?.nextBefore == null || olderLoading() || (automatic && current.nextBefore === failedOlderCursor)
+      || current.sessionId !== options.sessionId() || current.runtimeId !== options.runtimeId()) return;
     await load(current.nextBefore);
   }
   function dispose() { disposed = true; invalidate(); }

@@ -5,6 +5,7 @@ import { conversationRows, createConversationRows, displayedSessionError } from 
 import { conversationRunStatus } from "../src/conversation/timeline/run-status";
 import { presentTool } from "../src/conversation/timeline/tool-presentation";
 import type { CollaborationState } from "../src/collaboration/types";
+import { mergeMessages } from "../src/conversation/message-window";
 
 setLocale("zh-CN");
 
@@ -34,6 +35,77 @@ test("streaming the latest answer reuses history without regrouping its turns", 
   expect(turnReads).toBe(0);
 });
 
+test("equal fresh tail records retain rows and keep the next streaming update incremental", () => {
+  for (const role of ["assistant", "tool"]) {
+    let turnReads = 0;
+    const history = Array.from({ length: 200 }, (_, index) => ({
+      ...message("history-" + index, "assistant", { createdAt: index, sequence: index }),
+      get turnId() { turnReads += 1; return "history-turn-" + index; },
+    }));
+    const tail = message("tail", role, { turnId: "active", createdAt: 201, sequence: 201 });
+    const build = createConversationRows();
+    const previous = build([...history, tail], "active");
+    expect(build([...history, { ...tail }], "active")).toBe(previous);
+    turnReads = 0;
+    const updated = { ...tail, text: "streamed", contentVersion: 1 };
+    const next = build([...history, updated], "active");
+    const regroupedHistory = turnReads;
+    expect(next).toEqual(conversationRows([...history, updated], "active"));
+    expect(next[0]).toBe(previous[0]);
+    expect(previous.at(-1)!.message.text).toBe(role === "tool" ? "" : "tail");
+    expect(regroupedHistory).toBe(0);
+  }
+});
+
+test("unchanged fresh message copies retain rows and the next tail update does not regroup history", () => {
+  let turnReads = 0;
+  const initial = Array.from({ length: 200 }, (_, index) => ({
+    ...message("message-" + index, "assistant", { turnId: "turn-" + index, createdAt: index, sequence: index }),
+    get turnId() { turnReads += 1; return "turn-" + index; },
+  }));
+  const build = createConversationRows();
+  const previous = build(initial);
+  const unchanged = [...initial];
+  expect(build(unchanged)).toBe(previous);
+  const incoming = [...unchanged];
+  incoming[199] = { ...unchanged[199]!, text: "streamed" };
+  turnReads = 0;
+  const next = build(incoming);
+  const groupingReads = turnReads;
+  expect(next).toEqual(conversationRows(incoming));
+  expect(next[0]).toBe(previous[0]);
+  expect(next.at(-1)!.message).toBe(incoming[199]);
+  expect(groupingReads < 5).toBe(true);
+});
+
+test("updating an unordered tool tail preserves a later user's synthesized response metadata", () => {
+  const build = createConversationRows();
+  const user = message("user", "user", { createdAt: 300, sequence: 3, backend: "user-backend" });
+  const tool = message("tool", "tool", { createdAt: 100, sequence: 1, backend: "tool-backend" });
+  const previous = build([user, tool], "turn-1");
+  const updated = { ...tool, text: "updated", contentVersion: 1 };
+  const next = build([user, updated], "turn-1");
+  expect(next).toEqual(conversationRows([user, updated], "turn-1"));
+  expect(next[1]!.message).toBe(previous[1]!.message);
+  expect(next[1]!.process[0]).toBe(updated);
+});
+
+test("same-turn appends respect later user messages as well as the latest activity boundary", () => {
+  for (const role of ["assistant", "tool"]) {
+    const build = createConversationRows();
+    const initial = [
+      message("user", "user", { createdAt: 300, sequence: 3, backend: "user-backend" }),
+      message("activity", role, { createdAt: 100, sequence: 1, backend: "activity-backend" }),
+    ];
+    const previous = build(initial, "turn-1");
+    const messages = [...initial, message("middle", "tool", { createdAt: 200, sequence: 2, backend: "middle-backend" })];
+    const next = build(messages, "turn-1");
+    expect(next).toEqual(conversationRows(messages, "turn-1"));
+    expect(next[0]).toBe(previous[0]);
+    expect(next[1]!.message.backend).toBe("user-backend");
+  }
+});
+
 test("incremental turn appends match full grouping and preserve earlier rows", () => {
   const build = createConversationRows();
   const history = message("history", "assistant", { turnId: "history", createdAt: 0 });
@@ -49,19 +121,167 @@ test("incremental turn appends match full grouping and preserve earlier rows", (
   }
 });
 
-test("mixed same-turn batches keep intermediate answers and do not mutate prior snapshots", () => {
-  const build = createConversationRows();
-  let items = [message("user", "user"), message("first", "assistant", { sequence: 1 })];
-  let rows = build(items, "turn-1");
-  for (const roles of [["tool", "assistant", "error", "tool"], ["reasoning", "assistant"], ["tool", "error"]]) {
-    const previous = rows.at(-1)!;
-    const saved = [...previous.process];
-    for (const role of roles) items = [...items, message(`step-${items.length}`, role, { sequence: items.length })];
-    rows = build(items, "turn-1");
-    expect(rows).toEqual(conversationRows(items, "turn-1"));
-    expect(previous.process).toEqual(saved);
-    expect(rows.at(-1)!.process).toBe(rows.at(-1)!.timeline);
+test("batched mixed activity matches full grouping without changing old snapshots", () => {
+  const ongoing = { turnId: "active", turnStatus: "running", turnFinishedAt: null };
+  for (const tailRole of ["assistant", "tool"]) {
+    const build = createConversationRows();
+    const initial = [
+      message("history", "assistant", { turnId: "history", createdAt: 0 }),
+      message("user", "user", { ...ongoing, createdAt: 1, sequence: 1 }),
+      message("tail", tailRole, { ...ongoing, createdAt: 2, sequence: 2 }),
+    ];
+    const previous = build(initial, "active");
+    const snapshot = JSON.stringify(previous);
+    Object.freeze(initial);
+    for (const row of previous) { Object.freeze(row.process); Object.freeze(row); }
+    Object.freeze(previous);
+    const appended = ["reasoning", "assistant", "tool", "error", "tool", "assistant"].map((role, index) => (
+      message("batch-" + index, role, { ...ongoing, createdAt: index + 3, sequence: index + 3 })
+    ));
+    const messages = [...initial, ...appended];
+    const next = build(messages, "active");
+    expect(next).toEqual(conversationRows(messages, "active"));
+    expect(next[0]).toBe(previous[0]);
+    expect(next.at(-1)!.timeline).toBe(next.at(-1)!.process);
+    expect(JSON.stringify(previous)).toBe(snapshot);
   }
+});
+
+test("batch appends compare with the sorted turn boundary rather than an unordered input tail", () => {
+  const build = createConversationRows();
+  const ongoing = { turnStatus: "running", turnFinishedAt: null };
+  const initial = [
+    message("latest", "assistant", { ...ongoing, createdAt: 300, sequence: 3 }),
+    message("earlier", "tool", { ...ongoing, createdAt: 100, sequence: 1 }),
+  ];
+  build(initial, "turn-1");
+  const messages = [...initial, message("middle", "assistant", { ...ongoing, createdAt: 200, sequence: 2 })];
+  const next = build(messages, "turn-1");
+  expect(next).toEqual(conversationRows(messages, "turn-1"));
+  expect(next[0]!.message.id).toBe("latest");
+});
+
+test("same-turn batch appends copy the existing process once, not once per appended message", () => {
+  const build = createConversationRows();
+  const initial = Array.from({ length: 200 }, (_, index) => message("tool-" + index, "tool", { createdAt: index, sequence: index }));
+  const previous = build(initial, "turn-1");
+  let processReads = 0;
+  const process = new Proxy(previous[0]!.process, {
+    get: (target, field, receiver) => {
+      if (typeof field === "string" && /^\d+$/.test(field)) processReads += 1;
+      return Reflect.get(target, field, receiver);
+    },
+  });
+  previous[0]!.process = process;
+  previous[0]!.timeline = process;
+  let synthesized = 0;
+  const appended = Array.from({ length: 80 }, (_, index) => ({
+    ...message("batch-" + index, index % 2 ? "assistant" : "tool", { createdAt: index + 200, sequence: index + 200 }),
+    get backend() { synthesized += 1; return "fixture"; },
+  }));
+  const messages = [...initial, ...appended];
+  // Frozen HEAD's per-appended-message loop, retained only as a local algorithm
+  // work reference on this exact fixture; not a timing/end-to-end benchmark.
+  let response = previous[0]!;
+  let baselineCopies = 0;
+  for (const message of appended) {
+    // A first-array Proxy alone would miss all later intermediate copies.
+    baselineCopies += response.process.length;
+    const process = response.message.id === "activity-" + message.turnId ? [...response.process] : [...response.process, response.message];
+    const answer = message.role === "assistant" || message.role === "error";
+    if (!answer) process.push(message);
+    response = { ...response, process, timeline: process, message: answer ? message : { ...message, id: "activity-" + message.turnId, role: "assistant", text: "", textBytes: 0, textTruncated: false } };
+  }
+  const baselineSynthesized = synthesized;
+  processReads = 0;
+  synthesized = 0;
+  const next = build(messages, "turn-1");
+  const copied = processReads;
+  const candidateSynthesized = synthesized;
+  expect(next).toEqual(conversationRows(messages, "turn-1"));
+  expect(next).toEqual([response]);
+  expect(baselineCopies).toBe(19_121);
+  expect(copied).toBe(initial.length + 1); // One boundary read, then one process copy.
+  expect(baselineSynthesized).toBe(40);
+  expect(candidateSynthesized).toBe(0);
+  expect(previous[0]!.process).toHaveLength(initial.length);
+});
+
+test("merged tail updates pass their actual change boundary to grouping without rescanning history", () => {
+  let reads = 0;
+  const history = Array.from({ length: 4_000 }, (_, index) => message("history-" + index, "assistant", { turnId: "turn-" + index, createdAt: index, sequence: index }));
+  const current = new Proxy(history, {
+    get: (target, field, receiver) => {
+      if (typeof field === "string" && /^\d+$/.test(field)) reads += 1;
+      return Reflect.get(target, field, receiver);
+    },
+  });
+  const build = createConversationRows();
+  const previous = build(current);
+  const messages = mergeMessages(current, [{ ...history.at(-1)!, text: "streamed tail" }]);
+  // The immutable message-array copy is intentionally excluded here, not hidden:
+  // this counter checks that grouping does not walk that prefix a second time.
+  reads = 0;
+  const next = build(messages);
+  const groupingReads = reads;
+  expect(next).toEqual(conversationRows(messages));
+  expect(next[0]).toBe(previous[0]);
+  expect(next.at(-1)!.message.text).toBe("streamed tail");
+  expect(groupingReads < 10).toBe(true);
+});
+
+test("merged message changes retain full grouping semantics across turns and late history updates", () => {
+  const build = createConversationRows();
+  let messages: Message[] = [];
+  const batches = [
+    [message("u1", "user", { sequence: 1, createdAt: 1 }), message("a1", "assistant", { sequence: 2, createdAt: 2 })],
+    [message("u2", "user", { turnId: "turn-2", sequence: 3, createdAt: 3 }), message("t2", "tool", { turnId: "turn-2", sequence: 4, createdAt: 4 })],
+    [message("a2", "assistant", { turnId: "turn-2", sequence: 5, createdAt: 5 })],
+    [message("a1", "assistant", { sequence: 2, createdAt: 2, text: "late update" })],
+    [message("a2", "assistant", { turnId: "turn-2", sequence: 5, createdAt: 5, text: " " })],
+    [message("late-tool", "tool", { sequence: 6, createdAt: 2 })],
+    [message("a2", "error", { turnId: "turn-2", sequence: 5, createdAt: 5, text: "failed" })],
+  ];
+  for (const batch of batches) {
+    const before = JSON.stringify(messages);
+    const previous = messages;
+    messages = mergeMessages(messages, batch);
+    expect(build(messages, "turn-2")).toEqual(conversationRows(messages, "turn-2"));
+    expect(JSON.stringify(previous)).toBe(before);
+  }
+});
+
+test("mutable message arrays fall back to saved structure rather than trusting repeated references", () => {
+  const build = createConversationRows();
+  const messages = [message("user", "user"), message("answer", "assistant")];
+  const first = build(messages);
+  messages[1] = { ...messages[1]!, text: "updated in caller array" };
+  expect(build(messages)).toEqual(conversationRows(messages));
+  expect(first[1]!.message.text).toBe("answer");
+  messages.unshift(message("earlier", "assistant", { turnId: "earlier", createdAt: -1 }));
+  expect(build(messages)).toEqual(conversationRows(messages));
+  messages.splice(1, 1);
+  expect(build(messages)).toEqual(conversationRows(messages));
+});
+
+test("unchanged immutable messages still rebuild for active turn collaboration session and locale changes", () => {
+  const build = createConversationRows();
+  const messages = [message("user", "user", { createdAt: 1 }), message("answer", "assistant", { createdAt: 2 })];
+  const state: CollaborationState = {
+    root: "root", agents: [], tasks: [], posts: [], nextSeq: 0, board: [], receipts: [],
+    mailbox: [{ id: "mail", from: "child", to: "root", text: "Finding", kind: "text", createdAt: 3, delivered: true, turn: "", error: "" }],
+  };
+  const contexts: [string | null, CollaborationState, string][] = [
+    [null, state, "root"], ["turn-1", state, "root"],
+    ["turn-1", { ...state, mailbox: [{ ...state.mailbox[0]!, text: "Updated finding" }] }, "root"],
+    ["turn-1", state, "other"], ["turn-1", state, "root"],
+  ];
+  for (const [active, collaboration, session] of contexts) {
+    expect(build(messages, active, collaboration, session)).toEqual(conversationRows(messages, active, collaboration, session));
+  }
+  setLocale("en");
+  try { expect(build(messages, "turn-1", state, "root")).toEqual(conversationRows(messages, "turn-1", state, "root")); }
+  finally { setLocale("zh-CN"); }
 });
 
 test("streaming tools update the existing timeline while out of order appends use full grouping", () => {

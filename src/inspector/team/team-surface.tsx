@@ -6,7 +6,6 @@ import { CollaborationNotice } from "../../collaboration/controls";
 import type { BoardPost } from "../../collaboration/types";
 import { Icon } from "../../design/icons";
 import { Hint } from "../../design/hint";
-import { listSnapshot, type ListSnapshot } from "../../list-source";
 import { reuseRows } from "../../records";
 import { TeamBoard } from "./team-board";
 import { TeamGraphView } from "./team-graph";
@@ -117,8 +116,6 @@ export function TeamSurface(props: TeamSurfaceProps) {
     const first = posts().find((post) => post.seq > readSeq);
     return first?.seq ?? 0;
   });
-
-  const postsList = computed((previous: ListSnapshot<BoardPost> | undefined) => listSnapshot(posts(), previous));
 
   let lastFollowedSeq = 0;
   effect(() => {
@@ -264,7 +261,7 @@ export function TeamSurface(props: TeamSurfaceProps) {
             {channels().map((channel) => <Button testID={`swarm-channel-${channel}`} selected={activeChannel() === channel} class={`rounded-md px-2 py-0.5 text-[11px] ${activeChannel() === channel ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`} onPress={() => activeChannel.set(channel)}>#{channel}</Button>)}
           </Scroll>}
 
-          <List testID="team-messages" class="min-h-0 flex-1" contentClass="pb-3" each={postsList()} keyExtractor={(post) => String(post.seq)} ref={(value) => boardList.set(value)}
+          <List testID="team-messages" class="min-h-0 flex-1" contentClass="pb-3" each={posts()} keyExtractor={(post) => String(post.seq)} ref={(value) => boardList.set(value)}
             empty={() => <Text testID="team-message-empty" class="p-4 text-xs text-muted-foreground">{hasFilters() ? text().noMatchingPosts : text().noMessages}</Text>}>
             {(post) => <BoardPostCard
               post={post()}

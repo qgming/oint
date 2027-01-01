@@ -1,5 +1,4 @@
 import { computed, effect, keymap, linkedSignal, List, signal, Text, View, windowSize, type InputRef, type ListRef } from "nsh";
-import { listSnapshot, type ListSnapshot } from "../list-source";
 import { Button, Dialog, Input } from "nsh/base";
 import { AgentIcon, Icon } from "../design/icons";
 import { FOCUS, ICON_BUTTON } from "../design/controls";
@@ -58,31 +57,38 @@ function formatShortDate(timestamp: number): string {
   return new Intl.DateTimeFormat(locale(), { month: "short", day: "numeric" }).format(date);
 }
 
-const ROW_HEIGHT = 40;
-const RESULTS_STYLE = { padding: 6, gap: 2 };
-
 export function SessionSearchModal(props: SessionSearchModalProps) {
   const query = linkedSignal(() => {
     props.open();
     return "";
   });
+  const activeIndex = linkedSignal(() => {
+    props.open();
+    query();
+    return 0;
+  });
   let searchInput: InputRef | undefined;
-  let results: ListRef | undefined;
-  let firstVisible = 0;
-  let lastVisible = -1;
-  const focused = signal(false);
-  const composing = signal(false);
+  let composing = false;
+  const resultList = signal<ListRef>();
+  const inputFocused = signal(false);
+  let viewable = { first: 0, last: -1 };
 
   const projectNames = computed(() => new Map(props.projects().map((project) => [project.id, project.name])));
   const hasQuery = computed(() => query().trim().length > 0);
-  const matches = computed((previous: ListSnapshot<Session> | undefined) =>
-    listSnapshot(searchSessions(props.sessions(), query(), props.projects(), props.hiddenSessionIds?.()), previous));
-  const activeIndex = linkedSignal(() => { query(); return 0; });
-  const highlight = () => Math.min(activeIndex(), matches().length - 1);
+  const matches = computed(() => searchSessions(props.sessions(), query(), props.projects(), props.hiddenSessionIds?.()));
+  const highlightedIndex = computed(() => Math.min(Math.max(activeIndex(), 0), Math.max(0, matches().length - 1)));
+  effect(() => {
+    const list = resultList();
+    const index = highlightedIndex();
+    if (props.open() && matches().length && (index < viewable.first || index > viewable.last)) {
+      list?.scrollToIndex({ index, animated: false, viewPosition: index < viewable.first ? 0 : 1 });
+    }
+  });
 
   const close = () => {
-    composing.set(false);
+    composing = false;
     query.set("");
+    activeIndex.set(0);
     props.onClose();
   };
 
@@ -93,32 +99,24 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
   };
 
   const submitActive = () => {
-    const index = highlight();
-    if (!composing() && index >= 0) openSession(matches().at(index).id);
+    if (composing) return;
+    const list = matches();
+    if (list.length === 0) return;
+    openSession(list[highlightedIndex()]!.id);
   };
 
-  const moveHighlight = (direction: number) => {
-    const count = matches().length;
-    if (!count || composing()) return;
-    const index = (highlight() + direction + count) % count;
-    activeIndex.set(index);
-    if (index < firstVisible || index > lastVisible) {
-      results?.scrollToIndex({ index, viewPosition: index < firstVisible ? 0 : 1, animated: false });
-    }
+  const moveActive = (direction: number) => {
+    if (composing) return;
+    const list = matches();
+    if (list.length) activeIndex.set((highlightedIndex() + direction + list.length) % list.length);
   };
+  effect(() => {
+    if (!props.open() || !inputFocused() || !matches().length) return;
+    return keymap.bind({ up: () => moveActive(-1), down: () => moveActive(1) }, { forFocus: true, when: "always", repeat: true });
+  });
 
   const topOffset = () => Math.round(Math.max(56, Math.min(140, windowSize().height * 0.16)));
-  const resultsHeight = () => {
-    const count = matches().length;
-    const content = count * ROW_HEIGHT + (count - 1) * RESULTS_STYLE.gap + 2 * RESULTS_STYLE.padding;
-    return Math.min(content, Math.max(160, Math.min(360, windowSize().height * 0.48)));
-  };
-
-  effect(() => {
-    if (!props.open() || !focused() || composing() || !matches().length) return;
-    return keymap.bind({ up: () => moveHighlight(-1), down: () => moveHighlight(1) },
-      { forFocus: true, when: "always", repeat: true });
-  });
+  const maxResultsHeight = () => Math.max(160, Math.min(360, windowSize().height * 0.48));
 
   return (
     <Dialog
@@ -154,12 +152,12 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
             placeholder={t("navigation.searchPlaceholder")}
             value={query()}
             onChange={({ value }) => {
-              if (hasQuery() && matches().length) results?.scrollToOffset({ offset: 0, animated: false });
               query.set(value);
+              activeIndex.set(0);
             }}
-            onFocus={() => focused.set(true)}
-            onBlur={() => focused.set(false)}
-            onCompositionChange={({ composing: value }) => composing.set(value)}
+            onCompositionChange={({ composing: value }) => { composing = value; }}
+            onFocus={() => inputFocused.set(true)}
+            onBlur={() => inputFocused.set(false)}
             onSubmit={submitActive}
           />
           {query().length > 0 && (
@@ -170,6 +168,7 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
               tooltip={<Hint text={t("navigation.clearSearch")} />}
               onPress={() => {
                 query.set("");
+                activeIndex.set(0);
                 searchInput?.focus();
               }}
             >
@@ -187,23 +186,22 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
             ) : (
               <List
                 testID="session-search-results"
-                ref={(node) => { results = node; }}
+                ref={(list) => resultList.set(list)}
                 each={matches()}
                 keyExtractor={(session) => session.id}
-                estimatedItemSize={ROW_HEIGHT}
+                estimatedItemSize={40}
                 class="min-h-0"
-                style={{ height: resultsHeight() }}
-                contentStyle={RESULTS_STYLE}
-                viewabilityConfig={{ itemVisibleThreshold: 1 }}
+                style={{ height: Math.min(maxResultsHeight(), matches().length * 42 + 10) }}
+                contentClass="gap-0.5 p-1.5"
                 onViewableItemsChange={({ viewableItems }) => {
-                  firstVisible = viewableItems[0]?.index ?? 0;
-                  lastVisible = viewableItems.at(-1)?.index ?? -1;
+                  viewable = { first: viewableItems[0]?.index ?? 0, last: viewableItems.at(-1)?.index ?? -1 };
                 }}
               >
-                  {(session, index) => {
+                  {(row, index) => <Each of={[row().id]}>{() => {
+                    const session = () => row();
                     const projectName = () => projectNames().get(session().projectId);
                     const selected = () => props.selectedSessionId?.() === session().id;
-                    const highlighted = () => index() === highlight();
+                    const highlighted = () => index() === highlightedIndex();
                     const notice = () => selected() ? undefined : props.sessionNotices?.()[session().id];
                     const indicator = () => sessionIndicator(session().status, notice(), selected());
                     const active = () => isActive(session().status);
@@ -211,10 +209,10 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                     return (
                       <Button
                         testID={`session-search-item-${session().id}`}
-                        selected={highlighted()}
                         class={`h-10 w-full flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS} ${highlighted() ? "bg-accent text-accent-foreground" : "hover:bg-hover focus-visible:bg-hover"}`}
                         accessibilityLabel={session().title}
                         accessibilityDescription={description() || undefined}
+                        accessibilityState={{ selected: highlighted() }}
                         onPress={() => openSession(session().id)}
                       >
                         <AgentIcon backend={session().backend} size={16} />
@@ -234,7 +232,7 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                         </View>
                       </Button>
                     );
-                  }}
+                  }}</Each>}
               </List>
             )}
           </View>

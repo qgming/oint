@@ -58,6 +58,8 @@ function createFileTree(p: InspectorFilesProps, truncated: () => string) {
   const root = computed(() => ({ projectId: projectId(), page: p.directory() }));
   const expanded = linkedSignal<string[]>(() => { root(); return []; });
   const branches = linkedSignal(() => { root(); return new Map<string, Branch>(); });
+  const requests = new Map<string, number>();
+  let requestId = 0;
   let disposed = false;
   cleanup(() => { disposed = true; });
 
@@ -93,9 +95,11 @@ function createFileTree(p: InspectorFilesProps, truncated: () => string) {
     const scope = root();
     const entry = tree().entries.get(id);
     const cached = branches().get(id);
-    if (!scope.projectId || !entry?.directory || entry.link || (cached && "loading" in cached)) return;
-    if (!refresh && cached && !(cached instanceof Error)) return;
-    const previous = cached && !(cached instanceof Error) ? cached : null;
+    if (!scope.projectId || !entry?.directory || entry.link) return;
+    if (!refresh && cached && !(cached instanceof Error) && !("loading" in cached)) return;
+    const previous = cached && !(cached instanceof Error) ? ("loading" in cached ? cached.previous : cached) : null;
+    const request = ++requestId;
+    requests.set(id, request);
     branches.update((current) => new Map(current).set(id, { loading: true, previous }));
     let result: DirectoryPage | Error;
     try {
@@ -103,10 +107,20 @@ function createFileTree(p: InspectorFilesProps, truncated: () => string) {
     } catch (reason) {
       result = reason instanceof Error ? reason : new Error(String(reason));
     }
-    if (disposed || scope !== root()) return;
+    if (disposed || scope !== root() || requests.get(id) !== request) return;
+    requests.delete(id);
     branches.update((current) => new Map(current).set(id, result));
   };
-  const expand = ({ id }: { id: string }) => load(id);
+  const expand = ({ id }: { id: string }) => { void load(id); };
+  const collapse = (id: string) => {
+    requests.delete(id);
+    const pending = branches().get(id);
+    if (pending && "loading" in pending) branches.update((current) => {
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
+  };
   const refresh = () => {
     for (const id of expanded()) void load(id, true);
   };
@@ -125,7 +139,7 @@ function createFileTree(p: InspectorFilesProps, truncated: () => string) {
     if (doublePressAction === id) { doublePressAction = ""; return; }
     open({ id });
   };
-  return { items: () => tree().items, expanded, expand, press, action, refresh };
+  return { items: () => tree().items, expanded, expand, collapse, press, action, refresh };
 }
 
 function renderFileRow({ id, label, folder, depth, disabled }: TreeEntry) {
@@ -305,7 +319,11 @@ export function FilesSurface(props: { inspector: InspectorFilesProps; language?:
           accessibilityLabel={directoryPath() || p.project()?.name}
           itemClass="group rounded-md hover:bg-hover selected:bg-accent focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-50"
           items={tree.items()} renderItem={renderFileRow} reveal
-          expanded={tree.expanded()} onExpandedChange={({ expanded }) => tree.expanded.set(expanded)} onExpand={tree.expand}
+          expanded={tree.expanded()} onExpandedChange={({ expanded }) => {
+            const next = new Set(expanded);
+            for (const id of tree.expanded()) if (!next.has(id)) tree.collapse(id);
+            tree.expanded.set(expanded);
+          }} onExpand={tree.expand} onCollapse={({ id }) => tree.collapse(id)}
           onItemPress={tree.press} onAction={tree.action}
           empty={p.directory() && <View class="min-h-full items-center justify-center p-5">
             <View class="max-w-[260px] items-center gap-3">

@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, locale, resource, Scroll, signal, Text, View, type JSX, type Signal } from "nsh";
+import { batch, cleanup, linkedSignal, locale, resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button, Input, Select, Switch, Tab, Tabs, TextView } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Icon, type IconName } from "../design/icons";
@@ -6,7 +6,7 @@ import { FIELD, MENU, MENU_ITEM, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../desig
 import { WindowPage } from "../design/modal-dialog";
 import { CopyButton } from "../conversation/timeline/code-block";
 import { t, type TranslationKey } from "../i18n";
-import { watch, type ChangeStamp, type Preferences } from "../workbench";
+import { watch, type Preferences } from "../workbench";
 import { message, TOGGLE, TOGGLE_THUMB, TOGGLE_TRACK } from "./fields";
 import type { SettingsDialogActions } from "./settings-dialog";
 
@@ -98,6 +98,7 @@ const defaults: States = {
   oint_kanban: true,
   oint_code_index: true,
 };
+const OFF_STATES = Object.fromEntries(Object.keys(defaults).map((key) => [key, false])) as States;
 const preferenceKey = (tool: ToolSettingId) => `builtinTool.${tool}`;
 const searchPreferenceKey = (setting: keyof SearchSettings) => `builtinTool.oint_search.${setting === "timeoutSeconds" ? "timeoutSeconds" : setting}`;
 const fetchPreferenceKey = (setting: keyof FetchSettings) => `builtinTool.oint_fetch.${setting}`;
@@ -114,186 +115,115 @@ export interface BuiltinToolsProps {
 }
 
 export function BuiltinTools(props: BuiltinToolsProps) {
-  const states = signal<States>({ ...defaults });
-  const loading = signal(true);
-  const ready = signal(false);
   const saving = signal<ToolSettingId | "">("");
-  const error = signal("");
+  const prefTick = signal(0);
+  const actionError = signal("");
   const editing = signal<ToolId | "">("");
-  const searchSettings = signal<SearchSettings>({ ...DEFAULT_SEARCH_SETTINGS });
-  const credentials = signal<CredentialState>({ ...DEFAULT_CREDENTIALS });
-  const credentialWarning = signal("");
   const credentialDrafts = signal<Record<PaidSourceId, string>>({ anysearch: "", tavily: "" });
-  const fetchSettings = signal<FetchSettings>({ ...DEFAULT_FETCH_SETTINGS });
-  const codeIndexSettings = signal<CodeIndexSettings>({ ...DEFAULT_CODE_INDEX_SETTINGS });
-  const preferencesPending = signal(false);
-  let request = 0;
-  let preferenceRequest = 0;
-  let preferencesRefreshing = false;
-  let lastStamp: ChangeStamp | undefined;
   let disposed = false;
 
-  const applyPreferences = (saved: Preferences) => batch(() => {
-    const values = new Map(saved.map(({ key, value }) => [key, value]));
-    states.set(readStates(values));
-    searchSettings.set(readSearchSettings(values));
-    fetchSettings.set(readFetchSettings(values));
-    codeIndexSettings.set(readCodeIndexSettings(values));
+  // Saving gates the source so in-flight writes keep their optimistic values; queued
+  // ticks and external preference changes coalesce into one fresh read once saving ends.
+  const prefs = resource(() => (saving() ? null : prefTick()), async (tick) => {
+    const credentialFailures: string[] = [];
+    const [saved, configured] = await Promise.all([
+      props.actions.preferences(tick > 0),
+      Promise.all(PAID_SEARCH_SOURCES.map(async ({ id }) => {
+        try {
+          return [id, await props.actions.searchCredentialConfigured(id)] as const;
+        } catch {
+          credentialFailures.push(id);
+          return [id, false] as const;
+        }
+      })),
+    ]);
+    return {
+      saved,
+      credentials: Object.fromEntries(configured) as CredentialState,
+      warning: credentialFailures.length ? t("settings.tools.credentialWarning", { names: credentialFailures.join(t("settings.tools.listSeparator")) }) : "",
+    };
   });
+  const states = linkedSignal<States>(() => {
+    const snapshot = prefs();
+    if (snapshot) return readStates(snapshot.saved);
+    return prefs.error() !== undefined ? OFF_STATES : { ...defaults };
+  });
+  const searchSettings = linkedSignal<SearchSettings>(() => { const snapshot = prefs(); return snapshot ? readSearchSettings(snapshot.saved) : { ...DEFAULT_SEARCH_SETTINGS }; });
+  const fetchSettings = linkedSignal<FetchSettings>(() => { const snapshot = prefs(); return snapshot ? readFetchSettings(snapshot.saved) : { ...DEFAULT_FETCH_SETTINGS }; });
+  const codeIndexSettings = linkedSignal<CodeIndexSettings>(() => { const snapshot = prefs(); return snapshot ? readCodeIndexSettings(snapshot.saved) : { ...DEFAULT_CODE_INDEX_SETTINGS }; });
+  const credentials = linkedSignal<CredentialState>(() => { const snapshot = prefs(); return snapshot ? snapshot.credentials : { ...DEFAULT_CREDENTIALS }; });
+  const ready = () => prefs() !== undefined;
+  const loading = () => prefs.loading() && prefs() === undefined;
+  const error = () => actionError() || (prefs.error() === undefined ? "" : message(prefs.error()));
+  const credentialWarning = () => prefs()?.warning ?? "";
 
-  const refreshPreferences = async () => {
-    if (disposed || preferencesRefreshing || loading() || saving() || !preferencesPending()) return;
-    preferencesPending.set(false);
-    preferencesRefreshing = true;
-    const token = ++preferenceRequest;
-    try {
-      const saved = await props.actions.preferences(true);
-      if (disposed || token !== preferenceRequest) return;
-      if (loading() || saving()) { preferencesPending.set(true); return; }
-      applyPreferences(saved);
-    } catch (reason) {
-      if (!disposed && token === preferenceRequest) error.set(message(reason));
-    } finally {
-      preferencesRefreshing = false;
-      if (!disposed && preferencesPending()) void refreshPreferences();
-    }
-  };
+  const stop = watch(() => { prefTick.update((n) => n + 1); }, "preferences", false);
+  cleanup(() => { disposed = true; stop(); });
 
-  const queuePreferenceRefresh = () => {
-    preferenceRequest++;
-    preferencesPending.set(true);
-    void refreshPreferences();
-  };
   const beginSaving = (tool: ToolSettingId) => {
-    saving.set(tool);
-    queuePreferenceRefresh();
+    batch(() => { saving.set(tool); prefTick.update((n) => n + 1); });
   };
-  const saveField = async <State extends object, Key extends keyof State>(options: {
-    state: Signal<State>;
-    field: Key;
-    value: State[Key];
-    tool: ToolSettingId;
-    key: string;
-    error: string;
-    encode?: (value: State[Key]) => string;
-  }) => {
-    if (!ready() || loading() || saving()) return;
-    const previous = options.state()[options.field];
-    options.state.update((current) => ({ ...current, [options.field]: options.value }));
-    beginSaving(options.tool);
-    error.set("");
-    try {
-      if (!await props.actions.setPreference(options.key, options.encode?.(options.value) ?? String(options.value))) throw new Error(options.error);
-    } catch (reason) {
-      if (!disposed) {
-        options.state.update((current) => ({ ...current, [options.field]: previous }));
-        error.set(message(reason));
-      }
-    } finally {
-      if (!disposed) saving.set("");
-    }
-  };
-  const stop = watch((stamp) => {
-    const previous = lastStamp;
-    lastStamp = stamp;
-    if (!previous) return;
-    if (stamp.runtimeId !== previous.runtimeId || stamp.preferenceSequence !== previous.preferenceSequence) queuePreferenceRefresh();
-  }, "preferences");
-  cleanup(() => { disposed = true; request++; preferenceRequest++; stop(); });
-  effect(() => {
-    if (preferencesPending() && !loading() && !saving()) queueMicrotask(() => { void refreshPreferences(); });
-  });
 
-  const load = async () => {
-    const current = ++request;
-    loading.set(true);
-    error.set("");
-    try {
-      const credentialFailures: string[] = [];
-      const [saved, configured] = await Promise.all([
-        props.actions.preferences(),
-        Promise.all(PAID_SEARCH_SOURCES.map(async ({ id }) => {
-          try {
-            return [id, await props.actions.searchCredentialConfigured(id)] as const;
-          } catch {
-            credentialFailures.push(id);
-            return [id, false] as const;
-          }
-        })),
-      ]);
-      if (disposed || current !== request) return;
-      applyPreferences(saved);
-      credentials.set(Object.fromEntries(configured) as CredentialState);
-      credentialWarning.set(credentialFailures.length ? t("settings.tools.credentialWarning", { names: credentialFailures.join(t("settings.tools.listSeparator")) }) : "");
-      ready.set(true);
-    } catch (reason) {
-      if (!disposed && current === request) {
-        states.set({
-          oint_swarm: false,
-          oint_board_post: false,
-          oint_board_read: false,
-          oint_search: false,
-          oint_fetch: false,
-          oint_clock: false,
-          oint_sleep: false,
-          oint_skills: false,
-          oint_checkpoint: false,
-          oint_delegate: false,
-          oint_todo: false,
-          oint_kanban: false,
-          oint_code_index: false,
-        });
-        ready.set(false);
-        error.set(message(reason));
-      }
-    } finally {
-      if (!disposed && current === request) loading.set(false);
-    }
-  };
-  void load();
-
-  const toggle = async (tool: ToolSettingId, enabled: boolean) => {
+  const savePreference = async (tool: ToolSettingId, prefKey: string, encoded: string, failed: TranslationKey, apply: () => void, rollback: () => void) => {
     if (!ready() || loading() || saving()) return;
-    const previous = states()[tool];
-    states.update((current) => ({ ...current, [tool]: enabled }));
+    apply();
     beginSaving(tool);
-    error.set("");
+    actionError.set("");
     try {
-      if (!await props.actions.setPreference(preferenceKey(tool), String(enabled))) throw new Error(t("settings.tools.saveFailed"));
+      if (!await props.actions.setPreference(prefKey, encoded)) throw new Error(t(failed));
     } catch (reason) {
       if (!disposed) {
-        states.update((current) => ({ ...current, [tool]: previous }));
-        error.set(message(reason));
+        rollback();
+        actionError.set(message(reason));
       }
     } finally {
       if (!disposed) saving.set("");
     }
+  };
+
+  const toggle = (tool: ToolSettingId, enabled: boolean) => {
+    const previous = states()[tool];
+    return savePreference(tool, preferenceKey(tool), String(enabled), "settings.tools.saveFailed",
+      () => states.update((current) => ({ ...current, [tool]: enabled })),
+      () => states.update((current) => ({ ...current, [tool]: previous })));
   };
 
   const updateSearchSetting = <K extends keyof SearchSettings,>(setting: K, value: SearchSettings[K]) => {
+    const previous = searchSettings()[setting];
+    const next = { ...searchSettings(), [setting]: value };
     const encoded = setting === "sources"
       ? [...SEARCH_SOURCES.map(({ id }) => id), ...PAID_SEARCH_SOURCES.map(({ id }) => id)].filter((source) => (value as SearchSourceId[]).includes(source)).join(",")
-      : undefined;
-    return saveField({ state: searchSettings, field: setting, value, tool: "oint_search", key: searchPreferenceKey(setting), error: t("settings.tools.searchSaveFailed"), encode: encoded === undefined ? undefined : () => encoded });
+      : String(value);
+    return savePreference("oint_search", searchPreferenceKey(setting), encoded, "settings.tools.searchSaveFailed",
+      () => searchSettings.set(next),
+      () => searchSettings.update((current) => ({ ...current, [setting]: previous })));
   };
 
-  const updateFetchSetting = <K extends keyof FetchSettings,>(setting: K, value: FetchSettings[K]) =>
-    saveField({ state: fetchSettings, field: setting, value, tool: "oint_fetch", key: fetchPreferenceKey(setting), error: t("settings.tools.fetchSaveFailed") });
+  const updateFetchSetting = <K extends keyof FetchSettings,>(setting: K, value: FetchSettings[K]) => {
+    const previous = fetchSettings()[setting];
+    return savePreference("oint_fetch", fetchPreferenceKey(setting), String(value), "settings.tools.fetchSaveFailed",
+      () => fetchSettings.update((current) => ({ ...current, [setting]: value })),
+      () => fetchSettings.update((current) => ({ ...current, [setting]: previous })));
+  };
 
-  const updateCodeIndexSetting = <K extends keyof CodeIndexSettings,>(setting: K, value: CodeIndexSettings[K]) =>
-    saveField({ state: codeIndexSettings, field: setting, value, tool: "oint_code_index", key: codeIndexPreferenceKey(setting), error: t("settings.tools.codeIndexSaveFailed") });
+  const updateCodeIndexSetting = <K extends keyof CodeIndexSettings,>(setting: K, value: CodeIndexSettings[K]) => {
+    const previous = codeIndexSettings()[setting];
+    return savePreference("oint_code_index", codeIndexPreferenceKey(setting), String(value), "settings.tools.codeIndexSaveFailed",
+      () => codeIndexSettings.update((current) => ({ ...current, [setting]: value })),
+      () => codeIndexSettings.update((current) => ({ ...current, [setting]: previous })));
+  };
 
   const saveCredential = async (provider: PaidSourceId) => {
     const value = credentialDrafts()[provider];
     if (!ready() || saving() || !value) return;
     beginSaving("oint_search");
-    error.set("");
+    actionError.set("");
     try {
       if (!await props.actions.setSearchCredential(provider, value)) throw new Error(t("settings.tools.credentialSaveFailed"));
       credentials.update((current) => ({ ...current, [provider]: true }));
       credentialDrafts.update((current) => ({ ...current, [provider]: "" }));
     } catch (reason) {
-      if (!disposed) error.set(message(reason));
+      if (!disposed) actionError.set(message(reason));
     } finally {
       if (!disposed) saving.set("");
     }
@@ -302,7 +232,7 @@ export function BuiltinTools(props: BuiltinToolsProps) {
   const removeCredential = async (provider: PaidSourceId) => {
     if (!ready() || saving()) return;
     beginSaving("oint_search");
-    error.set("");
+    actionError.set("");
     try {
       const remaining = searchSettings().sources.filter((source) => source !== provider);
       const nextSources = remaining.length ? remaining : [...DEFAULT_SEARCH_SETTINGS.sources];
@@ -314,7 +244,7 @@ export function BuiltinTools(props: BuiltinToolsProps) {
       credentials.update((current) => ({ ...current, [provider]: false }));
       credentialDrafts.update((current) => ({ ...current, [provider]: "" }));
     } catch (reason) {
-      if (!disposed) error.set(message(reason));
+      if (!disposed) actionError.set(message(reason));
     } finally {
       if (!disposed) saving.set("");
     }
@@ -432,7 +362,7 @@ export function BuiltinTools(props: BuiltinToolsProps) {
         </View>)}
       </View>
     </View>)}
-    {!!error() && <View class="flex-row items-center gap-2"><Text role="alert" class="min-w-0 flex-1 text-sm text-destructive">{error()}</Text><Button class={OUTLINE_BUTTON} disabled={loading() || !!saving()} onPress={() => { void load(); }}>{t("settings.tools.retry")}</Button></View>}
+    {!!error() && <View class="flex-row items-center gap-2"><Text role="alert" class="min-w-0 flex-1 text-sm text-destructive">{error()}</Text><Button class={OUTLINE_BUTTON} disabled={loading() || !!saving()} onPress={() => { actionError.set(""); prefs.refetch(); }}>{t("settings.tools.retry")}</Button></View>}
     {!props.onOpenToolDetails && <Window id="builtin-tool-details-local" title={editing()}
       kind="normal" open={!!editing()} defaultSize={{ width: 960, height: 720 }} minSize={{ width: 680, height: 500 }}
       defaultPosition="parentCenter" restoreBounds titleBar={{ style: "hidden", height: 44, controls: "app" }}
@@ -456,34 +386,27 @@ function ToolDefinitionPage(props: {
   actions: Pick<BuiltinToolActions, "builtinToolDefinition">;
   children?: JSX.Element;
 }) {
-  const revision = signal(0);
-  const tab = signal<"definition" | "configuration">("definition");
-  const loaded = resource(() => ({ toolId: props.toolId, revision: revision() }), async ({ toolId }) => {
+  const definition = resource(() => props.toolId, async (toolId) => {
     const value = await props.actions.builtinToolDefinition(toolId);
     if (!value || typeof value !== "object" || value.name !== toolId) throw new Error(t("settings.tools.definitionFailed"));
-    return { toolId, value };
+    return value;
   });
-  const definition = () => loaded()?.toolId === props.toolId ? loaded()?.value ?? null : null;
-  const loading = loaded.loading;
-  const error = () => {
-    const reason = loaded.error();
-    return reason == null ? "" : message(reason);
+  const tab = linkedSignal<"definition" | "configuration">(() => {
+    props.toolId;
+    return "definition";
+  });
+  const current = () => {
+    const value = definition();
+    return value && value.name === props.toolId ? value : undefined;
   };
-
-  let selectedTool = props.toolId;
-  effect(() => {
-    const toolId = props.toolId;
-    if (selectedTool === toolId) return;
-    selectedTool = toolId;
-    queueMicrotask(() => { if (props.toolId === toolId) tab.set("definition"); });
-  });
+  const error = () => (definition.loading() || definition.error() === undefined ? "" : message(definition.error()));
 
   const label = () => {
     const tool = TOOLS.find(({ id }) => id === props.toolId);
     return tool ? t(tool.label) : props.toolId;
   };
   const hasConfiguration = () => props.toolId === "oint_search" || props.toolId === "oint_fetch" || props.toolId === "oint_code_index" || props.toolId === "oint_todo";
-  const raw = () => definition() ? JSON.stringify(definition(), null, 2) : "";
+  const raw = () => current() ? JSON.stringify(current(), null, 2) : "";
   const document = () => ({ blocks: [{ type: "codeBlock" as const, language: "json", code: raw(), wrap: true }] });
 
   return <WindowPage testID="builtin-tool-details-page" title={label()} windowControls>
@@ -498,21 +421,20 @@ function ToolDefinitionPage(props: {
     </View>
     <If when={tab() === "definition"} else={<Scroll testID="builtin-tool-configuration" class="min-h-0 flex-1" contentClass="p-4">{props.children}</Scroll>}>
       <Scroll testID="builtin-tool-definition" class="min-h-0 flex-1" contentClass="px-5 py-4">
-        <If when={loading()} else={<If when={!!error()} else={<TextView testID="builtin-tool-definition-content"
+        <If when={!current()} else={<TextView testID="builtin-tool-definition-content"
           document={document()} selectable codeBlockLanguageLabel={false}
           classes={{ root: "gap-0", codeBlock: "border-0 bg-transparent p-0", codeBlockCode: "font-mono text-[13px] leading-6 text-foreground" }} />}>
-          <View class="items-start gap-3"><Text role="alert" class="text-sm leading-6 text-destructive">{error()}</Text><Button testID="builtin-tool-definition-retry" class={OUTLINE_BUTTON} onPress={() => revision.update((value) => value + 1)}>{t("settings.tools.retry")}</Button></View>
-        </If>}>
-          <Text class="text-sm text-muted-foreground">{t("settings.tools.loadingDefinition")}</Text>
+          <If when={!!error()} else={<Text class="text-sm text-muted-foreground">{t("settings.tools.loadingDefinition")}</Text>}>
+            <View class="items-start gap-3"><Text role="alert" class="text-sm leading-6 text-destructive">{error()}</Text><Button testID="builtin-tool-definition-retry" class={OUTLINE_BUTTON} onPress={() => { definition.refetch(); }}>{t("settings.tools.retry")}</Button></View>
+          </If>
         </If>
       </Scroll>
     </If>
   </WindowPage>;
 }
 
-type PreferenceValues = ReadonlyMap<string, string>;
-
-function readStates(values: PreferenceValues): States {
+function readStates(preferences: Preferences): States {
+  const values = new Map(preferences.map(({ key, value }) => [key, value]));
   return {
     oint_swarm: values.get(preferenceKey("oint_swarm")) !== "false",
     oint_board_post: values.get(preferenceKey("oint_board_post")) !== "false",
@@ -530,7 +452,8 @@ function readStates(values: PreferenceValues): States {
   };
 }
 
-function readCodeIndexSettings(values: PreferenceValues): CodeIndexSettings {
+function readCodeIndexSettings(preferences: Preferences): CodeIndexSettings {
+  const values = new Map(preferences.map(({ key, value }) => [key, value]));
   const maxChars = values.get(codeIndexPreferenceKey("maxChars"));
   return {
     maxChars: maxChars === "4000" || maxChars === "6000" || maxChars === "10000" || maxChars === "16000" || maxChars === "24000" || maxChars === "30000"
@@ -539,7 +462,8 @@ function readCodeIndexSettings(values: PreferenceValues): CodeIndexSettings {
   };
 }
 
-function readFetchSettings(values: PreferenceValues): FetchSettings {
+function readFetchSettings(preferences: Preferences): FetchSettings {
+  const values = new Map(preferences.map(({ key, value }) => [key, value]));
   const timeout = values.get(fetchPreferenceKey("timeoutSeconds"));
   const maxChars = values.get(fetchPreferenceKey("maxChars"));
   return {
@@ -548,7 +472,8 @@ function readFetchSettings(values: PreferenceValues): FetchSettings {
   };
 }
 
-function readSearchSettings(values: PreferenceValues): SearchSettings {
+function readSearchSettings(preferences: Preferences): SearchSettings {
+  const values = new Map(preferences.map(({ key, value }) => [key, value]));
   const allowed = new Set<SearchSourceId>([...SEARCH_SOURCES.map(({ id }) => id), ...PAID_SEARCH_SOURCES.map(({ id }) => id)]);
   const configured = values.get("builtinTool.oint_search.sources")?.split(",").filter((source): source is SearchSourceId => allowed.has(source as SearchSourceId)) ?? [];
   const timeout = values.get("builtinTool.oint_search.timeoutSeconds");

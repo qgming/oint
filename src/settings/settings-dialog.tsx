@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, resource, Scroll, setColorScheme, signal, Text, untracked, View, type ScrollRef } from "nsh";
+import { batch, cleanup, effect, Scroll, setColorScheme, signal, Text, untracked, View, type JSX, type ScrollRef } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button, Input, Select, Tab, Tabs } from "nsh/base";
 import { backendChoices, backendLabel, permissionIcon, permissionLabel, PERMISSION_MODES } from "../configuration";
@@ -79,6 +79,7 @@ const PAGES = [
   { id: "archive", label: "settings.page.archive", icon: "archive" },
   { id: "about", label: "settings.page.about", icon: "file" },
 ] as const satisfies readonly { id: SettingsPage; label: TranslationKey; icon: IconName }[];
+const PAGE_LABELS = Object.fromEntries(PAGES.map((item) => [item.id, item.label])) as Record<SettingsPage, TranslationKey>;
 const APPEARANCES = [
   { id: "light", label: "settings.appearance.light", icon: "sun" },
   { id: "dark", label: "settings.appearance.dark", icon: "moon" },
@@ -88,59 +89,46 @@ const POPUP = "rounded-lg border border-border bg-popover p-1 text-popover-foreg
 const OPTION = `h-9 flex-row items-center rounded-md px-3 text-left text-sm hover:bg-hover disabled:opacity-40 ${FOCUS}`;
 export function SettingsDialog(props: SettingsDialogProps) {
   const page = signal<SettingsPage>(props.initialPage ?? "general");
-  const catalogRequest = signal<{ revision: number; refresh: boolean }>({ revision: 0, refresh: false });
-  const catalogFetch = resource(() => props.open ? catalogRequest() : undefined,
-    async (request) => ({ request, value: await (request.refresh ? props.actions.refreshAgents() : props.actions.agentCatalog()) }));
-  const catalogValue = signal<AgentCatalog>(props.catalog ?? EMPTY_CATALOG);
-  const catalog = catalogValue;
-  const catalogLoading = catalogFetch.loading;
-  const catalogError = () => {
-    const reason = catalogFetch.error();
-    return reason == null ? "" : message(reason);
-  };
-  const catalogReady = signal(!!props.catalog);
-  const preferencesRequest = signal(0);
-  const preferencesFetch = resource(() => props.open ? preferencesRequest() : undefined,
-    async (request) => ({ request, items: await props.actions.preferences() }));
-  const preferencesLoading = preferencesFetch.loading;
-  const preferenceActionError = signal("");
-  const preferenceError = () => {
-    const reason = preferencesFetch.error();
-    return preferenceActionError() || (reason == null ? "" : message(reason));
-  };
-  const preferencesReady = signal(false);
+  const catalog = signal<AgentCatalog>(props.catalog ?? EMPTY_CATALOG);
+  const catalogLoading = signal(false);
+  const catalogError = signal("");
+  const catalogReady = signal(false);
   const saving = signal("");
-  const backendDraft = signal((props.catalog ?? EMPTY_CATALOG).defaultBackend);
-  const permissionDraft = signal((props.catalog ?? EMPTY_CATALOG).defaultPermissionMode);
+  const backendDraft = signal(catalog().defaultBackend);
+  const permissionDraft = signal(catalog().defaultPermissionMode);
   const defaultsError = signal("");
   const backendDirty = signal<readonly string[]>([]);
   const resetKey = signal(0);
-  const visitedCli = signal(false);
+  const visited = signal<readonly SettingsPage[]>([props.initialPage ?? "general"]);
   const discardPrompt = signal(false);
   const styles = signal<ThemeSelection>({ light: "classic", dark: "classic" });
   const appearance = signal<SettingsAppearance>("system");
   const language = signal<LanguagePreference>("system");
+  const preferencesReady = signal(false);
+  const preferencesLoading = signal(false);
   const preferenceSaving = signal(false);
+  const preferenceError = signal("");
   const archiveSearch = signal("");
   const archiveLimit = signal(40);
   const restoring = signal("");
   const archiveError = signal("");
   const archiveSaved = signal("");
   let disposed = false;
+  let catalogRequest = 0;
+  let preferenceRequest = 0;
   let body: ScrollRef | undefined;
 
-  cleanup(() => { disposed = true; });
+  cleanup(() => { disposed = true; catalogRequest += 1; preferenceRequest += 1; });
 
   const dirty = () => backendDirty().length > 0;
   const working = () => !!saving() || preferenceSaving() || !!restoring();
   const catalogBusy = () => catalogLoading() || !!saving();
   const preferenceDisabled = () => !preferencesReady() || preferencesLoading() || preferenceSaving();
   const acceptCatalog = (next: AgentCatalog, resetDefaults = false) => {
-    const previous = catalogValue();
-    const keepBackend = !resetDefaults && backendDraft() !== previous.defaultBackend;
-    const keepPermission = !resetDefaults && permissionDraft() !== previous.defaultPermissionMode;
-    catalogValue.set(next);
-    catalogReady.set(true);
+    // A refresh or a different backend's save must not overwrite either draft.
+    const keepBackend = !resetDefaults && backendDraft() !== catalog().defaultBackend;
+    const keepPermission = !resetDefaults && permissionDraft() !== catalog().defaultPermissionMode;
+    catalog.set(next);
     if (!keepBackend) backendDraft.set(next.defaultBackend);
     if (!keepPermission) permissionDraft.set(next.defaultPermissionMode);
   };
@@ -149,44 +137,51 @@ export function SettingsDialog(props: SettingsDialogProps) {
     const next = props.catalog;
     if (!next || next === syncedCatalog) return;
     syncedCatalog = next;
-    queueMicrotask(() => { if (!disposed) acceptCatalog(next); });
+    queueMicrotask(() => {
+      if (!disposed) batch(() => acceptCatalog(next));
+    });
   });
 
-  effect(() => {
-    const result = catalogFetch();
-    if (!result || result.request.revision !== catalogRequest().revision || !props.open) return;
-    queueMicrotask(() => {
-      if (!props.open || catalogFetch() !== result || result.request.revision !== catalogRequest().revision) return;
-      batch(() => { acceptCatalog(result.value); props.onCatalogChange?.(result.value); });
-    });
-  });
-  effect(() => {
-    const result = preferencesFetch();
-    if (!result || result.request !== preferencesRequest() || !props.open) return;
-    queueMicrotask(() => {
-      if (!props.open || preferencesFetch() !== result || result.request !== preferencesRequest()) return;
-      const values = new Map(result.items.map(({ key, value }) => [key, value]));
+  const loadCatalog = async (refresh = false) => {
+    if (saving()) return;
+    const request = ++catalogRequest;
+    catalogLoading.set(true);
+    catalogError.set("");
+    try {
+      const next = await (refresh ? props.actions.refreshAgents() : props.actions.agentCatalog());
+      if (disposed || request !== catalogRequest || !props.open) return;
+      acceptCatalog(next);
+      catalogReady.set(true);
+      props.onCatalogChange?.(next);
+    } catch (reason) {
+      if (!disposed && request === catalogRequest) catalogError.set(message(reason));
+    } finally {
+      if (!disposed && request === catalogRequest) catalogLoading.set(false);
+    }
+  };
+  const loadPreferences = async () => {
+    const request = ++preferenceRequest;
+    preferencesLoading.set(true);
+    preferenceError.set("");
+    try {
+      const saved = await props.actions.preferences();
+      if (disposed || request !== preferenceRequest || !props.open) return;
+      const values = new Map(saved.map(({ key, value }) => [key, value]));
       const storedAppearance = values.get("appearance");
       const mode = storedAppearance === "light" || storedAppearance === "dark" ? storedAppearance : "system";
-      batch(() => {
-        styles.set(readTheme(values));
-        appearance.set(mode);
-        setColorScheme(mode);
-        const storedLanguage = values.get(LANGUAGE_PREFERENCE);
-        const preference = storedLanguage === "zh-CN" || storedLanguage === "en" ? storedLanguage : "system";
-        language.set(preference);
-        applyLanguage(preference);
-        preferencesReady.set(true);
-      });
-    });
-  });
-  const loadCatalog = (refresh = false) => {
-    if (!saving()) catalogRequest.update((current) => ({ revision: current.revision + 1, refresh }));
-  };
-  const loadPreferences = () => {
-    preferencesReady.set(false);
-    preferenceActionError.set("");
-    preferencesRequest.update((revision) => revision + 1);
+      styles.set(readTheme(values));
+      appearance.set(mode);
+      setColorScheme(mode);
+      const storedLanguage = values.get(LANGUAGE_PREFERENCE);
+      const preference = storedLanguage === "zh-CN" || storedLanguage === "en" ? storedLanguage : "system";
+      language.set(preference);
+      applyLanguage(preference);
+      preferencesReady.set(true);
+    } catch (reason) {
+      if (!disposed && request === preferenceRequest) preferenceError.set(message(reason));
+    } finally {
+      if (!disposed && request === preferenceRequest) preferencesLoading.set(false);
+    }
   };
 
   let wasOpen = false;
@@ -194,7 +189,18 @@ export function SettingsDialog(props: SettingsDialogProps) {
     const open = props.open;
     if (open === wasOpen) return;
     wasOpen = open;
-    if (!open) return;
+    if (!open) {
+      catalogRequest += 1;
+      preferenceRequest += 1;
+      queueMicrotask(() => {
+        if (disposed || props.open) return;
+        batch(() => {
+          catalogLoading.set(false);
+          preferencesLoading.set(false);
+        });
+      });
+      return;
+    }
     const initialPage = props.initialPage ?? "general";
     queueMicrotask(() => {
       if (disposed || !props.open) return;
@@ -204,7 +210,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
         permissionDraft.set(catalog().defaultPermissionMode);
         backendDirty.set([]);
         resetKey.update((value) => value + 1);
-        visitedCli.set(initialPage === "cli");
+        visited.set([initialPage]);
         defaultsError.set("");
         discardPrompt.set(false);
         preferencesReady.set(false);
@@ -214,13 +220,15 @@ export function SettingsDialog(props: SettingsDialogProps) {
         archiveSaved.set("");
       });
       body?.scrollTo({ y: 0, animated: false });
+      void loadCatalog();
+      void loadPreferences();
     });
   });
 
   const selectPage = (next: SettingsPage) => {
+    if (!visited().includes(next)) visited.update((items) => [...items, next]);
     if (page() === next) return;
     page.set(next);
-    if (next === "cli") visitedCli.set(true);
     discardPrompt.set(false);
     body?.scrollTo({ y: 0, animated: false });
   };
@@ -260,13 +268,13 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const writePreference = async (key: string, value: string, apply: () => void) => {
     if (preferenceDisabled()) return;
     preferenceSaving.set(true);
-    preferenceActionError.set("");
+    preferenceError.set("");
     try {
       if (!await props.actions.setPreference(key, value)) throw new Error(t("settings.preferenceFailed"));
       if (disposed) return;
       apply();
     } catch (reason) {
-      if (!disposed) preferenceActionError.set(message(reason));
+      if (!disposed) preferenceError.set(message(reason));
     } finally {
       if (!disposed) preferenceSaving.set(false);
     }
@@ -323,6 +331,99 @@ export function SettingsDialog(props: SettingsDialogProps) {
     }
   };
 
+  const panels: Record<SettingsPage, () => JSX.Element> = {
+    general: () => <>
+      <Text testID="settings-general-appearance" class="mb-1 text-xs text-muted-foreground">{t("settings.general.appearance")}</Text>
+      <View class="gap-3">
+        <View testID="settings-appearance-card" class="rounded-xl bg-card px-4 py-1">
+          <SettingRow label={t("settings.general.theme")} description={t("settings.general.themeHint")}>
+            <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted-surface p-1">
+              {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={t(item.label)} selected={appearance() === item.id} disabled={preferenceDisabled()}
+                class={`min-h-8 flex-row items-center gap-1.5 rounded-full px-3 ${appearance() === item.id ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-hover hover:text-foreground"} disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
+                <Icon name={item.icon} size={13} /><Text class="text-xs">{t(item.label)}</Text>
+              </Tab>)}
+            </Tabs>
+          </SettingRow>
+        </View>
+        <View testID="settings-theme-style-card" class="rounded-xl bg-card px-4 py-3">
+          <ThemePicker value={styles()} disabled={preferenceDisabled()} onChange={chooseStyle} />
+        </View>
+      </View>
+      <Text testID="settings-general-language" class="mb-1 mt-5 text-xs text-muted-foreground">{t("settings.general.language")}</Text>
+      <View testID="settings-language-card" class="rounded-xl bg-card px-4 py-1">
+        <SettingRow label={t("settings.general.languageDisplay")} description={t("settings.general.languageHint")}>
+          <Select testID="settings-language" accessibilityLabel={t("settings.general.language")} class="w-[180px]" value={language()} items={(["system", "zh-CN", "en"] as const).map((value) => ({ value, title: languageLabel(value) }))} disabled={preferenceDisabled()}
+            onChange={({ value }) => { if (value === "system" || value === "zh-CN" || value === "en") chooseLanguage(value); }}
+            trigger={<View class={FIELD + " h-9 w-[180px] flex-row items-center gap-2"}><Icon name="globe" size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{languageLabel(language())}</Text><Icon name="chevronDown" size={13} /></View>}
+            popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
+        </SettingRow>
+      </View>
+      <View class="mt-2"><PreferenceFeedback error={preferenceError()} onRetry={() => { void loadPreferences(); }} /></View>
+    </>,
+    cli: () => <>
+      <View class="gap-3">
+        <View testID="settings-defaults-card" class="rounded-xl bg-card px-4 py-1">
+          <SettingRow label={t("settings.cli.defaultCli")} description={t("settings.cli.defaultCliHint")}>
+            <Select testID="default-backend" accessibilityLabel={t("settings.cli.defaultCli")} class="w-[224px]" value={backendDraft()} items={backendChoices(catalog())} disabled={catalogBusy() || !catalogReady()}
+              onChange={({ value }) => { if (value) { backendDraft.set(value); void saveDefaults(value, permissionDraft()); } }}
+              trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><AgentIcon backend={backendDraft()} size={16} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{backendLabel(backendDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
+              popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View testID={"default-backend-option-" + item.value} class="h-9 flex-row items-center gap-2"><AgentIcon backend={item.value} size={16} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
+          </SettingRow>
+          {catalogReady() && !catalog().backends.some((backend) => backend.id === backendDraft() && backend.enabled && backend.available) && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{t("settings.cli.unavailable")}</Text>}
+        </View>
+        <View testID="settings-default-permission-card" class="rounded-xl bg-card px-4 py-1">
+          <SettingRow label={t("settings.cli.defaultPermission")} description={t("settings.cli.defaultPermissionHint")}>
+            <Select testID="default-permission" accessibilityLabel={t("settings.cli.defaultPermissionLabel")} class="w-[224px]" value={permissionDraft()} items={PERMISSION_MODES.map((mode) => ({ value: mode.id, title: permissionLabel(mode.id) }))} disabled={catalogBusy() || !catalogReady()}
+              onChange={({ value }) => { if (value) { permissionDraft.set(value); void saveDefaults(backendDraft(), value); } }}
+              trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><Icon name={permissionIcon(permissionDraft())} size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{permissionLabel(permissionDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
+              popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Icon name={permissionIcon(item.value)} size={15} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
+          </SettingRow>
+          {!!defaultsError() && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{defaultsError()}</Text>}
+        </View>
+      </View>
+      <View testID="cli-group-enabled" class="mb-1 mt-5 flex-row items-center gap-2">
+        <Text testID="cli-group-enabled-title" class="flex-1 text-xs text-muted-foreground">{t("settings.cli.enabled")}</Text>
+        <Button testID="refresh-agents" class={QUIET_BUTTON} disabled={catalogBusy()} onPress={() => { void loadCatalog(true); }}><Icon name="refresh" size={14} /><Text>{catalogLoading() ? t("settings.cli.detecting") : t("settings.cli.redetect")}</Text></Button>
+      </View>
+      {!!catalogError() && <Text role="alert" class="py-2 text-xs leading-5 text-destructive">{catalogError()}</Text>}
+      {catalogLoading() && !catalogReady() && <Text class="py-4 text-xs text-muted-foreground">{t("settings.cli.detectingMachine")}</Text>}
+      {catalogReady() && catalog().backends.length === 0 && <Text class="py-4 text-xs text-muted-foreground">{t("settings.cli.notFound")}</Text>}
+      {([
+        { group: "", listTestID: "cli-list-enabled", labelKey: undefined, emptyKey: "settings.cli.noEnabled", items: enabledCli },
+        { group: "disabled", listTestID: "cli-list-disabled", labelKey: "settings.cli.disabled", emptyKey: "settings.cli.noDisabled", items: disabledCli },
+        { group: "supported", listTestID: "cli-list-supported", labelKey: "settings.cli.supported", emptyKey: "settings.cli.allDetected", items: supportedCli },
+      ] as const).map(({ group, listTestID, labelKey, emptyKey, items }) => <>
+        {labelKey && <View testID={`cli-group-${group}`} class="mb-1 mt-5">
+          <Text testID={`cli-group-${group}-title`} class="text-xs text-muted-foreground">{t(labelKey)}</Text>
+        </View>}
+        <CliBackendList testID={listTestID} backends={items} emptyText={catalogReady() ? t(emptyKey) : ""}
+          resetKey={resetKey()} disabled={catalogBusy() || !catalogReady()} onSave={saveBackend}
+          getVersion={props.actions.backendVersion} onDirtyChanged={markBackendDirty} />
+      </>)}
+    </>,
+    skills: () => <SkillsLibrary actions={props.actions} active={props.open && page() === "skills"} onOpenSkillDetails={props.onOpenSkillDetails} />,
+    tools: () => <BuiltinTools actions={props.actions} onOpenToolDetails={props.onOpenToolDetails} />,
+    archive: () => props.sessions === undefined ? <EmptyState icon="archive" title={t("settings.archive.unavailable")} /> : <>
+      <Input testID="settings-archive-search" accessibilityLabel={t("settings.archive.searchLabel")} autoCorrect={false} class={`${FIELD} mb-3`} placeholder={t("settings.archive.searchPlaceholder")} value={archiveSearch()} onChange={({ value }) => { archiveSearch.set(value); archiveLimit.set(40); }} />
+      {!!archiveError() && <Text role="alert" class="mb-3 text-xs text-destructive">{archiveError()}</Text>}
+      {!!archiveSaved() && <Text accessibilityLiveRegion="polite" class="mb-3 text-xs text-muted-foreground">{archiveSaved()}</Text>}
+      <Each of={archived().slice(0, archiveLimit())} key={(session) => session.id}>
+        {(session) => <View testID={`settings-archived-${session().id}`} class="mb-2 flex-row items-center gap-3 rounded-xl bg-card p-3">
+          <AgentIcon backend={session().backend} size={18} />
+          <View class="min-w-0 flex-1 gap-1"><Text class="text-[13px] font-medium line-clamp-1">{session().title}</Text><Text class="text-[11px] text-muted-foreground line-clamp-1">{props.projects?.find((project) => project.id === session().projectId)?.name ?? t("settings.archive.noProject")} · {archiveDate(session().updatedAt)}</Text></View>
+          <View class="flex-row flex-wrap justify-end gap-1">
+            {props.onOpenSession && <Button testID={`settings-open-archive-${session().id}`} class={QUIET_BUTTON} disabled={!!restoring()} onPress={() => props.onOpenSession?.(session().id)}>{t("settings.archive.view")}</Button>}
+            {props.onDeleteSession && <Button testID={"settings-delete-" + session().id} class={QUIET_BUTTON + " text-destructive"} disabled={!!restoring() || isActive(session().status)} onPress={() => props.onDeleteSession?.(session())}>{t("settings.archive.delete")}</Button>}
+            {props.onRestoreSession && <Button testID={`settings-restore-${session().id}`} class={OUTLINE_BUTTON} disabled={!!restoring() || isActive(session().status)} onPress={() => { void restore(session().id); }}>{restoring() === session().id ? t("settings.archive.restoring") : t("settings.archive.restore")}</Button>}
+          </View>
+        </View>}
+      </Each>
+      {archived().length === 0 && <EmptyState icon="archive" title={archiveSearch().trim() ? t("settings.archive.noMatches") : t("settings.archive.empty")} description={archiveSearch().trim() ? t("settings.archive.noMatchesHint") : t("settings.archive.emptyHint")} />}
+      {archived().length > archiveLimit() && <Button class={`${QUIET_BUTTON} mt-3 self-start`} onPress={() => archiveLimit.update((value) => value + 40)}>{t("settings.archive.showMore")}</Button>}
+    </>,
+    about: () => <AboutSection version={props.version} updater={props.updater} />,
+  };
+
   return <Window id="settings" title={t("settings.title")} kind="normal" open={props.open}
     defaultSize={{ width: 1040, height: 720 }} minSize={{ width: 760, height: 540 }} defaultPosition="parentCenter" restoreBounds
     closeOnPress={false} closeOnEscape={false}
@@ -343,134 +444,15 @@ export function SettingsDialog(props: SettingsDialogProps) {
       </View>
       <View testID="settings-content" class="min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-settings-surface">
         <View desktop={{ windowDrag: true }} class="h-11 shrink-0 flex-row items-center pl-5 pr-2">
-          <Text role="header" class="min-w-0 flex-1 text-[15px] font-semibold">{t(PAGES.find((item) => item.id === page())!.label)}</Text>
+          <Text role="header" class="min-w-0 flex-1 text-[15px] font-semibold">{t(PAGE_LABELS[page()])}</Text>
           <WindowChromeControls testIDPrefix="settings-window" />
         </View>
         <Scroll ref={body} testID="settings-body" class="min-h-0 flex-1" contentClass="px-5 pb-6">
-          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.general")} testID="settings-page-general" style={{ display: page() === "general" ? "flex" : "none" }}>
-            <Text testID="settings-general-appearance" class="mb-1 text-xs text-muted-foreground">{t("settings.general.appearance")}</Text>
-            <View class="gap-3">
-              <View testID="settings-appearance-card" class="rounded-xl bg-card px-4 py-1">
-                <SettingRow label={t("settings.general.theme")} description={t("settings.general.themeHint")}>
-                  <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted-surface p-1">
-                    {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={t(item.label)} selected={appearance() === item.id} disabled={preferenceDisabled()}
-                      class={`min-h-8 flex-row items-center gap-1.5 rounded-full px-3 ${appearance() === item.id ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-hover hover:text-foreground"} disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
-                      <Icon name={item.icon} size={13} /><Text class="text-xs">{t(item.label)}</Text>
-                    </Tab>)}
-                  </Tabs>
-                </SettingRow>
-              </View>
-              <View testID="settings-theme-style-card" class="rounded-xl bg-card px-4 py-3">
-                <ThemePicker value={styles()} disabled={preferenceDisabled()} onChange={chooseStyle} />
-              </View>
-            </View>
-            <Text testID="settings-general-language" class="mb-1 mt-5 text-xs text-muted-foreground">{t("settings.general.language")}</Text>
-            <View testID="settings-language-card" class="rounded-xl bg-card px-4 py-1">
-              <SettingRow label={t("settings.general.languageDisplay")} description={t("settings.general.languageHint")}>
-                <Select testID="settings-language" accessibilityLabel={t("settings.general.language")} class="w-[180px]" value={language()} items={(["system", "zh-CN", "en"] as const).map((value) => ({ value, title: languageLabel(value) }))} disabled={preferenceDisabled()}
-                  onChange={({ value }) => { if (value === "system" || value === "zh-CN" || value === "en") chooseLanguage(value); }}
-                  trigger={<View class={FIELD + " h-9 w-[180px] flex-row items-center gap-2"}><Icon name="globe" size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{languageLabel(language())}</Text><Icon name="chevronDown" size={13} /></View>}
-                  popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
-              </SettingRow>
-            </View>
-            <View class="mt-2"><PreferenceFeedback error={preferenceError()} onRetry={() => { void loadPreferences(); }} /></View>
-          </View>
-          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.cli")} testID="settings-page-cli" style={{ display: page() === "cli" ? "flex" : "none" }}>
-            <View class="gap-3">
-              <View testID="settings-defaults-card" class="rounded-xl bg-card px-4 py-1">
-                <SettingRow label={t("settings.cli.defaultCli")} description={t("settings.cli.defaultCliHint")}>
-                  <Select testID="default-backend" accessibilityLabel={t("settings.cli.defaultCli")} class="w-[224px]" value={backendDraft()} items={backendChoices(catalog())} disabled={catalogBusy() || !catalogReady()}
-                    onChange={({ value }) => { if (value) { backendDraft.set(value); void saveDefaults(value, permissionDraft()); } }}
-                    trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><AgentIcon backend={backendDraft()} size={16} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{backendLabel(backendDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
-                    popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View testID={"default-backend-option-" + item.value} class="h-9 flex-row items-center gap-2"><AgentIcon backend={item.value} size={16} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
-                </SettingRow>
-                {catalogReady() && !catalog().backends.some((backend) => backend.id === backendDraft() && backend.enabled && backend.available) && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{t("settings.cli.unavailable")}</Text>}
-              </View>
-              <View testID="settings-default-permission-card" class="rounded-xl bg-card px-4 py-1">
-                <SettingRow label={t("settings.cli.defaultPermission")} description={t("settings.cli.defaultPermissionHint")}>
-                  <Select testID="default-permission" accessibilityLabel={t("settings.cli.defaultPermissionLabel")} class="w-[224px]" value={permissionDraft()} items={PERMISSION_MODES.map((mode) => ({ value: mode.id, title: permissionLabel(mode.id) }))} disabled={catalogBusy() || !catalogReady()}
-                    onChange={({ value }) => { if (value) { permissionDraft.set(value); void saveDefaults(backendDraft(), value); } }}
-                    trigger={<View class={FIELD + " h-9 w-[224px] flex-row items-center gap-2"}><Icon name={permissionIcon(permissionDraft())} size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{permissionLabel(permissionDraft())}</Text><Icon name="chevronDown" size={13} /></View>}
-                    popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Icon name={permissionIcon(item.value)} size={15} /><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
-                </SettingRow>
-                {!!defaultsError() && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{defaultsError()}</Text>}
-              </View>
-            </View>
-            <View testID="cli-group-enabled" class="mb-1 mt-5 flex-row items-center gap-2">
-              <Text testID="cli-group-enabled-title" class="flex-1 text-xs text-muted-foreground">{t("settings.cli.enabled")}</Text>
-              <Button testID="refresh-agents" class={QUIET_BUTTON} disabled={catalogBusy()} onPress={() => { void loadCatalog(true); }}><Icon name="refresh" size={14} /><Text>{catalogLoading() ? t("settings.cli.detecting") : t("settings.cli.redetect")}</Text></Button>
-            </View>
-            {!!catalogError() && <Text role="alert" class="py-2 text-xs leading-5 text-destructive">{catalogError()}</Text>}
-            {catalogLoading() && !catalogReady() && <Text class="py-4 text-xs text-muted-foreground">{t("settings.cli.detectingMachine")}</Text>}
-            {catalogReady() && catalog().backends.length === 0 && <Text class="py-4 text-xs text-muted-foreground">{t("settings.cli.notFound")}</Text>}
-            {visitedCli() && <>
-              <CliBackendList
-                testID="cli-list-enabled"
-                backends={enabledCli}
-                emptyText={catalogReady() ? t("settings.cli.noEnabled") : ""}
-                resetKey={resetKey()}
-                disabled={catalogBusy() || !catalogReady()}
-                onSave={saveBackend}
-                getVersion={props.actions.backendVersion}
-                onDirtyChanged={markBackendDirty}
-              />
-              <View testID="cli-group-disabled" class="mb-1 mt-5">
-                <Text testID="cli-group-disabled-title" class="text-xs text-muted-foreground">{t("settings.cli.disabled")}</Text>
-              </View>
-              <CliBackendList
-                testID="cli-list-disabled"
-                backends={disabledCli}
-                emptyText={catalogReady() ? t("settings.cli.noDisabled") : ""}
-                resetKey={resetKey()}
-                disabled={catalogBusy() || !catalogReady()}
-                onSave={saveBackend}
-                getVersion={props.actions.backendVersion}
-                onDirtyChanged={markBackendDirty}
-              />
-              <View testID="cli-group-supported" class="mb-1 mt-5">
-                <Text testID="cli-group-supported-title" class="text-xs text-muted-foreground">{t("settings.cli.supported")}</Text>
-              </View>
-              <CliBackendList
-                testID="cli-list-supported"
-                backends={supportedCli}
-                emptyText={catalogReady() ? t("settings.cli.allDetected") : ""}
-                resetKey={resetKey()}
-                disabled={catalogBusy() || !catalogReady()}
-                onSave={saveBackend}
-                getVersion={props.actions.backendVersion}
-                onDirtyChanged={markBackendDirty}
-              />
-            </>}
-          </View>
-          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.skills")} testID="settings-page-skills" style={{ display: page() === "skills" ? "flex" : "none" }}>
-            <SkillsLibrary actions={props.actions} active={props.open && page() === "skills"} onOpenSkillDetails={props.onOpenSkillDetails} />
-          </View>
-          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.tools")} testID="settings-page-tools" style={{ display: page() === "tools" ? "flex" : "none" }}>
-            <BuiltinTools actions={props.actions} onOpenToolDetails={props.onOpenToolDetails} />
-          </View>
-          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.archive")} testID="settings-page-archive" style={{ display: page() === "archive" ? "flex" : "none" }}>
-            {props.sessions === undefined ? <EmptyState icon="archive" title={t("settings.archive.unavailable")} /> : <>
-              <Input testID="settings-archive-search" accessibilityLabel={t("settings.archive.searchLabel")} autoCorrect={false} class={`${FIELD} mb-3`} placeholder={t("settings.archive.searchPlaceholder")} value={archiveSearch()} onChange={({ value }) => { archiveSearch.set(value); archiveLimit.set(40); }} />
-              {!!archiveError() && <Text role="alert" class="mb-3 text-xs text-destructive">{archiveError()}</Text>}
-              {!!archiveSaved() && <Text accessibilityLiveRegion="polite" class="mb-3 text-xs text-muted-foreground">{archiveSaved()}</Text>}
-              <Each of={archived().slice(0, archiveLimit())} key={(session) => session.id}>
-                {(session) => <View testID={`settings-archived-${session().id}`} class="mb-2 flex-row items-center gap-3 rounded-xl bg-card p-3">
-                  <AgentIcon backend={session().backend} size={18} />
-                  <View class="min-w-0 flex-1 gap-1"><Text class="text-[13px] font-medium line-clamp-1">{session().title}</Text><Text class="text-[11px] text-muted-foreground line-clamp-1">{props.projects?.find((project) => project.id === session().projectId)?.name ?? t("settings.archive.noProject")} · {archiveDate(session().updatedAt)}</Text></View>
-                  <View class="flex-row flex-wrap justify-end gap-1">
-                    {props.onOpenSession && <Button testID={`settings-open-archive-${session().id}`} class={QUIET_BUTTON} disabled={!!restoring()} onPress={() => props.onOpenSession?.(session().id)}>{t("settings.archive.view")}</Button>}
-                    {props.onDeleteSession && <Button testID={"settings-delete-" + session().id} class={QUIET_BUTTON + " text-destructive"} disabled={!!restoring() || isActive(session().status)} onPress={() => props.onDeleteSession?.(session())}>{t("settings.archive.delete")}</Button>}
-                    {props.onRestoreSession && <Button testID={`settings-restore-${session().id}`} class={OUTLINE_BUTTON} disabled={!!restoring() || isActive(session().status)} onPress={() => { void restore(session().id); }}>{restoring() === session().id ? t("settings.archive.restoring") : t("settings.archive.restore")}</Button>}
-                  </View>
-                </View>}
-              </Each>
-              {archived().length === 0 && <EmptyState icon="archive" title={archiveSearch().trim() ? t("settings.archive.noMatches") : t("settings.archive.empty")} description={archiveSearch().trim() ? t("settings.archive.noMatchesHint") : t("settings.archive.emptyHint")} />}
-              {archived().length > archiveLimit() && <Button class={`${QUIET_BUTTON} mt-3 self-start`} onPress={() => archiveLimit.update((value) => value + 40)}>{t("settings.archive.showMore")}</Button>}
-            </>}
-          </View>
-          <View class="flex-col" role="tabpanel" accessibilityLabel={t("settings.page.about")} testID="settings-page-about" style={{ display: page() === "about" ? "flex" : "none" }}>
-            <AboutSection version={props.version} updater={props.updater} />
-          </View>
+          <Each of={visited()} key={(id) => id}>
+            {(id) => <View class="flex-col" role="tabpanel" accessibilityLabel={t(PAGE_LABELS[id()])} testID={`settings-page-${id()}`} style={{ display: page() === id() ? "flex" : "none" }}>
+              {panels[id()]()}
+            </View>}
+          </Each>
         </Scroll>
         {(discardPrompt() || working() || dirty()) && <View class="min-h-11 shrink-0 justify-center px-5 py-2">
           {discardPrompt() ? <View class="flex-row flex-wrap items-center justify-end gap-2">

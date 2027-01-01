@@ -6,7 +6,6 @@ import { Hint } from "../design/hint";
 import { AgentIcon, Icon } from "../design/icons";
 import { ModalDialog } from "../design/modal-dialog";
 import { t } from "../i18n";
-import { listSnapshot, type ListSnapshot } from "../list-source";
 import type { AgentCatalog, BoardAction, BoardLane, BoardTask, ProjectBoard } from "../workbench";
 import { agentLabel, laneLabel, PRIORITIES, priorityLabel, ProjectTaskDialog, runLabel } from "./project-board-detail";
 
@@ -22,15 +21,15 @@ type BoardProps = {
 
 type LaneDialogState = { mode: "add" } | { mode: "edit" | "delete"; lane: BoardLane };
 type TaskDrag = { projectId: string; taskId: string };
-type DropMarker = { taskId: string; edge: "before" | "after" };
+type DropEdge = { taskId: string; edge: "before" | "after" } | null;
 type TaskIndex = {
   lanes: Map<string, { ids: string[]; count: number }>;
   byId: Map<string, { task: BoardTask; position: number }>;
   agents: Set<string>;
 };
 
-// Keep full lane order for drops. Copy an old ID array only at the first
-// mismatch, so content-only refreshes reuse snapshots without another scan.
+// Reuse lane order snapshots when only task content changed. The native List
+// receives IDs and its key diff keeps rows mounted while the map supplies fresh DTOs.
 function indexTasks(tasks: readonly BoardTask[], previous?: TaskIndex): TaskIndex {
   const lanes: TaskIndex["lanes"] = new Map();
   const byId: TaskIndex["byId"] = new Map();
@@ -49,9 +48,7 @@ function indexTasks(tasks: readonly BoardTask[], previous?: TaskIndex): TaskInde
     byId.set(task.id, { task, position });
     agents.add(task.agent);
   }
-  for (const lane of lanes.values()) {
-    if (lane.count < lane.ids.length) lane.ids = lane.ids.slice(0, lane.count);
-  }
+  for (const lane of lanes.values()) if (lane.count < lane.ids.length) lane.ids = lane.ids.slice(0, lane.count);
   return { lanes, byId, agents };
 }
 
@@ -60,18 +57,22 @@ function acceptsTask(value: unknown, projectId: string): value is TaskDrag {
     && "taskId" in value && typeof value.taskId === "string";
 }
 
-function moveForDrop(index: TaskIndex, taskId: string, target: BoardLane, anchorId?: string, after = false): BoardAction | null {
-  const source = index.byId.get(taskId);
-  if (!source || taskId === anchorId) return null;
+function moveForDropIndex(index: TaskIndex, projectId: string, value: unknown, target: BoardLane, anchorId?: string, after = false): BoardAction | null {
+  if (!acceptsTask(value, projectId) || value.taskId === anchorId) return null;
+  const source = index.byId.get(value.taskId);
+  if (!source) return null;
   const statusId = target.id;
   const anchor = anchorId === undefined ? undefined : index.byId.get(anchorId);
   if (anchorId !== undefined && anchor?.task.statusId !== statusId) return null;
-  const sameLane = source.task.statusId === statusId;
-  if (target.kind === "completed" && !sameLane) return { action: "complete_task", taskId };
-  const lane = index.lanes.get(statusId)?.ids;
-  const beforeTaskId = anchor ? lane?.[anchor.position + (after ? 1 : 0)] : undefined;
-  if (sameLane && (beforeTaskId === taskId || beforeTaskId === lane?.[source.position + 1])) return null;
-  return { action: "move_task", taskId, statusId, beforeTaskId };
+  if (target.kind === "completed" && source.task.statusId !== statusId) return { action: "complete_task", taskId: value.taskId };
+  const lane = index.lanes.get(statusId)?.ids ?? [];
+  const beforeTaskId = anchor ? lane[anchor.position + (after ? 1 : 0)] : undefined;
+  if (source.task.statusId === statusId && (beforeTaskId === value.taskId || beforeTaskId === lane[source.position + 1])) return null;
+  return { action: "move_task", taskId: value.taskId, statusId, beforeTaskId };
+}
+
+export function moveForDrop(board: ProjectBoard, value: unknown, target: BoardLane, anchorId?: string, after = false): BoardAction | null {
+  return moveForDropIndex(indexTasks(board.tasks), board.projectId, value, target, anchorId, after);
 }
 
 function runTone(status: string) {
@@ -98,27 +99,25 @@ function TaskCard(props: {
   projectId: string;
   catalog: AgentCatalog;
   selected: boolean;
-  marker?: DropMarker;
-  onMarker(marker: DropMarker | undefined): void;
+  edge: "before" | "after" | null;
+  onEdgeChange(edge: DropEdge): void;
   canDrop(value: unknown): boolean;
   onDrop(value: unknown, anchorId: string, after: boolean): void;
   onSelect(): void;
 }) {
-  const edge = () => props.marker?.taskId === props.task.id ? props.marker.edge : undefined;
   const agent = () => agentLabel(props.catalog, props.task.agent);
   const label = () => [`#${props.task.number}`, props.task.title, priorityLabel(props.task.priority), agent(),
     runLabel(props.task.runStatus), props.task.deadline, ...props.task.tags].filter(Boolean).join(", ");
   return <View class="relative shrink-0 py-1" canDrop={props.canDrop}
     onDragOver={({ value, y, height }) => {
-      if (!acceptsTask(value, props.projectId) || value.taskId === props.task.id) return;
-      const next = y < height / 2 ? "before" : "after";
-      if (edge() !== next) props.onMarker({ taskId: props.task.id, edge: next });
+      if (acceptsTask(value, props.projectId) && value.taskId !== props.task.id) props.onEdgeChange({ taskId: props.task.id, edge: y < height / 2 ? "before" : "after" });
     }}
-    onDragLeave={() => props.onMarker(undefined)}
+    onDragLeave={() => props.onEdgeChange(null)}
     onDrop={({ value, y, height }) => {
+      props.onEdgeChange(null);
       props.onDrop(value, props.task.id, y >= height / 2);
     }}>
-    {!!edge() && <View class={`absolute left-0 right-0 h-0.5 rounded-full bg-link ${edge() === "before" ? "top-0" : "bottom-0"}`} />}
+    {!!props.edge && <View testID={`project-board-drop-edge-${props.task.id}`} class={`absolute left-0 right-0 h-0.5 rounded-full bg-link ${props.edge === "before" ? "top-0" : "bottom-0"}`} />}
     <View testID={`project-board-task-${props.task.id}`} role="button" focusable accessibilityLabel={label()}
       accessibilityHint={t("projectBoard.cardHint")} accessibilityState={{ selected: props.selected }} onPress={props.onSelect}
       dragValue={{ projectId: props.projectId, taskId: props.task.id }}
@@ -157,38 +156,36 @@ function BoardColumn(props: {
   board: ProjectBoard;
   catalog: AgentCatalog;
   lane: BoardLane;
+  visibleLanes: readonly BoardLane[];
   index: TaskIndex;
-  matches?: (task: BoardTask) => boolean;
-  visible: BoardLane[];
-  position: number;
+  tasks: BoardTask[];
   selectedTaskId?: string;
   width: number;
+  filtered: boolean;
   busy: boolean;
+  edge: DropEdge;
+  onEdgeChange(edge: DropEdge): void;
   onAdd(): void;
   onSelectTask(id: string): void;
   onDialog(dialog: LaneDialogState): void;
   onChange(input: BoardAction): void;
 }) {
   const name = () => laneLabel(props.lane);
-  // Only order changes update the native list. Recycled cells resolve current content by ID.
-  const list = computed((previous: ListSnapshot<string> | undefined) => {
-    const { lanes, byId } = props.index;
-    const ids = lanes.get(props.lane.id)?.ids ?? [];
-    const matches = props.matches;
-    return listSnapshot(matches ? ids.filter((id) => matches(byId.get(id)!.task)) : ids, previous);
+  const list = computed((previous: BoardTask[] | undefined) => {
+    const tasks = props.tasks;
+    return previous?.length === tasks.length && tasks.every((task, position) => task === previous[position]) ? previous : tasks;
   });
-  const marker = signal<DropMarker>();
-  const neighbor = (step: number) => props.visible[props.position + step];
+  const marker = signal<DropEdge>(null);
+  const neighbor = (step: number) => props.visibleLanes[props.visibleLanes.findIndex((lane) => lane.id === props.lane.id) + step];
   const move = (step: number) => {
     const target = neighbor(step);
     if (target) props.onChange({ action: "update_status", statusId: props.lane.id, position: props.board.lanes.indexOf(target) });
   };
   const completed = () => props.lane.kind === "completed";
-  const canDrop = (value: unknown): value is TaskDrag => !props.busy && acceptsTask(value, props.board.projectId);
+  const canDrop = (value: unknown) => !props.busy && acceptsTask(value, props.board.projectId);
   const drop = (value: unknown, anchorId?: string, after?: boolean) => {
-    marker.set(undefined);
     if (!canDrop(value)) return;
-    const action = moveForDrop(props.index, value.taskId, props.lane, anchorId, after);
+    const action = moveForDropIndex(props.index, props.board.projectId, value, props.lane, anchorId, after);
     if (action) props.onChange(action);
   };
   const AppendTask = () => <Button testID={`project-board-append-${props.lane.id}`} accessibilityLabel={t("projectBoard.addHere", { name: name() })}
@@ -212,7 +209,7 @@ function BoardColumn(props: {
           { icon: "pencil", label: t("projectBoard.lane.edit"), onSelect: () => props.onDialog({ mode: "edit", lane: props.lane }) },
           { icon: "chevronLeft", label: t("projectBoard.lane.left"), disabled: !neighbor(-1), onSelect: () => move(-1) },
           { icon: "chevronRight", label: t("projectBoard.lane.right"), disabled: !neighbor(1), onSelect: () => move(1) },
-          { icon: "eye", label: t("projectBoard.lane.hide"), disabled: props.visible.length < 2,
+          { icon: "eye", label: t("projectBoard.lane.hide"), disabled: props.visibleLanes.length < 2,
             onSelect: () => props.onChange({ action: "update_status", statusId: props.lane.id, hidden: true }) },
           { icon: "trash", label: t("projectBoard.lane.delete"), destructive: true, disabled: props.lane.kind !== "custom" || props.board.lanes.length < 2,
             tooltip: props.lane.kind !== "custom" ? t("projectBoard.lane.builtIn") : undefined,
@@ -221,17 +218,18 @@ function BoardColumn(props: {
       {!completed() && <IconButton testID={`project-board-add-task-${props.lane.id}`} icon="plus" label={t("projectBoard.addHere", { name: name() })} onPress={props.onAdd} />}
     </View>
     <List testID={`project-board-lane-scroll-${props.lane.id}`} class="min-h-0 flex-1" contentClass="px-2 pb-3"
-      each={list()} keyExtractor={(id) => id} estimatedItemSize={104}
-      empty={() => <View>
-        {!!props.matches && <Text class="py-3 text-center text-xs text-muted-foreground">{t("projectBoard.noMatches")}</Text>}
-        {completed() && !props.matches && <Text class="px-3 py-3 text-center text-xs leading-5 text-muted-foreground">{t("projectBoard.lane.mergeHint")}</Text>}
+      each={list()} keyExtractor={(task) => task.id} estimatedItemSize={132}
+      onViewableItemsChange={({ viewableItems }) => {
+        const edge = props.edge;
+        if (edge && !viewableItems.some((item) => item.key === edge.taskId)) props.onEdgeChange(null);
+      }} empty={() => <View>
+        {props.filtered && <Text class="py-3 text-center text-xs text-muted-foreground">{t("projectBoard.noMatches")}</Text>}
+        {completed() && !props.filtered && <Text class="px-3 py-3 text-center text-xs leading-5 text-muted-foreground">{t("projectBoard.lane.mergeHint")}</Text>}
         {!completed() && <AppendTask />}
-      </View>}
-      footer={() => <View>{!completed() && list().length > 0 && <AppendTask />}</View>}>
-      {(id) => <If when={props.index.byId.get(id())?.task}>{(task) =>
-        <TaskCard task={task()} projectId={props.board.projectId} catalog={props.catalog} selected={id() === props.selectedTaskId}
-          marker={marker()} onMarker={marker.set} canDrop={canDrop} onDrop={drop} onSelect={() => props.onSelectTask(id())} />}
-      </If>}
+      </View>} footer={() => <View>{!completed() && list().length > 0 && <AppendTask />}</View>}>
+      {(row) => <TaskCard task={row()} projectId={props.board.projectId} catalog={props.catalog} selected={row().id === props.selectedTaskId}
+        edge={marker()?.taskId === row().id ? marker()?.edge ?? null : null} onEdgeChange={marker.set}
+        canDrop={canDrop} onDrop={drop} onSelect={() => props.onSelectTask(row().id)} />}
     </List>
   </View>;
 }
@@ -241,7 +239,6 @@ const COLORS = ["#8b8f97", "#3578e5", "#8849d8", "#d29024", "#d24a43", "#3a9a68"
 function LaneDialog(props: {
   board: ProjectBoard;
   dialog: LaneDialogState;
-  index: TaskIndex;
   onAction(input: BoardAction): Promise<ProjectBoard>;
   onClose(): void;
 }) {
@@ -256,7 +253,7 @@ function LaneDialog(props: {
   const targets = () => props.board.lanes.filter((item) => item.id !== lane?.id && item.kind !== "completed");
   const targetId = signal(targets().find((item) => !item.hidden && !item.autoStart)?.id ?? targets()[0]?.id ?? "");
   const target = () => targets().find((item) => item.id === targetId());
-  const taskCount = () => lane ? props.index.lanes.get(lane.id)?.count ?? 0 : 0;
+  const taskCount = () => props.board.tasks.filter((task) => task.statusId === lane?.id).length;
   const disabled = () => deleting ? taskCount() > 0 && !target() : !title().trim();
   const save = async () => {
     if (disabled() || saving()) return;
@@ -330,21 +327,38 @@ export function ProjectBoardView(props: BoardProps) {
   const error = signal("");
   const newTaskLane = signal("");
   const dialog = signal<LaneDialogState | null>(null);
+  const dropEdge = signal<DropEdge>(null);
   const visible = computed(() => props.board.lanes.filter((lane) => !lane.hidden));
   const filters = () => Number(!!priority()) + Number(agent() !== null);
+  const filtered = () => !!search().trim() || filters() > 0;
   const clear = () => batch(() => { search.set(""); priority.set(""); agent.set(null); });
   const matches = computed(() => {
     const query = search().trim().toLowerCase();
-    const level = priority();
-    const assignee = agent();
-    if (!query && !level && assignee === null) return undefined;
+    const selectedPriority = priority();
+    const selectedAgent = agent();
+    if (!query && !selectedPriority && selectedAgent === null) return undefined;
     const includes = (field: string) => field.toLowerCase().includes(query);
-    return (task: BoardTask) => (!level || task.priority === level) && (assignee === null || task.agent === assignee)
+    return (task: BoardTask) => (!selectedPriority || task.priority === selectedPriority)
+      && (selectedAgent === null || task.agent === selectedAgent)
       && (!query || `#${task.number}`.includes(query) || includes(task.title) || includes(task.description) || includes(task.agent) || task.tags.some(includes));
   });
   const index = computed((previous: TaskIndex | undefined) => indexTasks(props.board.tasks, previous));
-  const agents = computed(() => [...new Set(["", ...props.catalog.backends.filter((backend) => backend.enabled).map((backend) => backend.id),
-    ...index().agents])]);
+  const projection = computed((previous: { columns: Map<string, BoardTask[]>; agents: string[] } | undefined) => {
+    const matchesTask = matches();
+    const columns = new Map<string, BoardTask[]>();
+    for (const task of props.board.tasks) {
+      if (matchesTask && !matchesTask(task)) continue;
+      const laneTasks = columns.get(task.statusId) ?? [];
+      laneTasks.push(task);
+      columns.set(task.statusId, laneTasks);
+    }
+    for (const [laneId, laneTasks] of columns) {
+      const saved = previous?.columns.get(laneId);
+      if (saved?.length === laneTasks.length && laneTasks.every((task, position) => task === saved[position])) columns.set(laneId, saved);
+    }
+    const choices = [...new Set(["", ...props.catalog.backends.filter((backend) => backend.enabled).map((backend) => backend.id), ...index().agents])];
+    return { columns, agents: previous && choices.length === previous.agents.length && choices.every((id, position) => id === previous.agents[position]) ? previous.agents : choices };
+  });
   const columnWidth = computed(() => {
     const available = width() - 12;
     const count = Math.max(1, Math.floor(available / 240));
@@ -389,13 +403,13 @@ export function ProjectBoardView(props: BoardProps) {
           {priority() === item && <Icon name="check" size={14} />}
         </MenuItem>)}
         <Text class="mt-1 border-t border-border px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">{t("projectBoard.task.agent")}</Text>
-        <Each of={agents()}>{(item) => <MenuItem testID={`project-board-agent-${item() || "unassigned"}`} class={MENU_ITEM}
+        <Each of={projection().agents}>{(item) => <MenuItem testID={`project-board-agent-${item() || "unassigned"}`} class={MENU_ITEM}
           checked={agent() === item()} closeOnSelect={false} onSelect={() => agent.set(agent() === item() ? null : item())}>
           {item() ? <AgentIcon backend={item()} size={15} /> : <Icon name="userPlus" size={15} />}
           <Text class="flex-1">{agentLabel(props.catalog, item())}</Text>
           {agent() === item() && <Icon name="check" size={14} />}
         </MenuItem>}</Each>
-        <ActionMenuItem presentation={{ label: t("projectBoard.clearFilters"), icon: "rotateCcw" }} disabled={!matches()} onSelect={clear} />
+        <ActionMenuItem presentation={{ label: t("projectBoard.clearFilters"), icon: "rotateCcw" }} disabled={!filtered()} onSelect={clear} />
       </Menu>
       <View class="flex-1" />
       <Menu presentation="popover" placement="bottom" align="end" offset={6} popupClass={`${MENU} w-[220px]`} trigger={
@@ -423,8 +437,9 @@ export function ProjectBoardView(props: BoardProps) {
     </View>}
     {!visible().length && <Text class="px-3 py-2 text-xs text-muted-foreground">{t("projectBoard.noColumns")}</Text>}
     <Scroll testID="project-board-columns" horizontal class="min-h-0 min-w-0 flex-1" contentClass="h-full flex-row items-stretch gap-3 px-3 pb-3">
-      <Each of={visible()} key={(lane) => lane.id}>{(lane, position) => <BoardColumn board={props.board} lane={lane()} visible={visible()} position={position()}
-        index={index()} matches={matches()} width={columnWidth()} catalog={props.catalog} busy={busy()} selectedTaskId={props.selectedTaskId}
+      <Each of={visible()} key={(lane) => lane.id}>{(lane) => <BoardColumn board={props.board} lane={lane()} visibleLanes={visible()} index={index()} tasks={projection().columns.get(lane().id) ?? []}
+        width={columnWidth()} catalog={props.catalog} busy={busy()} filtered={filtered()} selectedTaskId={props.selectedTaskId}
+        edge={dropEdge()} onEdgeChange={dropEdge.set}
         onSelectTask={props.onSelectTask} onDialog={(next) => dialog.set(next)} onAdd={() => newTaskLane.set(lane().id)}
         onChange={(input) => { void change(input); }} />}</Each>
       <Button testID="project-board-add-column" class={`${OUTLINE_BUTTON} h-10 shrink-0 self-start border-dashed text-muted-foreground`} onPress={addLane}>
@@ -433,6 +448,6 @@ export function ProjectBoardView(props: BoardProps) {
     </Scroll>
     <ProjectTaskDialog open={() => !!newTaskLane()} board={props.board} catalog={props.catalog} statusId={newTaskLane()} defaultAgent={props.defaultAgent}
       onAction={props.onAction} onClose={() => newTaskLane.set("")} />
-    <If when={dialog()}>{(state) => <LaneDialog board={props.board} index={index()} dialog={state()} onAction={props.onAction} onClose={() => dialog.set(null)} />}</If>
+    <If when={dialog()}>{(state) => <LaneDialog board={props.board} dialog={state()} onAction={props.onAction} onClose={() => dialog.set(null)} />}</If>
   </View>;
 }

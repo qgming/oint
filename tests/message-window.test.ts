@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { setLocale } from "nsh/i18n";
-import type { Attachment, SessionPage } from "../src/workbench";
+import type { Attachment, Message, SessionPage } from "../src/workbench";
 import { createMessageHistory } from "../src/conversation/message-history";
 import { fillLatestGap, latestWindow, mergeMessages, olderWindow, refreshCachedActivity, type MessageWindow } from "../src/conversation/message-window";
 
@@ -33,10 +33,12 @@ test("reuses messages when fresh attachment arrays are empty or omitted", () => 
 
 test("merges a small latest page without comparing every historical row", () => {
   let sequenceReads = 0;
-  const history = Array.from({ length: 6_000 }, (_, index) => ({
+  const history: Message[] = Array.from({ length: 6_000 }, (_, index) => ({
     ...message(index + 1, "history"),
     get sequence() { sequenceReads += 1; return index + 1; },
   }));
+  for (const item of history) Object.freeze(item);
+  Object.freeze(history);
   const latest = history.slice(-40).map((item) => ({ ...item }));
   sequenceReads = 0;
   expect(mergeMessages(history, latest)).toBe(history);
@@ -56,6 +58,63 @@ test("lazy message merging preserves unchanged gaps and normalizes unordered pag
   expect(updated[0]).toBe(current[0]);
   expect(updated[3]).toBe(current[2]);
   expect(mergeMessages([...current].reverse(), [current[1]!]).map((item) => item.sequence)).toEqual([1, 3, 5]);
+});
+
+test("merging duplicate sequences keeps the last occurrence and leaves prior snapshots intact", () => {
+  const current = [message(3, "old three"), message(1, "first"), message(3, "three")];
+  const incoming = [message(4, "old four"), message(2, "second"), message(4, "four")];
+  const snapshot = JSON.stringify(current);
+  Object.freeze(current);
+  Object.freeze(incoming);
+  const merged = mergeMessages(current, incoming);
+  expect(merged.map((item) => item.text)).toEqual(["first", "second", "three", "four"]);
+  expect(merged[0]).toBe(current[1]);
+  expect(merged[2]).toBe(current[2]);
+  expect(JSON.stringify(current)).toBe(snapshot);
+  expect(mergeMessages(current, current).map((item) => item.text)).toEqual(["first", "three"]);
+});
+
+test("message ordering is revalidated for mutable arrays and mutable records in frozen arrays", () => {
+  const current = [message(1, "first"), message(2, "second"), message(3, "third")];
+  expect(mergeMessages(current, [current[2]!])).toBe(current);
+  current.reverse();
+  expect(mergeMessages(current, [current[1]!]).map((item) => item.sequence)).toEqual([1, 2, 3]);
+  const frozen = [message(1, "first"), message(2, "second"), message(3, "third")];
+  Object.freeze(frozen);
+  expect(mergeMessages(frozen, [frozen[2]!])).toBe(frozen);
+  frozen[0]!.sequence = 4;
+  expect(mergeMessages(frozen, [message(5, "fifth")]).map((item) => item.sequence)).toEqual([2, 3, 4, 5]);
+});
+
+test("merge reuses unchanged rows by reference and leaves prior snapshots intact across insertions and suffix gaps", () => {
+  const current = Array.from({ length: 20 }, (_, index) => message(index * 2 + 2, "row"));
+  Object.freeze(current);
+  const snapshot = [...current];
+  for (const sequences of [[1], [41], [10], [9, 10, 11], [2, 3, 22, 23, 40, 41], [6, 30], [5, 20, 33]]) {
+    const incoming = sequences.map((sequence) => message(sequence, "updated-" + sequence));
+    const expected = [...new Map([...current, ...incoming].map((item) => [item.sequence, item])).values()].sort((left, right) => left.sequence - right.sequence);
+    const merged = mergeMessages(current, incoming);
+    expect(merged).toEqual(expected);
+    expect(merged).not.toBe(current);
+    for (let index = 0; index < merged.length; index += 1) {
+      const saved = snapshot.find((item) => item.sequence === merged[index]!.sequence && !sequences.includes(item.sequence));
+      if (saved) expect(merged[index]).toBe(saved);
+    }
+    expect(current).toEqual(snapshot);
+  }
+  expect(mergeMessages(current, [])).toBe(current);
+});
+
+test("merging normalizes omitted attachments and preserves own non-attachment field-set differences", () => {
+  const base = message(1, "text");
+  const explicitUndefined = { ...base, attachments: undefined };
+  expect(mergeMessages([base], [explicitUndefined])[0]).toBe(base);
+  expect(mergeMessages([explicitUndefined], [base])[0]).toBe(explicitUndefined);
+  const withExtra = { ...base, extra: undefined };
+  const changed = mergeMessages([withExtra], [base])[0]!;
+  expect(changed).not.toBe(withExtra);
+  expect(Object.prototype.hasOwnProperty.call(changed, "extra")).toBe(false);
+  expect(changed.text).toBe("text");
 });
 
 test("reuses unchanged attachment metadata and arrays across message polls", () => {
@@ -84,6 +143,14 @@ test("retains changed attachment metadata and attachment order", () => {
   expect(mergeMessages(current, [added])[0]).toBe(added);
   const reordered = { ...saved, attachments: [second, attachment] };
   expect(mergeMessages([added], [reordered])[0]).toBe(reordered);
+});
+
+test("attachment field-set changes are not swallowed when both values are undefined", () => {
+  const attachment = { id: "hash", name: "photo.png", mediaType: "image/png", size: 12, hash: "hash", old: undefined };
+  const saved = { ...message(1, "text"), attachments: [attachment] };
+  const { old: _old, ...fields } = attachment;
+  const incoming = { ...saved, attachments: [{ ...fields, next: undefined }] };
+  expect(mergeMessages([saved], [incoming])[0]).toBe(incoming);
 });
 
 test("merges newly streamed messages without following them to the bottom", () => {

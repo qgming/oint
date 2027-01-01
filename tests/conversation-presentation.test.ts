@@ -14,21 +14,27 @@ async function openLongTool(sample: LongToolSample, failNative = false) {
     const bytes = new TextEncoder().encode(input ? content.input : content.text);
     return new TextDecoder().decode(bytes.slice(offset, offset + 64 * 1024), { stream: true });
   };
+  const readNative = (_owner: string, _backend: string, _agent: string, id: string, offset: number, input: boolean) => {
+    if (nativeFailures > 0) {
+      nativeFailures--;
+      reads.push({ id, offset, input });
+      throw new Error("Native output read failed once.");
+    }
+    return read(id, offset, input);
+  };
+  const readBody = (id: string, offset: number, input: boolean) => {
+    if (!id.startsWith("nsh-native:")) return read(id, offset, input);
+    const parts = JSON.parse(decodeURIComponent(id.slice("nsh-native:".length))) as string[];
+    return readNative("", "", "", parts[3]!, offset, input);
+  };
   const app = await open("./fixtures/long-tool.tsx", {
     width: 1000, height: 720, platform: "windows", localeSettings: { languages: ["zh-CN"] }, modules: {
       ...workbench.modules,
       "oint-workbench": {
         ...workbench.modules["oint-workbench"],
-        "Workbench.messageText": (id: string, offset: number) => read(id, offset, false),
-        "Workbench.toolInput": (id: string, offset: number) => read(id, offset, true),
-        "Workbench.nativeTranscriptText": (_owner: string, _backend: string, _agent: string, id: string, offset: number, input: boolean) => {
-          if (nativeFailures > 0) {
-            nativeFailures--;
-            reads.push({ id, offset, input });
-            throw new Error("Native output read failed once.");
-          }
-          return read(id, offset, input);
-        },
+        "Workbench.messageText": (id: string, offset: number) => readBody(id, offset, false),
+        "Workbench.toolInput": (id: string, offset: number) => readBody(id, offset, true),
+        "Workbench.nativeTranscriptText": readNative,
       },
     },
   });
@@ -93,17 +99,21 @@ async function openTraceRow(sample: "collaboration" | "classification" | "proces
   const workbench = fakeWorkbench();
   const reads: number[] = [];
   let failures = 1;
+  const readNative = (offset: number, input: boolean) => {
+    reads.push(offset);
+    if (failures > 0) { failures--; throw new Error("Trace detail read failed once."); }
+    const bytes = new TextEncoder().encode(input ? longToolContents.native.input : longToolContents.native.text);
+    return new TextDecoder().decode(bytes.slice(offset, offset + 64 * 1024), { stream: true });
+  };
+  const baseBridge = workbench.modules["oint-workbench"];
   const app = await open("./fixtures/trace-row.tsx", {
     width: 1000, height: 720, platform: "windows", localeSettings: { languages: ["zh-CN"] }, modules: {
       ...workbench.modules,
       "oint-workbench": {
-        ...workbench.modules["oint-workbench"],
-        "Workbench.nativeTranscriptText": (_owner: string, _backend: string, _agent: string, _id: string, offset: number, input: boolean) => {
-          reads.push(offset);
-          if (failures > 0) { failures--; throw new Error("Trace detail read failed once."); }
-          const bytes = new TextEncoder().encode(input ? longToolContents.native.input : longToolContents.native.text);
-          return new TextDecoder().decode(bytes.slice(offset, offset + 64 * 1024), { stream: true });
-        },
+        ...baseBridge,
+        "Workbench.messageText": (id: string, offset: number) => id.startsWith("nsh-native:") ? readNative(offset, false) : baseBridge["Workbench.messageText"](id, offset),
+        "Workbench.toolInput": (id: string, offset: number) => id.startsWith("nsh-native:") ? readNative(offset, true) : baseBridge["Workbench.toolInput"](id, offset),
+        "Workbench.nativeTranscriptText": (_owner: string, _backend: string, _agent: string, _id: string, offset: number, input: boolean) => readNative(offset, input),
       },
     },
   });

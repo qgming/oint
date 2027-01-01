@@ -793,6 +793,137 @@ fn future_schema_is_rejected_without_changing_database() {
 }
 
 #[test]
+fn schema_v6_migration_adds_task_verification_and_rejects_future_schema() {
+    let directory = TempDir::new();
+    let workbench = Workbench::open(&directory.0).unwrap();
+    let project = workbench
+        .add_project(directory.0.join("repo").to_str().unwrap(), "repo")
+        .unwrap();
+    workbench.ensure_project_board(&project.id).unwrap();
+    let board = workbench
+        .project_board_action(
+            &project.id,
+            ProjectBoardAction::CreateTask(ProjectBoardTaskSpec {
+                id: "legacy-task",
+                title: "Existing v6 task",
+                description: "must survive migration",
+                status_id: "backlog",
+                priority: "medium",
+                agent: Some("claude"),
+                deadline: "",
+                tags: &[],
+            }),
+        )
+        .unwrap();
+    assert_eq!(board.tasks.len(), 1);
+    drop(workbench);
+
+    let database = directory.0.join(DB_FILE);
+    let connection = Connection::open(&database).unwrap();
+    connection
+        .execute_batch(
+            "ALTER TABLE project_board_tasks DROP COLUMN verification;
+             UPDATE meta SET value = '6' WHERE key = 'schema_version';",
+        )
+        .unwrap();
+    assert!(!schema::table_has_column(&connection, "project_board_tasks", "verification").unwrap());
+    drop(connection);
+
+    let workbench = Workbench::open(&directory.0).unwrap();
+    {
+        let connection = workbench.lock_connection().unwrap();
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "7");
+        assert_eq!(version, SCHEMA_VERSION.to_string());
+        assert!(
+            schema::table_has_column(&connection, "project_board_tasks", "verification").unwrap()
+        );
+
+        let mut statement = connection
+            .prepare("PRAGMA table_info(project_board_tasks)")
+            .unwrap();
+        let verification_columns = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+            .into_iter()
+            .filter(|(name, _, _, _)| name == "verification")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            verification_columns,
+            vec![(
+                "verification".to_string(),
+                "TEXT".to_string(),
+                1,
+                Some("''".to_string())
+            )]
+        );
+
+        let (verification, title): (String, String) = connection
+            .query_row(
+                "SELECT verification, title FROM project_board_tasks WHERE project_id = ?1 AND id = 'legacy-task'",
+                [&project.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(verification, "");
+        assert_eq!(title, "Existing v6 task");
+        assert_eq!(
+            connection
+                .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap(),
+            0
+        );
+    }
+    drop(workbench);
+
+    let reopened = Workbench::open(&directory.0).unwrap();
+    assert!(
+        schema::table_has_column(
+            &reopened.lock_connection().unwrap(),
+            "project_board_tasks",
+            "verification"
+        )
+        .unwrap()
+    );
+    drop(reopened);
+
+    let future_directory = TempDir::new();
+    let future_database = future_directory.0.join(DB_FILE);
+    let connection = Connection::open(&future_database).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta(key, value) VALUES ('schema_version', '999');
+             CREATE TABLE existing_data(value TEXT NOT NULL);
+             INSERT INTO existing_data(value) VALUES ('keep this data');",
+        )
+        .unwrap();
+    drop(connection);
+    let original = fs::read(&future_database).unwrap();
+    assert!(
+        matches!(Workbench::open(&future_directory.0), Err(Error::SchemaMismatch { expected: SCHEMA_VERSION, found }) if found == "999")
+    );
+    assert_eq!(fs::read(&future_database).unwrap(), original);
+}
+
+#[test]
 fn schema_v1_migration_preserves_session_rows_indexes_and_foreign_keys() {
     let directory = TempDir::new();
     let workbench = Workbench::open(&directory.0).unwrap();

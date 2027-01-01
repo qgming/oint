@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 1.3.3" src="https://img.shields.io/badge/version-1.3.3-171717?style=flat-square" />
+  <img alt="Version 1.3.4" src="https://img.shields.io/badge/version-1.3.4-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -183,7 +183,7 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
 
 ## 数据与恢复
 
-新版使用应用标识 `com.qgming.oint` 对应的 NSH 数据目录及当前 schema。开发或隔离测试时可以设置绝对路径环境变量 `OINT_NSH_DATA_HOME` 覆盖工作台数据根目录。项目、会话和 CLI 原生上下文按各自协议恢复；中断的工作不会被静默重发，过期审批必须重新确认。未知 schema、损坏数据库及写入失败会明确报错并保留诊断，不静默清空数据。
+新版使用应用标识 `com.qgming.oint` 对应的 NSH 数据目录及当前 schema（版本 7；打开 schema 6 数据库时自动幂等补齐 `project_board_tasks.verification` 列并保留全部既有数据，未知更高版本或不受支持的 schema 会拒绝打开且不修改原文件）。开发或隔离测试时可以设置绝对路径环境变量 `OINT_NSH_DATA_HOME` 覆盖工作台数据根目录（例如设为当前检出的 `.nsh/dev-data` 绝对路径后执行 `nsh dev --target windows --auto-reload`）。项目、会话和 CLI 原生上下文按各自协议恢复；中断的工作不会被静默重发，过期审批必须重新确认。未知 schema、损坏数据库及写入失败会明确报错并保留诊断，不静默清空数据。
 
 语言、主题、面板、工作区标签和模型目录快照等界面偏好由 NSH `Storage` 保存；首次使用时导入旧数据库中通过校验的界面偏好，不覆盖已有 Storage 值。内置工具开关与执行设置继续由 Rust 校验和持久化。
 
@@ -202,8 +202,8 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
 将要发布的代码提交并推送到 GitHub 后，推送一个新的 SemVer Tag：
 
 ```powershell
-git tag -a v1.3.3 -m "Oint 1.3.3"
-git push origin v1.3.3
+git tag -a v1.3.4 -m "Oint 1.3.4"
+git push origin v1.3.4
 ```
 
 `.github/workflows/release.yml` 在 Windows runner 上固定使用 Rust 1.97.0 与 NSH 0.12.0，通过发布准备与打包脚本回归后构建 Windows x64 应用并创建 GitHub Release；完整 Rust 与 NSH 检查由发布前验证和独立 CI 负责：
@@ -252,7 +252,7 @@ NSH updater 根据当前安装版本与清单中的可用基线选择增量补�
 
 ### 性能回归
 
-- 主会话、Agent/原生转录、Git 与团队邮件列表使用 NSH 的不可变 `ReadonlyListSource` 快照，只按索引读取可见范围，并报告追加、前插、替换与删除的变化跨度。
+- 主会话、Agent/原生转录、Git、导航、搜索与看板列表直接把普通数组交给 NSH 原生 `<List>`，由内核按稳定 key 做差分并复用可见 cell；应用状态按业务 ID 保存，未知或可变消息输入保留安全回退。
 - 未变化的消息、协作行与工作区记录保留对象身份；工具展示使用随消息释放的缓存，输入、正文或状态变化时重新计算。
 - 邮箱轮次、原生委派与 Agent 父子关系通过索引查询，避免逐封邮件或逐层代理重复扫描；Git 衍生数据使用 `computed`。
 - 外部 CLI 合并相邻同源文本与同一工具的增量输出，不跨生命周期或权限边界合并；每连接按时间及帧数限制处理预算，命令按批处理，空闲轮询降频，工作区变更在 16 ms 窗口内合并刷新。

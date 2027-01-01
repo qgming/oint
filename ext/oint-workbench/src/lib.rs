@@ -17,6 +17,7 @@ mod runtime;
 mod secrets;
 #[path = "terminal.rs"]
 mod terminal;
+mod transcript_id;
 use base64::Engine as _;
 use std::{
     path::PathBuf,
@@ -30,7 +31,7 @@ use collaboration_dto::CollaborationStateView;
 use dto::*;
 use files::{DirectoryPage, FilePreview};
 use git::{GitBranchesView, GitOverview, GitRepoProbe};
-use project_board_dto::ProjectBoardView;
+use project_board_dto::{BoardActionInput, ProjectBoardView};
 use runtime::{Client, Command, user_home_directory};
 use terminal::{TerminalChunk, TerminalManager};
 
@@ -125,6 +126,29 @@ fn bounded(value: &str, max: usize, label: &str) -> Result<(), String> {
         return Err(format!("{label}为空或超过长度限制"));
     }
     Ok(())
+}
+
+async fn read_native_transcript_text(
+    sys: &System,
+    parts: transcript_id::NativeMessageId,
+    offset: u64,
+    tool_input: bool,
+) -> Result<String, String> {
+    bounded(&parts.owner, 256, "主会话 ID")?;
+    bounded(&parts.backend, 64, "后端 ID")?;
+    bounded(&parts.agent, 512, "原生子智能体 ID")?;
+    bounded(&parts.message, 256, "消息 ID")?;
+    current(sys)?
+        .call(false, |reply| Command::NativeTranscriptText {
+            owner: parts.owner,
+            backend: parts.backend,
+            agent: parts.agent,
+            message: parts.message,
+            offset,
+            tool_input,
+            reply,
+        })
+        .await
 }
 
 fn validate_backend(backend: &str) -> Result<(), String> {
@@ -224,7 +248,7 @@ pub struct Workbench;
 impl Workbench {
     /// Returns the native bridge API version.
     pub fn api_version() -> u32 {
-        9
+        11
     }
 
     /// Opens only the new data directory. No old Oint data is inspected.
@@ -612,12 +636,10 @@ impl Workbench {
     pub async fn project_board_action(
         sys: System,
         project_id: String,
-        input: String,
+        input: BoardActionInput,
     ) -> Result<ProjectBoardView, String> {
         bounded(&project_id, 256, "项目 ID")?;
-        bounded(&input, oint_core::MAX_INPUT_BYTES, "看板操作")?;
-        let action =
-            serde_json::from_str(&input).map_err(|error| format!("看板请求格式无效：{error}"))?;
+        let action = input.into_action()?;
         current(&sys)?
             .call(false, |reply| Command::ProjectBoardAction {
                 project: project_id,
@@ -1073,8 +1095,11 @@ impl Workbench {
             .await
     }
 
-    /// Reads a chunk of message text starting at `offset` bytes.
+    /// Reads a chunk of message text starting at `offset` bytes (regular or `nsh-native:` ID).
     pub async fn message_text(sys: System, id: String, offset: u64) -> Result<String, String> {
+        if let Some(parts) = transcript_id::parse(&id)? {
+            return read_native_transcript_text(&sys, parts, offset, false).await;
+        }
         bounded(&id, 256, "消息 ID")?;
         current(&sys)?
             .call(false, |reply| Command::MessageText {
@@ -1118,25 +1143,25 @@ impl Workbench {
         offset: u64,
         tool_input: bool,
     ) -> Result<String, String> {
-        bounded(&owner, 256, "主会话 ID")?;
-        bounded(&backend, 64, "后端 ID")?;
-        bounded(&agent, 512, "原生子智能体 ID")?;
-        bounded(&message, 256, "消息 ID")?;
-        current(&sys)?
-            .call(false, |reply| Command::NativeTranscriptText {
+        read_native_transcript_text(
+            &sys,
+            transcript_id::NativeMessageId {
                 owner,
                 backend,
                 agent,
                 message,
-                offset,
-                tool_input,
-                reply,
-            })
-            .await
+            },
+            offset,
+            tool_input,
+        )
+        .await
     }
 
-    /// Reads a chunk of tool input JSON starting at `offset` bytes.
+    /// Reads a chunk of tool input JSON starting at `offset` bytes (regular or `nsh-native:` ID).
     pub async fn tool_input(sys: System, id: String, offset: u64) -> Result<String, String> {
+        if let Some(parts) = transcript_id::parse(&id)? {
+            return read_native_transcript_text(&sys, parts, offset, true).await;
+        }
         bounded(&id, 256, "消息 ID")?;
         current(&sys)?
             .call(false, |reply| Command::MessageText {
@@ -1465,6 +1490,141 @@ impl Workbench {
 }
 
 #[cfg(test)]
+mod board_bridge_tests {
+    use super::*;
+    use nsh_core::element::{from_json, to_json};
+    use serde_json::{Value, json};
+
+    struct Case {
+        path: PathBuf,
+        system: System,
+    }
+
+    impl Case {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join("opencode").join(format!(
+                "oint-typed-board-{}",
+                oint_core::Workbench::collaboration_id()
+            ));
+            for name in ["alpha", "beta"] {
+                std::fs::create_dir_all(path.join(name)).unwrap();
+            }
+            let home = path.join("data");
+            let store = oint_core::Workbench::open(&home).unwrap();
+            // Never prewarm or launch an installed CLI during bridge tests.
+            for backend in oint_core::BackendId::NATIVE {
+                store
+                    .configure_backend(backend.as_str(), false, "", "")
+                    .unwrap();
+            }
+            drop(store);
+            let client = Client::open(home.clone()).unwrap();
+            let system = System::default();
+            {
+                let local = system.locals.get::<RuntimeLocal>();
+                let mut slot = local.slot.lock().unwrap();
+                slot.home = Some(home);
+                slot.client = Some(client);
+            }
+            Self { path, system }
+        }
+    }
+
+    impl Drop for Case {
+        fn drop(&mut self) {
+            self.system.locals.get::<RuntimeLocal>().close();
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    async fn apply(case: &Case, project: &str, input: Value) -> Result<ProjectBoardView, String> {
+        Workbench::project_board_action(
+            case.system.clone(),
+            project.into(),
+            from_json::<BoardActionInput>(&input).unwrap(),
+        )
+        .await
+    }
+
+    #[test]
+    fn typed_decode_to_actor_preserves_scope_and_failures_do_not_write() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let case = Case::new();
+                let mut projects = Vec::new();
+                for name in ["alpha", "beta"] {
+                    let project = Workbench::add_project(
+                        case.system.clone(),
+                        case.path.join(name).to_string_lossy().into_owned(),
+                    )
+                    .await
+                    .unwrap();
+                    apply(&case, &project.id, json!({"action":"create_task", "title":name, "agent":""}))
+                        .await
+                        .unwrap();
+                    projects.push(project.id);
+                }
+                let alpha = Workbench::project_board(case.system.clone(), projects[0].clone())
+                    .await
+                    .unwrap();
+                let beta = Workbench::project_board(case.system.clone(), projects[1].clone())
+                    .await
+                    .unwrap();
+                let overview = Workbench::overview(case.system.clone()).await.unwrap();
+                assert!(overview.sessions.is_empty());
+                assert!(overview.owned_sessions.is_empty());
+                for input in [
+                    json!({"action":"create_task", "title":"Foreign", "agent":"", "projectId":projects[1]}),
+                    json!({"action":"create_task", "title":"Foreign", "agent":"", "sessionId":"other"}),
+                    json!({"action":"create_task", "title":42}),
+                    json!({"action":"update_task", "taskId":beta.tasks[0].id, "title":"Foreign update"}),
+                    json!({"action":"delete_task", "taskId":alpha.tasks[0].id}),
+                    json!({"action":"stop_task", "taskId":alpha.tasks[0].id}),
+                    json!({"action":"create_task", "title":"", "agent":""}),
+                    json!({"action":"create_task", "title":"Priority", "agent":"", "priority":"invalid"}),
+                    json!({"action":"create_task", "title":"Agent", "agent":"invalid"}),
+                    json!({"action":"create_task", "title":"Date", "agent":"", "deadline":"2027-02-29"}),
+                    json!({"action":"create_task", "title":"Tags", "agent":"", "tags":["duplicate", "duplicate"]}),
+                    json!({"action":"create_task", "title":"Tags", "agent":"", "tags":(0..65).map(|i| i.to_string()).collect::<Vec<_>>()}),
+                ] {
+                    assert!(apply(&case, &projects[0], input.clone()).await.is_err(), "{input}");
+                    assert_eq!(
+                        to_json(&Workbench::project_board(case.system.clone(), projects[0].clone()).await.unwrap()).unwrap(),
+                        to_json(&alpha).unwrap(),
+                        "alpha changed after {input}"
+                    );
+                    assert_eq!(
+                        to_json(&Workbench::project_board(case.system.clone(), projects[1].clone()).await.unwrap()).unwrap(),
+                        to_json(&beta).unwrap(),
+                        "beta changed after {input}"
+                    );
+                    assert_eq!(
+                        to_json(&Workbench::overview(case.system.clone()).await.unwrap()).unwrap(),
+                        to_json(&overview).unwrap(),
+                        "workbench changed after {input}"
+                    );
+                }
+                assert!(
+                    Workbench::open_board_conversation(
+                        case.system.clone(),
+                        projects[0].clone(),
+                        Some(beta.tasks[0].id.clone())
+                    )
+                    .await
+                    .is_err()
+                );
+                assert_eq!(
+                    to_json(&Workbench::overview(case.system.clone()).await.unwrap()).unwrap(),
+                    to_json(&overview).unwrap()
+                );
+            });
+    }
+}
+
+#[cfg(test)]
 mod project_root_tests {
     use super::*;
 
@@ -1552,6 +1712,120 @@ mod preference_tests {
         assert!(
             validate_preference("builtinTool.oint_search", &"x".repeat(16 * 1024 + 1)).is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod transcript_bridge_tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Guard(PathBuf, System);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.1.locals.get::<RuntimeLocal>().close();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn native_id(owner: &str, backend: &str, agent: &str, message: &str) -> String {
+        let json = serde_json::to_string(&json!([owner, backend, agent, message])).unwrap();
+        let mut id = String::from("nsh-native:");
+        for byte in json.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+                id.push(byte as char);
+            } else {
+                id.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        id
+    }
+
+    #[test]
+    fn message_and_tool_reads_decode_native_envelopes() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let fresh = System::default();
+                let probe = native_id("owner", "claude", "agent", "message");
+                assert_eq!(
+                    Workbench::message_text(fresh.clone(), probe.clone(), 0).await.unwrap_err(),
+                    "工作台尚未初始化"
+                );
+                assert_eq!(
+                    Workbench::tool_input(fresh, probe, 0).await.unwrap_err(),
+                    "工作台尚未初始化"
+                );
+
+                let path = std::env::temp_dir().join("opencode").join(format!(
+                    "oint-native-bridge-{}",
+                    oint_core::Workbench::collaboration_id()
+                ));
+                std::fs::create_dir_all(&path).unwrap();
+                let home = path.join("data");
+                let store = oint_core::Workbench::open(&home).unwrap();
+                for backend in oint_core::BackendId::NATIVE {
+                    store.configure_backend(backend.as_str(), false, "", "").unwrap();
+                }
+                let project = store.add_project(path.to_str().unwrap(), "Project").unwrap();
+                let root = store
+                    .create_session_with_configuration(&project.id, oint_core::BackendId::Claude, "", oint_core::PermissionMode::AskForApproval, "Parent")
+                    .unwrap();
+                let (agent, message) = ("子".repeat(120), "msg\"\\+%/🐱");
+                let body = "原生正文🐱".repeat(40_000);
+                let input = json!({ "cmd": "printf 输入🐱", "pad": "x".repeat(140_000) }).to_string();
+                let agent_view = json!({
+                    "id": agent, "owner": root.id, "backend": "claude", "model": "", "parentId": "", "parentToolId": "",
+                    "name": "Worker", "instruction": "", "status": "completed", "startedAt": 1, "updatedAt": 2, "truncated": false,
+                    "messages": [{ "id": message, "source": "answer", "role": "assistant", "createdAt": 1234, "text": body, "toolName": "exec", "toolStatus": "completed", "toolInput": input, "version": 1 }],
+                });
+                store.save_collaboration(&root.id, &json!({ "root": root.id, "agents": [], "tasks": [], "nativeAgents": [agent_view] }).to_string(), None).unwrap();
+                drop(store);
+                let client = Client::open(home.clone()).unwrap();
+                let system = System::default();
+                {
+                    let local = system.locals.get::<RuntimeLocal>();
+                    let mut slot = local.slot.lock().unwrap();
+                    slot.home = Some(home);
+                    slot.client = Some(client);
+                }
+                let _guard = Guard(path.clone(), system.clone());
+                let id = native_id(&root.id, "claude", &agent, message);
+                assert!(id.len() > 256, "native envelope bypasses the 256-byte regular ID limit");
+                for (tool, expected) in [(false, body.as_str()), (true, input.as_str())] {
+                    let (mut text, mut offset) = (String::new(), 0);
+                    loop {
+                        let chunk = if tool {
+                            Workbench::tool_input(system.clone(), id.clone(), offset).await.unwrap()
+                        } else {
+                            Workbench::message_text(system.clone(), id.clone(), offset).await.unwrap()
+                        };
+                        if chunk.is_empty() { break; }
+                        offset += chunk.len() as u64;
+                        text.push_str(&chunk);
+                    }
+                    assert_eq!(text, expected);
+                }
+                assert_eq!(
+                    Workbench::message_text(system.clone(), id.clone(), 1).await.unwrap_err(),
+                    "消息正文的 UTF-8 字节偏移无效"
+                );
+                for bad in ["nsh-native:%", "nsh-native:not-json", "nsh-native:%5B%22a%22%5D"] {
+                    assert_eq!(Workbench::message_text(system.clone(), bad.into(), 0).await.unwrap_err(), "原生消息标识无效");
+                    assert_eq!(Workbench::tool_input(system.clone(), bad.into(), 0).await.unwrap_err(), "原生消息标识无效");
+                }
+                assert_eq!(
+                    Workbench::message_text(system.clone(), native_id("", "claude", &agent, "m"), 0).await.unwrap_err(),
+                    "主会话 ID为空或超过长度限制"
+                );
+                assert_eq!(
+                    Workbench::message_text(system, "x".repeat(257), 0).await.unwrap_err(),
+                    "消息 ID为空或超过长度限制"
+                );
+            });
     }
 }
 

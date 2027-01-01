@@ -1,9 +1,9 @@
-import { batch, cleanup, computed, effect, resource, Scroll, signal, Text, untracked, View, type KeyEvent } from "nsh";
-import { Button, Menu, TitleBar } from "nsh/base";
+import { batch, cleanup, computed, effect, List, resource, Scroll, signal, Text, untracked, View, type KeyEvent } from "nsh";
+import { Button, Menu, Select, TitleBar } from "nsh/base";
 import { SideConversation } from "../conversation/side-conversation";
 import { ConversationFiles } from "../conversation/timeline/markdown-view";
 import { ActionMenuItem } from "../design/action-menu";
-import { FOCUS, IconButton, MENU, OUTLINE_BUTTON, ROW } from "../design/controls";
+import { FOCUS, IconButton, MENU, MENU_ITEM, OUTLINE_BUTTON, ROW } from "../design/controls";
 import { Hint } from "../design/hint";
 import { Icon, ProjectIcon } from "../design/icons";
 import { ModalDialog } from "../design/modal-dialog";
@@ -301,16 +301,19 @@ function ProjectPicker(props: { page: Page }) {
   return <Scroll testID="project-board-picker" class="min-h-0 flex-1" contentClass="grow items-center justify-center p-6">
     <View class="w-full max-w-[420px] gap-2">
       <Text role="header" class="mb-2 px-2 text-base font-semibold">{t("boardPage.choose")}</Text>
-      <Each of={page.projects()} key={(item) => item.id}>
-        {(item) => <Button testID={`project-board-pick-${item().id}`} class={ROW + " gap-3 py-2"} onPress={() => page.selectProject(item().id)}>
+      <List each={page.projects()} keyExtractor={(project) => project.id} viewport="parent" estimatedItemSize={54} contentClass="gap-2">
+        {(row) => <Each of={[row().id]}>{() => {
+          const item = () => row();
+          return <Button testID={`project-board-pick-${item().id}`} class={ROW + " gap-3 py-2"} onPress={() => page.selectProject(item().id)}>
           <ProjectIcon icon={item().icon} projectId={item().id} name={item().name} size={26} />
           <View class="min-w-0 flex-1 gap-1">
             <Text class="truncate text-[13px] font-medium">{item().name}</Text>
             <Text class="truncate text-xs text-muted-foreground">{item().path}</Text>
           </View>
           <Icon name="chevronRight" size={14} class="text-muted-foreground" />
-        </Button>}
-      </Each>
+        </Button>;
+        }}</Each>}
+      </List>
       {!page.projects().length && <Text class="px-2 text-xs text-muted-foreground">{t("boardPage.noProjects")}</Text>}
       {page.onAddProject && <Button testID="project-board-add-project" class={ROW + " text-muted-foreground"} onPress={page.onAddProject}>
         <Icon name="folderPlus" size={16} /><Text>{t("workspace.empty.addProject")}</Text>
@@ -321,21 +324,23 @@ function ProjectPicker(props: { page: Page }) {
 
 export function ProjectBoardPage(props: { page: Page; sidebarOpen: boolean; showSidebar(): void }) {
   const page = props.page;
+  const projectOptions = computed(() => page.projects().map((project) => ({ value: project.id, title: project.name })));
   return <View testID="project-board-page" onKeyDown={page.onKeyDown} class={page.active() ? "min-h-0 min-w-0 flex-1 bg-background" : "hidden"}>
     <TitleBar testID="project-board-toolbar" class="h-11 shrink-0">
       <View class="min-h-0 min-w-0 flex-1 flex-row items-center gap-2 px-2">
       {page.active() && !props.sidebarOpen && <IconButton testID="toggle-sidebar" icon="panelLeftOpen" label={t("workspace.header.expandSidebar")} onPress={props.showSidebar} />}
       <If when={page.project()} else={<Text role="header" class="px-2 text-sm font-semibold">{t("boardPage.title")}</Text>}>
-        {(current) => <Menu presentation="popover" placement="bottom" align="start" offset={6} popupClass={MENU}
-          trigger={<Button testID="project-board-selector" class={ROW + " min-w-0 max-w-[240px] " + FOCUS} accessibilityLabel={t("boardPage.choose")}>
+        {(current) => <Select testID="project-board-selector" presentation="popover" placement="bottom" align="start" offset={6} popupClass={MENU}
+          items={projectOptions()} value={current().id} itemClass={MENU_ITEM} listClass="max-h-80" accessibilityLabel={t("boardPage.choose")}
+          onChange={({ value }) => { if (value) page.selectProject(value); }}
+          renderItem={(item) => <View testID={`project-board-option-${item.value}`} class="min-w-0 flex-1 flex-row items-center gap-2.5" tooltip={<Hint text={page.projects()[item.index]?.path} />}>
+            <Icon name="folder" size={15} /><Text class="min-w-0 flex-1 truncate">{item.title}</Text>
+          </View>}
+          trigger={<View class={ROW + " min-w-0 max-w-[240px] " + FOCUS}>
             <ProjectIcon icon={current().icon} name={current().name} projectId={current().id} size={17} />
             <Text class="min-w-0 flex-1 truncate text-[13px] font-medium">{current().name}</Text>
             <Icon name="chevronDown" size={13} class="text-muted-foreground" />
-          </Button>}>
-          <Each of={page.projects()} key={(item) => item.id}>{(item) => <ActionMenuItem testID={`project-board-option-${item().id}`}
-            presentation={{ label: item().name, icon: "folder", checked: item().id === current().id, radio: true }}
-            tooltip={item().path} onSelect={() => page.selectProject(item().id)} />}</Each>
-        </Menu>}
+          </View>} />}
       </If>
       <View class="min-w-0 flex-1" />
       {page.project() && <IconButton testID="project-board-toggle-inspector"

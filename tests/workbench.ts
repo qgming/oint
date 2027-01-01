@@ -323,7 +323,7 @@ export function fakeWorkbench() {
         break;
       case "update_task": {
         const { action: _action, taskId: _taskId, ...patch } = input;
-        Object.assign(task!, patch);
+        Object.assign(task!, Object.fromEntries(Object.entries(patch).filter(([, value]) => value != null)));
         break;
       }
       case "move_task": {
@@ -343,7 +343,7 @@ export function fakeWorkbench() {
         break;
       case "update_status": {
         const { action: _action, statusId: _statusId, position, ...patch } = input;
-        Object.assign(lane!, patch);
+        Object.assign(lane!, Object.fromEntries(Object.entries(patch).filter(([, value]) => value != null)));
         if (position != null) {
           board.lanes = board.lanes.filter((item) => item !== lane);
           board.lanes.splice(position, 0, lane!);
@@ -360,6 +360,20 @@ export function fakeWorkbench() {
     }
     changed("board", projectId);
     return snapshotBoard(board);
+  };
+  // Mirrors the native message_text/tool_input nsh-native: envelope routing and
+  // dispatches native reads through modules["oint-workbench"].nativeTranscriptText
+  // so tests overriding that mock method still intercept native body reads.
+  const readMockBody = (id: string, offset: number, toolInput: boolean): Promise<string> => {
+    if (id.startsWith("nsh-native:")) {
+      const parts: unknown = JSON.parse(decodeURIComponent(id.slice("nsh-native:".length)));
+      if (!Array.isArray(parts) || parts.length !== 4 || !parts.every((part) => typeof part === "string")) throw new Error("原生消息标识无效");
+      const [owner, backend, agent, message] = parts as string[];
+      return modules["oint-workbench"]["Workbench.nativeTranscriptText"](owner, backend, agent, message, offset, toolInput);
+    }
+    const found = [...model.messages.values()].flat().find((item) => item.id === id);
+    const bytes = new TextEncoder().encode(found ? toolInput ? found.toolInput : found.text : "");
+    return Promise.resolve(new TextDecoder().decode(bytes.slice(offset, offset + 128 * 1024), { stream: true }));
   };
   const modules = {
     "nsh": {
@@ -710,6 +724,8 @@ export function fakeWorkbench() {
         const bytes = new TextEncoder().encode(item ? toolInput ? item.toolInput : item.text : "");
         return new TextDecoder().decode(bytes.slice(offset, offset + 128 * 1024), { stream: true });
       },
+      "Workbench.messageText": (id: string, offset: number) => readMockBody(id, offset, false),
+      "Workbench.toolInput": (id: string, offset: number) => readMockBody(id, offset, true),
       "Workbench.collaborationState": async (sessionId: string) => {
         model.collaborationReads.push(sessionId);
         if (model.collaborationError) throw new Error(model.collaborationError);
@@ -773,8 +789,7 @@ export function fakeWorkbench() {
         return probe;
       },
       "Workbench.projectBoard": async (projectId: string) => snapshotBoard(readBoard(projectId)),
-      "Workbench.projectBoardAction": async (projectId: string, input: string | BoardAction) =>
-        boardAction(projectId, typeof input === "string" ? JSON.parse(input) : input),
+      "Workbench.projectBoardAction": async (projectId: string, input: BoardAction) => boardAction(projectId, input),
       "Workbench.openBoardConversation": async (projectId: string, taskId?: string | null) => {
         const board = readBoard(projectId);
         const task = taskId ? board.tasks.find((item) => item.id === taskId) : undefined;

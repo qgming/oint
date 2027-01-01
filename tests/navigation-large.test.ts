@@ -62,8 +62,10 @@ test("large project and history sections share one scroll and recycle interactiv
   await app.waitFor("id:navigation-history-session-large-0");
   await app.press("id:navigation-projects-toggle");
   // Scroll to the end of the long project section without jumping past it into history.
-  await app.wheel(scroll, { y: 11800 });
   const lastProject = "id:navigation-project-other-400";
+  for (let step = 0; step < 40 && !app.shows(lastProject); step += 1) {
+    await app.wheel(scroll, { y: 500 });
+  }
   await app.waitFor(lastProject);
   await app.rightClick(lastProject);
   expect(app.enabled("id:project-edit")).toBe(true);

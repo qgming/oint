@@ -7,6 +7,7 @@ import { cpus, totalmem } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { summarizeSamples } from "./statistics.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const argumentsByName = new Map(process.argv.slice(2).map((argument) => {
@@ -20,12 +21,15 @@ if (argumentsByName.has("help")) {
 const baseline = argumentsByName.get("baseline") || "v1.2.0";
 const samples = Number(argumentsByName.get("samples") || 9);
 const scale = Number(argumentsByName.get("scale") || 1);
-assert(Number.isInteger(samples) && samples >= 3, "--samples must be an integer >= 3");
+assert(Number.isInteger(samples) && samples >= 3 && samples <= 101, "--samples must be an integer from 3 to 101");
 assert(Number.isFinite(scale) && scale > 0, "--scale must be positive");
 const output = path.resolve(root, argumentsByName.get("output") || `logs/performance/core-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-const git = (...argumentsList) => execFileSync("git", argumentsList, { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).trimEnd();
-const baselineCommit = git("rev-parse", "--verify", `${baseline}^{commit}`);
-const workingTreeHead = git("rev-parse", "HEAD");
+const git = (...argumentsList) => execFileSync("git", argumentsList, { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+const baselineCommit = git("rev-parse", "--verify", "--end-of-options", `${baseline}^{commit}`).trim();
+const baselines = JSON.parse(await readFile(new URL("./baselines.json", import.meta.url), "utf8"));
+const comparisonKind = baselineCommit === baselines.code.commit ? "current-round-start" : baselineCommit === baselines.historicalMicrobenchmark.commit ? "historical-reference-not-current-round" : "custom-reference";
+const workingTreeHead = git("rev-parse", "HEAD").trim();
+const baselineHasUtf8Helper = git("ls-tree", "--name-only", baselineCommit, "--", "src/utf8.ts").trim() === "src/utf8.ts";
 const sourceCache = new Map();
 const sourceHashes = { baseline: {}, workingTree: {} };
 const nativeTextEncoder = globalThis.TextEncoder;
@@ -133,7 +137,7 @@ async function loadFunctions(variant, instrumented) {
   const overview = await load("src/workspace/overview.ts");
   const agents = await load("src/workspace/status/agents.ts");
   let byteLength;
-  if (variant === "baseline") {
+  if (variant === "baseline" && !baselineHasUtf8Helper) {
     const source = await sourceFor(variant, "src/collaboration/native/types.ts");
     const expression = source.match(/const size = ([^;]+);/)?.[1];
     assert(expression, "baseline nativeMessages UTF-8 size expression was not found");
@@ -219,10 +223,7 @@ for (const text of ["", "ASCII", "中文", "🙂", "a\ud800z", "a\udc00z", "é"
   }
 }
 
-const median = (values) => {
-  const ordered = [...values].sort((first, second) => first - second);
-  return ordered.length % 2 ? ordered[Math.floor(ordered.length / 2)] : (ordered[ordered.length / 2 - 1] + ordered[ordered.length / 2]) / 2;
-};
+const median = (values) => summarizeSamples(values).p50;
 const reduced = (before, after) => before === 0 ? null : (before - after) / before * 100;
 let checksum = 0;
 function timedBatch(operation, consume, iterations) {
@@ -277,20 +278,23 @@ for (const fixture of fixtures) {
   }
   const before = median(timings.baseline);
   const after = median(timings.workingTree);
-  const millisecondsPerOperation = Object.fromEntries(Object.entries(timings).map(([variant, values]) => [variant, { median: median(values), samples: values }]));
+  const millisecondsPerOperation = Object.fromEntries(Object.entries(timings).map(([variant, values]) => [variant, summarizeSamples(values)]));
   const elapsedReductionPercent = Object.fromEntries(Object.entries(timings).filter(([variant]) => variant !== "baseline").map(([variant, values]) => [variant, reduced(before, median(values))]));
-  const result = { name: fixture.name, sample: fixture.sample, iterationsPerSample: iterations, warmupIterations, samples, millisecondsPerOperation, elapsedReductionPercent, nativeAllocationCountersPerOperation: allocations };
+  const speedupAtP50 = Object.fromEntries(Object.entries(millisecondsPerOperation).filter(([variant]) => variant !== "baseline").map(([variant, measurement]) => [variant, measurement.p50 > 0 ? before / measurement.p50 : null]));
+  const speedupAtP95 = Object.fromEntries(Object.entries(millisecondsPerOperation).filter(([variant]) => variant !== "baseline").map(([variant, measurement]) => [variant, measurement.p95 > 0 ? millisecondsPerOperation.baseline.p95 / measurement.p95 : null]));
+  const result = { name: fixture.name, sample: fixture.sample, iterationsPerSample: iterations, warmupIterations, samples, millisecondsPerOperation, elapsedReductionPercent, speedupAtP50, speedupAtP95, nativeAllocationCountersPerOperation: allocations };
   results.push(result);
   process.stdout.write(`${fixture.name}: ${Object.entries(millisecondsPerOperation).map(([variant, measurement]) => `${variant}=${measurement.median.toFixed(6)} ms/op`).join("; ")}\n`);
 }
 
 const report = {
+  schemaVersion: 2,
   createdAt: new Date().toISOString(),
-  baseline: { ref: baseline, commit: baselineCommit },
+  baseline: { ref: baseline, commit: baselineCommit, comparisonKind },
   workingTree: { head: workingTreeHead, sourceHashes: sourceHashes.workingTree },
   baselineSourceHashes: sourceHashes.baseline,
   environment: { node: process.version, platform: process.platform, architecture: process.arch, processor: cpus()[0]?.model, logicalProcessors: cpus().length, totalMemoryBytes: totalmem(), explicitGarbageCollection: typeof globalThis.gc === "function" },
-  methodology: { order: "alternating baseline/working-tree batches", statistic: "median of per-operation batch times", counters: "separate untimed instrumented calls; native API calls and output buffer bytes, not heap size", baselineUtf8: "size function expression extracted from nativeMessages in git source", stubs: ["workbench native prefix only, sourced from each revision", "i18n fixed locale; generated names never use translated fallback"] },
+  methodology: { order: "alternating baseline/working-tree batches", statistic: "p50 (median) and nearest-rank p95 of per-operation batch averages, not individual operation latency percentiles", p50: "middle observation; average of two middle observations for even sample counts", p95: "sorted observations at ceil(0.95 * n) - 1; a small n makes this close to or equal to the maximum", speedup: "baseline percentile / candidate percentile for the same fixture; not a whole-application speedup", counters: "separate untimed instrumented calls; native API calls and output buffer bytes, not heap size", baselineUtf8: baselineHasUtf8Helper ? "actual src/utf8.ts helper from baseline git source" : "size function expression extracted from nativeMessages in baseline git source", stubs: ["workbench native prefix only, sourced from each revision", "i18n fixed locale; generated names never use translated fallback"] },
   limitations: ["Node/V8 isolates TypeScript hotspots; this is not NSH VM, desktop startup, frame-rate, CLI, network or whole-app memory measurement.", "Source modules are loaded from git show and the working tree; type stripping and minimal unrelated bridge/i18n stubs run outside timing.", "Fresh incoming DTO fixtures are prepared before timing. Transport, cloning, native rendering and locale changes are excluded.", "Counters cover Map construction/writes, Object.keys/entries arrays and TextEncoder buffers only; they are not total JS allocations or process memory.", "ASCII TextEncoder buffer avoidance does not imply faster execution for every text length; negative reduction means a measured slowdown.", "Fixture sizes are benchmark samples, not new application defaults. Machine-specific timings are not portable guarantees."],
   checksum,
   results,

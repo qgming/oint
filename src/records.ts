@@ -2,15 +2,14 @@ const hasOwn = Object.prototype.hasOwnProperty;
 
 export function sameRecord<Row extends object>(previous: Row, incoming: Row): boolean {
   if (previous === incoming) return true;
-  let previousFields = 0;
-  for (const field in previous) if (hasOwn.call(previous, field)) previousFields += 1;
-  let incomingFields = 0;
-  for (const field in incoming) {
-    if (!hasOwn.call(incoming, field)) continue;
-    incomingFields += 1;
-    if (!Object.is(previous[field as keyof Row], incoming[field as keyof Row])) return false;
+  const keys = Object.keys(previous);
+  if (keys.length !== Object.keys(incoming).length) return false;
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!;
+    // Own key-set and value equality (explicit undefined differs from missing).
+    if (!hasOwn.call(incoming, key) || !Object.is(previous[key as keyof Row], incoming[key as keyof Row])) return false;
   }
-  return previousFields === incomingFields;
+  return true;
 }
 
 export function sameItems<Item>(previous: readonly Item[], incoming: readonly Item[]): boolean {
@@ -28,16 +27,14 @@ export function reuseRows<Row extends object>(
   key: (row: Row) => string,
   same: (saved: Row, row: Row) => boolean = sameRecord,
 ): Row[] {
-  if (sameItems(previous, incoming)) return previous;
+  if (previous === incoming || previous.length === 0 && incoming.length === 0) return previous;
   if (previous.length === 0 || incoming.length === 0) return incoming;
-  const length = previous.length;
   let index: Map<string, Row> | undefined;
-  const rows: Row[] = new Array(incoming.length);
-  let changed = length !== incoming.length;
+  let rows: Row[] | undefined;
   for (let position = 0; position < incoming.length; position += 1) {
     const row = incoming[position]!;
-    let saved = position < length ? previous[position]! : undefined;
-    if (!saved || key(saved) !== key(row)) {
+    let saved = position < previous.length ? previous[position] : undefined;
+    if (saved !== row && (!saved || key(saved) !== key(row))) {
       if (!index) {
         index = new Map<string, Row>();
         for (const item of previous) index.set(key(item), item);
@@ -45,8 +42,12 @@ export function reuseRows<Row extends object>(
       saved = index.get(key(row));
     }
     const retained = saved && (saved === row || same(saved, row)) ? saved : row;
-    rows[position] = retained;
-    if (!changed && retained !== previous[position]) changed = true;
+    if (retained !== previous[position]) {
+      rows ??= previous.slice(0, position);
+      rows.push(retained);
+    } else {
+      rows?.push(retained);
+    }
   }
-  return changed ? rows : previous;
+  return rows ?? (previous.length === incoming.length ? previous : previous.slice(0, incoming.length));
 }
