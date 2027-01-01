@@ -68,13 +68,15 @@ export function WindowPage(props: {
   windowControls?: boolean;
   children?: JSX.Element;
 }) {
-  return <View testID={props.testID} class="h-full min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden bg-settings-surface text-foreground">
+  return <View testID={props.testID} class="h-full min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden bg-sidebar text-foreground">
     <View desktop={{ windowDrag: true }} class="h-11 shrink-0 flex-row items-center border-b border-border pl-4 pr-2">
       <Text role="header" class="min-w-0 flex-1 text-[15px] font-semibold line-clamp-1">{props.title}</Text>
       {props.windowControls && <WindowChromeControls testIDPrefix="window-page" />}
       {props.onClose && !props.windowControls && <Button testID="window-page-close" class={ICON_BUTTON} accessibilityLabel={t("common.close")} onPress={props.onClose}><Icon name="close" size={16} /></Button>}
     </View>
-    {props.children}
+    <View testID={props.testID ? `${props.testID}-surface` : undefined} class="mx-2.5 mb-2.5 min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-background">
+      {props.children}
+    </View>
   </View>;
 }
 

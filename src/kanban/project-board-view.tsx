@@ -1,7 +1,7 @@
 import { batch, computed, List, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Menu, MenuItem, Select, Switch } from "nsh/base";
 import { ActionMenu, ActionMenuItem } from "../design/action-menu";
-import { FIELD, FOCUS, ICON_BUTTON, IconButton, MENU, MENU_ITEM, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../design/controls";
+import { FIELD, FOCUS, ICON_BUTTON, INPUT_FIELD, IconButton, MENU, MENU_ITEM, OUTLINE_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
 import { AgentIcon, Icon } from "../design/icons";
 import { ModalDialog } from "../design/modal-dialog";
@@ -295,7 +295,7 @@ function LaneDialog(props: {
         {target()?.autoStart && <Text class="text-xs leading-5 text-warning">{t("projectBoard.task.autoStart")}</Text>}
       </View>}
     </> : <>
-      <Input testID="project-board-lane-title" class={FIELD} autoFocus disabled={saving()} value={title()}
+      <Input testID="project-board-lane-title" class={INPUT_FIELD} autoFocus disabled={saving()} value={title()}
         placeholder={t("projectBoard.lane.name")} accessibilityLabel={t("projectBoard.lane.name")}
         onChange={({ value }) => title.set(value)} onSubmit={() => { void save(); }} />
       <View class="gap-1.5">
@@ -383,7 +383,7 @@ export function ProjectBoardView(props: BoardProps) {
   return <View testID={`project-board-view-${props.board.projectId}`} class="min-h-0 min-w-0 flex-1 bg-background text-foreground"
     onLayout={({ bounds }) => width.set(bounds.size.width)}>
     <View class="shrink-0 flex-row flex-wrap items-center gap-2 px-3 py-2.5">
-      <View class="h-8 min-w-[112px] max-w-[248px] flex-1 flex-row items-center gap-1.5 rounded-md border border-input px-2 focus-within:border-ring">
+      <View class="h-8 min-w-[112px] max-w-[248px] flex-1 flex-row items-center gap-1.5 rounded-md border border-input bg-composer px-2">
         <Icon name="search" size={14} class="text-muted-foreground" />
         <Input testID="project-board-search" value={search()} autoCorrect={false} autoCapitalize="none"
           accessibilityLabel={t("projectBoard.search")} placeholder={t("projectBoard.search")} onChange={({ value }) => search.set(value)}
@@ -391,7 +391,7 @@ export function ProjectBoardView(props: BoardProps) {
         {!!search() && <IconButton icon="close" size={12} label={t("navigation.clearSearch")} onPress={() => search.set("")} />}
       </View>
       <Menu presentation="popover" placement="bottom" align="start" offset={6} popupClass={MENU} trigger={
-        <Button testID="project-board-filter" class={`${OUTLINE_BUTTON} ${filters() ? "border-link/50 bg-link/10 text-link" : ""}`}
+        <Button testID="project-board-filter" class={`min-h-8 flex-row items-center justify-center gap-1.5 rounded-[7px] px-2.5 text-xs transition-colors ${filters() ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-hover hover:text-foreground"}`}
           accessibilityLabel={t("projectBoard.filter")} tooltip={<Hint text={t("projectBoard.filter")} />}>
           <Icon name="filter" size={14} />{!compact() && <Text>{t("projectBoard.filter")}</Text>}
           {filters() > 0 && <Text class="font-semibold">{filters()}</Text>}
@@ -413,7 +413,7 @@ export function ProjectBoardView(props: BoardProps) {
       </Menu>
       <View class="flex-1" />
       <Menu presentation="popover" placement="bottom" align="end" offset={6} popupClass={`${MENU} w-[220px]`} trigger={
-        <Button testID="project-board-display" class={OUTLINE_BUTTON} accessibilityLabel={t("projectBoard.display")} tooltip={<Hint text={t("projectBoard.display")} />}>
+        <Button testID="project-board-display" class="min-h-8 flex-row items-center justify-center gap-1.5 rounded-[7px] px-2.5 text-xs text-muted-foreground transition-colors hover:bg-hover hover:text-foreground" accessibilityLabel={t("projectBoard.display")} tooltip={<Hint text={t("projectBoard.display")} />}>
           <Icon name="columns3" size={14} />{!compact() && <Text>{t("projectBoard.display")}</Text>}
         </Button>}>
         <Each of={props.board.lanes} key={(lane) => lane.id}>{(lane) => <MenuItem testID={`project-board-visible-${lane().id}`}
@@ -425,7 +425,7 @@ export function ProjectBoardView(props: BoardProps) {
         </MenuItem>}</Each>
         <ActionMenuItem testID="project-board-new-lane" presentation={{ label: t("projectBoard.lane.add"), icon: "plus" }} onSelect={addLane} />
       </Menu>
-      <Button testID="project-board-new-task" class={`${PRIMARY_BUTTON} flex-row gap-1.5`} disabled={!defaultLane()}
+      <Button testID="project-board-new-task" class="min-h-8 flex-row items-center justify-center gap-1.5 rounded-[7px] bg-accent px-2.5 text-xs font-medium text-accent-foreground hover:opacity-80 disabled:opacity-40" disabled={!defaultLane()}
         accessibilityLabel={t("projectBoard.task.new")} tooltip={<Hint text={t("projectBoard.task.new")} />} onPress={addTask}>
         <Icon name="plus" size={15} />{width() >= 430 && <Text class="font-medium">{t("projectBoard.task.new")}</Text>}
       </Button>

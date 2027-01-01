@@ -1,7 +1,7 @@
 import { computed, resource, Scroll, signal, Text, View, type InputRef } from "nsh";
 import { Button, Input, Select } from "nsh/base";
 import { backendChoices, sessionDefaults } from "../configuration";
-import { FIELD, IconButton, MENU, MENU_ITEM, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../design/controls";
+import { FIELD, INPUT_FIELD, IconButton, MENU, MENU_ITEM, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../design/controls";
 import { AgentIcon, Icon, type IconName } from "../design/icons";
 import { ModalDialog } from "../design/modal-dialog";
 import { locale, t } from "../i18n";
@@ -154,9 +154,9 @@ function TaskForm(props: TaskDialogProps) {
     confirmLabel={() => initial ? t("common.save") : verification() ? t("projectBoard.task.authorize") : t("projectBoard.task.create")}
     onOpen={() => titleInput?.focus()} onClose={props.onClose} onConfirm={() => { void save(); }} confirmDisabled={() => !canSave()}>
     <Input ref={(input) => { titleInput = input; }} testID="project-task-title" autoFocus disabled={saving()}
-      class={`${FIELD} font-medium`} accessibilityLabel={t("projectBoard.task.title")} placeholder={t("projectBoard.task.title")}
+      class={`${INPUT_FIELD} font-medium`} accessibilityLabel={t("projectBoard.task.title")} placeholder={t("projectBoard.task.title")}
       value={title()} onChange={({ value }) => title.set(value)} />
-    <Input testID="project-task-description" class={`${FIELD} h-24 py-2`} multiline disabled={saving()}
+    <Input testID="project-task-description" class={`${INPUT_FIELD} h-24 py-2`} multiline disabled={saving()}
       accessibilityLabel={t("projectBoard.task.description")} placeholder={t("projectBoard.task.prompt")}
       value={description()} onChange={({ value }) => description.set(value)} />
     <View class="flex-row gap-3">
@@ -170,13 +170,13 @@ function TaskForm(props: TaskDialogProps) {
         items={[{ value: "", title: t("projectBoard.task.unassigned") }, ...choices()]} onChange={selectedAgent.set} />
       <View class="min-w-0 flex-1 gap-1.5">
         <Text class="text-xs font-medium">{t("projectBoard.task.deadline")}</Text>
-        <Input testID="project-task-deadline" class={FIELD} autoCorrect={false} disabled={saving()} accessibilityLabel={t("projectBoard.task.deadline")}
+        <Input testID="project-task-deadline" class={INPUT_FIELD} autoCorrect={false} disabled={saving()} accessibilityLabel={t("projectBoard.task.deadline")}
           placeholder={t("projectBoard.task.dateHint")} value={deadline()} onChange={({ value }) => { deadline.set(value); error.set(""); }} />
       </View>
     </View>
     <View class="gap-1.5">
       <Text class="text-xs font-medium">{t("projectBoard.task.tags")}</Text>
-      <Input testID="project-task-tags" class={FIELD} disabled={saving()} accessibilityLabel={t("projectBoard.task.tags")}
+      <Input testID="project-task-tags" class={INPUT_FIELD} disabled={saving()} accessibilityLabel={t("projectBoard.task.tags")}
         placeholder={t("projectBoard.task.tagHint")} value={tags()} onChange={({ value }) => tags.set(value)} />
     </View>
     {!initial && <VerificationPicker value={verification()} disabled={saving()} onChange={verification.set} />}

@@ -113,7 +113,7 @@ export function TeamMembers(props: {
   };
 
   return <View testID="team-members" class="gap-1.5 px-2 py-2">
-    <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-background/60 px-2 py-1">
+    <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-composer px-2 py-1">
       <Icon name="search" size={12} class="text-muted-foreground" />
       <Input
         testID="swarm-members-search"

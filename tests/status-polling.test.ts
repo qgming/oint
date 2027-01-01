@@ -55,12 +55,14 @@ test("the inset borderless composer status leaves the input's bottom corners vis
 
     const footerBox = app.layout("id:composer-workspace-status")!;
     const inputBox = app.layout("id:composer-input-surface")!;
+    const composerBox = app.layout("id:conversation-composer")!;
     const leftInset = footerBox.x - inputBox.x;
     const rightInset = inputBox.x + inputBox.width - (footerBox.x + footerBox.width);
     expect(leftInset).toBe(rightInset);
     expect(leftInset).toBeGreaterThan(0);
     expect(leftInset).toBeGreaterThanOrEqual(Math.max(input.cornerRadii![2], input.cornerRadii![3]));
     expect(footerBox.y).toBe(inputBox.y + inputBox.height);
+    expect(composerBox.y + composerBox.height - (footerBox.y + footerBox.height)).toBe(10);
   }
 });
 

@@ -208,6 +208,7 @@ test("skill and built-in tool details open separate closable windows", async () 
   await app.waitFor("id:skill-card-builtin-grilling");
   await app.press("id:skill-card-builtin-grilling");
   await app.waitFor("id:skill-details-page");
+  expect(app.viewStyle("id:skill-details-page-surface")?.cornerRadii?.every((radius) => radius > 0)).toBe(true);
   expect(app.windowIds()).toContain("skill-details");
   expect(app.window("skill-details").state()?.contentBounds.size).toEqual({ width: 1080, height: 740 });
   await expectVisibleContent(app, "id:skill-workspace");
@@ -225,6 +226,7 @@ test("skill and built-in tool details open separate closable windows", async () 
   await app.waitFor("id:builtin-tool-oint_delegate");
   await app.press("id:builtin-tool-oint_delegate");
   await app.waitFor("id:builtin-tool-details-page");
+  expect(app.viewStyle("id:builtin-tool-details-page-surface")?.cornerRadii?.every((radius) => radius > 0)).toBe(true);
   expect(app.windowIds()).toContain("builtin-tool-details");
   expect(app.window("builtin-tool-details").state()?.contentBounds.size).toEqual({ width: 960, height: 720 });
   await expectVisibleContent(app, "id:builtin-tool-details-page");

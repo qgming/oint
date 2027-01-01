@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { FIELD, OUTLINE_BUTTON, QUIET_BUTTON } from "../../design/controls";
+import { INPUT_FIELD, OUTLINE_BUTTON, QUIET_BUTTON } from "../../design/controls";
 import { Icon } from "../../design/icons";
 import type { Approval } from "../../workbench";
 import { t } from "../../i18n";
@@ -37,7 +37,7 @@ export function ApprovalFields(props: ApprovalFieldsProps) {
         {selected(index, option.id) && <Icon name="check" size={14} />}
         <Text class="min-w-0 flex-1">{option.label}</Text>
       </Button>)}
-      {!question.field?.hasOptions && <Input testID={`answer-${props.request.id}-${index}`} autoCorrect={false} class={FIELD}
+      {!question.field?.hasOptions && <Input testID={`answer-${props.request.id}-${index}`} autoCorrect={false} class={INPUT_FIELD}
         value={question.options.length && question.options.some((option) => selected(index, option.id)) ? "" : props.answers[index]?.[0] ?? ""}
         accessibilityLabel={question.label} placeholder={question.options.length ? t("conversation.field.other") : t("conversation.field.placeholder")}
         masked={question.secret} disabled={props.disabled} onChange={({ value }) => props.onChange(index, [value])} />}

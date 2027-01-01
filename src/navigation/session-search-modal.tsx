@@ -137,9 +137,9 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
     >
       <View
         testID="session-search-surface"
-        class="w-full overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl focus-within:border-ring/60"
+        class="w-full overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
       >
-        <View class="h-12 flex-row items-center gap-2.5 px-3.5">
+        <View class="h-12 flex-row items-center gap-2.5 bg-composer px-3.5">
           <Icon name="search" size={16} class="shrink-0 text-muted-foreground" />
           <Input
             ref={(node) => { searchInput = node; }}

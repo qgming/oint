@@ -403,7 +403,7 @@ function App() {
         onInspectorResize={resizeInspector}
         onInspectorReset={() => resizeInspector()}
         inspector={
-          <View class="min-h-0 flex-1">
+          <View testID="right-panel-frame" class="min-h-0 flex-1 bg-sidebar">
           <If when={rightAnimator.mounted()}>
           <View class={boardActive() ? "hidden" : "min-h-0 flex-1"}>
           <InspectorPanel
@@ -455,7 +455,7 @@ function App() {
           <ProjectBoardPage page={board}
             sidebarOpen={sidebarOpen()} showSidebar={() => setSidebarOpen(true)} />
         </If>
-        <View class={boardActive() ? "hidden" : "relative min-h-0 min-w-0 flex-1"}>
+        <View class={boardActive() ? "hidden" : "relative min-h-0 min-w-0 flex-1 flex-col bg-sidebar"}>
           <WorkbenchHeader
                 tabs={resolvedTabs()}
                 onSelectTab={selectTab}
@@ -468,6 +468,7 @@ function App() {
                 showInspector={() => setInspectorOpen(true)}
                 statusActions={{ progressPage: page,
                   onOpenAgents: inspectAgent, onOpenTeam: () => showSurface("team") }} />
+          <View testID="workspace-surface" class="min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border border-r-0 bg-background ml-[5px] mr-[2.5px] mt-0 mb-[5px]">
 
           <If when={!activeTab()}>
             <EmptyWorkspaceScreen
@@ -600,6 +601,7 @@ function App() {
               onConfigure={configureSelectedSession}
             />
           </If>
+          </View>
         </View>
       </AnimatedWorkbenchPanels>
       </ConversationFiles.Provider>

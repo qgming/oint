@@ -68,7 +68,7 @@ export function AboutSection(props: AboutSectionProps) {
   const progressValue = () => downloadPercentage(downloadProgress());
 
   return <View class="gap-3">
-    <View testID="settings-update-card" class="flex-row items-center gap-4 rounded-xl bg-card p-4">
+    <View testID="settings-update-card" class="flex-row items-center gap-4 rounded-xl border border-border bg-panel-surface p-4">
       <Image src={logo} accessibilityLabel={t("settings.update.icon")} class="h-14 w-14 shrink-0 rounded-xl" />
       <View class="min-w-0 flex-1 gap-1">
         <Text class="text-base font-semibold">Oint</Text>
@@ -88,12 +88,12 @@ export function AboutSection(props: AboutSectionProps) {
     </View>
 
     <View class="flex-row gap-2">
-      <Button testID="settings-author-link" class={CARD_BUTTON + " min-w-0 flex-1 px-3"} onPress={() => { void openUrlSafely(AUTHOR_URL); }}>
+      <Button testID="settings-author-link" class={CARD_BUTTON + " min-w-0 flex-1 border border-border bg-panel-surface px-3"} onPress={() => { void openUrlSafely(AUTHOR_URL); }}>
         <Text class="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{t("settings.update.author")}</Text>
         <Text class="text-[11px] font-medium">qgming</Text>
         <Icon name="external" size={13} class="text-muted-foreground" />
       </Button>
-      <Button testID="settings-repository-link" class={CARD_BUTTON + " min-w-0 flex-1 px-3"} onPress={() => { void openUrlSafely(REPOSITORY_URL); }}>
+      <Button testID="settings-repository-link" class={CARD_BUTTON + " min-w-0 flex-1 border border-border bg-panel-surface px-3"} onPress={() => { void openUrlSafely(REPOSITORY_URL); }}>
         <Text class="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">{t("settings.update.source")}</Text>
         <Text class="min-w-0 truncate text-[11px] font-medium">qgming/oint</Text>
         <Icon name="external" size={13} class="text-muted-foreground" />

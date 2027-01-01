@@ -2,7 +2,7 @@ import { batch, cleanup, linkedSignal, locale, resource, Scroll, signal, Text, V
 import { Button, Input, Select, Switch, Tab, Tabs, TextView } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Icon, type IconName } from "../design/icons";
-import { FIELD, MENU, MENU_ITEM, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../design/controls";
+import { FIELD, INPUT_FIELD, MENU, MENU_ITEM, OUTLINE_BUTTON, PRIMARY_BUTTON } from "../design/controls";
 import { WindowPage } from "../design/modal-dialog";
 import { CopyButton } from "../conversation/timeline/code-block";
 import { t, type TranslationKey } from "../i18n";
@@ -276,7 +276,7 @@ export function BuiltinTools(props: BuiltinToolsProps) {
             }} />
           </View>
           <View class="flex-row items-center gap-2">
-            <Input testID={`search-key-${source.id}`} accessibilityLabel={t("settings.tools.apiKeyLabel", { name: source.label })} autoCorrect={false} class={`${FIELD} min-w-0 flex-1`} placeholder={credentials()[source.id] ? t("settings.tools.apiKeySavedPlaceholder") : t("settings.tools.apiKeyPlaceholder")} value={credentialDrafts()[source.id]} masked onChange={({ value }) => credentialDrafts.update((current) => ({ ...current, [source.id]: value }))} disabled={!ready() || loading() || !!saving()} />
+            <Input testID={`search-key-${source.id}`} accessibilityLabel={t("settings.tools.apiKeyLabel", { name: source.label })} autoCorrect={false} class={`${INPUT_FIELD} min-w-0 flex-1`} placeholder={credentials()[source.id] ? t("settings.tools.apiKeySavedPlaceholder") : t("settings.tools.apiKeyPlaceholder")} value={credentialDrafts()[source.id]} masked onChange={({ value }) => credentialDrafts.update((current) => ({ ...current, [source.id]: value }))} disabled={!ready() || loading() || !!saving()} />
             <Button testID={`save-search-key-${source.id}`} class={PRIMARY_BUTTON} disabled={!credentialDrafts()[source.id].trim() || !ready() || !!saving()} onPress={() => { void saveCredential(source.id); }}>{t("settings.tools.save")}</Button>
             {credentials()[source.id] && <Button testID={`remove-search-key-${source.id}`} class={OUTLINE_BUTTON} disabled={!ready() || !!saving()} onPress={() => { void removeCredential(source.id); }}>{t("settings.tools.delete")}</Button>}
           </View>
@@ -342,7 +342,7 @@ export function BuiltinTools(props: BuiltinToolsProps) {
         {TOOLS.filter((tool) => tool.group === group.id).map((tool) => <View
           testID={"builtin-tool-" + tool.id} role="button" focusable
           accessibilityLabel={t(tool.label)}
-          class="flex-row items-center gap-3 rounded-xl bg-card px-4 py-3 hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring/60"
+          class="flex-row items-center gap-3 rounded-xl border border-border bg-panel-surface px-4 py-3 hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring/60"
           onPress={() => {
             if (props.onOpenToolDetails) props.onOpenToolDetails(tool.id);
             else { editing.set(tool.id); Window.get("builtin-tool-details-local")?.show(); Window.get("builtin-tool-details-local")?.focus(); }
@@ -420,7 +420,7 @@ function ToolDefinitionPage(props: {
       {tab() === "definition" && <CopyButton testID="builtin-tool-copy-definition" value={raw()} size="sm" />}
     </View>
     <If when={tab() === "definition"} else={<Scroll testID="builtin-tool-configuration" class="min-h-0 flex-1" contentClass="p-4">{props.children}</Scroll>}>
-      <Scroll testID="builtin-tool-definition" class="min-h-0 flex-1" contentClass="px-5 py-4">
+      <Scroll testID="builtin-tool-definition" class="min-h-0 flex-1" contentClass="p-4">
         <If when={!current()} else={<TextView testID="builtin-tool-definition-content"
           document={document()} selectable codeBlockLanguageLabel={false}
           classes={{ root: "gap-0", codeBlock: "border-0 bg-transparent p-0", codeBlockCode: "font-mono text-[13px] leading-6 text-foreground" }} />}>

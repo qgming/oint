@@ -75,7 +75,7 @@ export function ModelPicker(props: ModelPickerProps) {
           })}
         </Scroll>
         <View class="min-w-0 min-h-0 flex-1">
-          <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-border px-2.5">
+          <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-border bg-composer px-2.5">
             <Icon name="search" size={14} class="text-muted-foreground" />
             <Input
               testID="model-search"

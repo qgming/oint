@@ -3,7 +3,7 @@ import { Button, Dialog, Input, Switch, TextView } from "nsh/base";
 import { watch, type SkillView } from "../workbench";
 import { Icon } from "../design/icons";
 import { WindowPage } from "../design/modal-dialog";
-import { DANGER_BUTTON, FIELD, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from "../design/controls";
+import { DANGER_BUTTON, INPUT_FIELD, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from "../design/controls";
 import { TOGGLE, TOGGLE_THUMB, TOGGLE_TRACK, message } from "./fields";
 import type { SettingsDialogActions } from "./settings-dialog";
 import { t } from "../i18n";
@@ -69,7 +69,7 @@ function SkillGroup(props: { title: string; skills: SkillView[]; busy: string; o
   return <View class="gap-2">
     <Text class="text-sm text-muted-foreground">{props.title}</Text>
     <View class="gap-2.5">
-      {props.skills.length ? props.skills.map((skill) => <View testID={"skill-card-" + skill.id} role="button" focusable accessibilityLabel={t("settings.skills.selectLabel", { name: skill.name })} onPress={() => props.onView(skill)} class="flex-row items-center gap-4 rounded-xl bg-card px-4 py-4 hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring/60">
+      {props.skills.length ? props.skills.map((skill) => <View testID={"skill-card-" + skill.id} role="button" focusable accessibilityLabel={t("settings.skills.selectLabel", { name: skill.name })} onPress={() => props.onView(skill)} class="flex-row items-center gap-4 rounded-xl border border-border bg-panel-surface px-4 py-4 hover:bg-hover focus-visible:ring-1 focus-visible:ring-ring/60">
         <View class="min-w-0 flex-1 gap-1"><Text class="text-sm font-medium">{skill.name}</Text><Text class="text-sm leading-5 text-muted-foreground line-clamp-2">{skill.description}</Text></View>
         <View onTouchStart={(event) => event.stopPropagation()}>
           <Switch testID={"skill-toggle-" + skill.id} accessibilityLabel={t(skill.enabled ? "settings.skills.disableLabel" : "settings.skills.enableLabel", { name: skill.name })} checked={skill.enabled} disabled={!!props.busy} class={TOGGLE} trackClass={TOGGLE_TRACK} thumbClass={TOGGLE_THUMB} onChange={() => props.onToggle(skill)} />
@@ -268,9 +268,9 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
           </>}
         </View>
         {editing() ? <Scroll testID="skill-editor" class="min-h-0 flex-1" contentClass="gap-4 p-4">
-          <View class="flex-row flex-wrap gap-3"><View class="min-w-40 flex-1 gap-1.5"><Text class="text-sm font-medium">{t("settings.skills.name")}</Text><Input testID="skill-name" class={FIELD} readonly={busy()} autoCorrect={false} value={name()} onChange={({ value }) => name.set(value)} /></View><View class="min-w-52 flex-[2] gap-1.5"><Text class="text-sm font-medium">{t("settings.skills.summary")}</Text><Input testID="skill-description" class={FIELD} readonly={busy()} value={description()} onChange={({ value }) => description.set(value)} /></View></View>
-          <Input testID="skill-content" class="min-h-80 rounded-md border border-input bg-background px-3 py-2 font-mono text-sm leading-6 focus-visible:ring-1 focus-visible:ring-ring/60" multiline readonly={busy()} autoCorrect={false} autoCapitalize="none" value={draft()} onChange={({ value }) => draft.set(value)} />
-        </Scroll> : <Scroll testID="skill-document" class="min-h-0 min-w-0 flex-1" contentClass="px-5 py-4">
+          <View class="flex-row flex-wrap gap-3"><View class="min-w-40 flex-1 gap-1.5"><Text class="text-sm font-medium">{t("settings.skills.name")}</Text><Input testID="skill-name" class={INPUT_FIELD} readonly={busy()} autoCorrect={false} value={name()} onChange={({ value }) => name.set(value)} /></View><View class="min-w-52 flex-[2] gap-1.5"><Text class="text-sm font-medium">{t("settings.skills.summary")}</Text><Input testID="skill-description" class={INPUT_FIELD} readonly={busy()} value={description()} onChange={({ value }) => description.set(value)} /></View></View>
+          <Input testID="skill-content" class="min-h-80 rounded-md border border-input bg-composer px-3 py-2 font-mono text-sm leading-6" multiline readonly={busy()} autoCorrect={false} autoCapitalize="none" value={draft()} onChange={({ value }) => draft.set(value)} />
+        </Scroll> : <Scroll testID="skill-document" class="min-h-0 min-w-0 flex-1" contentClass="p-4">
           {loading() ? <Text class="text-sm text-muted-foreground">{t("settings.skills.loading")}</Text> : markdown() ? <TextView testID="skill-document-markdown" markdown={content()} selectable onLinkPress={({ url }) => followLink(url)} class="text-sm leading-7" classes={{ root: "gap-3", heading1: "text-2xl font-semibold", heading2: "text-xl font-semibold", heading3: "text-base font-semibold", code: "rounded bg-muted px-1 font-mono", codeBlock: "rounded-md bg-muted p-3 font-mono text-sm", list: "gap-1.5 pl-5", link: "text-link underline" }} /> : <View selectable><Text testID="skill-document-text" class="font-mono text-sm leading-6">{content()}</Text></View>}
         </Scroll>}
       </View>

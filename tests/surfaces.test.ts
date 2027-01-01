@@ -35,16 +35,33 @@ test("theme selection persists independent light and dark styles", async () => {
 test("each theme has its own canvas, sidebar and controls in light and dark mode", () => {
   for (const mode of ["light", "dark"] as const) {
     const palettes = STYLES.map((style) => themeTokens(mode, style));
-    for (const token of ["background", "sidebar", "accent", "primary-fill", "link"] as const) {
+    for (const token of ["sidebar", "accent", "primary-fill", "link"] as const) {
       expect(new Set(palettes.map((palette) => palette[token])).size).toBe(STYLES.length);
     }
-    for (const palette of palettes) {
+    for (const [index, palette] of palettes.entries()) {
       expect(palette["settings-surface"]).not.toBe(palette.card);
       expect(palette["composer-status"]).not.toBe(palette.background);
       expect(palette["composer-status"]).not.toBe(palette.composer);
-      expect(palette.hover).not.toBe(palette.accent);
+      if (STYLES[index] === "classic") expect(palette.hover).toBe(palette.accent);
+      else expect(palette.hover).not.toBe(palette.accent);
     }
   }
+  expect(themeTokens("light", "classic")).toMatchObject({
+    background: "#ffffff",
+    sidebar: "#fafafa",
+    hover: "#e6e6e6",
+    accent: "#e6e6e6",
+    composer: "#ffffff",
+    "composer-status": "#e6e6e6",
+  });
+  expect(themeTokens("dark", "classic")).toMatchObject({
+    background: "#161616",
+    sidebar: "#080808",
+    hover: "#212121",
+    accent: "#212121",
+    composer: "#242424",
+    "composer-status": "#212121",
+  });
   expect(themeTokens("dark", "green").sidebar).toBe("#000000");
   expect(themeTokens("light", "sand").background).toBe("#faf9f5");
   expect(themeTokens("dark", "blue")).toMatchObject({
@@ -91,8 +108,9 @@ test("archive settings require confirmation before deleting the selected record"
   const settingsCardBackground = app.viewStyle("id:settings-update-card")?.backgroundColor;
   await app.press("id:settings-tab-archive");
   const archiveCard = "id:settings-archived-session-2";
-  expect(app.viewStyle(archiveCard)?.borderWidths).toBeFalsy();
-  expect(app.viewStyle(archiveCard)?.backgroundColor).toBe(settingsCardBackground);
+  expect(app.viewStyle(archiveCard)?.borderWidths).toEqual([1, 1, 1, 1]);
+  expect(app.viewStyle(archiveCard)?.backgroundColor).toBe(themeTokens("light", "classic")["panel-surface"] + "ff");
+  expect(settingsCardBackground).toBe(themeTokens("light", "classic")["panel-surface"] + "ff");
   await app.press("id:settings-delete-session-2");
   expect(model.overview.sessions).toHaveLength(1);
   await app.press("id:confirmation-dialog-confirm");
@@ -112,10 +130,17 @@ test("default settings use distinct surfaces for navigation, hover, selection an
     await app.press("id:settings-appearance-" + mode);
     await app.waitUntil(() => model.uiPreferences.get("appearance") === mode);
     expect(background("settings-sidebar")).toBe(palette.sidebar + "ff");
-    expect(background("settings-content")).toBe(palette["settings-surface"] + "ff");
-    expect(background("settings-appearance-card")).toBe(palette.card + "ff");
-    expect(background("settings-theme-style-card")).toBe(palette.card + "ff");
-    expect(new Set([palette.sidebar, palette["settings-surface"], palette.card, palette.hover, palette.accent]).size).toBe(5);
+    expect(background("settings-content-surface")).toBe(palette["settings-surface"] + "ff");
+    expect(app.layout("id:settings-page-heading")!.x - app.layout("id:settings-content-surface")!.x).toBe(12);
+    expect(app.viewStyle("id:settings-content-surface")?.borderWidths).toEqual([1, 1, 1, 1]);
+    expect(app.viewStyle("id:settings-content-surface")?.cornerRadii?.every((radius) => radius > 0)).toBe(true);
+    expect(app.viewStyle("id:settings-appearance-" + mode)?.backgroundColor).toBe(palette["primary-fill"] + "ff");
+    expect(background("settings-content")).toBe(palette.sidebar + "ff");
+    expect(background("settings-content-surface")).toBe(palette["settings-surface"] + "ff");
+    expect(background("settings-appearance-card")).toBe(palette["panel-surface"] + "ff");
+    expect(background("settings-theme-style-card")).toBe(palette["panel-surface"] + "ff");
+    expect(new Set([palette.sidebar, palette["settings-surface"], palette.card]).size).toBe(3);
+    expect(palette.hover).toBe(palette.accent);
     await app.hover("id:settings-tab-general");
     await app.hover("id:settings-tab-cli");
     await app.waitUntil(() => background("settings-tab-cli") === palette.hover + "ff");
@@ -124,14 +149,17 @@ test("default settings use distinct surfaces for navigation, hover, selection an
     await app.waitFor("id:backend-row-claude");
     expect(background("settings-tab-cli")).toBe(palette.accent + "ff");
     for (const id of ["settings-defaults-card", "settings-default-permission-card", "backend-row-claude"]) {
-      expect(background(id)).toBe(palette.card + "ff");
+      expect(background(id)).toBe(palette["panel-surface"] + "ff");
     }
+    await app.press("id:settings-tab-archive");
+    await app.waitFor("id:settings-archive-search");
+    expect(background("settings-archive-search")).toBe(palette.composer + "ff");
     await app.press("id:settings-tab-tools");
-    expect(background("builtin-tool-oint_delegate")).toBe(palette.card + "ff");
-    expect(background("builtin-tool-oint_swarm")).toBe(palette.card + "ff");
+    expect(background("builtin-tool-oint_delegate")).toBe(palette["panel-surface"] + "ff");
+    expect(background("builtin-tool-oint_swarm")).toBe(palette["panel-surface"] + "ff");
     await app.press("id:settings-tab-about");
     for (const id of ["settings-update-card", "settings-author-link", "settings-repository-link"]) {
-      expect(background(id)).toBe(palette.card + "ff");
+      expect(background(id)).toBe(palette["panel-surface"] + "ff");
     }
   }
 });
@@ -150,29 +178,78 @@ test("conversation surfaces, previews and input focus use the active palette in 
       await app.press(`id:theme-${style}`);
       await app.waitUntil(() => model.uiPreferences.get("appearance") === mode && app.accessibility(`id:theme-${style}`)?.selected === true);
       const palette = themeTokens(mode, style);
+      expect(app.viewStyle(`id:settings-appearance-${mode}`)?.backgroundColor).toBe(palette["primary-fill"] + "ff");
       expect(app.viewStyle(`id:theme-preview-${style}`)?.backgroundColor).toBe(palette.background + "ff");
-      expect(app.viewStyle("id:settings-content")?.backgroundColor).toBe(palette["settings-surface"] + "ff");
-      expect(app.viewStyle("id:settings-appearance-card")?.backgroundColor).toBe(palette.card + "ff");
+      expect(app.viewStyle("id:settings-content")?.backgroundColor).toBe(palette.sidebar + "ff");
+      expect(app.viewStyle("id:settings-content-surface")?.backgroundColor).toBe(palette["settings-surface"] + "ff");
+      expect(app.layout("id:settings-page-heading")!.x - app.layout("id:settings-content-surface")!.x).toBe(12);
+      expect(app.viewStyle("id:settings-appearance-card")?.backgroundColor).toBe(palette["panel-surface"] + "ff");
       await app.window("settings").pressClose();
       expect(app.viewStyle("id:navigation-sidebar")?.backgroundColor).toBe(palette.sidebar + "ff");
-      for (const id of ["workspace-tab-strip", "conversation-canvas", "inspector-tab-strip", "inspector-panel"]) {
+      expect(app.viewStyle("id:workspace-tab-strip")?.backgroundColor).toBeFalsy();
+      expect(app.viewStyle("id:inspector-tab-strip")?.backgroundColor).toBe(palette.sidebar + "ff");
+      for (const id of ["workspace-surface", "conversation-canvas"]) {
         expect(app.viewStyle("id:" + id)?.backgroundColor).toBe(palette.background + "ff");
       }
+      expect(app.viewStyle("id:inspector-panel")?.backgroundColor).toBe(palette.sidebar + "ff");
+      expect(app.viewStyle("id:right-panel-frame")?.backgroundColor).toBe(palette.sidebar + "ff");
+      expect(app.viewStyle("id:inspector-surface")?.backgroundColor).toBe(palette.background + "ff");
       expect(app.viewStyle("id:composer-input-surface")?.backgroundColor).toBe(palette.composer + "ff");
       expect(app.viewStyle("id:composer-workspace-status")?.backgroundColor).toBe(palette["composer-status"] + "ff");
-      const focusBorders = Array(4).fill(palette.ring + "99");
+      const inputBorders = Array(4).fill(palette.input + "ff");
+      const modalBorders = Array(4).fill(palette.border + "ff");
       await app.type("id:message-input", "draft");
       expect(app.viewStyle("id:send-message")?.backgroundColor).toBe(palette["primary-fill"] + "ff");
-      expect(app.viewStyle("id:composer-input-surface")?.borderColors).toEqual(focusBorders);
+      expect(app.viewStyle("id:composer-input-surface")?.borderColors).toEqual(inputBorders);
       await app.press("id:navigation-search-toggle");
       await app.waitFor("id:session-search-surface");
-      expect(app.viewStyle("id:session-search-surface")?.borderColors).toEqual(focusBorders);
+      expect(app.viewStyle("id:session-search-surface")?.borderColors).toEqual(modalBorders);
       await app.press("id:session-search-backdrop");
       await app.waitUntil(() => !app.shows("id:session-search-surface"));
       await app.press("id:navigation-project-menu-project-1");
       await app.press("id:project-edit");
-      expect(app.viewStyle("id:project-edit-name")?.borderColors).toEqual(focusBorders);
+      expect(app.viewStyle("id:project-edit-name")?.borderColors).toEqual(inputBorders);
+      expect(app.viewStyle("id:project-edit-name")?.backgroundColor).toBe(palette.composer + "ff");
       await app.press("id:project-edit-dialog-cancel");
+    }
+  }
+});
+
+test("right inspector opens surfaces from independent theme-colored cards", async () => {
+  const { app } = await openApp();
+  await app.waitFor("id:inspector-choose-files");
+  const panel = app.viewStyle("id:inspector-panel");
+  const content = app.viewStyle("id:inspector-surface");
+  const frame = app.viewStyle("id:right-panel-frame");
+  const panelLayout = app.layout("id:inspector-panel")!;
+  expect(panel?.backgroundColor).toBe(themeTokens("light", "classic").sidebar + "ff");
+  expect(frame?.backgroundColor).toBe(themeTokens("light", "classic").sidebar + "ff");
+  expect(frame?.cornerRadii).toBeFalsy();
+  expect(frame?.borderWidths).toBeFalsy();
+  expect(content?.borderWidths).toEqual([1, 1, 1, 1]);
+  expect(content?.cornerRadii?.every((radius) => radius > 0)).toBe(true);
+  expect(app.layout("id:inspector-surface")!.height).toBeLessThan(panelLayout.height);
+  const chooser = app.layout("id:inspector-chooser")!;
+  const firstCard = app.layout("id:inspector-choose-files")!;
+  expect(Math.abs(firstCard.x - chooser.x - 24)).toBeLessThanOrEqual(1);
+  for (const mode of ["light", "dark"] as const) {
+    for (const style of STYLES) {
+      await app.press("id:navigation-settings");
+      await app.press("id:settings-tab-general");
+      await app.press(`id:settings-appearance-${mode}`);
+      await app.press(`id:theme-${style}`);
+      await app.window("settings").pressClose();
+      const palette = themeTokens(mode, style);
+      for (const id of [
+        "inspector-choose-files", "inspector-choose-git", "inspector-choose-index",
+        "inspector-choose-side-session", "inspector-choose-agents", "inspector-choose-team", "inspector-choose-terminal",
+      ]) {
+        const card = app.viewStyle(`id:${id}`);
+        expect(card?.backgroundColor).toBe(palette["panel-surface"] + "ff");
+        expect(card?.borderColors).toEqual(Array(4).fill(palette.border + "ff"));
+        expect(card?.cornerRadii?.every((radius) => radius > 0)).toBe(true);
+        expect(app.layout(`id:${id}`)!.height).toBeLessThanOrEqual(42);
+      }
     }
   }
 });

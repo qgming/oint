@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import { Input, Select } from "nsh/base";
-import { FIELD, MENU, MENU_ITEM } from "../design/controls";
+import { FIELD, INPUT_FIELD, MENU, MENU_ITEM } from "../design/controls";
 import { Icon } from "../design/icons";
 import { t } from "../i18n";
 import { SettingRow } from "./fields";
@@ -23,7 +23,7 @@ export function AntigravitySettings(props: {
     </SettingRow>
     {magpie() && <View class="gap-2">
       <Text class="text-xs">{t("settings.antigravity.magpiePath")}</Text>
-      <Input testID="magpie-path" accessibilityLabel={t("settings.antigravity.magpiePath")} autoCorrect={false} class={FIELD} placeholder={t("settings.antigravity.magpiePlaceholder")} value={props.path} disabled={props.disabled} onChange={({ value }) => props.onPath(value)} onSubmit={props.onSave} />
+      <Input testID="magpie-path" accessibilityLabel={t("settings.antigravity.magpiePath")} autoCorrect={false} class={INPUT_FIELD} placeholder={t("settings.antigravity.magpiePlaceholder")} value={props.path} disabled={props.disabled} onChange={({ value }) => props.onPath(value)} onSubmit={props.onSave} />
     </View>}
   </View>;
 }

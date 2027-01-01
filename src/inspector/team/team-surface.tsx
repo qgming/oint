@@ -229,7 +229,7 @@ export function TeamSurface(props: TeamSurfaceProps) {
           </View>}
 
           <View class="shrink-0 flex-row items-center gap-1.5 border-b border-border px-2.5 py-1.5">
-            <View class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md border border-border bg-background/60 px-2 py-1">
+            <View class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md border border-border bg-composer px-2 py-1">
               <Icon name="search" size={12} class="text-muted-foreground" />
               <Input
                 testID="swarm-board-search"

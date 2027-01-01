@@ -229,7 +229,7 @@ export function GitSurface(props: { project?: Project | null; readOnly?: boolean
           testID="git-commit-message"
           multiline
           autoCorrect={false}
-          class="min-h-14 max-h-28 rounded-lg border border-input bg-card px-2.5 py-2 text-xs leading-4"
+          class="min-h-14 max-h-28 rounded-lg border border-input bg-composer px-2.5 py-2 text-xs leading-4"
           placeholder={t("inspector.git.commitPlaceholder")}
           accessibilityLabel={t("inspector.git.commitMessage")}
           value={commitMessage()}

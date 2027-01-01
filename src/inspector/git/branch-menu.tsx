@@ -159,7 +159,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
       }
     >
       <View class="min-h-0 flex-1 flex-col">
-        <View class="flex-row items-center gap-1.5 border-b border-border px-2.5 py-2">
+        <View class="flex-row items-center gap-1.5 border-b border-border bg-composer px-2.5 py-2">
           <Icon name="search" size={13} class="text-muted-foreground" />
           <Input
             testID="git-branch-search"

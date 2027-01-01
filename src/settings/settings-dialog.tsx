@@ -6,7 +6,7 @@ import { AgentIcon, Icon, type IconName } from "../design/icons";
 import { isActive, visibleSessions } from "../navigation/navigation";
 import type { AgentCatalog, Backend, Preferences, Project, Session } from "../workbench";
 
-import { FOCUS, QUIET_BUTTON, OUTLINE_BUTTON, FIELD } from "../design/controls";
+import { FOCUS, QUIET_BUTTON, OUTLINE_BUTTON, FIELD, INPUT_FIELD } from "../design/controls";
 import { applyTheme, readTheme, type ThemeMode, type ThemeSelection, type ThemeStyle } from "../design/theme";
 import { message, SettingRow } from "./fields";
 import { BackendEditor } from "./backend-editor";
@@ -335,22 +335,22 @@ export function SettingsDialog(props: SettingsDialogProps) {
     general: () => <>
       <Text testID="settings-general-appearance" class="mb-1 text-xs text-muted-foreground">{t("settings.general.appearance")}</Text>
       <View class="gap-3">
-        <View testID="settings-appearance-card" class="rounded-xl bg-card px-4 py-1">
+        <View testID="settings-appearance-card" class="rounded-xl border border-border bg-panel-surface px-4 py-1">
           <SettingRow label={t("settings.general.theme")} description={t("settings.general.themeHint")}>
             <Tabs orientation="horizontal" accessibilityLabel={t("settings.appearance.label")} class="shrink-0 flex-row gap-0.5 rounded-full bg-muted-surface p-1">
               {APPEARANCES.map((item) => <Tab testID={`settings-appearance-${item.id}`} accessibilityLabel={t(item.label)} selected={appearance() === item.id} disabled={preferenceDisabled()}
-                class={`min-h-8 flex-row items-center gap-1.5 rounded-full px-3 ${appearance() === item.id ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-hover hover:text-foreground"} disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
+                class={`min-h-8 flex-row items-center gap-1.5 rounded-full px-3 ${appearance() === item.id ? "bg-primary-fill text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-hover hover:text-foreground"} disabled:opacity-40 ${FOCUS}`} onPress={() => chooseAppearance(item.id)}>
                 <Icon name={item.icon} size={13} /><Text class="text-xs">{t(item.label)}</Text>
               </Tab>)}
             </Tabs>
           </SettingRow>
         </View>
-        <View testID="settings-theme-style-card" class="rounded-xl bg-card px-4 py-3">
+        <View testID="settings-theme-style-card" class="rounded-xl border border-border bg-panel-surface px-4 py-3">
           <ThemePicker value={styles()} disabled={preferenceDisabled()} onChange={chooseStyle} />
         </View>
       </View>
       <Text testID="settings-general-language" class="mb-1 mt-5 text-xs text-muted-foreground">{t("settings.general.language")}</Text>
-      <View testID="settings-language-card" class="rounded-xl bg-card px-4 py-1">
+      <View testID="settings-language-card" class="rounded-xl border border-border bg-panel-surface px-4 py-1">
         <SettingRow label={t("settings.general.languageDisplay")} description={t("settings.general.languageHint")}>
           <Select testID="settings-language" accessibilityLabel={t("settings.general.language")} class="w-[180px]" value={language()} items={(["system", "zh-CN", "en"] as const).map((value) => ({ value, title: languageLabel(value) }))} disabled={preferenceDisabled()}
             onChange={({ value }) => { if (value === "system" || value === "zh-CN" || value === "en") chooseLanguage(value); }}
@@ -362,7 +362,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     </>,
     cli: () => <>
       <View class="gap-3">
-        <View testID="settings-defaults-card" class="rounded-xl bg-card px-4 py-1">
+        <View testID="settings-defaults-card" class="rounded-xl border border-border bg-panel-surface px-4 py-1">
           <SettingRow label={t("settings.cli.defaultCli")} description={t("settings.cli.defaultCliHint")}>
             <Select testID="default-backend" accessibilityLabel={t("settings.cli.defaultCli")} class="w-[224px]" value={backendDraft()} items={backendChoices(catalog())} disabled={catalogBusy() || !catalogReady()}
               onChange={({ value }) => { if (value) { backendDraft.set(value); void saveDefaults(value, permissionDraft()); } }}
@@ -371,7 +371,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
           </SettingRow>
           {catalogReady() && !catalog().backends.some((backend) => backend.id === backendDraft() && backend.enabled && backend.available) && <Text role="alert" class="pb-3 text-xs leading-5 text-destructive">{t("settings.cli.unavailable")}</Text>}
         </View>
-        <View testID="settings-default-permission-card" class="rounded-xl bg-card px-4 py-1">
+        <View testID="settings-default-permission-card" class="rounded-xl border border-border bg-panel-surface px-4 py-1">
           <SettingRow label={t("settings.cli.defaultPermission")} description={t("settings.cli.defaultPermissionHint")}>
             <Select testID="default-permission" accessibilityLabel={t("settings.cli.defaultPermissionLabel")} class="w-[224px]" value={permissionDraft()} items={PERMISSION_MODES.map((mode) => ({ value: mode.id, title: permissionLabel(mode.id) }))} disabled={catalogBusy() || !catalogReady()}
               onChange={({ value }) => { if (value) { permissionDraft.set(value); void saveDefaults(backendDraft(), value); } }}
@@ -404,11 +404,11 @@ export function SettingsDialog(props: SettingsDialogProps) {
     skills: () => <SkillsLibrary actions={props.actions} active={props.open && page() === "skills"} onOpenSkillDetails={props.onOpenSkillDetails} />,
     tools: () => <BuiltinTools actions={props.actions} onOpenToolDetails={props.onOpenToolDetails} />,
     archive: () => props.sessions === undefined ? <EmptyState icon="archive" title={t("settings.archive.unavailable")} /> : <>
-      <Input testID="settings-archive-search" accessibilityLabel={t("settings.archive.searchLabel")} autoCorrect={false} class={`${FIELD} mb-3`} placeholder={t("settings.archive.searchPlaceholder")} value={archiveSearch()} onChange={({ value }) => { archiveSearch.set(value); archiveLimit.set(40); }} />
+      <Input testID="settings-archive-search" accessibilityLabel={t("settings.archive.searchLabel")} autoCorrect={false} class={`${INPUT_FIELD} mb-3`} placeholder={t("settings.archive.searchPlaceholder")} value={archiveSearch()} onChange={({ value }) => { archiveSearch.set(value); archiveLimit.set(40); }} />
       {!!archiveError() && <Text role="alert" class="mb-3 text-xs text-destructive">{archiveError()}</Text>}
       {!!archiveSaved() && <Text accessibilityLiveRegion="polite" class="mb-3 text-xs text-muted-foreground">{archiveSaved()}</Text>}
       <Each of={archived().slice(0, archiveLimit())} key={(session) => session.id}>
-        {(session) => <View testID={`settings-archived-${session().id}`} class="mb-2 flex-row items-center gap-3 rounded-xl bg-card p-3">
+        {(session) => <View testID={`settings-archived-${session().id}`} class="mb-2 flex-row items-center gap-3 rounded-xl border border-border bg-panel-surface p-3">
           <AgentIcon backend={session().backend} size={18} />
           <View class="min-w-0 flex-1 gap-1"><Text class="text-[13px] font-medium line-clamp-1">{session().title}</Text><Text class="text-[11px] text-muted-foreground line-clamp-1">{props.projects?.find((project) => project.id === session().projectId)?.name ?? t("settings.archive.noProject")} · {archiveDate(session().updatedAt)}</Text></View>
           <View class="flex-row flex-wrap justify-end gap-1">
@@ -431,7 +431,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     onOpenChange={({ open }) => props.onOpenChange(open)}
     titleBar={{ style: "hidden", height: 44, controls: "app" }}>
     <View testID="settings-dialog" accessibilityLabel={t("settings.title")} class="h-full min-h-0 min-w-0 w-full flex-1 flex-row overflow-hidden bg-settings-surface text-foreground">
-      <View testID="settings-sidebar" class="min-h-0 w-[184px] shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground max-md:w-[156px]">
+        <View testID="settings-sidebar" class="min-h-0 w-[184px] shrink-0 flex-col bg-sidebar text-sidebar-foreground max-md:w-[156px]">
         <View desktop={{ windowDrag: true }} class="h-11 shrink-0 justify-center px-4"><Text role="header" class="text-[15px] font-semibold">{t("settings.title")}</Text></View>
         <Scroll class="min-h-0 flex-1" contentClass="px-2 pb-3">
           <Tabs orientation="vertical" accessibilityLabel={t("settings.tabsLabel")} class="gap-0.5">
@@ -442,12 +442,13 @@ export function SettingsDialog(props: SettingsDialogProps) {
         </Scroll>
         <Text class="px-5 pb-4 text-[11px] text-muted-foreground">Oint</Text>
       </View>
-      <View testID="settings-content" class="min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-settings-surface">
-        <View desktop={{ windowDrag: true }} class="h-11 shrink-0 flex-row items-center pl-5 pr-2">
-          <Text role="header" class="min-w-0 flex-1 text-[15px] font-semibold">{t(PAGE_LABELS[page()])}</Text>
+      <View testID="settings-content" class="min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-sidebar">
+        <View desktop={{ windowDrag: true }} class="h-11 shrink-0 flex-row items-center pl-3 pr-2">
+          <Text testID="settings-page-heading" role="header" class="min-w-0 flex-1 text-[15px] font-semibold">{t(PAGE_LABELS[page()])}</Text>
           <WindowChromeControls testIDPrefix="settings-window" />
         </View>
-        <Scroll ref={body} testID="settings-body" class="min-h-0 flex-1" contentClass="px-5 pb-6">
+        <View testID="settings-content-surface" class="mr-2.5 mb-2.5 min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-settings-surface">
+        <Scroll ref={body} testID="settings-body" class="min-h-0 flex-1" contentClass="px-3 py-3">
           <Each of={visited()} key={(id) => id}>
             {(id) => <View class="flex-col" role="tabpanel" accessibilityLabel={t(PAGE_LABELS[id()])} testID={`settings-page-${id()}`} style={{ display: page() === id() ? "flex" : "none" }}>
               {panels[id()]()}
@@ -461,6 +462,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
             <Button testID="settings-discard" class={OUTLINE_BUTTON} onPress={() => props.onOpenChange(false)}>{t("settings.discardClose")}</Button>
           </View> : <Text accessibilityLiveRegion="polite" class="text-[11px] text-muted-foreground">{working() ? t("settings.saving") : t("settings.unsaved")}</Text>}
         </View>}
+        </View>
       </View>
     </View>
   </Window>;

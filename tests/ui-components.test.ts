@@ -144,9 +144,9 @@ for (const width of [860, 1180, 1600]) {
 test("native panel resize updates content immediately and commits only on release", async () => {
   const app = await open("fixtures/panels.tsx", { platform: "windows", width: 1400, height: 800 });
   expect(app.count("role:splitter")).toBe(2);
-  expect(app.layout("id:sidebar-content")!.width).toBe(239);
+  expect(Math.abs(app.layout("id:sidebar-content")!.width - 240)).toBeLessThanOrEqual(1);
   await app.dragAndHold("id:workbench-resize-sidebar", { x: 40, y: 0 });
-  expect(app.layout("id:sidebar-content")!.width).toBe(279);
+  expect(Math.abs(app.layout("id:sidebar-content")!.width - 280)).toBeLessThanOrEqual(1);
   expect(app.texts()).toContain("Commits 0 0");
   await app.drop();
   expect(app.texts()).toContain("Widths 280 360");

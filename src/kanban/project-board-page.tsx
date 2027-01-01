@@ -325,8 +325,8 @@ function ProjectPicker(props: { page: Page }) {
 export function ProjectBoardPage(props: { page: Page; sidebarOpen: boolean; showSidebar(): void }) {
   const page = props.page;
   const projectOptions = computed(() => page.projects().map((project) => ({ value: project.id, title: project.name })));
-  return <View testID="project-board-page" onKeyDown={page.onKeyDown} class={page.active() ? "min-h-0 min-w-0 flex-1 bg-background" : "hidden"}>
-    <TitleBar testID="project-board-toolbar" class="h-11 shrink-0">
+  return <View testID="project-board-page" onKeyDown={page.onKeyDown} class={page.active() ? "min-h-0 min-w-0 flex-1 flex-col bg-sidebar" : "hidden"}>
+    <TitleBar testID="project-board-toolbar" class="h-11 shrink-0 bg-sidebar">
       <View class="min-h-0 min-w-0 flex-1 flex-row items-center gap-2 px-2">
       {page.active() && !props.sidebarOpen && <IconButton testID="toggle-sidebar" icon="panelLeftOpen" label={t("workspace.header.expandSidebar")} onPress={props.showSidebar} />}
       <If when={page.project()} else={<Text role="header" class="px-2 text-sm font-semibold">{t("boardPage.title")}</Text>}>
@@ -349,6 +349,7 @@ export function ProjectBoardPage(props: { page: Page; sidebarOpen: boolean; show
         expanded={page.panelOpen()} onPress={page.togglePanel} />}
       </View>
     </TitleBar>
+    <View testID="project-board-surface" class="ml-[5px] mr-[2.5px] mt-0 mb-[5px] min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border border-r-0 bg-background">
     {!page.project() ? <ProjectPicker page={page} /> : <>
       {!!page.loadError() && <View class="mx-3 flex-row items-center gap-2 rounded-lg bg-destructive/10 px-3 py-1.5">
         <Text role="alert" class="min-w-0 flex-1 text-xs text-destructive">{page.loadError()}</Text>
@@ -360,6 +361,7 @@ export function ProjectBoardPage(props: { page: Page; sidebarOpen: boolean; show
           onSelectTask={(id) => page.openTask(board().projectId, id)} onAction={page.onAction} onInitGit={page.onInitGit} />}
       </Each>
     </>}
+    </View>
     <If when={page.confirmation()}>{(dialog) => <BoardConfirmation page={page} dialog={dialog()} />}</If>
     <If when={page.editing()}>{(initial) => <ProjectTaskDialog board={page.board()!} task={initial()} catalog={page.catalog()}
       statusId={initial().statusId} open={() => true} onAction={page.onAction} onClose={() => page.editing.set(undefined)} />}</If>
@@ -432,8 +434,8 @@ export function ProjectBoardPanel(props: { page: Page; chatNotice?: SessionNotic
     if (taskChat()) return t("projectBoard.task.conversation");
     return t(`boardPage.${view}`);
   };
-  return <View testID="project-board-panel" onKeyDown={page.onKeyDown} class="min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
-    <TitleBar class="h-11 shrink-0">
+  return <View testID="project-board-panel" onKeyDown={page.onKeyDown} class="min-h-0 min-w-0 flex-1 flex-col bg-sidebar text-foreground">
+    <TitleBar testID="project-board-panel-toolbar" class="h-11 shrink-0 bg-sidebar">
       <View class="min-h-0 min-w-0 flex-1 flex-row items-center gap-2 px-2">
       {!inMenu() && <IconButton testID="project-board-panel-back" icon="arrowLeft"
         label={taskChat() ? t("boardPage.task") : t("boardPage.backToSidebar")}
@@ -453,9 +455,9 @@ export function ProjectBoardPanel(props: { page: Page; chatNotice?: SessionNotic
       <View class="min-w-0 flex-1" />
       </View>
     </TitleBar>
-    {inMenu() ? <Scroll testID="project-board-panel-menu" class="min-h-0 min-w-0 flex-1" contentClass="grow items-center justify-center p-6">
-      <View class="w-full max-w-[260px]">
-        <Text role="header" accessibilityLevel={2} class="mb-4 text-center text-sm font-medium">{t("boardPage.openSidebarItem")}</Text>
+    <View testID="project-board-panel-surface" class="ml-[2.5px] mr-[5px] mt-0 mb-[5px] min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-background">
+    {inMenu() ? <Scroll testID="project-board-panel-menu" class="min-h-0 min-w-0 flex-1" contentClass="grow items-center justify-start px-6 pt-6 pb-2">
+      <View class="mx-auto w-full max-w-[440px] gap-3">
         <Each of={PANEL_CHOICES} key={(choice) => choice}>{(choice) => {
           const notice = () => choice() === "chat" ? props.chatNotice : undefined;
           const disabled = () => choice() === "task" && !page.task();
@@ -463,7 +465,7 @@ export function ProjectBoardPanel(props: { page: Page; chatNotice?: SessionNotic
             disabled={disabled()}
             accessibilityDescription={notice() ? sessionNoticeLabel(notice()!) : undefined}
             tooltip={<Hint text={disabled() ? t("boardPage.noTask") : undefined} />}
-            class={"min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-hover focus-visible:bg-hover disabled:opacity-50 " + FOCUS}
+            class={"min-h-10 w-full flex-row items-center gap-3 rounded-xl border border-border bg-panel-surface px-[9px] py-[9px] text-left text-foreground hover:bg-hover focus-visible:bg-hover disabled:opacity-50 " + FOCUS}
             onPress={() => page.openSurface(choice())}>
             <Icon name={PANEL_ICONS[choice()]} size={18} />
             <Text class="flex-1 text-[13px]">{t(`boardPage.${choice()}`)}</Text>
@@ -481,5 +483,6 @@ export function ProjectBoardPanel(props: { page: Page; chatNotice?: SessionNotic
       : <Each of={page.task() ? [page.task()!] : []} key={(task) => task.id}>{(task) => <ProjectBoardDetail board={page.board()!} task={task()} catalog={page.catalog()}
         onAction={page.onAction} onInitGit={page.onInitGit} onOpenConversation={() => page.startChat(task().id)} onEditTask={() => page.editing.set(task())} onDeleteTask={page.deleteTask} />}</Each>}
     </>}
+    </View>
   </View>;
 }

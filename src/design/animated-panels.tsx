@@ -111,7 +111,7 @@ export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
   }}>
     <ResizablePanelGroup testID="workbench-panels" axis="horizontal" class="min-h-0 flex-1 overflow-hidden"
       onLayout={({ bounds }) => height.set(bounds.size.height)}
-      handleClass="bg-transparent group-hover:bg-muted-foreground/50 group-active:bg-primary group-focus-visible:bg-muted-foreground"
+      handleClass="bg-sidebar"
       handleAccessibilityLabel={t("design.resizeSidebar")}
       renderHandle={({ index, state }) => {
         const side = () => props.sidebarAnimator.visible() && index === 0 ? "sidebar" : "inspector";
@@ -124,19 +124,19 @@ export function AnimatedWorkbenchPanels(props: AnimatedWorkbenchPanelsProps) {
         onResize={({ size }) => handlePanelResize("sidebar", size)}
         class={props.sidebarOpen ? "relative h-full shrink-0 overflow-visible bg-sidebar" : "relative z-20 h-full shrink-0 overflow-visible bg-sidebar"}
         accessibilityElementsHidden={!props.sidebarOpen} importantForAccessibility={props.sidebarOpen ? "auto" : "no-hide-descendants"}>
-        <View style={{ ...props.sidebarAnimator.style(), width: props.sidebarOpen ? "100%" : props.sidebarSize }} class="absolute top-0 bottom-0 left-0 shrink-0 border-r border-border bg-sidebar">
+        <View style={{ ...props.sidebarAnimator.style(), width: props.sidebarOpen ? "100%" : props.sidebarSize }} class="absolute top-0 bottom-0 left-0 shrink-0 bg-sidebar">
           <View style={{ display: props.sidebarAnimator.visible() ? undefined : "none" }} class="min-h-0 flex-1">
             {props.sidebarAnimator.mounted() && props.sidebar}
           </View>
         </View>
       </ResizablePanel>
-      <ResizablePanel minSize={360} class="relative min-h-0 min-w-0 flex-1">{props.children}</ResizablePanel>
+      <ResizablePanel minSize={360} class="relative min-h-0 min-w-0 flex-1 bg-sidebar">{props.children}</ResizablePanel>
       <ResizablePanel fixed visible={props.inspectorAnimator.visible()} size={panelSizeProp("inspector", props.inspectorSize)}
         minSize={props.inspectorOpen ? props.inspectorMin : 0} maxSize={props.inspectorOpen ? props.inspectorMax : 0}
         onResize={({ size }) => handlePanelResize("inspector", size)}
-        class={props.inspectorOpen ? "relative h-full shrink-0 overflow-visible bg-background" : "relative z-20 h-full shrink-0 overflow-visible bg-background"}
+        class={props.inspectorOpen ? "relative h-full shrink-0 overflow-visible bg-sidebar" : "relative z-20 h-full shrink-0 overflow-visible bg-sidebar"}
         accessibilityElementsHidden={!props.inspectorOpen} importantForAccessibility={props.inspectorOpen ? "auto" : "no-hide-descendants"}>
-        <View style={{ ...props.inspectorAnimator.style(), width: props.inspectorOpen ? "100%" : props.inspectorSize }} class="absolute top-0 right-0 bottom-0 shrink-0 border-l border-border bg-background">
+        <View style={{ ...props.inspectorAnimator.style(), width: props.inspectorOpen ? "100%" : props.inspectorSize }} class="absolute top-0 right-0 bottom-0 shrink-0 bg-sidebar">
           <View style={{ display: props.inspectorAnimator.visible() ? undefined : "none" }} class="min-h-0 flex-1">
             {props.inspectorAnimator.mounted() && props.inspector}
           </View>

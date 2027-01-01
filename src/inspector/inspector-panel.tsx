@@ -5,7 +5,7 @@ import { StatusDot } from "../design/status-dot";
 import { sessionNoticeLabel, type SessionNotice } from "../navigation/notices";
 import { FOCUS, IconButton, ICON_BUTTON, MENU as MENU_POPUP, OUTLINE_BUTTON } from "../design/controls";
 import { ActionMenuItem } from "../design/action-menu";
-import { createTabOverflow, createTabReveal, TAB_SELECTED, TAB_UNSELECTED, TabOverflowMenu } from "../design/tab-overflow-menu";
+import { createTabOverflow, createTabReveal, TabOverflowMenu } from "../design/tab-overflow-menu";
 import type { CollaborationAgent } from "../collaboration/types";
 import type { NativeAgent } from "../collaboration/native/types";
 import { SideConversation } from "../conversation/side-conversation";
@@ -111,7 +111,7 @@ function InspectorTabItem(props: {
       ref={props.onRef}
       testID={`inspector-tab-item-${props.id}`}
       onLayout={({ bounds }) => props.onLayoutWidth(bounds.size.width)}
-      class={`group relative h-7 max-w-[168px] min-w-0 shrink-0 flex-row items-center rounded-[7px] transition-colors ${props.active ? TAB_SELECTED : TAB_UNSELECTED}`}
+      class={`group relative h-7 max-w-[168px] min-w-0 shrink-0 flex-row items-center rounded-[7px] border border-transparent transition-colors ${props.active ? "border-border bg-accent text-accent-foreground" : "text-muted-foreground hover:border-border hover:bg-hover hover:text-foreground focus-within:border-border focus-within:bg-hover focus-within:text-foreground"}`}
     >
       <Tab
         testID={`inspector-tab-${props.id}`}
@@ -271,14 +271,14 @@ export function InspectorPanel(props: InspectorPanelProps) {
       testID={props.open() ? "inspector-panel" : undefined}
       role="region"
       accessibilityLabel={text().inspector}
-      class="min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
+      class="min-h-0 min-w-0 flex-1 flex-col bg-sidebar text-foreground"
       onKeyDown={(event) => {
         if (event.key === "Escape" && !viewingTerminal()) {
           props.onOpenChange(false);
         }
       }}
     >
-      <TitleBar testID={props.open() ? "inspector-tab-strip" : undefined} class="h-11 min-w-0 shrink-0 border-0 bg-background">
+      <TitleBar testID={props.open() ? "inspector-tab-strip" : undefined} class="h-11 min-w-0 shrink-0 bg-sidebar">
         <View testID={props.open() ? "inspector-header" : undefined} class="min-w-0 flex-1 flex-row items-center gap-1 px-2">
           <View
             class="min-w-0 flex-1 flex-row items-center gap-1"
@@ -396,11 +396,11 @@ export function InspectorPanel(props: InspectorPanelProps) {
           />
         </View>
       </TitleBar>
+      <View testID={props.open() ? "inspector-surface" : undefined} class="ml-[2.5px] mr-[5px] mt-0 mb-[5px] min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-background">
 
       {!viewingTerminal() && props.panel() === "menu" ? (
-        <Scroll testID="inspector-chooser" class="min-h-0 min-w-0 flex-1" contentClass="grow items-center justify-center p-6">
-          <View class="w-full max-w-[260px]">
-            <Text role="header" accessibilityLevel={2} class="mb-4 text-center text-sm font-medium">{text().openSurface}</Text>
+        <Scroll testID="inspector-chooser" class="min-h-0 min-w-0 flex-1" contentClass="grow items-center justify-start px-6 pt-6 pb-2">
+          <View class="mx-auto w-full max-w-[440px] gap-3">
             <Each of={INSPECTOR_SURFACES} key={(surface) => surface}>
               {(surface) => (
                 <Button
@@ -408,7 +408,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
                   disabled={!supported(surface())}
                   accessibilityDescription={surfaceNotice(surface()) ? sessionNoticeLabel(surfaceNotice(surface())!) : undefined}
                   tooltip={<Hint text={supported(surface()) ? undefined : text().unavailable} />}
-                  class={"min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-hover focus-visible:bg-hover disabled:opacity-50 " + FOCUS}
+                  class={"min-h-10 w-full flex-row items-center gap-3 rounded-xl border border-border bg-panel-surface px-[9px] py-[9px] text-left text-foreground hover:bg-hover focus-visible:bg-hover disabled:opacity-50 " + FOCUS}
                   onPress={() => choose(surface())}
                 >
                   <SurfaceIcon surface={surface()} size={18} />
@@ -420,7 +420,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
             </Each>
             <Button
               testID="inspector-choose-terminal"
-              class={"min-h-10 w-full flex-row items-center gap-3 rounded-lg px-2.5 py-2 text-left text-foreground hover:bg-hover focus-visible:bg-hover " + FOCUS}
+              class={"min-h-10 w-full flex-row items-center gap-3 rounded-xl border border-border bg-panel-surface px-[9px] py-[9px] text-left text-foreground hover:bg-hover focus-visible:bg-hover " + FOCUS}
               onPress={openTerminal}
             >
               <Icon name="inspectorTerminal" size={18} />
@@ -458,6 +458,7 @@ export function InspectorPanel(props: InspectorPanelProps) {
           </View>
         )}
       </Each>
+      </View>
     </View>
   );
 }

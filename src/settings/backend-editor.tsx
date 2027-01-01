@@ -2,7 +2,7 @@ import { cleanup, effect, resource, signal, Text, View } from "nsh";
 import { Button, Input, Switch } from "nsh/base";
 import { AntigravitySettings } from "./antigravity";
 import { AgentIcon, Icon } from "../design/icons";
-import { FIELD, ICON_BUTTON } from "../design/controls";
+import { ICON_BUTTON, INPUT_FIELD } from "../design/controls";
 import { backendLabel } from "../configuration";
 import type { Backend } from "../workbench";
 import type { SettingsDialogActions } from "./settings-dialog";
@@ -106,7 +106,7 @@ export function BackendEditor(props: {
   const label = () => backendLabel(props.backend().id);
   const displayPath = () => props.backend().configuredPath || props.backend().executablePath || t("settings.backend.noPath");
 
-  return <View testID={"backend-row-" + props.backend().id} class="flex-row items-center gap-3 rounded-xl bg-card px-4 py-3">
+  return <View testID={"backend-row-" + props.backend().id} class="flex-row items-center gap-3 rounded-xl border border-border bg-panel-surface px-4 py-3">
     <AgentIcon backend={props.backend().id} size={24} />
     <View class="min-w-0 flex-1 gap-1">
       <View class="flex-row items-center gap-2">
@@ -124,7 +124,7 @@ export function BackendEditor(props: {
       onConfirm={() => { void save(); }}>
       <View class="gap-2">
         <Text class="text-xs">{t("settings.backend.executablePath")}</Text>
-        <Input testID={"backend-path-" + props.backend().id} accessibilityLabel={t("settings.backend.pathLabel", { name: label() })} autoCorrect={false} class={FIELD} placeholder={t("settings.backend.optional")} disabled={props.disabled || pending()} value={path()} onChange={({ value }) => { path.set(value); edited(); }} onSubmit={() => { void save(); }} />
+        <Input testID={"backend-path-" + props.backend().id} accessibilityLabel={t("settings.backend.pathLabel", { name: label() })} autoCorrect={false} class={INPUT_FIELD} placeholder={t("settings.backend.optional")} disabled={props.disabled || pending()} value={path()} onChange={({ value }) => { path.set(value); edited(); }} onSubmit={() => { void save(); }} />
       </View>
       {props.backend().id === "antigravity" && <AntigravitySettings
         mode={launchMode()} path={magpieExecutable()}

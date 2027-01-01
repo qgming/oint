@@ -4,7 +4,7 @@ import { AgentIcon, Icon, type IconName } from "../design/icons";
 import { FOCUS, IconButton } from "../design/controls";
 import { Hint } from "../design/hint";
 import { StatusDot } from "../design/status-dot";
-import { createTabOverflow, createTabReveal, TAB_SELECTED, TAB_UNSELECTED, TabOverflowMenu } from "../design/tab-overflow-menu";
+import { createTabOverflow, createTabReveal, TabOverflowMenu } from "../design/tab-overflow-menu";
 import type { AgentCatalog, Session } from "../workbench";
 import { SessionStatus, type SessionStatusProps } from "./status/session-status";
 import { truncateTabTitle } from "./tabs";
@@ -58,7 +58,7 @@ function WorkspaceTabItem(props: {
       ref={props.onRef}
       testID={`workspace-tab-item-${props.tab.id}`}
       onLayout={({ bounds }) => props.onLayoutWidth(bounds.size.width)}
-      class={`group h-7 max-w-[180px] min-w-0 shrink-0 flex-row items-center rounded-[7px] pr-1 transition-colors ${props.tab.active ? TAB_SELECTED : TAB_UNSELECTED}`}
+      class={`group h-7 max-w-[180px] min-w-0 shrink-0 flex-row items-center rounded-[7px] border border-transparent pr-1 transition-colors ${props.tab.active ? "border-border bg-accent text-accent-foreground" : "text-muted-foreground hover:border-border hover:bg-hover hover:text-foreground focus-within:border-border focus-within:bg-hover focus-within:text-foreground"}`}
     >
       <Tab
         testID={`workspace-tab-${props.tab.id}`}
@@ -113,8 +113,8 @@ export function WorkbenchHeader(props: {
   });
 
   return (
-    <TitleBar testID="workspace-tab-strip" class="relative h-11 min-w-0 shrink-0 bg-background">
-      <View class={`min-w-0 flex-1 flex-row items-center gap-1.5 pr-2 ${props.sidebarOpen ? "pl-2" : "pl-10"}`}>
+    <TitleBar testID="workspace-tab-strip" class="relative h-11 min-w-0 shrink-0 bg-transparent">
+      <View class={`min-w-0 flex-1 flex-row items-center gap-1.5 pr-2 ${props.sidebarOpen ? "pl-3" : "pl-10"}`}>
         <If when={props.tabs.length > 0} else={<View class="min-w-0 flex-1" />}>
           <Scroll
             horizontal

@@ -1,4 +1,5 @@
 import { expect, test } from "nsh/test";
+import { themeTokens } from "../src/design/theme";
 import { createProjectAndSession, openApp } from "./workbench";
 
 type Fixture = Awaited<ReturnType<typeof openApp>>;
@@ -26,6 +27,8 @@ test("project board opens outside workspace tabs and keeps each project's tasks 
   await app.waitFor("id:project-board-picker");
   await app.press("id:project-board-pick-alpha");
   await app.waitFor("id:project-board-view-alpha");
+  expect(app.viewStyle("id:project-board-page")?.backgroundColor).toBe(app.viewStyle("id:navigation-sidebar")?.backgroundColor);
+  expect(app.viewStyle("id:project-board-surface")?.backgroundColor).toBe("#ffffffff");
   expect(model.boards.size).toBe(1);
   expect(model.boards.get("alpha")!.lanes.map((lane) => lane.kind)).toEqual([
     "backlog", "todo", "inProgress", "review", "blocked", "completed", "cancelled",
@@ -49,6 +52,28 @@ test("project board opens outside workspace tabs and keeps each project's tasks 
   await app.waitFor("id:message-input");
   await app.press("id:navigation-project-board");
   await app.waitFor("id:project-board-task-" + task.id);
+});
+
+test("project board sidebar menu uses independent cards instead of recoloring its panel", async () => {
+  const { app } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:navigation-project-board");
+  await app.waitFor("id:project-board-view-project-1");
+  await app.press("id:project-board-toggle-inspector");
+  await app.waitFor("id:project-board-choose-chat");
+  expect(app.viewStyle("id:project-board-panel")?.backgroundColor).toBe(themeTokens("light", "classic").sidebar + "ff");
+  expect(app.viewStyle("id:right-panel-frame")?.cornerRadii).toBeFalsy();
+  expect(app.viewStyle("id:right-panel-frame")?.borderWidths).toBeFalsy();
+  expect(app.viewStyle("id:project-board-panel-surface")?.borderWidths).toEqual([1, 1, 1, 1]);
+  expect(app.viewStyle("id:project-board-panel-surface")?.cornerRadii?.every((radius) => radius > 0)).toBe(true);
+  const colors = themeTokens("light", "classic");
+  for (const id of ["project-board-choose-chat", "project-board-choose-task", "project-board-choose-git", "project-board-choose-files"]) {
+    const card = app.viewStyle(`id:${id}`);
+    expect(card?.backgroundColor).toBe(colors["panel-surface"] + "ff");
+    expect(card?.borderColors).toEqual(Array(4).fill(colors.border + "ff"));
+    expect(card?.cornerRadii?.every((radius) => radius > 0)).toBe(true);
+    expect(app.layout(`id:${id}`)!.height).toBeLessThanOrEqual(42);
+  }
 });
 
 test("explicit host acceptance queues the selected test without exposing manual merge", async () => {

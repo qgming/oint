@@ -81,7 +81,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "PREVIOUS_ARCHIVES=$((ConvertTo-Json -InputObject @($previousArchives) -Compress))" -Encoding utf8
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.97.0
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: x86_64-pc-windows-msvc
 

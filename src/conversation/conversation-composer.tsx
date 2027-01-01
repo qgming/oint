@@ -136,7 +136,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
 
   return (
     <View testID={props.compact ? "side-session-composer" : "conversation-composer"}
-      class={props.compact ? "w-full min-w-0 shrink-0 px-2 pb-2" : "mx-auto w-full max-w-3xl shrink-0 px-8 pb-5"}>
+      class={props.compact ? "w-full min-w-0 shrink-0 px-2 pb-2" : "mx-auto w-full max-w-3xl shrink-0 px-8 pb-2.5"}>
       {props.compact && props.onEscape && <Overlay onCancel={cancelPanel} style={{ pointerEvents: "none", width: 0, height: 0 }} />}
       {!!props.queued.length && (
         <View testID="queued-messages" class="mb-2 gap-1.5">
@@ -236,7 +236,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
 
       {slash.open() && <SlashCommandMenu backend={props.session.backend} picker={slash} executingDisabled={disabled() || props.active || props.configuring}
         onSelect={selectCommand} onDismiss={dismissCommands} onRef={(ref) => { commandList = ref; }} />}
-      <View testID="composer-input-surface" class="rounded-2xl border border-input bg-composer transition-colors focus-within:border-ring/60">
+      <View testID="composer-input-surface" class="rounded-2xl border border-input bg-composer">
         {!!props.attachments.length && <View class="px-2 pt-2"><AttachmentCards attachments={props.attachments} testID={props.compact ? "side-session-attachments" : "composer-attachments"}
           onRemove={props.onRemoveAttachment} disabled={sendDisabled()} /></View>}
         <Input

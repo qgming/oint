@@ -86,9 +86,10 @@ test("default workspace distinguishes hover and selection in light and dark mode
     const workspaceStrip = app.viewStyle("id:workspace-tab-strip");
     const inspectorStrip = app.viewStyle("id:inspector-tab-strip");
     expect(app.viewStyle("id:conversation-canvas")?.backgroundColor).toBe(colors.background + "ff");
-    expect(app.viewStyle("id:inspector-panel")?.backgroundColor).toBe(colors.background + "ff");
-    expect(workspaceStrip?.backgroundColor).toBe(colors.background + "ff");
-    expect(inspectorStrip?.backgroundColor).toBe(colors.background + "ff");
+    expect(app.viewStyle("id:inspector-panel")?.backgroundColor).toBe(colors.sidebar + "ff");
+    expect(app.viewStyle("id:inspector-surface")?.backgroundColor).toBe(colors.background + "ff");
+    expect(workspaceStrip?.backgroundColor).toBeFalsy();
+    expect(inspectorStrip?.backgroundColor).toBeFalsy();
     expect(workspaceStrip?.borderWidths).toBeFalsy();
     expect(inspectorStrip?.borderWidths).toBeFalsy();
 
@@ -102,14 +103,39 @@ test("default workspace distinguishes hover and selection in light and dark mode
     for (const [inactive, active] of [[inactiveTab, activeTab], [inactiveInspectorTab, activeInspectorTab]]) {
       await app.hover(inactive);
       expect(app.viewStyle(inactive)?.backgroundColor).toBe(colors.hover + "ff");
-      expect(app.viewStyle(inactive)?.borderWidths).toBeFalsy();
+      expect(app.viewStyle(inactive)?.borderWidths).toEqual([1, 1, 1, 1]);
+      expect(app.viewStyle(inactive)?.borderColors).toEqual(Array(4).fill(colors.border + "ff"));
       expect(app.viewStyle(active)?.backgroundColor).toBe(colors.accent + "ff");
-      expect(app.viewStyle(active)?.borderWidths).toBeFalsy();
+      expect(app.viewStyle(active)?.borderWidths).toEqual([1, 1, 1, 1]);
+      expect(app.viewStyle(active)?.borderColors).toEqual(Array(4).fill(colors.border + "ff"));
       await app.hover(active);
       expect(app.viewStyle(inactive)?.backgroundColor).toBeFalsy();
       expect(app.viewStyle(active)?.backgroundColor).toBe(colors.accent + "ff");
     }
   }
+});
+
+test("workspace and inspector keep a single matching gutter at the shared edge", async () => {
+  const { app } = await openApp();
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-files");
+  await app.waitFor("id:inspector-tab-files");
+
+  const panels = app.layout("id:workbench-panels")!;
+  const sidebar = app.layout("id:navigation-sidebar")!;
+  const tabs = app.layout("id:workspace-tab-strip")!;
+  const firstTab = app.layout("id:workspace-tab-item-session:session-2")!;
+  const workspace = app.layout("id:workspace-surface")!;
+  const inspector = app.layout("id:inspector-surface")!;
+  const gutters = [
+    workspace.x - sidebar.x - sidebar.width,
+    panels.y + panels.height - workspace.y - workspace.height,
+    inspector.x - workspace.x - workspace.width,
+    panels.x + panels.width - inspector.x - inspector.width,
+  ];
+  expect(gutters.every((gutter) => Math.abs(gutter - 5) <= 1)).toBe(true);
+  expect(Math.abs(firstTab.x - workspace.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs((workspace.y - firstTab.y - firstTab.height) - (firstTab.y - tabs.y))).toBeLessThanOrEqual(1);
 });
 
 test("subagent tabs: CLI managed subagent has interactive bottom composer while native subagent stays read-only", async () => {

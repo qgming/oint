@@ -4,7 +4,7 @@ default-members = ["crates/oint-core", "crates/oint-subagent", "crates/oint-cli"
 resolver = "3"
 
 [workspace.package]
-rust-version = "1.97"
+rust-version = "1.100"
 
 [profile.release]
 lto = "thin"

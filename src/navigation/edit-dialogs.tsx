@@ -79,7 +79,7 @@ const CATEGORY_LABELS: Record<ProjectIconCategory, TranslationKey> = {
   "符号": "navigation.dialog.category.symbols",
 };
 
-const INPUT = "h-[35px] min-w-0 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring/60 disabled:opacity-50";
+const INPUT = "h-[35px] min-w-0 rounded-md border border-input bg-composer px-2.5 text-xs text-foreground disabled:opacity-50";
 const EMOJI_TAB = "min-h-8 flex-row items-center justify-center gap-1 rounded-md bg-muted-surface px-2 text-[11px] text-muted-foreground hover:bg-hover selected:bg-accent selected:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring/60";
 function confirmationKey(target: ConfirmationTarget): string {
   if (target.kind === "delete") return `delete:${target.session.id}`;
