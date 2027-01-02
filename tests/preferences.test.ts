@@ -72,9 +72,11 @@ test("invalid UI values reject and failed migrations can retry", async () => {
   const value = fixture();
   await expect(value.store.write("sidebarWidth", "12")).rejects.toThrow("面板宽度超出范围");
   await expect(value.store.write("appearance", "unknown")).rejects.toThrow("外观设置无效");
+  await expect(value.store.write("navigationSections", JSON.stringify({ projectsOpen: false, collapsedHistoryGroupIds: [1] }))).rejects.toThrow("侧边栏分组状态无效");
   value.failStorage(true);
   await expect(value.store.read()).rejects.toThrow("storage unavailable");
   value.failStorage(false);
+  await value.store.write("navigationSections", JSON.stringify({ projectsOpen: false, collapsedHistoryGroupIds: ["week"] }));
   await value.store.write("sidebarWidth", "260");
   expect(value.storage.get(UI_PREFERENCE_MIGRATION_KEY)).toBe("1");
   expect(value.storage.get(UI_PREFERENCE_PREFIX + "sidebarWidth")).toBe("260");

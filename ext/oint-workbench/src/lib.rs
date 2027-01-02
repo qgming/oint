@@ -1660,6 +1660,7 @@ mod preference_tests {
             "darkStyle",
             "language",
             "expandedProjects",
+            "navigationSections",
             "workspaceTabs",
             "modelCatalogCache",
             "oint:model-catalogs:v1",

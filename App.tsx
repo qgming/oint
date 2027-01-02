@@ -53,6 +53,7 @@ function App() {
     openAgentDetailTab, openNativeAgentTab,
     inspector, fileProject, panelLayout, sidebarOpen, setSidebarOpen, sidebarWidth,
     sidebarAnimator, inspectorAnimator, resetSidebarWidth, resizeInspector, persist, searchOpen, archivedView,
+    navigationSections, setProjectSectionOpen, setHistoryGroupOpen,
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,
@@ -367,6 +368,8 @@ function App() {
             selectedSessionId={boardActive() ? undefined : selectedSession()}
             searchOpen={searchOpen()}
             expandedProjectIds={expanded()}
+            projectSectionOpen={navigationSections().projectsOpen}
+            collapsedHistoryGroupIds={navigationSections().collapsedHistoryGroupIds}
             settingsOpen={settingsOpen()}
             archivedView={archivedView()}
             sessionNotices={sessionNotices()}
@@ -380,6 +383,8 @@ function App() {
             onAcknowledgeSession={acknowledgeSession}
             onSearchOpenChange={(value) => searchOpen.set(value)}
             onExpandedProjectsChange={(value) => saveExpanded(new Set(value))}
+            onProjectSectionOpenChange={setProjectSectionOpen}
+            onHistoryGroupOpenChange={setHistoryGroupOpen}
             onSelectProject={(id) => { selectedProject.set(id); selectFileProject(id); }}
             onSelectSession={chooseSession}
             onRenameSession={openSessionRename}

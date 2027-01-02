@@ -35,7 +35,7 @@ test("session rename keeps its write lock while saving and allows retry after a 
     modules: fake.modules,
   });
   await app.waitFor("id:navigation-sidebar");
-  await app.press("id:navigation-history-session-session-1-menu");
+  await app.rightClick("id:navigation-history-session-session-1");
   await app.press("id:navigation-history-session-session-1-rename");
   await app.waitFor("id:session-rename-dialog");
   await app.clear("id:session-rename-title");

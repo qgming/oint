@@ -5,7 +5,7 @@ import { utf8Bytes } from "./utf8";
 export const UI_PREFERENCE_KEYS = [
   "selectedSession", "selectedProject", "sidebarWidth", "inspectorWidth", "sidebarOpen", "inspectorOpen",
   "boardProjectId", "boardInspectorWidth",
-  "appearance", "lightStyle", "darkStyle", "language", "expandedProjects", "workspaceTabs", "activeTabId",
+  "appearance", "lightStyle", "darkStyle", "language", "expandedProjects", "navigationSections", "workspaceTabs", "activeTabId",
   "modelCatalogCache", "oint:model-catalogs:v1",
 ] as const;
 export const UI_PREFERENCE_PREFIX = "oint:ui-preference:v1:";
@@ -55,6 +55,18 @@ export function validateUiPreference(key: string, value: string): void {
       try { projects = JSON.parse(value); } catch { throw new Error("展开项目列表无效"); }
       if (!Array.isArray(projects) || projects.some((project) => typeof project !== "string")) throw new Error("展开项目列表无效");
       if (projects.length > 512 || projects.some((project: string) => !project || utf8Bytes(project) > 256)) throw new Error("展开项目列表超出范围");
+      break;
+    }
+    case "navigationSections": {
+      let sections: unknown;
+      try { sections = JSON.parse(value); } catch { throw new Error("侧边栏分组状态无效"); }
+      if (!sections || typeof sections !== "object" || Array.isArray(sections)) throw new Error("侧边栏分组状态无效");
+      const state = sections as { projectsOpen?: unknown; collapsedHistoryGroupIds?: unknown };
+      if (typeof state.projectsOpen !== "boolean" || !Array.isArray(state.collapsedHistoryGroupIds)
+        || state.collapsedHistoryGroupIds.some((id) => typeof id !== "string" || !id || utf8Bytes(id) > 64)) {
+        throw new Error("侧边栏分组状态无效");
+      }
+      if (state.collapsedHistoryGroupIds.length > 512) throw new Error("侧边栏分组状态超出范围");
       break;
     }
     case "workspaceTabs": {

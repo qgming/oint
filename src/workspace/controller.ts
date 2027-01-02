@@ -29,6 +29,7 @@ const EMPTY_OVERVIEW: Overview = { runtimeId: "", sequence: 0, workspaceSequence
 const EMPTY_CATALOG: AgentCatalog = { backends: [], defaultBackend: "claude", defaultPermissionMode: "ask-for-approval", executionMode: "native" };
 const EMPTY = "";
 const DRAFT_HOME_SESSION_ID = "draft-home";
+type NavigationSections = { projectsOpen: boolean; collapsedHistoryGroupIds: ReadonlySet<string> };
 type EditTarget = { kind: "project"; item: Project } | { kind: "session"; item: Session } | null;
 
 export function createWorkspace() {
@@ -47,6 +48,7 @@ export function createWorkspace() {
   const inspectorWidth = signal<number | undefined>(undefined);
   const sidebarOpen = signal(true);
   const expanded = signal<Set<string>>(new Set());
+  const navigationSections = signal<NavigationSections>({ projectsOpen: true, collapsedHistoryGroupIds: new Set() });
   const pendingSession = signal<Session | null>(null);
   const archivedView = signal(false);
   const editTarget = signal<EditTarget>(null);
@@ -289,6 +291,26 @@ export function createWorkspace() {
     expanded.set(value);
     persist("expandedProjects", JSON.stringify([...value]));
   };
+  const saveNavigationSections = (value: NavigationSections) => {
+    navigationSections.set(value);
+    persist("navigationSections", JSON.stringify({
+      projectsOpen: value.projectsOpen,
+      collapsedHistoryGroupIds: [...value.collapsedHistoryGroupIds],
+    }));
+  };
+  const setProjectSectionOpen = (open: boolean) => {
+    if (navigationSections().projectsOpen === open) return;
+    saveNavigationSections({ ...navigationSections(), projectsOpen: open });
+  };
+  const setHistoryGroupOpen = (id: string, open: boolean) => {
+    const current = navigationSections();
+    const collapsedHistoryGroupIds = new Set(current.collapsedHistoryGroupIds);
+    if (open) collapsedHistoryGroupIds.delete(id);
+    else collapsedHistoryGroupIds.add(id);
+    if (collapsedHistoryGroupIds.size === current.collapsedHistoryGroupIds.size
+      && [...collapsedHistoryGroupIds].every((groupId) => current.collapsedHistoryGroupIds.has(groupId))) return;
+    saveNavigationSections({ ...current, collapsedHistoryGroupIds });
+  };
   const acceptCatalog = catalog.set;
   const loadCatalog = async (refresh = false) => {
     const request = ++catalogRequest;
@@ -437,6 +459,20 @@ export function createWorkspace() {
       const storedBoardProject = values.get("boardProjectId") || EMPTY;
       let ids: unknown;
       try { ids = JSON.parse(values.get("expandedProjects") || "[]"); } catch {}
+      let savedNavigationSections: NavigationSections | undefined;
+      try {
+        const parsed: unknown = JSON.parse(values.get("navigationSections") || "null");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const sections = parsed as { projectsOpen?: unknown; collapsedHistoryGroupIds?: unknown };
+          if (typeof sections.projectsOpen === "boolean" && Array.isArray(sections.collapsedHistoryGroupIds)
+            && sections.collapsedHistoryGroupIds.every((id) => typeof id === "string")) {
+            savedNavigationSections = {
+              projectsOpen: sections.projectsOpen,
+              collapsedHistoryGroupIds: new Set(sections.collapsedHistoryGroupIds as string[]),
+            };
+          }
+        }
+      } catch {}
       const storedSession = values.get("selectedSession") || EMPTY;
       const savedTabsRaw = parseTabs(values.get("workspaceTabs"));
       const savedActiveTabId = values.get("activeTabId") || EMPTY;
@@ -462,6 +498,7 @@ export function createWorkspace() {
           restoreInspectorOpen(values.has("inspectorOpen") ? values.get("inspectorOpen") !== "false" : windowSize().width >= DESKTOP_WIDTH);
         }
         if (!touchedPreferences.has("expandedProjects") && Array.isArray(ids)) expanded.set(new Set(ids.filter((id): id is string => typeof id === "string")));
+        if (!touchedPreferences.has("navigationSections") && savedNavigationSections) navigationSections.set(savedNavigationSections);
         if (!touchedPreferences.has("selectedSession") && !touchedPreferences.has("workspaceTabs") && !selectedSession() && !selectedProject() && !inspectorProject()) {
           const initialId = initialSession?.id ?? EMPTY;
           if (storedSession !== initialId) persist("selectedSession", initialId);
@@ -706,6 +743,7 @@ export function createWorkspace() {
     openPendingSessionTab, openAgentDetailTab, openNativeAgentTab,
     inspector, fileProject, panelLayout, sidebarOpen, setSidebarOpen, sidebarWidth,
     sidebarAnimator, inspectorAnimator, resetSidebarWidth, resizeInspector, persist, searchOpen, archivedView,
+    navigationSections, setProjectSectionOpen, setHistoryGroupOpen,
     selectFileProject, saveExpanded, chooseSession, newSession, archiveOrRestore, addProjectFromPicker,
     openProjectFolderInShell, openProjectEdit, openSessionRename, editTarget, sessionEdit, projectEdit, confirmation,
     confirmDelete, confirmRemove, remove, settingsOpen, catalog, acceptCatalog, configureSelectedSession,

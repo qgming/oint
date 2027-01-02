@@ -591,10 +591,10 @@ test("cancels a delayed turn", async () => {
   await app.type("id:message-input", "cancel me");
   await app.press("id:send-message");
   await app.waitFor("id:cancel-turn");
-  expect(app.accessibility("id:navigation-project-session-session-2-menu")?.description).toBe("执行中");
+  expect(app.accessibility("id:navigation-project-session-session-2")?.description).toBe("执行中");
   await app.press("id:cancel-turn");
-  await app.waitUntil(() => app.accessibility("id:navigation-project-session-session-2-menu")?.description === "已取消");
-  expect(app.accessibility("id:navigation-project-session-session-2-menu")?.description).toBe("已取消");
+  await app.waitUntil(() => app.accessibility("id:navigation-project-session-session-2")?.description === "已取消");
+  expect(app.accessibility("id:navigation-project-session-session-2")?.description).toBe("已取消");
   expect(app.shows("id:cancel-turn")).toBe(false);
 });
 
@@ -722,13 +722,13 @@ test("immediate queued send cancels the active turn before dispatching the selec
 test("renames and archives a session, then views and restores it through archive settings", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
-  await app.press("id:navigation-history-session-session-2-menu");
+  await app.rightClick("id:navigation-history-session-session-2");
   await app.press("id:navigation-history-session-session-2-rename");
   await app.clear("id:session-rename-title");
   await app.type("id:session-rename-title", "Renamed session");
   await app.press("id:session-rename-dialog-confirm");
   await app.waitFor("text:Renamed session");
-  await app.press("id:navigation-history-session-session-2-menu");
+  await app.rightClick("id:navigation-history-session-session-2");
   await app.press("id:navigation-history-session-session-2-archive");
   await app.waitUntil(() => model.overview.sessions[0]?.archived === true);
   await app.press("id:navigation-settings");
@@ -879,7 +879,7 @@ test("browses registered project files and shows a bounded text preview", async 
   const { app, model } = await openApp();
   await createProjectAndSession(app);
   model.files.set("project-1:README.md", "# local fixture\n");
-  await app.press("id:navigation-project-menu-project-1");
+  await app.rightClick("id:navigation-project-project-1");
   await app.press("id:project-browse");
   await app.waitFor("text:README.md");
   await app.press("text:README.md");
@@ -1276,7 +1276,7 @@ test("session permissions remain configurable when the real CLI model catalog fa
 test("project emoji edits persist and reopen with the saved choice checked", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
-  await app.press("id:navigation-project-menu-project-1");
+  await app.rightClick("id:navigation-project-project-1");
   await app.press("id:project-edit");
   expect(app.texts()).not.toContain("在 Oint 中显示的项目头像");
   expect(app.texts()).not.toContain("选择外部图片");
@@ -1284,7 +1284,7 @@ test("project emoji edits persist and reopen with the saved choice checked", asy
   await app.press("id:project-edit-icon-emoji-rocket");
   await app.press("id:project-edit-dialog-confirm");
   await app.waitUntil(() => model.overview.projects[0].icon === "emoji-rocket");
-  await app.press("id:navigation-project-menu-project-1");
+  await app.rightClick("id:navigation-project-project-1");
   await app.press("id:project-edit");
   await app.press("id:project-edit-icon");
   expect(app.accessibility("id:project-edit-icon-emoji-rocket")?.checked).toBe("true");
@@ -1293,7 +1293,7 @@ test("project emoji edits persist and reopen with the saved choice checked", asy
 test("project emoji picker browses categorized faces and persists the selection", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
-  await app.press("id:navigation-project-menu-project-1");
+  await app.rightClick("id:navigation-project-project-1");
   await app.press("id:project-edit");
   await app.press("id:project-edit-icon");
   await app.press("id:project-edit-emoji-category-表情");
@@ -1312,7 +1312,7 @@ test("oversized pasted attachments report the input size limit", async () => {
 test("project emoji category tabs show their category emoji before the label", async () => {
   const { app } = await openApp();
   await createProjectAndSession(app);
-  await app.press("id:navigation-project-menu-project-1");
+  await app.rightClick("id:navigation-project-project-1");
   await app.press("id:project-edit");
   await app.press("id:project-edit-icon");
   expect(app.texts()).toContain("常用");
@@ -1361,7 +1361,7 @@ test("project avatars use the native image picker and save without changing the 
     expect(pick.format).toBe("compatible");
     return [{ name: "avatar.png", type: "image/png", data: new Uint8Array(Buffer.from(png, "base64")) }];
   });
-  await app.press("id:navigation-project-menu-project-1");
+  await app.rightClick("id:navigation-project-project-1");
   await app.press("id:project-edit");
   expect(app.layout("id:project-edit-icon")!.y).toBeLessThan(app.layout("id:project-edit-name")!.y);
   await app.press("id:project-edit-icon");
@@ -1370,7 +1370,7 @@ test("project avatars use the native image picker and save without changing the 
   await app.press("id:project-edit-dialog-confirm");
   await app.waitUntil(() => model.overview.projects[0]!.icon === "data:image/png;base64," + png);
   expect(model.overview.projects[0]!.path).toBe(originalPath);
-  await app.press("id:navigation-project-menu-project-1");
+  await app.rightClick("id:navigation-project-project-1");
   await app.press("id:project-edit");
   await app.press("id:project-edit-icon");
   await app.press("id:project-edit-reset-icon");
@@ -1383,7 +1383,7 @@ test("cancelling an external avatar pick keeps the draft unchanged", async () =>
   const { app, model } = await openApp();
   await createProjectAndSession(app);
   app.onPick(() => null);
-  await app.press("id:navigation-project-menu-project-1");
+  await app.rightClick("id:navigation-project-project-1");
   await app.press("id:project-edit");
   await app.press("id:project-edit-icon");
   await app.press("id:project-edit-external-icon");

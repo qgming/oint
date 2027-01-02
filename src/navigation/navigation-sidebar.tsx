@@ -12,13 +12,12 @@ import { StatusDot } from "../design/status-dot";
 import { navigationActivity, sessionIndicator, sessionNoticeLabel, type SessionNotice, type SessionNotices } from "./notices";
 import { t } from "../i18n";
 
-const ROW_ACTION = "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100";
 const EMPTY_TEXT = "text-[11px] text-muted-foreground";
+const ROW_ACTION = "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100";
 const NAV_HOVER = "hover:bg-hover hover:text-foreground focus-visible:bg-hover focus-visible:text-foreground";
 const NAV_ROW_HOVER = "hover:bg-hover focus-within:bg-hover";
 const NAV_ENTRY = "mb-1 h-[30px] w-full flex-row items-center gap-2 rounded-[10px] pl-2 pr-2 text-left text-[13px] " + FOCUS;
 const SECTION_BUTTON = "flex h-7 w-full flex-row items-center justify-between rounded-md px-1.5 text-left text-[11px] leading-[18px] text-muted-foreground " + NAV_HOVER + " " + FOCUS;
-
 interface SessionActions {
   onSelectSession(sessionId: string): void;
   onAcknowledgeSession?(sessionId: string): void;
@@ -45,10 +44,14 @@ export interface NavigationSidebarProps extends SessionActions {
   onUpdatePress?(): void;
   searchOpen?: boolean;
   expandedProjectIds?: ReadonlySet<string>;
+  projectSectionOpen?: boolean;
+  collapsedHistoryGroupIds?: ReadonlySet<string>;
   settingsOpen?: boolean;
   archivedView?: boolean;
   onSearchOpenChange?(open: boolean): void;
   onExpandedProjectsChange?(projectIds: ReadonlySet<string>): void;
+  onProjectSectionOpenChange?(open: boolean): void;
+  onHistoryGroupOpenChange?(groupId: string, open: boolean): void;
   /** A project heading selects the project and toggles its session group. */
   onSelectProject?(projectId: string): void;
   onCollapse(): void;
@@ -90,8 +93,9 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
   const projectNames = computed(() => new Map(props.projects.map((project) => [project.id, project.name])));
   const history = computed(() => groupSortedHistory(sessions(), today()));
   const activity = computed(() => props.activity ?? navigationActivity(props.sessions));
-  const projectsOpen = () => localProjectsOpen();
-  const historyOpen = (id: string) => !localCollapsedHistory().has(id);
+  const projectsOpen = () => props.projectSectionOpen ?? localProjectsOpen();
+  const collapsedHistory = () => props.collapsedHistoryGroupIds ?? localCollapsedHistory();
+  const historyOpen = (id: string) => !collapsedHistory().has(id);
 
   // Keep history headings correct over midnight, including local DST changes.
   effect(() => {
@@ -121,13 +125,17 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
     props.onExpandedProjectsChange?.(next);
   };
   const toggleProjects = () => {
-    localProjectsOpen.set(!localProjectsOpen());
+    const open = !projectsOpen();
+    localProjectsOpen.set(open);
+    props.onProjectSectionOpenChange?.(open);
   };
   const toggleHistory = (id: string) => {
-    const next = new Set(localCollapsedHistory());
-    if (next.has(id)) next.delete(id);
+    const open = !historyOpen(id);
+    const next = new Set(collapsedHistory());
+    if (open) next.delete(id);
     else next.add(id);
     localCollapsedHistory.set(next);
+    props.onHistoryGroupOpenChange?.(id, open);
   };
 
   const visible = () => props.open ?? true;
@@ -179,29 +187,9 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                     </View>
                   }
                 >
-                  <ActionMenu open={menuId() === `project:${project().id}:menu`} onOpenChange={(open) => changeMenu(`project:${project().id}:menu`, open)} contextTrigger={(menu) => (
-                    <View class={`group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 ${NAV_ROW_HOVER}`}>
-                      <Button testID={`navigation-project-${project().id}`} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium group-hover:text-foreground group-focus-within:text-foreground ${FOCUS} ${props.selectedProjectId === project().id ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={<Hint text={project().path} />} expanded={expanded()} onPress={() => toggleProject(project().id)}>
-                        <View class="h-5 w-7 shrink-0 items-center justify-center">
-                          <ProjectIcon icon={project().icon} name={project().name} projectId={project().id} size={20} />
-                        </View>
-                        <Text class="min-w-0 flex-1 pr-1 line-clamp-1">{project().name}</Text>
-                      </Button>
-                      <Button testID={`navigation-new-session-${project().id}`} class={`${ICON_BUTTON} ${ROW_ACTION} h-[25px] w-[22px]`} accessibilityLabel={t("navigation.newSessionFor", { name: project().name })} tooltip={<Hint text={t("navigation.newSession")} />} onPress={() => props.onNewSession(project().id)}>
-                        <Icon name="squarePen" size={14} />
-                      </Button>
-                      {menu}
-                    </View>
-                  )} trigger={
-                    <Button testID={`navigation-project-menu-${project().id}`} class={`${ICON_BUTTON} ${ROW_ACTION} h-[25px] w-[23px]`} accessibilityLabel={t("navigation.projectActions", { name: project().name })} tooltip={<Hint text={t("navigation.projectActionsShort")} />}>
-                      <Icon name="more" size={15} />
-                    </Button>
-                  } items={[
-                    { testID: "project-browse", label: t("navigation.browseProject"), icon: "folder", onSelect: () => props.onBrowseProject(project().id) },
-                    { testID: "project-edit", label: t("navigation.editProject"), icon: "squarePen", onSelect: () => props.onEditProject(project()) },
-                    { testID: "project-open-folder", label: t("navigation.openProjectFolder"), icon: "folderOpen", onSelect: () => props.onOpenProjectFolder(project().id) },
-                    { testID: "project-remove", label: t("navigation.removeProject"), icon: "trash", destructive: true, disabled: activity().projectIds.has(project().id), onSelect: () => props.onRemoveProject(project()) },
-                  ]} />
+                  <NavigationProjectRow project={project()} selected={props.selectedProjectId === project().id} expanded={expanded()}
+                    menuOpen={menuId() === `project:${project().id}`} onMenuOpenChange={(open) => changeMenu(`project:${project().id}`, open)} activity={activity()}
+                    sidebar={props} onToggleProject={toggleProject} />
                 </Collapsible>
               );
             }}</Each>}
@@ -212,8 +200,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
             </Button>
           </Collapsible>
         </View>
-
-        <View accessibilityLabel={t("navigation.byTime")} class="mt-4 shrink-0 gap-3">
+        <View accessibilityLabel={t("navigation.byTime")} class="mt-1 shrink-0 gap-1">
           <Each of={history()} key={(group) => group.id}>
             {(group) => (
               <Collapsible open={historyOpen(group().id)} reveal revealSpring={COLLAPSIBLE_SPRING} class="w-full" content={
@@ -270,7 +257,8 @@ function NavigationSessionList(props: {
         menuOpen={props.menuId === menuKey()} onMenuOpenChange={(open) => props.onMenuChange(menuKey(), open)}
         onSelectSession={props.sidebar.onSelectSession} onAcknowledgeSession={props.sidebar.onAcknowledgeSession}
         onOpenSideConversation={props.sidebar.onOpenSideConversation} onRenameSession={props.sidebar.onRenameSession}
-        onArchiveSession={props.sidebar.onArchiveSession} onDeleteSession={props.sidebar.onDeleteSession} />;
+        onArchiveSession={props.sidebar.onArchiveSession} onDeleteSession={props.sidebar.onDeleteSession}
+        />;
     }}</Each>}
   </List>;
 }
@@ -292,7 +280,7 @@ function NavigationSessionRow(props: SessionActions & {
   const description = () => [props.projectName, sessionStatus(props.session.status), notice() ? sessionNoticeLabel(notice()!) : undefined].filter(Boolean).join(" · ");
   const rowId = () => `navigation-${props.location}-session-${props.session.id}`;
   return (
-    <ActionMenu open={props.menuOpen} onOpenChange={props.onMenuOpenChange} contextTrigger={(menu) => (
+    <ActionMenu open={props.menuOpen} onOpenChange={props.onMenuOpenChange} contextTrigger={() => (
       <View testID={`${rowId()}-row`} class={`group h-[30px] shrink-0 flex-row items-center rounded-[10px] ${props.selected ? "bg-accent" : NAV_ROW_HOVER}`}>
         <Button testID={rowId()} class={`h-full min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[10px] pl-2 pr-1 text-left text-xs ${FOCUS} ${props.selected ? "text-accent-foreground" : "text-muted-foreground group-hover:text-foreground group-focus-within:text-foreground"}`} selected={props.selected} accessibilityState={{ current: props.selected ? "page" : false }} accessibilityLabel={props.session.title} accessibilityDescription={description()} tooltip={<Hint text={[props.projectName, props.session.title].filter(Boolean).join(" · ")} />} onPress={() => { props.onSelectSession(props.session.id); props.onAcknowledgeSession?.(props.session.id); }}>
           <AgentIcon backend={props.session.backend} size={15} />
@@ -311,19 +299,46 @@ function NavigationSessionRow(props: SessionActions & {
             <StatusDot status={props.sideNotice} size={6} class="absolute right-0.5 top-0.5" />
           </Button>
         )}
-        {menu}
-      </View>
-    )} trigger={
-      <Button testID={`${rowId()}-menu`} class={`${ICON_BUTTON} h-[25px] w-[25px] mr-1 ${indicator() || props.menuOpen ? "" : ROW_ACTION}`} accessibilityLabel={t("navigation.sessionActions", { title: props.session.title })} accessibilityDescription={description()} tooltip={<Hint text={t("navigation.sessionActionsShort")} />}>
-        {indicator() && !props.menuOpen && <View testID={`${rowId()}-indicator`} class="h-[15px] w-[15px] items-center justify-center group-hover:hidden group-focus-within:hidden">
+        {indicator() && <View testID={`${rowId()}-indicator`} class="mr-2 h-[15px] w-[15px] items-center justify-center">
           {indicator() === "loading" ? <View testID={`${rowId()}-loading`}><Icon name="loader" size={15} class="animate-spin motion-reduce:animate-none" /></View> : <StatusDot testID={`${rowId()}-notice`} status={indicator()!} size={7} />}
         </View>}
-        <Icon name="more" size={15} class={indicator() && !props.menuOpen ? "hidden group-hover:flex group-focus-within:flex" : ""} />
-      </Button>
-    } items={[
+      </View>
+    )} items={[
       { testID: `${rowId()}-rename`, label: t("navigation.renameSession"), icon: "squarePen", onSelect: () => props.onRenameSession(props.session) },
       { testID: `${rowId()}-archive`, label: props.session.archived ? t("navigation.restoreSession") : t("navigation.archiveSession"), icon: props.session.archived ? "restore" : "archive", disabled: active(), tooltip: active() ? t("navigation.stopFirst") : undefined, onSelect: () => props.onArchiveSession(props.session) },
       { testID: `${rowId()}-delete`, label: t("navigation.deleteSession"), icon: "trash", destructive: true, disabled: active(), onSelect: () => props.onDeleteSession(props.session) },
     ]} />
   );
+}
+
+function NavigationProjectRow(props: {
+  project: Project;
+  selected: boolean;
+  expanded: boolean;
+  menuOpen: boolean;
+  onMenuOpenChange(open: boolean): void;
+  sidebar: NavigationSidebarProps;
+  activity: ReturnType<typeof navigationActivity>;
+  onToggleProject(id: string): void;
+}) {
+  const project = () => props.project;
+  const rowId = () => `navigation-project-${project().id}`;
+  return <ActionMenu open={props.menuOpen} onOpenChange={props.onMenuOpenChange} contextTrigger={() => (
+    <View class={`group h-[30px] shrink-0 flex-row items-center gap-px rounded-[10px] pr-1 ${NAV_ROW_HOVER}`}>
+      <Button testID={rowId()} class={`h-full min-w-0 flex-1 flex-row items-center rounded-[10px] text-left text-[13px] font-medium group-hover:text-foreground group-focus-within:text-foreground ${FOCUS} ${props.selected ? "text-foreground" : "text-muted-foreground"}`} accessibilityLabel={project().name} accessibilityDescription={project().path} tooltip={<Hint text={project().path} />} expanded={props.expanded} onPress={() => props.onToggleProject(project().id)}>
+        <View class="h-5 w-7 shrink-0 items-center justify-center">
+          <ProjectIcon icon={project().icon} name={project().name} projectId={project().id} size={20} />
+        </View>
+        <Text class="min-w-0 flex-1 pr-1 line-clamp-1">{project().name}</Text>
+      </Button>
+      <Button testID={`navigation-new-session-${project().id}`} class={`${ICON_BUTTON} ${ROW_ACTION} h-[25px] w-[22px]`} accessibilityLabel={t("navigation.newSessionFor", { name: project().name })} tooltip={<Hint text={t("navigation.newSession")} />} onPress={() => props.sidebar.onNewSession(project().id)}>
+        <Icon name="squarePen" size={14} />
+      </Button>
+    </View>
+  )} items={[
+    { testID: "project-browse", label: t("navigation.browseProject"), icon: "folder", onSelect: () => props.sidebar.onBrowseProject(project().id) },
+    { testID: "project-edit", label: t("navigation.editProject"), icon: "squarePen", onSelect: () => props.sidebar.onEditProject(project()) },
+    { testID: "project-open-folder", label: t("navigation.openProjectFolder"), icon: "folderOpen", onSelect: () => props.sidebar.onOpenProjectFolder(project().id) },
+    { testID: "project-remove", label: t("navigation.removeProject"), icon: "trash", destructive: true, disabled: props.activity.projectIds.has(project().id), onSelect: () => props.sidebar.onRemoveProject(project()) },
+  ]} />;
 }

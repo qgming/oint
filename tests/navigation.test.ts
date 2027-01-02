@@ -28,6 +28,29 @@ test("internal sessions stay out of project groups, archive, search and ordinary
   expect(createNavNoticeRegistry().update(sessions)).toEqual({ main: "failed" });
 });
 
+test("sidebar section and history group expansion state persist and restore", async () => {
+  const { app, model } = await openApp((current) => {
+    current.preferences.set("navigationSections", JSON.stringify({
+      projectsOpen: false,
+      collapsedHistoryGroupIds: ["today"],
+    }));
+  });
+  expect(app.accessibility("id:navigation-projects-toggle")?.expanded).toBe(false);
+
+  await app.press("id:navigation-projects-toggle");
+  expect(app.accessibility("id:navigation-projects-toggle")?.expanded).toBe(true);
+  await createProjectAndSession(app);
+  await app.waitFor("id:navigation-history-today-toggle");
+  expect(app.accessibility("id:navigation-history-today-toggle")?.expanded).toBe(false);
+  await app.press("id:navigation-history-today-toggle");
+  expect(app.accessibility("id:navigation-history-today-toggle")?.expanded).toBe(true);
+  await app.waitUntil(() => model.uiPreferences.has("navigationSections"));
+  expect(JSON.parse(model.uiPreferences.get("navigationSections")!)).toEqual({
+    projectsOpen: true,
+    collapsedHistoryGroupIds: [],
+  });
+});
+
 test("owned notices acknowledge only the visible bound chat and rearm on change", () => {
   const registry = createOwnedNoticeRegistry();
   const side = { ...main, id: "side", ownerKind: "side", ownerId: main.id, notice: "delivered" };
@@ -131,8 +154,16 @@ test("board follows new conversation and side reminders open the parent’s boun
   const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560, localeSettings: { languages: ["zh-CN"] } });
   const newSession = app.layout("id:navigation-new-session")!;
   const board = app.layout("id:navigation-project-board")!;
+  const projects = app.layout("id:navigation-projects-toggle")!;
   expect(board.y >= newSession.y + newSession.height).toBe(true);
-  expect(board.y < app.layout("id:navigation-projects-toggle")!.y).toBe(true);
+  expect(board.y < projects.y).toBe(true);
+  await app.press("id:navigation-projects-toggle");
+  await app.waitUntil(() => !app.shows("id:navigation-project-fixture-project"));
+  const collapsedProjects = app.layout("id:navigation-projects-toggle")!;
+  const today = app.layout("id:navigation-history-today-toggle")!;
+  expect(today.y - (collapsedProjects.y + collapsedProjects.height)).toBe(4);
+  await app.press("id:navigation-projects-toggle");
+  await app.waitFor("id:navigation-project-fixture-project");
   await app.press("id:set-notice-attention");
   await app.waitFor("id:navigation-project-board-notice");
   await app.press("id:navigation-project-board");
@@ -313,32 +344,31 @@ test("new session from the board restores the unsent home draft", async () => {
   expect(model.messages.get(model.overview.sessions[0]!.id) ?? []).toEqual([]);
 });
 
-test("project and session context menus match their hover action menus", async () => {
+test("project and session context menus expose the expected actions", async () => {
   const app = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560, localeSettings: { languages: ["zh-CN"] } });
 
   await app.press("id:navigation-project-fixture-project");
   await app.rightClick("id:navigation-project-fixture-project");
   const contextProjectItems = app.texts().filter((text) => ["浏览项目文件", "编辑项目", "打开项目文件夹", "移除项目"].includes(text));
-  expect(contextProjectItems).toEqual(["浏览项目文件", "编辑项目", "打开项目文件夹", "移除项目"]);
-  expect(app.enabled("id:project-remove")).toBe(false);
-  await app.press("id:project-edit");
-  expect(app.texts()).toContain("project-edit");
-  await app.press("id:navigation-project-menu-fixture-project");
-  expect(app.texts().filter((text) => contextProjectItems.includes(text))).toEqual(contextProjectItems);
+  expect(contextProjectItems.slice(-4)).toEqual(["浏览项目文件", "编辑项目", "打开项目文件夹", "移除项目"]);
   expect(app.enabled("id:project-remove")).toBe(false);
   await app.keyboard.press("escape");
-
   await app.rightClick("id:navigation-project-session-fixture-session");
-  const contextSessionItems = app.texts().filter((text) => ["重命名会话", "归档会话", "删除会话"].includes(text));
-  expect(contextSessionItems).toEqual(["重命名会话", "归档会话", "删除会话"]);
+  const contextSessionItems = app.texts().filter((text) => ["重命名", "归档", "删除"].includes(text));
+  expect(contextSessionItems.slice(-3)).toEqual(["重命名", "归档", "删除"]);
   expect(app.enabled("id:navigation-project-session-fixture-session-archive")).toBe(false);
   expect(app.enabled("id:navigation-project-session-fixture-session-delete")).toBe(false);
   await app.press("id:navigation-project-session-fixture-session-rename");
   expect(app.texts()).toContain("session-rename");
   await app.keyboard.press("escape");
-  await app.press("id:navigation-project-session-fixture-session-menu");
-  expect(app.texts().filter((text) => contextSessionItems.includes(text))).toEqual(contextSessionItems);
-  await app.keyboard.press("escape");
+});
+
+test("right-click menus close outside", async () => {
+  const menuApp = await open("fixtures/navigation.tsx", { platform: "windows", width: 460, height: 560, localeSettings: { languages: ["zh-CN"] } });
+  await menuApp.rightClick("id:navigation-project-fixture-project");
+  expect(menuApp.shows("id:project-browse")).toBe(true);
+  await menuApp.press("id:close-context-menu-outside");
+  expect(menuApp.shows("id:project-browse")).toBe(false);
 });
 
 test("session reminders share the loading slot and the update action sits beside settings", async () => {

@@ -18,6 +18,7 @@ function NavigationFixture() {
   return <View class="h-full w-full">
     <View class="h-8 flex-row gap-1">
       <Button testID="set-running" class="h-6 w-6" onPress={() => status.set("running")}>R</Button>
+      <Button testID="close-context-menu-outside" class="h-6 w-6" onPress={() => action.set("outside")}>O</Button>
       <Button testID="set-completed" class="h-6 w-6" onPress={() => status.set("idle")}>C</Button>
       <Button testID="set-failed" class="h-6 w-6" onPress={() => status.set("failed")}>F</Button>
       <Button testID="set-attention" class="h-6 w-6" onPress={() => status.set("awaitingApproval")}>A</Button>

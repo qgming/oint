@@ -76,7 +76,7 @@ test("session deletion can be cancelled and project removal clears the remaining
   const { app, model } = await openApp();
   await createProjectAndSession(app);
   const removeSession = async () => {
-    await app.press("id:navigation-history-session-session-2-menu");
+    await app.rightClick("id:navigation-history-session-session-2");
     await app.press("id:navigation-history-session-session-2-delete");
     await app.waitFor("id:confirmation-target-name");
   };
@@ -89,7 +89,7 @@ test("session deletion can be cancelled and project removal clears the remaining
   expect(model.overview.projects).toHaveLength(1);
   await app.press("id:navigation-new-session-project-1");
   await app.waitFor("id:message-input");
-  await app.press("id:navigation-project-menu-project-1");
+  await app.rightClick("id:navigation-project-project-1");
   await app.press("id:project-remove");
   await app.press("id:confirmation-dialog-confirm");
   await app.waitFor("id:empty-state");
@@ -101,7 +101,7 @@ test("session deletion can be cancelled and project removal clears the remaining
 test("archive settings require confirmation before deleting the selected record", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);
-  await app.press("id:navigation-history-session-session-2-menu");
+  await app.rightClick("id:navigation-history-session-session-2");
   await app.press("id:navigation-history-session-session-2-archive");
   await app.press("id:navigation-settings");
   await app.press("id:settings-tab-about");
@@ -206,7 +206,7 @@ test("conversation surfaces, previews and input focus use the active palette in 
       expect(app.viewStyle("id:session-search-surface")?.borderColors).toEqual(modalBorders);
       await app.press("id:session-search-backdrop");
       await app.waitUntil(() => !app.shows("id:session-search-surface"));
-      await app.press("id:navigation-project-menu-project-1");
+      await app.rightClick("id:navigation-project-project-1");
       await app.press("id:project-edit");
       expect(app.viewStyle("id:project-edit-name")?.borderColors).toEqual(inputBorders);
       expect(app.viewStyle("id:project-edit-name")?.backgroundColor).toBe(palette.composer + "ff");
