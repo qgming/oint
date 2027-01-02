@@ -205,8 +205,10 @@ test("download progress formats actual transfer totals, follows app language, an
   expect(downloadStatusText({ received: 3_000, total: 9_000 })).toBe("正在下载更新… 3 KB / 9 KB");
   expect(downloadStatusText(null)).toBe("正在下载更新…");
   expect(downloadStatusText({ received: 5_000_000 })).toBe("正在下载更新… 5.0 MB");
-  expect(downloadPercentage(null)).toBe(0);
-  expect(downloadPercentage({ received: 500, total: 0 })).toBe(0);
+  expect(downloadPercentage(null)).toBeUndefined();
+  expect(downloadPercentage({ received: 500 })).toBeUndefined();
+  expect(downloadPercentage({ received: 500, total: 0 })).toBeUndefined();
+  expect(downloadPercentage({ received: 0, total: 100 })).toBe(0);
   expect(downloadPercentage({ received: 200, total: 100 })).toBe(100);
   expect(downloadPercentage({ received: -10, total: 100 })).toBe(0);
   setLocale("en");

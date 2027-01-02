@@ -1,9 +1,10 @@
-import { batch, cleanup, effect, linkedSignal, openUrl, resource, Scroll, signal, Text, View } from "nsh";
-import { Button, Dialog, Input, Switch, TextView } from "nsh/base";
+import { batch, cleanup, computed, effect, linkedSignal, openUrl, resource, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { Button, Input, Switch, TextView, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { watch, type SkillView } from "../workbench";
 import { Icon } from "../design/icons";
-import { WindowPage } from "../design/modal-dialog";
-import { DANGER_BUTTON, INPUT_FIELD, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from "../design/controls";
+import { ModalDialog, WindowPage } from "../design/modal-dialog";
+import { INPUT_FIELD, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from "../design/controls";
+import { motionReduced } from "../design/motion";
 import { TOGGLE, TOGGLE_THUMB, TOGGLE_TRACK, message } from "./fields";
 import type { SettingsDialogActions } from "./settings-dialog";
 import { t } from "../i18n";
@@ -79,22 +80,51 @@ function SkillGroup(props: { title: string; skills: SkillView[]; busy: string; o
   </View>;
 }
 
-interface SkillFileEntry { path: string; label: string; directory: boolean; depth: number; }
+interface SkillFileEntry { path: string; label: string; directory: boolean; }
 
-function fileEntries(files: string[]): SkillFileEntry[] {
+function fileTree(files: string[]): TreeItem[] {
   const entries = new Map<string, SkillFileEntry>();
   for (const file of ["SKILL.md", ...files]) {
     const parts = file.replace(/\\/g, "/").split("/").filter(Boolean);
     parts.forEach((label, index) => {
       const path = parts.slice(0, index + 1).join("/");
-      if (!entries.has(path)) entries.set(path, { path, label, directory: index < parts.length - 1, depth: index });
+      if (!entries.has(path)) entries.set(path, { path, label, directory: index < parts.length - 1 });
     });
   }
   const children = (parent: string): SkillFileEntry[] => [...entries.values()]
     .filter((entry) => entry.path.split("/").slice(0, -1).join("/") === parent)
     .sort((a, b) => a.path === "SKILL.md" ? -1 : b.path === "SKILL.md" ? 1 : Number(b.directory) - Number(a.directory) || a.label.localeCompare(b.label));
-  const flatten = (parent: string): SkillFileEntry[] => children(parent).flatMap((entry) => [entry, ...(entry.directory ? flatten(entry.path) : [])]);
-  return flatten("");
+  const build = (parent: string): TreeItem[] => children(parent).map((entry) => ({
+    id: entry.path,
+    label: entry.label,
+    ...(entry.directory && { children: build(entry.path) }),
+  }));
+  return build("");
+}
+
+function skillFileTestId(id: string, directory: boolean): string {
+  const path = id.replace(/[^a-zA-Z0-9_-]/g, "-");
+  return (directory ? "skill-directory-" : "skill-file-") + path;
+}
+
+function renderSkillFileRow({ id, label, folder, depth }: TreeEntry) {
+  return <View testID={skillFileTestId(id, folder)} class="h-8 min-w-0 w-full flex-row items-center gap-2 pr-2" style={{ paddingLeft: 8 + depth * 14 }}>
+    {folder ? <>
+      <Icon name="chevronRight" size={13} class="text-muted-foreground group-aria-expanded:rotate-90" />
+      <Icon name="folder" size={14} class="text-muted-foreground group-aria-expanded:hidden" />
+      <Icon name="folderOpen" size={14} class="hidden text-muted-foreground group-aria-expanded:flex" />
+    </> : <View class="w-[13px]" />}
+    <Text class="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{label}</Text>
+  </View>;
+}
+
+function findSkillFile(items: readonly TreeItem[], id: string): TreeItem | undefined {
+  for (const item of items) {
+    if (item.id === id) return item;
+    const child = item.children && findSkillFile(item.children, id);
+    if (child) return child;
+  }
+  return undefined;
 }
 
 export interface SkillDetailsPageProps {
@@ -119,7 +149,9 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
   const description = signal("");
   const draft = signal("");
   const deleteOpen = linkedSignal(() => { props.skillId; return false; });
-  const collapsed = linkedSignal(() => { props.skillId; return [] as string[]; });
+  const expanded = linkedSignal(() => { props.skillId; return [] as string[]; });
+  const selected = linkedSignal(() => { props.skillId; return "SKILL.md"; });
+  let deleteCancelRef: ViewRef | undefined;
   let disposed = false;
   let pendingRefresh = false;
 
@@ -132,6 +164,7 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
     return value && value.forId === props.skillId ? value : undefined;
   };
   const skill = () => doc()?.skill;
+  const treeItems = computed(() => fileTree(skill()?.files ?? []));
   const content = () => doc()?.content ?? "";
   const path = () => doc()?.path ?? "SKILL.md";
   const loading = () => loaded.loading() || (!doc() && loaded.error() === undefined);
@@ -141,6 +174,19 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
     if (filePath() !== path()) filePath.set(path());
     else loaded.refetch();
   };
+
+  let expandedForSkill = "";
+  effect(() => {
+    const current = skill();
+    if (!current || expandedForSkill === current.id) return;
+    expandedForSkill = current.id;
+    const next = treeItems().flatMap(function collect(item): string[] {
+      return item.children ? [item.id, ...item.children.flatMap(collect)] : [];
+    });
+    queueMicrotask(() => {
+      if (!disposed && skill()?.id === current.id) expanded.set(next);
+    });
+  });
 
   effect(() => {
     const current = skill();
@@ -224,14 +270,19 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
     }
   };
   const selectFile = (nextPath: string) => {
+    selected.set(nextPath);
     if (editing() || busy() || nextPath === path()) return;
     status.set("");
     actionError.set("");
     if (filePath() === nextPath) loaded.refetch();
     else filePath.set(nextPath);
   };
-  const toggleDirectory = (directory: string) => collapsed.update((current) => current.includes(directory) ? current.filter((entry) => entry !== directory) : [...current, directory]);
-  const visibleFiles = () => fileEntries(skill()?.files ?? []).filter((entry) => !collapsed().some((directory) => entry.path.startsWith(directory + "/")));
+  const pressFile = ({ id, clicks }: { id: string; clicks: number }) => {
+    if (!busy() && !editing() && clicks < 2 && !findSkillFile(treeItems(), id)?.children) selectFile(id);
+  };
+  const openFile = ({ id }: { id: string }) => {
+    if (!busy() && !editing() && !findSkillFile(treeItems(), id)?.children) selectFile(id);
+  };
   const markdown = () => /\.(?:md|markdown|mdown)$/i.test(path());
   const followLink = (url: string) => {
     if (/^https?:\/\//i.test(url)) { void openUrl(url); return; }
@@ -251,12 +302,15 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
   return <WindowPage testID="skill-details-page" title={skill()?.name ?? t("settings.skills.details")} windowControls>
     {!!error() && <View class="shrink-0 flex-row items-center gap-3 border-b border-border bg-destructive/10 px-4 py-2"><Text testID="skill-details-error" role="alert" class="min-w-0 flex-1 text-sm leading-5 text-destructive">{error()}</Text><Button testID="skill-details-retry" class={QUIET_BUTTON + " text-sm"} disabled={busy()} onPress={reloadCurrent}>{t("settings.reload")}</Button></View>}
     {loading() && !skill() ? <Text testID="skill-details-loading" class="p-4 text-sm text-muted-foreground">{t("settings.skills.loading")}</Text> : skill() && <View testID="skill-workspace" class="min-h-0 min-w-0 flex-1 flex-row overflow-hidden">
-      <Scroll testID="skill-file-list" class="min-h-0 w-[208px] shrink-0 border-r border-border bg-sidebar" contentClass="gap-0.5 p-2">
-        {visibleFiles().map((entry) => <Button testID={(entry.directory ? "skill-directory-" : "skill-file-") + entry.path.replace(/[^a-zA-Z0-9_-]/g, "-")} selected={!entry.directory && path() === entry.path} expanded={entry.directory ? !collapsed().includes(entry.path) : undefined} disabled={!entry.directory && (editing() || busy())} accessibilityLabel={entry.path} class="min-h-8 flex-row items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-hover focus-visible:bg-hover selected:bg-accent selected:text-accent-foreground disabled:opacity-50" style={{ paddingLeft: 8 + entry.depth * 14 }} onPress={() => entry.directory ? toggleDirectory(entry.path) : selectFile(entry.path)}>
-          {entry.directory ? <Icon name={collapsed().includes(entry.path) ? "chevronRight" : "chevronDown"} size={13} /> : <View class="w-[13px]" />}
-          <Text class="min-w-0 flex-1 truncate">{entry.label}</Text>
-        </Button>)}
-      </Scroll>
+      <View testID="skill-file-list" class="min-h-0 w-[208px] shrink-0 flex-col border-r border-border bg-sidebar">
+        <Text role="header" class="shrink-0 px-3 pb-1 pt-3 text-xs font-medium text-muted-foreground">{t("settings.skills.files")}</Text>
+        <Tree testID="skill-file-tree" accessibilityLabel={t("settings.skills.files")} items={treeItems()}
+          expanded={expanded()} onExpandedChange={({ expanded: next }) => expanded.set(next)}
+          selected={selected()} onSelectedChange={({ selected: next }) => { if (!editing() && !busy()) selected.set(next); }}
+          onItemPress={pressFile} onAction={openFile} reveal={!motionReduced()}
+          itemClass="group h-8 min-w-0 rounded-md hover:bg-hover selected:bg-accent focus-visible:bg-hover disabled:opacity-50"
+          listClass="min-h-0 flex-1 gap-0.5 p-2" renderItem={renderSkillFileRow} />
+      </View>
       <View class="min-h-0 min-w-0 flex-1">
         <View testID="skill-document-toolbar" class="min-h-11 shrink-0 flex-row items-center gap-2 border-b border-border px-4 py-1.5">
           <Text testID="skill-current-file" class="min-w-0 flex-1 truncate text-sm font-medium">{path()}</Text>
@@ -268,17 +322,21 @@ export function SkillDetailsPage(props: SkillDetailsPageProps) {
           </>}
         </View>
         {editing() ? <Scroll testID="skill-editor" class="min-h-0 flex-1" contentClass="gap-4 p-4">
-          <View class="flex-row flex-wrap gap-3"><View class="min-w-40 flex-1 gap-1.5"><Text class="text-sm font-medium">{t("settings.skills.name")}</Text><Input testID="skill-name" class={INPUT_FIELD} readonly={busy()} autoCorrect={false} value={name()} onChange={({ value }) => name.set(value)} /></View><View class="min-w-52 flex-[2] gap-1.5"><Text class="text-sm font-medium">{t("settings.skills.summary")}</Text><Input testID="skill-description" class={INPUT_FIELD} readonly={busy()} value={description()} onChange={({ value }) => description.set(value)} /></View></View>
-          <Input testID="skill-content" class="min-h-80 rounded-md border border-input bg-composer px-3 py-2 font-mono text-sm leading-6" multiline readonly={busy()} autoCorrect={false} autoCapitalize="none" value={draft()} onChange={({ value }) => draft.set(value)} />
+          <View class="flex-row flex-wrap gap-3"><View class="min-w-40 flex-1 gap-1.5"><Text class="text-sm font-medium">{t("settings.skills.name")}</Text><Input testID="skill-name" accessibilityLabel={t("settings.skills.name")} class={INPUT_FIELD} readonly={busy()} autoCorrect={false} value={name()} onChange={({ value }) => name.set(value)} /></View><View class="min-w-52 flex-[2] gap-1.5"><Text class="text-sm font-medium">{t("settings.skills.summary")}</Text><Input testID="skill-description" accessibilityLabel={t("settings.skills.summary")} class={INPUT_FIELD} readonly={busy()} value={description()} onChange={({ value }) => description.set(value)} /></View></View>
+          <Input testID="skill-content" accessibilityLabel={t("settings.skills.instructions")} class="min-h-80 rounded-md border border-input bg-composer px-3 py-2 font-mono text-sm leading-6" multiline readonly={busy()} autoCorrect={false} autoCapitalize="none" value={draft()} onChange={({ value }) => draft.set(value)} />
         </Scroll> : <Scroll testID="skill-document" class="min-h-0 min-w-0 flex-1" contentClass="p-4">
           {loading() ? <Text class="text-sm text-muted-foreground">{t("settings.skills.loading")}</Text> : markdown() ? <TextView testID="skill-document-markdown" markdown={content()} selectable onLinkPress={({ url }) => followLink(url)} class="text-sm leading-7" classes={{ root: "gap-3", heading1: "text-2xl font-semibold", heading2: "text-xl font-semibold", heading3: "text-base font-semibold", code: "rounded bg-muted px-1 font-mono", codeBlock: "rounded-md bg-muted p-3 font-mono text-sm", list: "gap-1.5 pl-5", link: "text-link underline" }} /> : <View selectable><Text testID="skill-document-text" class="font-mono text-sm leading-6">{content()}</Text></View>}
         </Scroll>}
       </View>
     </View>}
-    <Dialog testID="skill-delete-dialog" open={deleteOpen()} accessibilityLabel={t("settings.skills.deleteTitle")} onOpenChange={({ open }) => { if (!open && !busy()) deleteOpen.set(false); }} class="m-auto w-[92%] max-w-[420px] gap-4 rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-xl" backdropClass="bg-black/30">
-      <View class="gap-2"><Text role="header" class="text-base font-semibold">{t("settings.skills.deleteTitle")}</Text><Text class="text-sm leading-6 text-muted-foreground">{t("settings.skills.deleteHint", { name: skill()?.name ?? "" })}</Text></View>
-      {!!error() && <Text role="alert" class="text-sm text-destructive">{error()}</Text>}
-      <View class="flex-row justify-end gap-2"><Button class={QUIET_BUTTON + " text-sm"} disabled={busy()} onPress={() => deleteOpen.set(false)}>{t("settings.skills.cancel")}</Button><Button testID="skill-delete-confirm" class={DANGER_BUTTON + " text-sm"} disabled={busy()} onPress={() => { void remove(); }}>{t("settings.skills.delete")}</Button></View>
-    </Dialog>
+    <ModalDialog testID="skill-delete-dialog" open={deleteOpen} state={{ saving: busy, error }} destructive
+      title={() => t("settings.skills.deleteTitle")} description={() => t("settings.skills.deleteHint", { name: skill()?.name ?? "" })}
+      cancelTestID="skill-delete-cancel" confirmTestID="skill-delete-confirm"
+      cancelLabel={t("settings.skills.cancel")} confirmLabel={() => t("settings.skills.delete")}
+      confirmDisabled={() => busy() || !skill() || skill()!.builtin}
+      cancelRef={(value) => { deleteCancelRef = value; }} onOpen={() => deleteCancelRef?.focus()}
+      onClose={() => deleteOpen.set(false)} onConfirm={() => { void remove(); }}>
+      <Text class="text-sm leading-6 text-muted-foreground">{t("settings.skills.deleteHint", { name: skill()?.name ?? "" })}</Text>
+    </ModalDialog>
   </WindowPage>;
 }

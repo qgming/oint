@@ -3,6 +3,7 @@ import { currentWindow } from "nsh/desktop";
 import { Button, Dialog } from "nsh/base";
 import { DANGER_BUTTON, ICON_BUTTON, OUTLINE_BUTTON, PRIMARY_BUTTON } from "./controls";
 import { Icon } from "./icons";
+import { dialogMotion } from "./motion";
 import { t } from "../i18n";
 
 export function ModalDialog(props: {
@@ -37,7 +38,7 @@ export function ModalDialog(props: {
   </WindowPage>;
   return <Dialog testID={props.testID} backdropTestID={`${props.testID}-backdrop`} open={props.open()}
     role={props.destructive ? "alertdialog" : "dialog"} accessibilityLabel={props.title()} accessibilityDescription={props.description?.()}
-    animation="none" autoFocus={false} closeOnEscape={!props.state.saving()} closeOnBackdropPress={!props.state.saving()}
+    animation={dialogMotion()} autoFocus={false} closeOnEscape={!props.state.saving()} closeOnBackdropPress={!props.state.saving()}
     closeOnSwipe={!props.state.saving()} onOpen={props.onOpen} onOpenChange={({ open }) => { if (!open) close(); }}
     class="m-auto w-[92%] max-w-[460px] gap-4 rounded-xl border border-border bg-background p-5 text-foreground shadow-xl" backdropClass="bg-black/30">
     <View class="flex-row items-center gap-3">

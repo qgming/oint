@@ -2,10 +2,26 @@ import type { StorageModule } from "nsh";
 import type { PreferenceView } from "oint-workbench";
 import { utf8Bytes } from "./utf8";
 
+export const MOTION_PREFERENCE = "reduceMotion";
+export type MotionPreference = "system" | "on" | "off";
+
+export function normalizeMotionPreference(value: string): string {
+  return value === "true" ? "on" : value === "false" ? "off" : value;
+}
+
+export function parseMotionPreference(value: string | null | undefined): MotionPreference {
+  const normalized = value == null ? "off" : normalizeMotionPreference(value);
+  return normalized === "system" || normalized === "on" || normalized === "off" ? normalized : "off";
+}
+
+export function resolvesReducedMotion(preference: MotionPreference, systemReduced: boolean): boolean {
+  return preference === "on" || preference === "system" && systemReduced;
+}
+
 export const UI_PREFERENCE_KEYS = [
   "selectedSession", "selectedProject", "sidebarWidth", "inspectorWidth", "sidebarOpen", "inspectorOpen",
   "boardProjectId", "boardInspectorWidth",
-  "appearance", "lightStyle", "darkStyle", "language", "expandedProjects", "navigationSections", "workspaceTabs", "activeTabId",
+  "appearance", "lightStyle", "darkStyle", "language", MOTION_PREFERENCE, "expandedProjects", "navigationSections", "workspaceTabs", "activeTabId",
   "modelCatalogCache", "oint:model-catalogs:v1",
 ] as const;
 export const UI_PREFERENCE_PREFIX = "oint:ui-preference:v1:";
@@ -42,6 +58,9 @@ export function validateUiPreference(key: string, value: string): void {
       break;
     case "appearance":
       if (!["system", "light", "dark"].includes(value)) throw new Error("外观设置无效");
+      break;
+    case MOTION_PREFERENCE:
+      if (value !== "system" && value !== "on" && value !== "off" && value !== "true" && value !== "false") throw new Error("动效设置无效");
       break;
     case "lightStyle":
     case "darkStyle":
@@ -98,9 +117,10 @@ export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "
       if (await storage.getItem(UI_PREFERENCE_MIGRATION_KEY) !== "1") {
         for (const { key, value } of saved ?? (await readRuntime())) {
           if (!isUiPreference(key)) continue;
-          try { validateUiPreference(key, value); } catch { continue; }
+          const migratedValue = key === MOTION_PREFERENCE ? normalizeMotionPreference(value) : value;
+          try { validateUiPreference(key, migratedValue); } catch { continue; }
           const storageKey = UI_PREFERENCE_PREFIX + key;
-          if (await storage.getItem(storageKey) === null) await storage.setItem(storageKey, value);
+          if (await storage.getItem(storageKey) === null) await storage.setItem(storageKey, migratedValue);
         }
         await storage.setItem(UI_PREFERENCE_MIGRATION_KEY, "1");
       }
@@ -113,7 +133,8 @@ export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "
     const entries = await Promise.all(UI_PREFERENCE_KEYS.map(async (key): Promise<PreferenceView | undefined> => {
       const value = await storage.getItem(UI_PREFERENCE_PREFIX + key);
       if (value === null) return undefined;
-      try { validateUiPreference(key, value); return { key, value }; } catch { return undefined; }
+      const normalized = key === MOTION_PREFERENCE ? normalizeMotionPreference(value) : value;
+      try { validateUiPreference(key, normalized); return { key, value: normalized }; } catch { return undefined; }
     }));
     return [...saved.filter(({ key }) => !isUiPreference(key)), ...entries.filter((entry): entry is PreferenceView => entry !== undefined)];
   };
@@ -122,7 +143,8 @@ export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "
     await migrate();
     const value = await storage.getItem(UI_PREFERENCE_PREFIX + key);
     if (value === null) return undefined;
-    try { validateUiPreference(key, value); return value; } catch { return undefined; }
+    const normalized = key === MOTION_PREFERENCE ? normalizeMotionPreference(value) : value;
+    try { validateUiPreference(key, normalized); return normalized; } catch { return undefined; }
   };
   return {
     // Change notifications must read after the write they announce, even if an
@@ -131,9 +153,10 @@ export function createPreferenceStore(storage: Pick<StorageModule, "getItem" | "
     readUi,
     write: async (key: string, value: string): Promise<boolean> => {
       if (!isUiPreference(key)) return runtime.write(key, value);
-      validateUiPreference(key, value);
+      const normalized = key === MOTION_PREFERENCE ? normalizeMotionPreference(value) : value;
+      validateUiPreference(key, normalized);
       await migrate();
-      await storage.setItem(UI_PREFERENCE_PREFIX + key, value);
+      await storage.setItem(UI_PREFERENCE_PREFIX + key, normalized);
       return true;
     },
   };

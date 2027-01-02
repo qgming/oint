@@ -1,6 +1,7 @@
 import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { AnimatedWorkbenchPanels, createDrawerAnimator } from "../../src/design/animated-panels";
+import { appMotionPreference, motionReduced, setMotionPreference } from "../../src/design/motion";
 
 function PanelsFixture() {
   const sidebarOpen = signal(true);
@@ -20,6 +21,8 @@ function PanelsFixture() {
       <Button testID="toggle-sidebar" onPress={() => { sidebarAnimator.prepare(!sidebarOpen()); sidebarOpen.set(!sidebarOpen()); }}>项目栏</Button>
       <Button testID="toggle-inspector" onPress={() => { inspectorAnimator.prepare(!inspectorOpen()); inspectorOpen.set(!inspectorOpen()); }}>右侧栏</Button>
       <Button testID="limit-panels" onPress={() => { sidebarMax.set(260); inspectorMax.set(380); }}>限制宽度</Button>
+      <Button testID="set-motion-reduced" onPress={() => setMotionPreference(appMotionPreference() === "off" ? "on" : "off")}>Reduce motion: {appMotionPreference()}</Button>
+      <Text testID="motion-reduced">{String(motionReduced())}</Text>
     </View>
     <Text>{`Widths ${sidebarWidth()} ${inspectorWidth()}`}</Text>
     <Text>{`Commits ${sidebarCommits()} ${inspectorCommits()}`}</Text>

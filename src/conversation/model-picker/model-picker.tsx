@@ -5,10 +5,12 @@ import { AgentIcon, Icon } from "../../design/icons";
 import { ReasoningOptions } from "./reasoning-options";
 import { reasoningEffortLabel, useModelPicker, type ModelPickerProps } from "./use-model-picker";
 import { Hint } from "../../design/hint";
+import { createPopupMotion, interactionMotion, spinnerClass } from "../../design/motion";
 import { t } from "../../i18n";
 
 export function ModelPicker(props: ModelPickerProps) {
   const picker = useModelPicker(props);
+  const popupMotion = createPopupMotion(picker.open);
   const height = () => Math.min(416, Math.max(256, windowSize().height - 150));
   const triggerTooltip = () => {
     const parts = [
@@ -30,12 +32,14 @@ export function ModelPicker(props: ModelPickerProps) {
       align="end"
       offset={10}
       margin={12}
-      popupClass="overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
+      popupClass={`overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl ${popupMotion.popupClass()}`}
+      popupStartingClass={popupMotion.popupStartingClass()}
+      popupEndingClass={popupMotion.popupEndingClass()}
       popupStyle={{ width: Math.min(620, Math.max(300, windowSize().width - 24)), height: height() }}
       trigger={
         <Button
           testID="session-model"
-          class="h-7 max-w-[232px] flex-row items-center gap-1.5 rounded-md px-2 text-xs hover:bg-hover focus-visible:bg-hover disabled:opacity-40"
+          class={`h-7 max-w-[232px] flex-row items-center gap-1.5 rounded-md px-2 text-xs ${interactionMotion()} hover:bg-hover focus-visible:bg-hover disabled:opacity-40`}
           accessibilityLabel={t("conversation.model.select")}
           tooltip={<Hint text={triggerTooltip()} />}
           disabled={props.disabled || props.saving}
@@ -49,7 +53,7 @@ export function ModelPicker(props: ModelPickerProps) {
               {reasoningEffortLabel(picker.triggerEffort())}
             </Text>
           )}
-          {props.saving && <Icon name="loader" size={12} class="animate-spin text-muted-foreground" />}
+          {props.saving && <Icon name="loader" size={12} class={`${spinnerClass()} text-muted-foreground`} />}
         </Button>
       }
     >
@@ -111,7 +115,7 @@ export function ModelPicker(props: ModelPickerProps) {
               {(item) => (
                 <Button
                   testID={`model-choice-${item().id}`}
-                  class="min-h-8 flex-row items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs hover:bg-hover focus-visible:bg-hover disabled:opacity-40"
+                  class={`min-h-8 flex-row items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs ${interactionMotion()} hover:bg-hover focus-visible:bg-hover disabled:opacity-40`}
                   selected={picker.chosen(item().id)}
                   disabled={picker.blocked() || item().disabled}
                   tooltip={<Hint text={item().description || item().label} />}
@@ -145,7 +149,7 @@ export function ModelPicker(props: ModelPickerProps) {
           disabled={picker.native.pending() || !picker.available()}
           onPress={() => { void picker.native.refresh(); }}
         >
-          <Icon name="refresh" size={13} class={picker.native.pending() ? "animate-spin" : ""} />
+          <Icon name="refresh" size={13} class={picker.native.pending() ? spinnerClass() : ""} />
         </Button>
         <View class="min-w-0 flex-1" />
         <Button

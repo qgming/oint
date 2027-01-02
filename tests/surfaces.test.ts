@@ -289,6 +289,16 @@ test("assistant Markdown links open project files in a closed inspector and keep
   expect(model.fileReads).toBe(1);
   await app.press("id:inspector-preview-back");
   await app.waitFor("id:inspector-file-README.md");
+  await app.press("id:inspector-file-src");
+  await app.waitFor("id:inspector-file-src/main.rs");
+  await app.press("id:inspector-file-src");
+  await app.waitFor("id:inspector-file-src/main.rs", { state: "gone" });
+  await app.press("text:Source file", { position });
+  await app.waitFor("text:source line number 50");
+  await app.press("id:inspector-preview-back");
+  await app.waitFor("id:inspector-file-src");
+  expect(app.accessibility("role:treeitem[src]")?.expanded).toBe(false);
+  expect(app.shows("id:inspector-file-src/main.rs")).toBe(false);
   await app.press("text:Website", { position });
   expect(app.openedUrls()).toEqual(["https://example.org/docs"]);
 });

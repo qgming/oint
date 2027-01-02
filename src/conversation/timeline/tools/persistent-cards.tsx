@@ -1,4 +1,5 @@
 import { Scroll, Text, View } from "nsh";
+import { spinnerClass } from "../../../design/motion";
 import { Icon } from "../../../design/icons";
 import { t } from "../../../i18n";
 import { CopyButton } from "../code-block";
@@ -153,7 +154,7 @@ export function SleepCard(props: { id: string; sleep: ToolSleep; errorText: stri
         <Icon
           name={props.sleep.state === "running" ? "loader" : "clock3"}
           size={14}
-          class={props.sleep.state === "running" ? "animate-spin text-primary motion-reduce:animate-none" : "text-primary"}
+          class={props.sleep.state === "running" ? spinnerClass() + " text-primary" : "text-primary"}
         />
         <Text class="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
           {t("timeline.tool.sleep")}
@@ -368,7 +369,7 @@ export function CompactionCard(props: {
         </Scroll>
       ) : (
         <View class="min-w-0 flex-row items-center gap-2 px-2.5 py-2">
-          {pending() && <Icon name="loader" size={13} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
+          {pending() && <Icon name="loader" size={13} class={`shrink-0 ${spinnerClass()} text-muted-foreground`} />}
           <Text class={`min-w-0 flex-1 text-xs leading-5 ${props.status === "error" ? "text-destructive" : "text-muted-foreground"}`}>
             {pending()
               ? t("timeline.detail.compactionLoading")

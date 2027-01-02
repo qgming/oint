@@ -1,5 +1,5 @@
 import { cleanup, computed, Image, linkedSignal, Scroll, Text, View } from "nsh";
-import { Button, Editor, TextView, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { Button, Editor, TextView, Tree, type TreeEntry, type TreeItem, type TreeRef } from "nsh/base";
 import { Icon } from "../design/icons";
 import { ICON_BUTTON, IconButton, ROW } from "../design/controls";
 import { openImageLightbox } from "../design/image-lightbox-state";
@@ -8,6 +8,7 @@ import { CopyButton } from "../conversation/timeline/code-block";
 import { listDirectory, openLocalImage, type DirectoryPage, type FileEntryView, type Project } from "../workbench";
 import { Hint } from "../design/hint";
 import { currentLanguage, t as translate, type Language } from "../i18n";
+import { motionReduced, spinnerClass } from "../design/motion";
 import { InspectorEmptyState } from "./empty-state";
 
 export interface InspectorFilesProps {
@@ -57,6 +58,7 @@ function createFileTree(p: InspectorFilesProps, truncated: () => string) {
   // Virtual rows and previews can unmount without discarding the current directory.
   const root = computed(() => ({ projectId: projectId(), page: p.directory() }));
   const expanded = linkedSignal<string[]>(() => { root(); return []; });
+  const selected = linkedSignal<string | null>(() => { root(); return null; });
   const branches = linkedSignal(() => { root(); return new Map<string, Branch>(); });
   const requests = new Map<string, number>();
   let requestId = 0;
@@ -133,19 +135,37 @@ function createFileTree(p: InspectorFilesProps, truncated: () => string) {
   let doublePressAction = "";
   const press = ({ id, clicks }: { id: string; clicks: number }) => {
     doublePressAction = clicks === 2 ? id : "";
+    selected.set(id);
     if (clicks < 2) open({ id });
   };
   const action = ({ id }: { id: string }) => {
     if (doublePressAction === id) { doublePressAction = ""; return; }
+    selected.set(id);
     open({ id });
   };
-  return { items: () => tree().items, expanded, expand, collapse, press, action, refresh };
+  const openable = (id: string) => {
+    const entry = tree().entries.get(id);
+    return !!entry && !entry.directory && !entry.link && !p.preview();
+  };
+  const isVisible = (id: string | null): id is string => {
+    const entry = id && tree().entries.get(id);
+    if (!entry || entry.link) return false;
+    const directory = root().page?.path;
+    const opened = expanded();
+    for (let slash = entry.path.lastIndexOf("/"); slash > 0; slash = entry.path.lastIndexOf("/", slash - 1)) {
+      const parent = entry.path.slice(0, slash);
+      if (parent === directory) break;
+      if (!opened.includes(parent)) return false;
+    }
+    return true;
+  };
+  return { items: () => tree().items, expanded, selected, projectId, openable, isVisible, expand, collapse, press, action, refresh };
 }
 
 function renderFileRow({ id, label, folder, depth, disabled }: TreeEntry) {
   if (id.startsWith("/")) {
     return <View class="min-h-7 min-w-0 flex-row items-center gap-1.5" style={{ paddingLeft: 8 + depth * 14 }}>
-      {id.startsWith("/loading/") && <Icon name="loader" size={12} class="animate-spin text-muted-foreground" />}
+      {id.startsWith("/loading/") && <Icon name="loader" size={12} class={"text-muted-foreground " + spinnerClass()} />}
       <Text class={"min-w-0 flex-1 text-[11px] " + (id.startsWith("/error/") ? "text-destructive" : "text-muted-foreground")}>{label}</Text>
     </View>;
   }
@@ -153,7 +173,7 @@ function renderFileRow({ id, label, folder, depth, disabled }: TreeEntry) {
     style={{ paddingLeft: (folder ? 4 : 8) + depth * 14 }}
     tooltip={<Hint text={disabled ? `${id} (${translate("inspector.files.symbolicLink")})` : id} />}>
     {folder ? <>
-      <Icon name="chevronRight" size={12} class="text-muted-foreground group-aria-expanded:rotate-90" />
+      <Icon name="chevronRight" size={12} class={`text-muted-foreground ${motionReduced() ? "" : "transition-transform duration-150"} group-aria-expanded:rotate-90`} />
       <Icon name="folder" size={14} class="text-muted-foreground group-aria-expanded:hidden" />
       <Icon name="folderOpen" size={14} class="hidden text-muted-foreground group-aria-expanded:flex" />
     </> : <Icon name={disabled ? "link" : isImageFile(id) ? "image" : "file"} size={14} class="text-muted-foreground" />}
@@ -172,6 +192,29 @@ export function FilesSurface(props: { inspector: InspectorFilesProps; language?:
     return false;
   });
   const tree = createFileTree(p, () => t().directoryTruncated);
+  let treeRef: TreeRef | undefined;
+  let returnToTree = false;
+  let returnTreeProjectId = "";
+  let returnTreeFileId = "";
+  let treeFocusRequest = 0;
+  const restoreTreeFocus = (ref: TreeRef) => {
+    if (!returnToTree || returnTreeProjectId !== tree.projectId()) return;
+    returnToTree = false;
+    const fileId = returnTreeFileId;
+    returnTreeFileId = "";
+    const selected = tree.isVisible(fileId) ? fileId : tree.selected();
+    if (!tree.isVisible(selected)) return;
+    tree.selected.set(selected);
+    const request = ++treeFocusRequest;
+    queueMicrotask(() => {
+      if (request !== treeFocusRequest || treeRef !== ref || !tree.isVisible(selected)) return;
+      ref.revealItem(selected);
+    });
+  };
+  const attachTree = (ref: TreeRef) => {
+    treeRef = ref;
+    restoreTreeFocus(ref);
+  };
   const file = () => p.preview()?.file;
   const image = () => p.preview()?.image;
   const markdown = () => file()?.kind === "text" && isMarkdownFile(file()!.path);
@@ -202,7 +245,7 @@ export function FilesSurface(props: { inspector: InspectorFilesProps; language?:
         accessibilityLabel={t().backToFiles}
         tooltip={<Hint text={t().backToFiles} />}
         disabled={p.fileBusy()}
-        onPress={p.onClearPreview}
+        onPress={() => { returnToTree = true; returnTreeProjectId = tree.projectId() ?? ""; returnTreeFileId = p.preview()?.path ?? tree.selected() ?? ""; p.onClearPreview(); }}
       >
         <Icon name="arrowLeft" size={15} />
       </Button>
@@ -254,7 +297,7 @@ export function FilesSurface(props: { inspector: InspectorFilesProps; language?:
           else openDirectory(project.id, directoryPath());
         }}>{t().retry}</Button>
       </View>}
-      {p.fileBusy() && <View accessibilityLiveRegion="polite" class="shrink-0 flex-row items-center gap-2 px-3 py-2"><Icon name="loader" size={14} class="animate-spin text-muted-foreground" /><Text class="text-xs text-muted-foreground">{t().reading}</Text></View>}
+      {p.fileBusy() && <View accessibilityLiveRegion="polite" class="shrink-0 flex-row items-center gap-2 px-3 py-2"><Icon name="loader" size={14} class={"text-muted-foreground " + spinnerClass()} /><Text class="text-xs text-muted-foreground">{t().reading}</Text></View>}
       {activeFilePath() ? (
         <View class="min-h-0 min-w-0 flex-1">
           {file()?.truncated && <Text testID="inspector-preview-truncated" class="border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">{t().previewTruncated}</Text>}
@@ -316,15 +359,32 @@ export function FilesSurface(props: { inspector: InspectorFilesProps; language?:
         </View>
       ) : (
         <Tree testID="inspector-file-list" class="min-h-0 min-w-0 flex-1" listClass="gap-0.5 p-2"
+          ref={attachTree}
+          onLayout={() => { if (treeRef) restoreTreeFocus(treeRef); }}
           accessibilityLabel={directoryPath() || p.project()?.name}
           itemClass="group rounded-md hover:bg-hover selected:bg-accent focus-visible:ring-1 focus-visible:ring-ring/60 disabled:opacity-50"
-          items={tree.items()} renderItem={renderFileRow} reveal
+          items={tree.items()} renderItem={renderFileRow} reveal={!motionReduced()}
+          selected={tree.selected()} onSelectedChange={({ selected }) => { if (!p.preview()) tree.selected.set(selected); }}
           expanded={tree.expanded()} onExpandedChange={({ expanded }) => {
             const next = new Set(expanded);
             for (const id of tree.expanded()) if (!next.has(id)) tree.collapse(id);
             tree.expanded.set(expanded);
           }} onExpand={tree.expand} onCollapse={({ id }) => tree.collapse(id)}
-          onItemPress={tree.press} onAction={tree.action}
+          onItemPress={(event) => {
+            if (tree.openable(event.id)) {
+              returnToTree = true;
+              returnTreeProjectId = tree.projectId() ?? "";
+              returnTreeFileId = event.id;
+            }
+            tree.press(event);
+          }} onAction={(event) => {
+            if (tree.openable(event.id)) {
+              returnToTree = true;
+              returnTreeProjectId = tree.projectId() ?? "";
+              returnTreeFileId = event.id;
+            }
+            tree.action(event);
+          }}
           empty={p.directory() && <View class="min-h-full items-center justify-center p-5">
             <View class="max-w-[260px] items-center gap-3">
               <Icon name="folderOpen" size={24} class="text-muted-foreground" />

@@ -7,6 +7,7 @@ import {
   type GitBranchItem, type GitOverview, type GitSyncAction,
 } from "../../workbench";
 import { Hint } from "../../design/hint";
+import { createPopupMotion, spinnerClass } from "../../design/motion";
 import { gitSource } from "../../git-source";
 import { locale, t } from "../../i18n";
 
@@ -31,6 +32,7 @@ function formatDate(timestamp: number) {
 
 export function GitBranchMenu(props: GitBranchMenuProps) {
   const open = signal(false);
+  const popupMotion = createPopupMotion(open);
   const revision = linkedSignal(() => { props.projectId; return 0; });
   const busy = linkedSignal(() => { props.projectId; return false; });
   const branches = resource(() => open() && props.projectId ? { projectId: props.projectId, revision: revision() } : undefined,
@@ -142,7 +144,9 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
       align="start"
       offset={6}
       margin={10}
-      popupClass="w-[272px] max-h-[380px] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
+      popupClass={`w-[272px] max-h-[380px] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl ${popupMotion.popupClass()}`}
+      popupStartingClass={popupMotion.popupStartingClass()}
+      popupEndingClass={popupMotion.popupEndingClass()}
       trigger={
         <Button
           testID="git-branch-trigger"
@@ -178,7 +182,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
             disabled={busy()}
             onPress={() => { void runAction(() => gitSync(props.projectId, "fetch" as GitSyncAction), false); }}
           >
-            <Icon name="refresh" size={13} class={busy() ? "animate-spin" : ""} />
+            <Icon name="refresh" size={13} class={busy() ? spinnerClass() : ""} />
           </Button>
           <Button
             testID="git-sync-pull"
@@ -216,7 +220,7 @@ export function GitBranchMenu(props: GitBranchMenuProps) {
         <Scroll class="min-h-0 max-h-[270px]" contentClass="gap-1 p-1.5">
           {loading() ? (
             <View class="flex-row items-center gap-2 px-2 py-3">
-              <Icon name="loader" size={13} class="animate-spin text-muted-foreground" />
+              <Icon name="loader" size={13} class={`${spinnerClass()} text-muted-foreground`} />
               <Text class="text-xs text-muted-foreground">{t("inspector.branch.reading")}</Text>
             </View>
           ) : data() && (

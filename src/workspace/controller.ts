@@ -5,6 +5,8 @@ import type { ConfirmationTarget } from "../navigation/edit-dialogs";
 import { createDrawerAnimator, type DrawerAnimator } from "../design/animated-panels";
 import { DESKTOP_WIDTH, INSPECTOR, panelSizes, SIDEBAR } from "../design/layout";
 import { applyTheme, readTheme } from "../design/theme";
+import { observeMotionPreference, setMotionPreference } from "../design/motion";
+import { parseMotionPreference } from "../preferences";
 import { isPrimarySession } from "../navigation/navigation";
 import { navigationActivity } from "../navigation/notices";
 import { createMessageHistory } from "../conversation/message-history";
@@ -33,6 +35,7 @@ type NavigationSections = { projectsOpen: boolean; collapsedHistoryGroupIds: Rea
 type EditTarget = { kind: "project"; item: Project } | { kind: "session"; item: Session } | null;
 
 export function createWorkspace() {
+  observeMotionPreference();
   const state = signal<Overview>(EMPTY_OVERVIEW);
   const catalog = signal<AgentCatalog>(EMPTY_CATALOG);
   const boardActive = signal(false);
@@ -125,6 +128,7 @@ export function createWorkspace() {
       const latest = pendingPreferences.get(key)!;
       pendingPreferences.delete(key);
       await setPreference(key, latest);
+      if (key === "reduceMotion") setMotionPreference(parseMotionPreference(latest));
     }).catch(showError);
   };
   const sidebarAnimator = createDrawerAnimator(sidebarOpen, "left", () => sidebarWidth() ?? Math.round(panelSizes(windowSize().width, sidebarOpen(), false).sidebar));
@@ -453,6 +457,7 @@ export function createWorkspace() {
       const saved = await preferences().catch((reason) => { showError(reason); return []; });
       if (disposed) return;
       const values = new Map(saved.map(({ key, value }) => [key, value]));
+      setMotionPreference(parseMotionPreference(values.get("reduceMotion")));
       const storedWidth = Number(values.get("sidebarWidth"));
       const storedInspector = Number(values.get("inspectorWidth"));
       const storedBoardWidth = Number(values.get("boardInspectorWidth"));

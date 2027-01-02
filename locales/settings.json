@@ -34,7 +34,14 @@
       "languageDisplay": { "en": "Display language", "zh-CN": "显示语言" },
       "languageHint": { "en": "Changes take effect immediately; Follow system uses your system language.", "zh-CN": "更改后立即生效；跟随系统时使用系统语言。" },
       "theme": { "en": "Theme", "zh-CN": "主题" },
-      "themeHint": { "en": "Choose Light, Dark, or follow your system appearance.", "zh-CN": "切换浅色、深色或跟随系统外观模式。" }
+      "themeHint": { "en": "Choose Light, Dark, or follow your system appearance.", "zh-CN": "切换浅色、深色或跟随系统外观模式。" },
+      "reduceMotion": { "en": "Reduce motion", "zh-CN": "减少动态效果" },
+      "reduceMotionHint": { "en": "Off by default keeps motion on. On reduces Oint motion. Follow system respects the system's reduced-motion setting.", "zh-CN": "默认关闭，保持动态效果。开启后减少 Oint 动效；跟随系统时按系统的减少动态效果设置运行。" },
+      "reduceMotionMode": {
+        "system": { "en": "Follow system", "zh-CN": "跟随系统" },
+        "on": { "en": "On", "zh-CN": "开启" },
+        "off": { "en": "Off", "zh-CN": "关闭" }
+      }
     },
     "language": {
       "system": { "en": "Follow system", "zh-CN": "跟随系统" },
@@ -42,6 +49,7 @@
       "en": { "en": "English", "zh-CN": "English" }
     },
     "skills": {
+      "files": { "en": "Skill files", "zh-CN": "技能文件" },
       "heading": { "en": "A shared library for every project", "zh-CN": "所有项目共用的技能库" },
       "description": { "en": "Built-in skills and your reusable workflows. Select one in the conversation with / or let the agent discover it from its name and summary.", "zh-CN": "管理内置技能和可复用流程。在会话中用 / 选择，也可以让 Agent 根据名称和简介发现技能。" },
       "builtin": { "en": "Built-in", "zh-CN": "内置" },

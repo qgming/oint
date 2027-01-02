@@ -3,6 +3,7 @@ import { Button, Dialog, Input } from "nsh/base";
 import { AgentIcon, Icon } from "../design/icons";
 import { FOCUS, ICON_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
+import { dialogMotion, interactionMotion, spinnerClass } from "../design/motion";
 import { StatusDot } from "../design/status-dot";
 import { sessionIndicator, type SessionNotices } from "./notices";
 import { isActive, isPrimarySession, sessionStatus } from "./navigation";
@@ -125,7 +126,7 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
       open={props.open()}
       role="dialog"
       accessibilityLabel={t("navigation.searchSessions")}
-      animation="none"
+      animation={dialogMotion()}
       autoFocus={false}
       closeOnEscape
       closeOnBackdropPress
@@ -209,7 +210,7 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                     return (
                       <Button
                         testID={`session-search-item-${session().id}`}
-                        class={`h-10 w-full flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${FOCUS} ${highlighted() ? "bg-accent text-accent-foreground" : "hover:bg-hover focus-visible:bg-hover"}`}
+                        class={`h-10 w-full flex-row items-center gap-2.5 rounded-lg px-2.5 py-2 text-left ${interactionMotion()} ${FOCUS} ${highlighted() ? "bg-accent text-accent-foreground" : "hover:bg-hover focus-visible:bg-hover"}`}
                         accessibilityLabel={session().title}
                         accessibilityDescription={description() || undefined}
                         accessibilityState={{ selected: highlighted() }}
@@ -224,7 +225,7 @@ export function SessionSearchModal(props: SessionSearchModalProps) {
                           {indicator() && (
                             <View class="h-3.5 w-3.5 items-center justify-center">
                               {indicator() === "loading"
-                                ? <Icon name="loader" size={12} class="animate-spin text-muted-foreground motion-reduce:animate-none" />
+                                ? <Icon name="loader" size={12} class={`${spinnerClass()} text-muted-foreground`} />
                                 : <StatusDot status={indicator()!} size={6} />}
                             </View>
                           )}

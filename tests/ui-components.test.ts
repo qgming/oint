@@ -199,7 +199,7 @@ test("native handles honor dynamic limits and stay available with either panel h
 
 test("native resize handles remain keyboard accessible without extra focus stops", async () => {
   const app = await open("fixtures/panels.tsx", { platform: "windows", width: 1400, height: 800 });
-  for (let index = 0; index < 4; index += 1) await app.keyboard.press("tab");
+  for (let index = 0; index < 5; index += 1) await app.keyboard.press("tab");
   await app.keyboard.press("right");
   expect(app.texts()).toContain("Widths 250 360");
   expect(app.texts()).toContain("Commits 1 0");

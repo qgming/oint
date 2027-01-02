@@ -1,6 +1,6 @@
 import { computed, effect, List, Scroll, signal, Text, View, type ListRef } from "nsh";
 import { Button, Collapsible, TextView } from "nsh/base";
-import { chevronStyle, COLLAPSIBLE_SPRING } from "../design/motion";
+import { chevronStyle, collapsibleSpring } from "../design/motion";
 import { createWatchedHistory } from "../conversation/watched-history";
 import { createCollaborationView } from "../collaboration/controller";
 import { NativeAgentRow } from "../collaboration/native/agent-row";
@@ -234,7 +234,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
             <Each of={tasks()} key={(entry) => entry.taskId}>{(entry) => <Collapsible
               open={expanded().has(entry().taskId)}
               reveal
-              revealSpring={COLLAPSIBLE_SPRING}
+              revealSpring={collapsibleSpring()}
               class="w-full"
               content={<View class="gap-2 py-2"><Text class="text-xs leading-5">{entry().task}</Text><TextView testID={`agent-result-${entry().taskId}`} markdown={entry().result || text().resultEmpty} selectable class="text-xs leading-5 text-muted-foreground" /></View>}
             >

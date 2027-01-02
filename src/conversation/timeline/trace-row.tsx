@@ -1,6 +1,7 @@
 import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { QUIET_BUTTON } from "../../design/controls";
+import { spinnerClass, motionClass } from "../../design/motion";
 import { AgentIcon, Icon, type IconName } from "../../design/icons";
 import type { CollaborationState } from "../../collaboration/types";
 import type { Message } from "../../workbench";
@@ -457,7 +458,7 @@ function ToolStep(props: {
               <Icon
                 name={badge()!}
                 size={15}
-                class={status().status === "running" ? "animate-spin motion-reduce:animate-none" : ""}
+                class={status().status === "running" ? spinnerClass() : ""}
               />
             </TraceIcon>
           )}
@@ -512,7 +513,7 @@ function ToolGroup(props: {
             <Icon
               name={running() ? "loader" : "wrench"}
               size={16}
-              class={running() ? "animate-spin motion-reduce:animate-none" : ""}
+              class={running() ? spinnerClass() : ""}
             />
           </TraceIcon>
           <TraceTitle running={running()}>{title()}</TraceTitle>
@@ -685,7 +686,7 @@ function ConversationRunStatus(props: { row: ConversationRow }) {
         <Icon
           name={activity().icon}
           size={16}
-          class={activity().icon === "loader" ? "animate-spin motion-reduce:animate-none" : ""}
+          class={activity().icon === "loader" ? spinnerClass() : ""}
         />
       </TraceIcon>
       <TraceTitle running={activity().status === "running"}>{activity().label}</TraceTitle>
@@ -818,8 +819,8 @@ export function TraceRow(props: {
         </View>
         </If>
         {!!body.text().trim() && (
-          <View class="mt-0.5 flex h-7 w-full flex-row items-center justify-end opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-            <CopyButton value={body.text()} size="sm" />
+          <View class={`mt-0.5 flex h-7 w-full flex-row items-center justify-end opacity-0 ${motionClass("transition-opacity duration-150")} group-hover:opacity-100 group-focus-within:opacity-100`}>
+            <CopyButton value={body.text()} itemKey={message().id} size="sm" />
           </View>
         )}
       </View>
@@ -871,7 +872,7 @@ export function TraceRow(props: {
 
         <If when={!streaming() && !error() && own() && !!body.text().trim()}>
           <View class="flex-row items-center">
-            <CopyButton value={body.text()} size="sm" />
+            <CopyButton value={body.text()} itemKey={message().id} size="sm" />
           </View>
         </If>
       </View>

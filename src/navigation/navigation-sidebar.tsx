@@ -1,7 +1,7 @@
 import { computed, effect, List, Scroll, signal, Text, View } from "nsh";
 import { Button, Collapsible, TitleBar } from "nsh/base";
 import { AgentIcon, Icon, ProjectIcon } from "../design/icons";
-import { COLLAPSIBLE_SPRING } from "../design/motion";
+import { collapsibleSpring, spinnerClass } from "../design/motion";
 import { groupSortedHistory, sessionStatus, visibleSessions } from "./navigation";
 import type { Project, Session } from "../workbench";
 
@@ -168,7 +168,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
           </Button>
         )}
         <View class="shrink-0 gap-0.5">
-          <Collapsible open={projectsOpen()} reveal revealSpring={COLLAPSIBLE_SPRING} class="w-full" content={<View testID="navigation-projects-content" class="gap-0.5">
+          <Collapsible open={projectsOpen()} reveal revealSpring={collapsibleSpring()} class="w-full" content={<View testID="navigation-projects-content" class="gap-0.5">
           <List each={props.projects} keyExtractor={(project) => project.id} viewport="parent" estimatedItemSize={32} contentClass="gap-0.5">
             {(row) => <Each of={[row().id]}>{() => {
               const project = () => row();
@@ -178,7 +178,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
                 <Collapsible
                   open={expanded()}
                   reveal
-                  revealSpring={COLLAPSIBLE_SPRING}
+                  revealSpring={collapsibleSpring()}
                   class="w-full"
                   content={
                     <View testID={`navigation-project-sessions-${project().id}`} class="ml-4 gap-0.5 pt-0.5 pb-1">
@@ -203,7 +203,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
         <View accessibilityLabel={t("navigation.byTime")} class="mt-1 shrink-0 gap-1">
           <Each of={history()} key={(group) => group.id}>
             {(group) => (
-              <Collapsible open={historyOpen(group().id)} reveal revealSpring={COLLAPSIBLE_SPRING} class="w-full" content={
+              <Collapsible open={historyOpen(group().id)} reveal revealSpring={collapsibleSpring()} class="w-full" content={
                 <NavigationSessionList rows={group().sessions} sidebar={props} activity={activity()} location="history" projectNames={projectNames()} menuId={menuId()} onMenuChange={changeMenu} />
               }>
                 <Button testID={`navigation-history-${group().id}-toggle`} class={SECTION_BUTTON} accessibilityLabel={group().label} expanded={historyOpen(group().id)} onPress={() => toggleHistory(group().id)}>
@@ -221,7 +221,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
           <Icon name="settings" size={16} /><Text>{t("navigation.settings")}</Text>
         </Button>
         {props.updateHint && <Button testID="navigation-update-hint" class={"h-7 max-w-[150px] shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 text-[11px] text-foreground disabled:opacity-70 " + NAV_HOVER + " " + FOCUS} accessibilityLabel={updateLabel(props.updateHint)} disabled={props.updateHint.status === "checking" || props.updateHint.status === "downloading" || props.updateHint.status === "installing"} onPress={props.onUpdatePress}>
-          <View testID="navigation-update-icon"><Icon name={props.updateHint.status === "downloading" || props.updateHint.status === "installing" || props.updateHint.status === "checking" ? "loader" : props.updateHint.status === "readyOnQuit" ? "check" : "download"} size={13} class={props.updateHint.status === "downloading" || props.updateHint.status === "installing" || props.updateHint.status === "checking" ? "animate-spin motion-reduce:animate-none" : ""} /></View>
+          <View testID="navigation-update-icon"><Icon name={props.updateHint.status === "downloading" || props.updateHint.status === "installing" || props.updateHint.status === "checking" ? "loader" : props.updateHint.status === "readyOnQuit" ? "check" : "download"} size={13} class={props.updateHint.status === "downloading" || props.updateHint.status === "installing" || props.updateHint.status === "checking" ? spinnerClass() : ""} /></View>
           <Text testID="navigation-update-label" class="min-w-0 line-clamp-1">{updateLabel(props.updateHint)}</Text>
         </Button>}
       </View>
@@ -300,7 +300,7 @@ function NavigationSessionRow(props: SessionActions & {
           </Button>
         )}
         {indicator() && <View testID={`${rowId()}-indicator`} class="mr-2 h-[15px] w-[15px] items-center justify-center">
-          {indicator() === "loading" ? <View testID={`${rowId()}-loading`}><Icon name="loader" size={15} class="animate-spin motion-reduce:animate-none" /></View> : <StatusDot testID={`${rowId()}-notice`} status={indicator()!} size={7} />}
+          {indicator() === "loading" ? <View testID={`${rowId()}-loading`}><Icon name="loader" size={15} class={spinnerClass()} /></View> : <StatusDot testID={`${rowId()}-notice`} status={indicator()!} size={7} />}
         </View>}
       </View>
     )} items={[

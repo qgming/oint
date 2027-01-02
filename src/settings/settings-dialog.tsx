@@ -7,6 +7,8 @@ import { isActive, visibleSessions } from "../navigation/navigation";
 import type { AgentCatalog, Backend, Preferences, Project, Session } from "../workbench";
 
 import { FOCUS, QUIET_BUTTON, OUTLINE_BUTTON, FIELD, INPUT_FIELD } from "../design/controls";
+import { appMotionPreference, setMotionPreference } from "../design/motion";
+import { MOTION_PREFERENCE, parseMotionPreference, type MotionPreference } from "../preferences";
 import { applyTheme, readTheme, type ThemeMode, type ThemeSelection, type ThemeStyle } from "../design/theme";
 import { message, SettingRow } from "./fields";
 import { BackendEditor } from "./backend-editor";
@@ -87,6 +89,9 @@ const APPEARANCES = [
 ] as const satisfies readonly { id: SettingsAppearance; label: TranslationKey; icon: IconName }[];
 const POPUP = "rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg";
 const OPTION = `h-9 flex-row items-center rounded-md px-3 text-left text-sm hover:bg-hover disabled:opacity-40 ${FOCUS}`;
+const MOTION_LABELS: Record<MotionPreference, TranslationKey> = {
+  system: "settings.general.reduceMotionMode.system", on: "settings.general.reduceMotionMode.on", off: "settings.general.reduceMotionMode.off",
+};
 export function SettingsDialog(props: SettingsDialogProps) {
   const page = signal<SettingsPage>(props.initialPage ?? "general");
   const catalog = signal<AgentCatalog>(props.catalog ?? EMPTY_CATALOG);
@@ -167,6 +172,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
       const saved = await props.actions.preferences();
       if (disposed || request !== preferenceRequest || !props.open) return;
       const values = new Map(saved.map(({ key, value }) => [key, value]));
+      setMotionPreference(parseMotionPreference(values.get(MOTION_PREFERENCE)));
       const storedAppearance = values.get("appearance");
       const mode = storedAppearance === "light" || storedAppearance === "dark" ? storedAppearance : "system";
       styles.set(readTheme(values));
@@ -286,6 +292,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
       applyLanguage(next);
     });
   };
+  const chooseMotion = (next: MotionPreference) => {
+    if (appMotionPreference() === next) return;
+    void writePreference(MOTION_PREFERENCE, next, () => setMotionPreference(next));
+  };
   const languageLabel = (value: LanguagePreference) => value === "zh-CN" ? t("settings.language.zh") : value === "en" ? t("settings.language.en") : t("settings.language.system");
   const chooseAppearance = (mode: SettingsAppearance) => {
     if (appearance() === mode) return;
@@ -356,6 +366,21 @@ export function SettingsDialog(props: SettingsDialogProps) {
             onChange={({ value }) => { if (value === "system" || value === "zh-CN" || value === "en") chooseLanguage(value); }}
             trigger={<View class={FIELD + " h-9 w-[180px] flex-row items-center gap-2"}><Icon name="globe" size={15} /><Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{languageLabel(language())}</Text><Icon name="chevronDown" size={13} /></View>}
             popupClass={POPUP} itemClass={OPTION} renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
+        </SettingRow>
+      </View>
+      <View testID="settings-motion-card" class="mt-2 rounded-xl border border-border bg-panel-surface px-4 py-1">
+        <SettingRow label={t("settings.general.reduceMotion")} description={t("settings.general.reduceMotionHint")}>
+          <Select testID="settings-reduce-motion" accessibilityLabel={t("settings.general.reduceMotion")} class="w-[180px]"
+            value={appMotionPreference()} disabled={preferenceDisabled()}
+            items={(["system", "on", "off"] as const).map((value) => ({ value, title: t(MOTION_LABELS[value]) }))}
+            onChange={({ value }) => { if (value === "system" || value === "on" || value === "off") chooseMotion(value); }}
+            trigger={<View class={FIELD + " h-9 w-[180px] flex-row items-center gap-2"}>
+              <Icon name={appMotionPreference() === "on" ? "pause" : appMotionPreference() === "off" ? "play" : "monitor"} size={15} />
+              <Text class="min-w-0 flex-1 text-left text-[13px] leading-5">{t(MOTION_LABELS[appMotionPreference()])}</Text>
+              <Icon name="chevronDown" size={13} />
+            </View>}
+            popupClass={POPUP} itemClass={OPTION}
+            renderItem={(item) => <View class="h-9 flex-row items-center gap-2"><Text class="text-[13px] leading-5">{item.title}</Text></View>} />
         </SettingRow>
       </View>
       <View class="mt-2"><PreferenceFeedback error={preferenceError()} onRetry={() => { void loadPreferences(); }} /></View>

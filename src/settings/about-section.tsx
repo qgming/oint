@@ -1,8 +1,9 @@
-import { appInfo, cleanup, Image, openUrl, Scroll, signal, Text, View } from "nsh";
-import { Button, Dialog, TextView } from "nsh/base";
+import { appInfo, cleanup, computed, Image, openUrl, Scroll, signal, Text, View } from "nsh";
+import { Button, Dialog, Progress, TextView } from "nsh/base";
 import logo from "../../assets/branding/oint.png";
 import { Icon } from "../design/icons";
 import { CARD_BUTTON, ICON_BUTTON, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON } from "../design/controls";
+import { motionClass, spinnerClass } from "../design/motion";
 import { downloadPercentage, downloadStatusText } from "./update-progress";
 import { createUpdateController, type UpdateController } from "./update-controller";
 import { t } from "../i18n";
@@ -65,7 +66,10 @@ export function AboutSection(props: AboutSectionProps) {
       default: return "";
     }
   };
-  const progressValue = () => downloadPercentage(downloadProgress());
+  const progressValue = computed(() => downloadPercentage(downloadProgress()));
+  const progressIndicatorClass = computed(() => progressValue() === undefined
+    ? "h-full w-[35%] self-center rounded-full bg-primary/70 " + motionClass("animate-pulse")
+    : "h-full rounded-full bg-primary");
 
   return <View class="gap-3">
     <View testID="settings-update-card" class="flex-row items-center gap-4 rounded-xl border border-border bg-panel-surface p-4">
@@ -73,16 +77,19 @@ export function AboutSection(props: AboutSectionProps) {
       <View class="min-w-0 flex-1 gap-1">
         <Text class="text-base font-semibold">Oint</Text>
         {update() && updateStatus() !== "downloading" && updateStatus() !== "installing" ? <View testID="settings-app-version" class="self-start"><Button testID="settings-update-version" class="text-left text-xs text-link hover:underline" accessibilityHint={t("settings.update.notesHint")} onPress={() => notesOpen.set(true)}>{versionText()}</Button></View>
-          : updateStatus() === "downloading" ? <View testID="settings-update-progress" role="progressbar" accessibilityLabel={t("settings.update.progress")} accessibilityValue={{ min: 0, max: 100, now: progressValue(), text: progressValue() ? `${progressValue()}%` : t("settings.update.downloadingShort") }} class="h-2 w-full max-w-64 overflow-hidden rounded-full bg-muted">
-            <View class="h-full rounded-full bg-primary" style={progressValue() ? { width: `${progressValue()}%` } : { width: "35%" }} />
-          </View>
+          : updateStatus() === "downloading" ? <Progress testID="settings-update-progress" accessibilityLabel={t("settings.update.progress")}
+            value={progressValue()} indeterminate={progressValue() === undefined} class="w-full max-w-64 flex-row items-center gap-2"
+            trackClass="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-muted" indicatorClass={progressIndicatorClass()}
+            children={<Text testID="settings-update-progress-value" class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+              {progressValue() === undefined ? t("settings.update.downloadingShort") : String(progressValue()) + "%"}
+            </Text>} />
             : <Text testID="settings-app-version" class="text-xs text-muted-foreground">{versionText()}</Text>}
         {!!statusText() && <Text testID="settings-update-status" accessibilityLiveRegion="polite" class="text-[11px] leading-4 text-muted-foreground">{statusText()}</Text>}
         {!!updateError() && <Text role="alert" testID="settings-update-error" class="text-[11px] leading-4 text-destructive">{updateError()}</Text>}
       </View>
       {updateStatus() === "downloading" && <Button testID="settings-update-cancel" class={QUIET_BUTTON + " shrink-0"} onPress={updater.cancel}>{t("settings.update.cancel")}</Button>}
-      <Button testID="settings-update-action" class={(update() ? PRIMARY_BUTTON : OUTLINE_BUTTON) + " shrink-0 flex-row gap-2"} disabled={updater.busy() || (updateStatus() === "readyOnQuit" && !updater.canRestart())} onPress={() => { if (updateStatus() === "readyOnQuit") void updater.restart(); else if (update()) void updater.download(); else void updater.check(); }}>
-        <View testID="settings-update-action-icon"><Icon name={updater.busy() ? "loader" : updateStatus() === "readyOnQuit" ? "refresh" : update() ? "download" : "refresh"} size={14} class={updater.busy() ? "animate-spin motion-reduce:animate-none" : ""} /></View>
+      <Button testID="settings-update-action" class={(update() ? PRIMARY_BUTTON : OUTLINE_BUTTON) + " shrink-0 flex-row gap-2"} busy={updater.busy()} disabled={updater.busy() || (updateStatus() === "readyOnQuit" && !updater.canRestart())} onPress={() => { if (updateStatus() === "readyOnQuit") void updater.restart(); else if (update()) void updater.download(); else void updater.check(); }}>
+        <View testID="settings-update-action-icon"><Icon name={updater.busy() ? "loader" : updateStatus() === "readyOnQuit" ? "refresh" : update() ? "download" : "refresh"} size={14} class={updater.busy() ? spinnerClass() : ""} /></View>
         <Text testID="settings-update-action-label">{actionText()}</Text>
       </Button>
     </View>

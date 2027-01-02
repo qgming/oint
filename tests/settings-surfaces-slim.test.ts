@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { createProjectAndSession, fakeWorkbench } from "./workbench";
+import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -54,6 +54,39 @@ test("settings tabs mount lazily on first activation and keep visited tab state 
   await app.waitFor("id:settings-archive-search");
   await app.press("id:settings-tab-skills");
   expect(app.texts("id:skills-status").join("")).toContain("已停用 grilling");
+});
+
+test("motion preference defaults off and persists each of its three choices", async () => {
+  const key = "oint:ui-preference:v1:reduceMotion";
+  const { app, model } = await openApp();
+  await app.waitFor("id:empty-state");
+  await app.press("id:navigation-settings");
+  await app.waitFor("id:settings-dialog");
+  await app.waitUntil(() => app.accessibility("id:settings-reduce-motion")?.disabled === false);
+  expect(app.texts("id:settings-reduce-motion")).toContain("关闭");
+  expect(model.storage.get(key)).toBeUndefined();
+
+  await app.press("id:settings-reduce-motion");
+  await app.keyboard.press("home");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts("id:settings-reduce-motion").includes("跟随系统"));
+  expect(model.storage.get(key)).toBe("system");
+  await app.press("id:settings-reduce-motion");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts("id:settings-reduce-motion").includes("开启"));
+  expect(model.storage.get(key)).toBe("on");
+  await app.press("id:settings-reduce-motion");
+  await app.keyboard.press("home");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts("id:settings-reduce-motion").includes("关闭"));
+  expect(model.storage.get(key)).toBe("off");
+  await app.press("id:settings-window-close");
+  await app.press("id:navigation-settings");
+  await app.waitUntil(() => app.accessibility("id:settings-reduce-motion")?.disabled === false);
+  expect(app.texts("id:settings-reduce-motion")).toContain("关闭");
 });
 
 test("expanded folder ignores superseded directory reads after collapse and re-expansion", async () => {

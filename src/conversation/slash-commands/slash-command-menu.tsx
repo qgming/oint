@@ -5,6 +5,7 @@ import { FOCUS } from "../../design/controls";
 import { AgentIcon, Icon } from "../../design/icons";
 import type { useSlashCommands } from "./use-slash-commands";
 import { Hint } from "../../design/hint";
+import { spinnerClass } from "../../design/motion";
 import { t } from "../../i18n";
 
 interface SlashCommandMenuProps {
@@ -28,7 +29,7 @@ export function SlashCommandMenu(props: SlashCommandMenuProps) {
         <Text class="min-w-0 flex-1 text-xs font-medium">{t("conversation.slash.title", { backend: backendLabel(props.backend) })}</Text>
         <Button testID="slash-command-refresh" class={`h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-hover disabled:opacity-40 ${FOCUS}`}
           accessibilityLabel={t("conversation.slash.refreshLabel")} tooltip={<Hint text={t("conversation.slash.refreshHint")} />} disabled={props.picker.pending()} onPress={() => { void props.picker.refresh(); }}>
-          <Icon name="refresh" size={13} class={props.picker.pending() ? "animate-spin motion-reduce:animate-none" : ""} />
+          <Icon name="refresh" size={13} class={props.picker.pending() ? spinnerClass() : ""} />
         </Button>
         <Button testID="slash-command-close" class={`h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-hover ${FOCUS}`}
           accessibilityLabel={t("conversation.slash.closeLabel")} tooltip={<Hint text={t("conversation.slash.closeHint")} />} onPress={props.onDismiss}>

@@ -1,8 +1,9 @@
 import { Text, View, type JSX } from "nsh";
 import { Button, Collapsible } from "nsh/base";
 import { FOCUS } from "../../design/controls";
+import { interactionMotion } from "../../design/motion";
 import { Icon, type IconName } from "../../design/icons";
-import { chevronStyle, COLLAPSIBLE_SPRING } from "../../design/motion";
+import { chevronStyle, collapsibleSpring } from "../../design/motion";
 import { Hint } from "../../design/hint";
 import { t } from "../../i18n";
 
@@ -125,7 +126,7 @@ export function TraceCollapsible(props: {
     <Collapsible
       open={props.inline || props.open}
       reveal={!props.inline}
-      revealSpring={COLLAPSIBLE_SPRING}
+      revealSpring={collapsibleSpring()}
       class="w-full min-w-0"
       content={<View testID={props.contentTestID} class={contentWrapClass()}>{props.children}</View>}
     >
@@ -136,7 +137,7 @@ export function TraceCollapsible(props: {
             accessibilityLabel={props.accessibilityLabel}
             accessibilityDescription={props.accessibilityDescription}
             accessibilityState={{ expanded: props.open }}
-            class={`group max-w-full min-w-0 shrink flex-row items-center gap-1 rounded-md text-left transition-colors ${triggerTone()} ${FOCUS}`}
+            class={`group max-w-full min-w-0 shrink flex-row items-center gap-1 rounded-md text-left ${interactionMotion()} ${triggerTone()} ${FOCUS}`}
             onPress={props.onToggle}
           >
             <View class="min-w-0 shrink flex-row items-center gap-2">
@@ -189,7 +190,7 @@ export function SubagentTrace(props: {
       trailing={
         props.onInspect ? (
           <Button
-            class={`h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-hover hover:text-foreground ${FOCUS}`}
+            class={`h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground ${interactionMotion()} hover:bg-hover hover:text-foreground ${FOCUS}`}
             accessibilityLabel={props.inspectLabel ?? t("timeline.viewExecution", { title: props.title })}
             tooltip={<Hint text={props.inspectLabel ?? t("timeline.viewExecution", { title: props.title })} />}
             onPress={props.onInspect}

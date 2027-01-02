@@ -4,6 +4,7 @@ import { FOCUS, PRIMARY_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
 import { Icon, type IconName } from "../design/icons";
 import { resolveBlobImageSource } from "../design/image-urls";
+import { dialogMotion, spinnerClass } from "../design/motion";
 import { t, type TranslationKey } from "../i18n";
 import { addDrawingBoardAttachment, closeDrawingBoard, drawingBoardOpen, drawingBoardSession, type DrawingSession } from "./drawing-board-state";
 
@@ -65,7 +66,7 @@ export function DrawingBoard() {
   return (
     <Dialog testID="drawing-board-dialog" backdropTestID="drawing-board-backdrop" open={drawingBoardOpen()}
       accessibilityLabel={t(drawingBoardSession()?.image ? "conversation.composer.drawingEditTitle" : "conversation.composer.drawingTitle")}
-      animation="fade" closeOnEscape={!exporting()} closeOnBackdropPress={false}
+      animation={dialogMotion()} closeOnEscape={!exporting()} closeOnBackdropPress={false}
       onOpenChange={({ open }) => { if (!open) close(); }} backdropStyle={{ backgroundColor: "rgba(8, 12, 18, 0.84)" }}
       class="h-full w-full items-center justify-center bg-background text-foreground">
       <Each of={drawingBoardSession() ? [drawingBoardSession()!] : []} key={(session) => session.id}>
@@ -237,7 +238,7 @@ function DrawingBoardContent(props: { session: DrawingSession; exporting: boolea
             disabled={props.exporting || drawing() || !hasDrawing()} accessibilityLabel={t("conversation.composer.drawingClear")} tooltip={<Hint text={t("conversation.composer.drawingClear")} />} onPress={clear}><Icon name="trash" size={15} /></Button>
         </View>
         <Button testID="drawing-add-attachment" class={PRIMARY_BUTTON + " h-9 min-h-9 flex-row gap-2 rounded-lg px-4"} disabled={props.exporting || drawing() || loading() || imageUnavailable() || (!hasDrawing() && !image) || logical().width <= 0 || logical().height <= 0} onPress={() => { void exportPng(); }}>
-          <Icon name={props.exporting ? "loader" : "image"} size={15} class={props.exporting ? "animate-spin motion-reduce:animate-none" : ""} />
+          <Icon name={props.exporting ? "loader" : "image"} size={15} class={props.exporting ? spinnerClass() : ""} />
           <Text>{t(props.exporting ? "conversation.composer.drawingAdding" : "conversation.composer.drawingAdd")}</Text>
         </Button>
       </View>

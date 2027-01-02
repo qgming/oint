@@ -5,6 +5,7 @@ import { openDrawingBoard, registerDrawingAttachmentTarget } from "./drawing-boa
 import type { PasteEvent } from "nsh";
 import { FOCUS } from "../design/controls";
 import { Icon } from "../design/icons";
+import { interactionMotion, spinnerClass } from "../design/motion";
 import { ModePicker } from "./mode-picker";
 import { ModelPicker } from "./model-picker/model-picker";
 import { PermissionPicker } from "./permission-picker";
@@ -54,8 +55,8 @@ export interface ConversationComposerProps {
   onConfigure(backend: string, model: string, permission: string, reasoningEffort?: string, sessionMode?: string): Promise<boolean>;
 }
 
-const QUEUE_ACTION = `h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-hover hover:text-foreground disabled:opacity-40 ${FOCUS}`;
-const COMPOSER_ACTION = "h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors " + FOCUS;
+const queueAction = () => `h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground disabled:opacity-40 ${interactionMotion()} ${FOCUS}`;
+const COMPOSER_ACTION = "h-9 w-9 shrink-0 items-center justify-center rounded-xl " + FOCUS;
 const COMPOSER_ICON_BUTTON = COMPOSER_ACTION + " bg-muted-surface text-foreground hover:bg-hover disabled:opacity-40";
 const COMPOSER_SEND_BUTTON = COMPOSER_ACTION + " bg-primary-fill text-primary-foreground hover:opacity-90 disabled:bg-muted-surface disabled:text-muted-foreground";
 
@@ -145,7 +146,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
               <Text class="text-[11px] text-warning">{t("conversation.composer.paused")}</Text>
               <Button
                 testID="resume-queued-messages"
-                class={`h-7 flex-row items-center gap-1.5 rounded-md px-2 text-xs text-foreground transition-colors hover:bg-hover disabled:opacity-40 ${FOCUS}`}
+                class={`h-7 flex-row items-center gap-1.5 rounded-md px-2 text-xs text-foreground hover:bg-hover disabled:opacity-40 ${interactionMotion()} ${FOCUS}`}
                 accessibilityLabel={t("conversation.composer.resumeLabel")}
                 tooltip={<Hint text={t("conversation.composer.resumeLabel")} />}
                 disabled={props.sending || props.session.archived}
@@ -171,7 +172,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                   {!!message().attachments?.length && <AttachmentCards attachments={message().attachments!} testID={`queued-attachments-${message().id}`} size={56} />}
                   <View class="min-w-0 flex-row items-center gap-2.5">
                     {message().status === "sending" && (
-                      <Icon name="loader" size={13} class="animate-spin text-muted-foreground motion-reduce:animate-none" />
+                      <Icon name="loader" size={13} class={"text-muted-foreground " + spinnerClass()} />
                     )}
                     {message().status === "failed" && (
                       <Icon name="circleAlert" size={13} class="text-destructive" />
@@ -183,7 +184,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       {message().status === "queued" && (
                         <Button
                           testID={"send-queued-now-" + message().id}
-                          class={QUEUE_ACTION + " text-primary hover:bg-primary/10"}
+                          class={queueAction() + " text-primary hover:bg-primary/10"}
                           accessibilityLabel={t("conversation.composer.sendNowLabel")}
                           tooltip={<Hint text={t("conversation.composer.sendNowHint")} />}
                           disabled={props.sending || props.session.archived}
@@ -195,7 +196,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                       {message().status === "failed" && (
                         <Button
                           testID={"retry-queued-" + message().id}
-                          class={QUEUE_ACTION}
+                          class={queueAction()}
                           accessibilityLabel={t("conversation.composer.retryLabel")}
                           tooltip={<Hint text={t("conversation.composer.retryHint")} />}
                           disabled={props.sending || props.session.archived}
@@ -205,7 +206,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                         </Button>
                       )}
                       <Button
-                        class={QUEUE_ACTION}
+                        class={queueAction()}
                         accessibilityLabel={t("conversation.composer.editLabel")}
                         tooltip={<Hint text={t("conversation.composer.editLabel")} />}
                         disabled={message().status === "sending" || props.session.archived}
@@ -214,7 +215,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                         <Icon name="pencil" size={13} />
                       </Button>
                       <Button
-                        class={`${QUEUE_ACTION} hover:text-destructive`}
+                        class={queueAction() + " hover:text-destructive"}
                         accessibilityLabel={t("conversation.composer.deleteLabel")}
                         tooltip={<Hint text={t("conversation.composer.deleteLabel")} />}
                         disabled={message().status === "sending" || props.session.archived}
@@ -275,12 +276,12 @@ export function ConversationComposer(props: ConversationComposerProps) {
             trigger={
               <Button
                 testID={props.compact ? "side-session-attach" : "composer-attach"}
-                class={COMPOSER_ICON_BUTTON}
+                class={COMPOSER_ICON_BUTTON + " " + interactionMotion()}
                 disabled={sendDisabled()}
                 accessibilityLabel={t("conversation.composer.attachLabel")}
                 tooltip={<Hint text={props.pickingAttachments ? t("conversation.composer.attaching") : t("conversation.composer.attachLabel")} />}
               >
-                <Icon name={props.pickingAttachments ? "loader" : "plus"} size={16} class={props.pickingAttachments ? "animate-spin motion-reduce:animate-none" : ""} />
+                <Icon name={props.pickingAttachments ? "loader" : "plus"} size={16} class={props.pickingAttachments ? spinnerClass() : ""} />
               </Button>
             }
             items={attachActions()}
@@ -326,14 +327,14 @@ export function ConversationComposer(props: ConversationComposerProps) {
           <If when={showStop()} else={<If when={props.active} else={
             <Button
               testID={props.compact ? "side-session-send" : "send-message"}
-              class={COMPOSER_SEND_BUTTON}
+              class={COMPOSER_SEND_BUTTON + " " + interactionMotion()}
               disabled={sendDisabled() || !hasContent()}
               accessibilityLabel={t("conversation.composer.sendLabel")}
               tooltip={<Hint text={t("conversation.composer.sendHint")} />}
               onPress={props.onSend}
             >
               {props.sending ? (
-                <Icon name="loader" size={15} class="animate-spin motion-reduce:animate-none" />
+                <Icon name="loader" size={15} class={spinnerClass()} />
               ) : (
                 <Icon name="arrowUp" size={16} />
               )}
@@ -341,7 +342,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           }>
             <Button
               testID={props.compact ? "side-session-queue" : "queue-message"}
-              class={COMPOSER_SEND_BUTTON}
+              class={COMPOSER_SEND_BUTTON + " " + interactionMotion()}
               disabled={sendDisabled() || !hasContent()}
               accessibilityLabel={t("conversation.composer.queueLabel")}
               tooltip={<Hint text={t("conversation.composer.queueHint")} />}
@@ -352,7 +353,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
           </If>}>
             <Button
               testID={props.compact ? "side-session-cancel" : "cancel-turn"}
-              class={COMPOSER_ICON_BUTTON}
+              class={COMPOSER_ICON_BUTTON + " " + interactionMotion()}
               disabled={props.sending}
               accessibilityLabel={t("conversation.composer.stopLabel")}
               tooltip={<Hint text={t("conversation.composer.stopLabel")} />}

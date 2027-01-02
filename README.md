@@ -9,7 +9,7 @@
 连接本机 CLI，统一管理项目、对话、工具与子智能体。
 
 <p>
-  <img alt="Version 1.3.5" src="https://img.shields.io/badge/version-1.3.5-171717?style=flat-square" />
+  <img alt="Version 1.3.6" src="https://img.shields.io/badge/version-1.3.6-171717?style=flat-square" />
   <img alt="NSH" src="https://img.shields.io/badge/Native%20Shell-NSH-171717?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-native-CE412B?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" />
@@ -202,8 +202,8 @@ ext/oint-workbench                Rust 工作台、状态、权限与执行编�
 将要发布的代码提交并推送到 GitHub 后，推送一个新的 SemVer Tag：
 
 ```powershell
-git tag -a v1.3.5 -m "Oint 1.3.5"
-git push origin v1.3.5
+git tag -a v1.3.6 -m "Oint 1.3.6"
+git push origin v1.3.6
 ```
 
 `.github/workflows/release.yml` 在 Windows runner 上固定使用 Rust 1.100.0 与 NSH 0.12.0，通过发布准备与打包脚本回归后构建 Windows x64 应用并创建 GitHub Release；完整 Rust 与 NSH 检查由发布前验证和独立 CI 负责：

@@ -66,10 +66,34 @@ test("file tree virtualizes distant rows and opens only the keyboard-activated l
   await app.waitFor("id:inspector-file-src");
   await app.keyboard.press("right");
   expect(model.fileReads).toBe(0);
-  await app.keyboard.press("enter");
+  await app.press("id:inspector-file-src/file-0.ts");
   await app.waitFor("text:fixture file: src/file-0.ts");
   expect(model.fileReads).toBe(1);
   expect(reads).toEqual(["project-1:", "project-1:src"]);
+});
+
+test("returning from a deep file preview restores its selected tree row and scroll position", async () => {
+  const lastFile = "src/lib/nested/file-149.ts";
+  const { app, reads } = await openTree(async (path) => ({
+    path, truncated: false,
+    entries: !path ? [entry("src", true)]
+      : path === "src" ? [entry("src/lib", true)]
+        : path === "src/lib" ? [entry("src/lib/nested", true)]
+          : Array.from({ length: 150 }, (_, index) => entry(`src/lib/nested/file-${index}.ts`)),
+  }));
+  await app.press("id:inspector-file-src");
+  await app.press("id:inspector-file-src/lib");
+  await app.press("id:inspector-file-src/lib/nested");
+  await app.waitFor("id:inspector-file-src/lib/nested/file-0.ts");
+  await app.keyboard.press("end");
+  await app.waitFor(`id:inspector-file-${lastFile}`);
+  await app.waitUntil(() => app.accessibility("role:treeitem[file-149.ts]")?.selected === true);
+  await app.keyboard.press("enter");
+  await app.waitFor(`text:fixture file: ${lastFile}`);
+  await app.press("id:inspector-preview-back");
+  await app.waitFor(`id:inspector-file-${lastFile}`);
+  await app.waitUntil(() => app.accessibility("role:treeitem[file-149.ts]")?.selected === true);
+  expect(reads).toEqual(["project-1:", "project-1:src", "project-1:src/lib", "project-1:src/lib/nested"]);
 });
 
 test("right during a lazy folder read can enter its children as soon as they arrive", async () => {

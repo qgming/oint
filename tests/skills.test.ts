@@ -59,6 +59,8 @@ test("skill details render asynchronously with a compact directory tree and form
   expect(app.shows("text:# Release checklist")).toBe(false);
   expect(app.shows("id:skill-directory-references")).toBe(true);
   expect(app.shows("id:skill-file-references-guide-md")).toBe(true);
+  expect(app.accessibility("id:skill-file-tree")?.role).toBe("tree");
+  expect(app.accessibility("role:treeitem[guide.md]")?.level).toBe(2);
   await app.press("id:skill-directory-references");
   expect(app.shows("id:skill-file-references-guide-md")).toBe(false);
   await app.press("id:skill-directory-references");
@@ -70,9 +72,25 @@ test("skill details render asynchronously with a compact directory tree and form
   await app.press("id:skill-file-scripts-check-ts");
   await app.waitFor("id:skill-document-text");
   expect(app.texts("id:skill-document-text").join("")).toContain("# scripts/check.ts");
+  expect(app.shows("id:skill-edit")).toBe(false);
   await app.press("id:skill-file-SKILL-md");
   await app.waitFor("text:Release checklist");
   expect(app.shows("id:skill-edit")).toBe(true);
+});
+
+test("skill tree keyboard selection reveals files without reading them until activation", async () => {
+  const { app, model } = await openSkillDetails({ width: 720 });
+  await app.waitFor("id:skill-file-tree");
+  expect(app.accessibility("id:skill-file-tree")?.role).toBe("tree");
+  await app.press("id:skill-file-SKILL-md");
+  await app.keyboard.press("end");
+  expect(app.accessibility("role:treeitem[check.ts]")?.selected).toBe(true);
+  expect(model.skillReads).toEqual([{ id: "skill-3", path: "SKILL.md" }]);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => model.skillReads.some((read) => read.path === "scripts/check.ts"));
+  expect(app.texts("id:skill-current-file")).toEqual(["scripts/check.ts"]);
+  expect(app.shows("id:skill-document-text")).toBe(true);
+  expect(app.accessibility("role:treeitem[check.ts]")?.selected).toBe(true);
 });
 
 test("user skill edits can be cancelled or saved, and deletion closes its detail page", async () => {
@@ -83,7 +101,8 @@ test("user skill edits can be cancelled or saved, and deletion closes its detail
   await app.waitFor("id:skill-editor");
   await app.clear("id:skill-content");
   await app.type("id:skill-content", "This draft should be cancelled.");
-  expect(app.enabled("id:skill-file-references-guide-md")).toBe(false);
+  await app.press("id:skill-file-references-guide-md");
+  expect(app.texts("id:skill-current-file")).toEqual(["SKILL.md"]);
   await app.press("id:skill-cancel-edit");
   expect(model.skillMutations).not.toContain("update");
   expect(model.skillBodies.get("skill-3")).toBe(original);
@@ -101,6 +120,41 @@ test("user skill edits can be cancelled or saved, and deletion closes its detail
   await app.waitFor("id:skill-fixture-closed");
   expect(model.skillMutations).toContain("delete");
   expect(model.skills.some((skill) => skill.id === "skill-3")).toBe(false);
+});
+
+test("skill deletion stays locked through writes and remains open with retry after failure", async () => {
+  const fake = fakeWorkbench();
+  seedUserSkill(fake.model);
+  const originalDelete = fake.modules["oint-workbench"]["Workbench.deleteSkill"];
+  let writes = 0;
+  let finish!: (value: boolean) => void;
+  fake.modules["oint-workbench"]["Workbench.deleteSkill"] = async (id: string) => {
+    writes += 1;
+    if (writes === 1) throw new Error("delete failed");
+    return new Promise<boolean>((resolve) => { finish = resolve; }).then(() => originalDelete(id));
+  };
+  const app = await open("./fixtures/skill-details.tsx", {
+    width: 1080, height: 740, platform: "windows", modules: fake.modules,
+  });
+  await app.waitFor("id:skill-delete");
+  await app.press("id:skill-delete");
+  await app.press("id:skill-delete-confirm");
+  await app.waitFor("id:skill-delete-dialog-error");
+  expect(app.shows("id:skill-delete-dialog")).toBe(true);
+  expect(app.enabled("id:skill-delete-confirm")).toBe(true);
+  expect(app.texts()).toContain("delete failed");
+
+  await app.press("id:skill-delete-confirm");
+  await app.waitUntil(() => writes === 2);
+  expect(app.shows("id:skill-delete-dialog")).toBe(true);
+  expect(app.enabled("id:skill-delete-confirm")).toBe(false);
+  expect(app.enabled("id:skill-delete-cancel")).toBe(false);
+  await app.keyboard.press("escape");
+  expect(app.shows("id:skill-delete-dialog")).toBe(true);
+  expect(writes).toBe(2);
+  finish(true);
+  await app.waitFor("id:skill-fixture-closed");
+  expect(fake.model.skillMutations).toContain("delete");
 });
 
 test("closing or switching a skill with unsaved edits asks before discarding the draft", async () => {

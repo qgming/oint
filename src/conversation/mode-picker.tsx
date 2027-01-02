@@ -2,6 +2,7 @@ import { Text, View } from "nsh";
 import { Select } from "nsh/base";
 import { SESSION_MODES, sessionModeDescription, sessionModeIcon, sessionModeLabel } from "../configuration";
 import { Hint } from "../design/hint";
+import { interactionMotion } from "../design/motion";
 import { Icon } from "../design/icons";
 import { t } from "../i18n";
 
@@ -32,7 +33,7 @@ export function ModePicker(props: ModePickerProps) {
         trigger={
           <View
             class={
-              "h-7 shrink-0 flex-row items-center gap-1.5 rounded-md px-2 text-xs transition-colors hover:bg-hover focus-visible:bg-hover " +
+              "h-7 shrink-0 flex-row items-center gap-1.5 rounded-md px-2 text-xs " + interactionMotion() + " hover:bg-hover focus-visible:bg-hover " +
               (persistent() ? "bg-primary/10 text-primary hover:bg-primary/15" : "text-muted-foreground hover:text-foreground")
             }
           >

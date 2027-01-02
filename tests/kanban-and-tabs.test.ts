@@ -89,7 +89,7 @@ test("default workspace distinguishes hover and selection in light and dark mode
     expect(app.viewStyle("id:inspector-panel")?.backgroundColor).toBe(colors.sidebar + "ff");
     expect(app.viewStyle("id:inspector-surface")?.backgroundColor).toBe(colors.background + "ff");
     expect(workspaceStrip?.backgroundColor).toBeFalsy();
-    expect(inspectorStrip?.backgroundColor).toBeFalsy();
+    expect(inspectorStrip?.backgroundColor).toBe(colors.sidebar + "ff");
     expect(workspaceStrip?.borderWidths).toBeFalsy();
     expect(inspectorStrip?.borderWidths).toBeFalsy();
 
@@ -134,7 +134,7 @@ test("workspace and inspector keep a single matching gutter at the shared edge",
     panels.x + panels.width - inspector.x - inspector.width,
   ];
   expect(gutters.every((gutter) => Math.abs(gutter - 5) <= 1)).toBe(true);
-  expect(Math.abs(firstTab.x - workspace.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs((firstTab.x - workspace.x) - 8)).toBeLessThanOrEqual(1);
   expect(Math.abs((workspace.y - firstTab.y - firstTab.height) - (firstTab.y - tabs.y))).toBeLessThanOrEqual(1);
 });
 

@@ -14,7 +14,7 @@ import { ConversationMessageRow } from "../conversation/message-row";
 import { FOCUS, QUIET_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
 import { Icon } from "../design/icons";
-import { chevronStyle, COLLAPSIBLE_SPRING, scrollerButtonStyle } from "../design/motion";
+import { chevronStyle, collapsibleSpring, scrollerButtonStyle } from "../design/motion";
 import { t } from "../i18n";
 import { agentDetailMessages } from "../inspector/agents-surface";
 import { reuseRows } from "../records";
@@ -451,7 +451,7 @@ export function ManagedAgentDetailTab(props: {
               <Collapsible
                 open={expanded().has(entry().taskId)}
                 reveal
-                revealSpring={COLLAPSIBLE_SPRING}
+                revealSpring={collapsibleSpring()}
                 class="w-full"
                 content={<View class="gap-2 py-2"><Text class="text-xs leading-5">{entry().task}</Text><TextView testID={`agent-result-${entry().taskId}`} markdown={entry().result || text().resultEmpty} selectable class="text-xs leading-5 text-muted-foreground" /></View>}
               >

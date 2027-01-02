@@ -38,6 +38,39 @@ test("Unified Git surface loads on demand and toggles between grouped and flat d
   expect(model.patches).toEqual(["staged", "changes", "combined", "combined"]);
 });
 
+test("Git preview return restores the saved virtual-list viewport for its project and view mode", async () => {
+  const { app, model } = await openApp();
+  model.git.files = Array.from({ length: 80 }, (_, index) => ({
+    ...changed, path: `src/file-${index}.ts`, index: " ", worktree: "M",
+    changes: { added: 2, removed: 1, binary: false }, staged: { added: 0, removed: 0, binary: false },
+  }));
+  await createProjectAndSession(app);
+  await app.press("id:inspector-choose-git");
+  await app.waitFor("id:git-files");
+  await app.scroll("id:git-files", 1_200);
+  await app.waitFor("id:git-file-changes-src/file-30.ts");
+  const changesPosition = app.layout("id:git-file-changes-src/file-30.ts")!.y;
+  await app.press("id:git-file-changes-src/file-30.ts");
+  await app.waitFor("id:git-patch");
+  await app.press("id:git-back");
+  await app.waitFor("id:git-files");
+  await app.waitFor("id:git-file-changes-src/file-30.ts");
+  expect(Math.abs(app.layout("id:git-file-changes-src/file-30.ts")!.y - changesPosition) < 2).toBe(true);
+  await app.press("id:git-view-mode");
+  await app.waitFor("id:git-files");
+  await app.waitFor("id:git-file-combined-src/file-0.ts");
+  await app.scroll("id:git-files", 1_200);
+  await app.waitFor("id:git-file-combined-src/file-30.ts");
+  const combinedPosition = app.layout("id:git-file-combined-src/file-30.ts")!.y;
+  await app.press("id:git-file-combined-src/file-30.ts");
+  await app.waitFor("id:git-patch");
+  await app.press("id:git-back");
+  await app.waitFor("id:git-files");
+  await app.waitFor("id:git-file-combined-src/file-30.ts");
+  expect(Math.abs(app.layout("id:git-file-combined-src/file-30.ts")!.y - combinedPosition) < 2).toBe(true);
+  expect(model.patches).toEqual(["changes", "combined"]);
+});
+
 test("Git offers one-click repository initialization when the project is not a Git repository", async () => {
   const { app, model } = await openApp();
   await createProjectAndSession(app);

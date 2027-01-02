@@ -1,9 +1,10 @@
 import { expect, open, test } from "nsh/test";
+import { resolvesReducedMotion } from "../src/preferences";
 
 const viewport = { platform: "windows", width: 1400, height: 800, clock: {} } as const;
 
 test("reversing either drawer keeps its content and cancels the pending exit", async () => {
-  const app = await open("fixtures/panels.tsx", viewport);
+  const app = await open("fixtures/panels.tsx", { ...viewport, reducedMotion: false });
   const clock = app.clock!;
   const mainWidth = () => app.layout("id:main-content")!.width;
   const initial = mainWidth();
@@ -38,8 +39,32 @@ test("reversing either drawer keeps its content and cancels the pending exit", a
   expect(app.shows("id:inspector-content")).toBe(false);
 });
 
+test("app motion preference stops active transitions", async () => {
+  const app = await open("fixtures/panels.tsx", { ...viewport, reducedMotion: false });
+  const clock = app.clock!;
+  const mainWidth = () => app.layout("id:main-content")!.width;
+  clock.pause();
+
+  await app.press("id:toggle-sidebar");
+  await clock.runFor(40);
+  await app.press("id:set-motion-reduced");
+  await app.waitFor("text:on");
+  await app.press("id:toggle-sidebar");
+  const settled = mainWidth();
+  await clock.runFor(400);
+  expect(mainWidth()).toBe(settled);
+});
+
+test("motion mode resolves on/off overrides and system preference", () => {
+  expect(resolvesReducedMotion("off", true)).toBe(false);
+  expect(resolvesReducedMotion("on", false)).toBe(true);
+  expect(resolvesReducedMotion("system", true)).toBe(true);
+  expect(resolvesReducedMotion("system", false)).toBe(false);
+});
+
 test("reduced motion removes both splitters without advancing the clock", async () => {
-  const app = await open("fixtures/panels.tsx", { ...viewport, reducedMotion: true });
+  const app = await open("fixtures/panels.tsx", { ...viewport, reducedMotion: false });
+  await app.press("id:set-motion-reduced");
   app.clock!.pause();
   await app.press("id:toggle-sidebar");
   expect(app.count("role:splitter")).toBe(1);

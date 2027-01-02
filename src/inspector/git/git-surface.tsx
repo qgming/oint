@@ -1,4 +1,4 @@
-import { computed, linkedSignal, List, signal, Text, View } from "nsh";
+import { computed, effect, inputModality, linkedSignal, List, signal, Text, View, type ListRef, type ScrollEvent, type ViewRef } from "nsh";
 import { Button, Checkbox, DiffView, Input, type DiffStats, type DiffViewRef } from "nsh/base";
 import { IconButton, OUTLINE_BUTTON, PRIMARY_BUTTON, ROW } from "../../design/controls";
 import { Icon } from "../../design/icons";
@@ -8,6 +8,7 @@ import { createGitView } from "./controller";
 import { Hint } from "../../design/hint";
 import { t } from "../../i18n";
 import { InspectorEmptyState } from "../empty-state";
+import { spinnerClass } from "../../design/motion";
 
 function isMissingGitRepoError(error: string): boolean {
   const trimmed = error.trim();
@@ -44,6 +45,83 @@ export function GitSurface(props: { project?: Project | null; readOnly?: boolean
   const view = createGitView(() => props.project?.id ?? "", grouped, laidOut);
   const { selected, busy, initializing, summary, error, patch, rows, commitMessage, amend } = view;
   const split = signal(false);
+  type ListPosition = { index: number; offset: number };
+  type ListRestore = { key: string; position?: ListPosition; capture?: Promise<ListPosition | null>; generation: number };
+  const listPositions = new Map<string, ListPosition>();
+  const pendingPositions = new Map<string, Promise<ListPosition | null>>();
+  const latestPositionRead = new Map<string, number>();
+  const currentListKey = () => `${props.project?.id ?? ""}:${grouped() ? "grouped" : "flat"}`;
+  let listRef: ListRef | undefined;
+  let selectedListKey = "";
+  let selectedRowKey = "";
+  let focusListOnReturn = false;
+  let pendingFocusRowKey = "";
+  let restoreOnMount: ListRestore | undefined;
+  let positionProjectId = props.project?.id ?? "";
+  let positionGeneration = 0;
+  effect(() => {
+    const projectId = props.project?.id ?? "";
+    if (projectId === positionProjectId) return;
+    positionProjectId = projectId;
+    positionGeneration += 1;
+    listPositions.clear();
+    pendingPositions.clear();
+    latestPositionRead.clear();
+    selectedListKey = "";
+    selectedRowKey = "";
+    focusListOnReturn = false;
+    pendingFocusRowKey = "";
+    restoreOnMount = undefined;
+    listRef = undefined;
+  });
+  const attachList = (ref: ListRef) => {
+    listRef = ref;
+    const restore = restoreOnMount;
+    if (!restore || restore.key !== currentListKey()) return;
+    restoreOnMount = undefined;
+    void Promise.resolve(restore.position ?? restore.capture).then((position) => {
+      if (!position || restore.generation !== positionGeneration || listRef !== ref || selected() || restore.key !== currentListKey()) return;
+      ref.scrollToIndex({ index: position.index, viewOffset: -position.offset, animated: false });
+    });
+  };
+  const previewRow = (row: ReturnType<typeof rows>[number]) => {
+    const key = currentListKey();
+    selectedListKey = key;
+    selectedRowKey = `${row.mode}:${row.file.path}`;
+    focusListOnReturn = inputModality() === "keyboard";
+    const list = listRef;
+    const generation = positionGeneration;
+    if (list) {
+      const readId = (latestPositionRead.get(key) ?? 0) + 1;
+      latestPositionRead.set(key, readId);
+      const capture = list.measureScrollPosition().then((position) => {
+        if (!position || generation !== positionGeneration || latestPositionRead.get(key) !== readId || key !== currentListKey()) return null;
+        listPositions.set(key, position);
+        return position;
+      }).catch(() => null);
+      pendingPositions.set(key, capture);
+    }
+    void view.preview(row);
+  };
+  const backToList = () => {
+    const key = selectedListKey;
+    const position = key ? listPositions.get(key) : undefined;
+    const capture = key ? pendingPositions.get(key) : undefined;
+    restoreOnMount = position || capture ? { key, position, capture, generation: positionGeneration } : undefined;
+    pendingFocusRowKey = focusListOnReturn ? selectedRowKey : "";
+    view.back();
+  };
+  const captureListPosition = (_event: ScrollEvent) => {
+    const list = listRef;
+    if (!list || selected()) return;
+    const key = currentListKey();
+    const projectId = props.project?.id ?? "";
+    const readId = (latestPositionRead.get(key) ?? 0) + 1;
+    latestPositionRead.set(key, readId);
+    void list.measureScrollPosition().then((position) => {
+      if (position && latestPositionRead.get(key) === readId && positionProjectId === projectId && key === currentListKey() && !selected()) listPositions.set(key, position);
+    }).catch(() => {});
+  };
   const diffStats = linkedSignal<DiffStats | null>(() => {
     selected();
     patch();
@@ -88,7 +166,7 @@ export function GitSurface(props: { project?: Project | null; readOnly?: boolean
     <View class="min-h-10 min-w-0 flex-row items-center gap-1.5 border-b border-border px-2">
       {selected() ? (
         <>
-          <IconButton testID="git-back" icon="arrowLeft" label={t("inspector.git.back")} onPress={view.back} />
+          <IconButton testID="git-back" icon="arrowLeft" label={t("inspector.git.back")} onPress={backToList} />
           <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium" accessibilityLabel={caption()} tooltip={<Hint text={caption()} />}>{caption()}</Text>
           <Counts value={selected()?.stats} />
           {!notice() && <>
@@ -160,14 +238,20 @@ export function GitSurface(props: { project?: Project | null; readOnly?: boolean
               disabled={initializing()}
               onPress={() => { void view.initRepository(); }}
             >
-              <Icon name={initializing() ? "loader" : "git"} size={13} class={initializing() ? "animate-spin" : ""} />
+              <Icon name={initializing() ? "loader" : "git"} size={13} class={initializing() ? spinnerClass() : ""} />
               <Text class="text-xs">{initializing() ? t("inspector.git.initializingRepo") : t("inspector.git.initRepo")}</Text>
             </Button>
           )}
         </InspectorEmptyState>
       )
-      : <List testID="git-files" class="min-h-0 flex-1" contentClass="px-2 pb-4" each={rows()} keyExtractor={(item) => item.mode + ":" + item.file.path}>
+      : <List ref={attachList} onScroll={captureListPosition} scrollEventThrottle={80} testID="git-files" class="min-h-0 flex-1" contentClass="px-2 pb-4" each={rows()} keyExtractor={(item) => item.mode + ":" + item.file.path}>
         {(item) => {
+          const rowKey = () => `${item().mode}:${item().file.path}`;
+          const focusRow = (ref: ViewRef) => {
+            if (pendingFocusRowKey !== rowKey()) return;
+            pendingFocusRowKey = "";
+            queueMicrotask(() => ref.focus());
+          };
           const parts = () => splitPath(item().file.path);
           const showUnstageAll = () => !props.readOnly && grouped() && item().groupKind === "staged";
           const showStageAll = () => !props.readOnly && grouped() && (item().groupKind === "changes" || (item().groupKind === "untracked" && !hasChangesGroup()));
@@ -209,9 +293,9 @@ export function GitSurface(props: { project?: Project | null; readOnly?: boolean
                   {item().mode === "staged" ? <Icon name="check" size={11} /> : <Icon name="plus" size={10} />}
                 </View>
               </Button>}
-              <Button testID={"git-file-" + item().mode + "-" + item().file.path} class={ROW + " min-w-0 flex-1 gap-1.5"}
+              <Button ref={focusRow} testID={"git-file-" + item().mode + "-" + item().file.path} class={ROW + " min-w-0 flex-1 gap-1.5"}
                 tooltip={<Hint text={item().file.oldPath ? `${item().file.oldPath} → ${item().file.path}` : item().file.path} />}
-                onPress={() => { void view.preview(item()); }}>
+                onPress={() => previewRow(item())}>
                 <View class="min-w-0 flex-1 flex-row items-baseline gap-1.5">
                   <Text class="shrink-0 text-xs font-medium text-foreground">{parts().name}</Text>
                   {!!parts().dir && <Text class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">{parts().dir}</Text>}

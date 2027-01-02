@@ -4,7 +4,7 @@ import { visibleSessions } from "../src/navigation/navigation";
 import { createNavNoticeRegistry, createOwnedNoticeRegistry, navigationActivity, sessionIndicator } from "../src/navigation/notices";
 import { searchSessions } from "../src/navigation/session-search-modal";
 import type { Overview, Session } from "../src/workbench";
-import { createProjectAndSession, openApp } from "./workbench";
+import { createProjectAndSession, fakeWorkbench, openApp } from "./workbench";
 
 const main: Session = {
   id: "main", projectId: "project", title: "Matching title", backend: "fixture", model: "", reasoningEffort: "",
@@ -49,6 +49,52 @@ test("sidebar section and history group expansion state persist and restore", as
     projectsOpen: true,
     collapsedHistoryGroupIds: [],
   });
+});
+
+test("navigation row spacing is stable across reduced-motion and sidebar toggles", async () => {
+  const fake = fakeWorkbench();
+  const bridge = fake.modules["oint-workbench"];
+  const project = await bridge["Workbench.addProject"]("C:/fixture/project");
+  await bridge["Workbench.createSession"](project.id);
+  const latest = await bridge["Workbench.createSession"](project.id);
+  fake.model.storage.set("oint:ui-preference:v1:expandedProjects", JSON.stringify([project.id]));
+  fake.model.storage.set("oint:ui-preferences-migrated:v1", "1");
+  const app = await open("../App.tsx", { width: 1180, height: 780, platform: "windows", reducedMotion: false, modules: fake.modules });
+  const projectRow = "id:navigation-project-" + project.id;
+  const projectSession = "id:navigation-project-session-" + latest.id;
+  const historySession = "id:navigation-history-session-" + latest.id;
+  const motionSwitch = "id:settings-reduce-motion";
+  const spacing = () => {
+    const gap = (above: string, below: string) => {
+      const top = app.layout(above)!;
+      const bottom = app.layout(below)!;
+      return bottom.y - top.y - top.height;
+    };
+    return [gap("id:navigation-projects-toggle", projectRow), gap("id:navigation-history-today-toggle", historySession)];
+  };
+  await app.waitFor(projectSession);
+  await app.waitFor(historySession);
+  const expected = spacing();
+  await app.press("id:navigation-settings");
+  await app.waitUntil(() => app.accessibility(motionSwitch)?.disabled === false);
+  await app.press(motionSwitch);
+  await app.keyboard.press("up");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => fake.model.uiPreferences.get("reduceMotion") === "on");
+  await app.press("id:settings-window-close");
+  expect(spacing()).toEqual(expected);
+  await app.press("id:navigation-collapse");
+  await app.press("id:toggle-sidebar");
+  await app.waitFor(projectSession);
+  expect(spacing()).toEqual(expected);
+  await app.press("id:navigation-settings");
+  await app.waitUntil(() => app.accessibility(motionSwitch)?.disabled === false);
+  await app.press(motionSwitch);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => fake.model.uiPreferences.get("reduceMotion") === "off");
+  await app.press("id:settings-window-close");
+  expect(spacing()).toEqual(expected);
 });
 
 test("owned notices acknowledge only the visible bound chat and rearm on change", () => {
@@ -368,7 +414,7 @@ test("right-click menus close outside", async () => {
   await menuApp.rightClick("id:navigation-project-fixture-project");
   expect(menuApp.shows("id:project-browse")).toBe(true);
   await menuApp.press("id:close-context-menu-outside");
-  expect(menuApp.shows("id:project-browse")).toBe(false);
+  await menuApp.waitFor("id:project-browse", { state: "gone" });
 });
 
 test("session reminders share the loading slot and the update action sits beside settings", async () => {

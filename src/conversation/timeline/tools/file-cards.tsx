@@ -1,6 +1,7 @@
 import { cleanup, effect, Image, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { FOCUS } from "../../../design/controls";
+import { spinnerClass } from "../../../design/motion";
 import { Hint } from "../../../design/hint";
 import { Icon } from "../../../design/icons";
 import { openImageLightbox } from "../../../design/image-lightbox-state";
@@ -111,7 +112,7 @@ export function ToolImageCard(props: { src?: string; path?: string; projectId: s
         </View>
       ) : (
         <View class="flex-row items-center gap-2 rounded-[10px] border border-border bg-muted/30 px-3 py-2.5">
-          {loading() && <Icon name="loader" size={14} class="animate-spin text-muted-foreground" />}
+          {loading() && <Icon name="loader" size={14} class={`${spinnerClass()} text-muted-foreground`} />}
           <Text class="text-xs text-muted-foreground">{t("timeline.detail.imageLoading")}</Text>
         </View>
       )}

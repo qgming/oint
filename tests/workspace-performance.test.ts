@@ -101,8 +101,8 @@ test("archiving the selected ordinary conversation does not close the project bo
   await app.press("id:navigation-project-board");
   await app.waitFor("id:project-board-view-project-1");
   const row = "id:navigation-project-session-session-3";
-  await app.hover(row);
-  await app.press(`${row}-menu`);
+  await app.rightClick(row);
+  await app.waitFor(`${row}-archive`);
   await app.press(`${row}-archive`);
   await app.waitFor(row, { state: "gone" });
   expect(model.overview.sessions.find((session) => session.id === "session-3")?.archived).toBe(true);

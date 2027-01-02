@@ -1,6 +1,7 @@
 import { Scroll, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { FOCUS } from "../../../design/controls";
+import { interactionMotion, spinnerClass } from "../../../design/motion";
 import { Hint } from "../../../design/hint";
 import { Icon } from "../../../design/icons";
 import { locale, t } from "../../../i18n";
@@ -71,7 +72,7 @@ export function SearchCard(props: {
       {props.results.length > 0 ? (
         <Scroll class="max-h-80" contentClass="gap-1 p-1.5">
           {props.results.map((result, position) => (
-            <View class="min-w-0 gap-1 rounded-md border border-transparent px-2 py-1.5 transition-colors hover:border-border/50 hover:bg-hover">
+            <View class={`min-w-0 gap-1 rounded-md border border-transparent px-2 py-1.5 ${interactionMotion()} hover:border-border/50 hover:bg-hover`}>
               <View class="min-w-0 flex-row items-center gap-1.5">
                 <Text class="h-4 min-w-4 shrink-0 rounded bg-muted px-1 text-center text-[10px] leading-4 font-medium tabular-nums text-muted-foreground">
                   {position + 1}
@@ -108,7 +109,7 @@ export function SearchCard(props: {
         </Scroll>
       ) : (
         <View class="min-w-0 flex-row items-center gap-2 px-2.5 py-2.5">
-          {props.loading && <Icon name="loader" size={13} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
+          {props.loading && <Icon name="loader" size={13} class={`shrink-0 ${spinnerClass()} text-muted-foreground`} />}
           <Text class={`min-w-0 flex-1 text-xs leading-5 ${props.errorText ? "text-destructive" : "text-muted-foreground"}`}>
             {props.errorText || (props.loading ? t("timeline.detail.searching") : props.deferred ? t("timeline.detail.resultsDeferred") : t("timeline.detail.noResults"))}
           </Text>
@@ -179,7 +180,7 @@ export function FetchCard(props: {
         </Scroll>
       ) : (
         <View class="min-w-0 flex-row items-center gap-2 px-2.5 py-2">
-          {props.loading && <Icon name="loader" size={13} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />}
+          {props.loading && <Icon name="loader" size={13} class={`shrink-0 ${spinnerClass()} text-muted-foreground`} />}
           <Text class="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">
             {props.loading ? t("timeline.detail.readingPage") : props.fetch.deferred ? t("timeline.detail.pageDeferred") : t("timeline.detail.noContent")}
           </Text>
@@ -255,7 +256,7 @@ export function SearchDetails(props: {
                   return (
                     <View class="min-w-0 gap-0.5">
                       <Button
-                        class={`max-w-full min-w-0 self-start flex-row items-center gap-1.5 rounded text-left text-muted-foreground transition-colors hover:text-foreground ${FOCUS}`}
+                        class={`max-w-full min-w-0 self-start flex-row items-center gap-1.5 rounded text-left text-muted-foreground ${interactionMotion()} hover:text-foreground ${FOCUS}`}
                         onPress={() => props.onOpenUrl(result.url)}
                       >
                         <TraceIcon><Icon name="globe" size={14} /></TraceIcon>

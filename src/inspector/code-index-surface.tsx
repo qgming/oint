@@ -2,6 +2,7 @@ import { cleanup, resource, Scroll, signal, Text, View } from "nsh";
 import { Button, Progress } from "nsh/base";
 import { ICON_BUTTON, OUTLINE_BUTTON } from "../design/controls";
 import { Hint } from "../design/hint";
+import { spinnerClass } from "../design/motion";
 import { Icon } from "../design/icons";
 import { t } from "../i18n";
 import {
@@ -151,7 +152,7 @@ function ProjectIndex(props: { project: Project }) {
             class={`shrink-0 flex-row items-center gap-1 rounded px-1.5 py-0.5 ${pill().pill}`}
           >
             {isIndexing() ? (
-              <Icon name="loader" size={10} class="animate-spin" />
+              <Icon name="loader" size={10} class={spinnerClass()} />
             ) : (
               <View class={`h-1.5 w-1.5 rounded-full ${pill().dot}`} />
             )}
@@ -196,7 +197,7 @@ function ProjectIndex(props: { project: Project }) {
                   refresh.set(refresh() + 1);
                 }}
               >
-                <Icon name="refresh" size={12} class={loading() ? "animate-spin" : ""} />
+                <Icon name="refresh" size={12} class={loading() ? spinnerClass() : ""} />
               </Button>
               {hasIndex() && (
                 <Button

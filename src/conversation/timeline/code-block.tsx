@@ -1,6 +1,7 @@
-import { Clipboard, cleanup, Scroll, signal, Text, View } from "nsh";
+import { announce, Clipboard, cleanup, computed, linkedSignal, Scroll, Text, View, type ClipboardWrite } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { FOCUS } from "../../design/controls";
+import { motionClass } from "../../design/motion";
 import { Icon } from "../../design/icons";
 import type { ToolDiff } from "./tool-presentation";
 import { ConversationFileText } from "./markdown-view";
@@ -9,41 +10,68 @@ import { t } from "../../i18n";
 
 export function CopyButton(props: {
   value: string;
+  itemKey?: string;
   label?: string;
   copiedLabel?: string;
   size?: "xs" | "sm";
   class?: string;
   testID?: string;
 }) {
-  const copied = signal(false);
+  const target = computed(() => ({ key: props.itemKey ?? props.testID, value: props.value }), {
+    equals: (previous, next) => previous.key === next.key && previous.value === next.value,
+  });
+  const feedback = linkedSignal<ClipboardWrite | "rejected" | "pending" | null>(() => { target(); return null; });
+  let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  cleanup(() => { if (timer) clearTimeout(timer); });
-
-  const onCopy = () => {
-    if (!props.value) return;
-    void Clipboard.writeText(props.value).then(() => {
-      copied.set(true);
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = undefined;
-        copied.set(false);
-      }, 2000);
-    }).catch(() => {});
-  };
+  cleanup(() => {
+    generation += 1;
+    if (timer !== undefined) clearTimeout(timer);
+  });
 
   const buttonSize = props.size === "sm" ? "h-7 w-7 rounded-md" : "h-6 w-6 rounded-[5px]";
   const iconSize = props.size === "sm" ? 14 : 13;
-  const label = () => copied() ? (props.copiedLabel ?? t("timeline.copied")) : (props.label ?? t("timeline.copy"));
+  const label = () => {
+    switch (feedback()) {
+      case "written": return props.copiedLabel ?? t("timeline.copied");
+      case "pending": return t("timeline.copying");
+      case "requested": return t("timeline.copyRequested");
+      case "failed": return t("timeline.copyFailed");
+      case "rejected": return t("timeline.copyUnavailable");
+      default: return props.label ?? t("timeline.copy");
+    }
+  };
+  const failed = () => feedback() === "failed" || feedback() === "rejected";
+  const onCopy = async () => {
+    const snapshot = target();
+    if (!snapshot.value) return;
+    const current = ++generation;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    feedback.set("pending");
+    let result: ClipboardWrite | "rejected";
+    try { result = await Clipboard.writeText(snapshot.value); }
+    catch { result = "rejected"; }
+    if (current !== generation || target() !== snapshot) return;
+    feedback.set(result);
+    announce(label());
+    timer = setTimeout(() => {
+      if (current !== generation || target() !== snapshot) return;
+      timer = undefined;
+      feedback.set(null);
+    }, 2000);
+  };
 
   return (
     <Button
       testID={props.testID}
-      class={`${buttonSize} shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-hover hover:text-foreground ${FOCUS} ${props.class ?? ""}`}
+      class={`${buttonSize} shrink-0 items-center justify-center text-muted-foreground hover:bg-hover hover:text-foreground ${FOCUS} ${motionClass("transition-colors")} ${props.class ?? ""}`}
       accessibilityLabel={label()}
+      accessibilityState={{ busy: feedback() === "pending" }}
       tooltip={<Hint text={label()} />}
-      onPress={onCopy}
+      onPress={() => { void onCopy(); }}
     >
-      <Icon name={copied() ? "check" : "copy"} size={iconSize} />
+      <Icon name={feedback() === "written" ? "check" : feedback() === "pending" ? "loader" : feedback() === "requested" ? "details" : failed() ? "circleAlert" : "copy"} size={iconSize}
+        class={(failed() ? "text-destructive " : "") + (feedback() === "pending" ? motionClass("animate-spin") : "")} />
     </Button>
   );
 }
@@ -104,7 +132,7 @@ export function CodeBlock(props: {
           <CopyButton value={props.code} class="-my-1 -mr-1" />
         </View>
       ) : (
-        <View class="absolute top-1.5 right-1.5 z-10 rounded-[5px] border border-border/60 bg-background opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+        <View class={`absolute top-1.5 right-1.5 z-10 rounded-[5px] border border-border/60 bg-background pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 ${motionClass("transition-opacity")}`}>
           <CopyButton value={props.code} />
         </View>
       )}
@@ -137,7 +165,7 @@ export function DiffCodeBlock(props: { diff: ToolDiff; testID?: string }) {
           <Text class="text-[11px] font-medium tabular-nums text-success">+{props.diff.additions}</Text>
           <Text class="text-[11px] font-medium tabular-nums text-[#cf222e] dark:text-[#f85149]">−{props.diff.deletions}</Text>
         </View>
-        <CopyButton value={patch()} class="-my-1 -mr-1" />
+        <CopyButton value={patch()} itemKey={props.testID} class="-my-1 -mr-1" />
       </View>
       <Scroll class="max-h-96" contentClass="py-1">
         {props.diff.lines.map((line) => (

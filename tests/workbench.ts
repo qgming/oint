@@ -50,6 +50,7 @@ export function fakeWorkbench() {
   const savedPreferences = new Map<string, string>([["language", "zh-CN"]]);
   const storage = new Map<string, string>();
   const uiPreferences = new Map<string, string>();
+  const storageListeners = new Set<(change: { key: string | null; value: string | null }) => void>();
   const storedAttachments = new Map<string, Uint8Array>();
   const defaultBackends: Backend[] = [
     { id: "claude", label: "Claude", enabled: true, available: false, configuredPath: "", executablePath: "", status: "unavailable", error: "", defaultModel: "", defaultReasoningEffort: "", models: [], launchMode: "direct", magpieExecutable: "", detectedMagpiePath: "" },
@@ -112,6 +113,7 @@ export function fakeWorkbench() {
     preferences: savedPreferences,
     uiPreferences,
     storage,
+    storageListeners,
     preferenceWrites: [] as { key: string; value: string }[],
     preferenceWriteError: "",
     toolDefinitionRequests: [] as string[],
@@ -390,6 +392,11 @@ export function fakeWorkbench() {
       "Storage.setItem": async (key: string, value: string) => {
         storage.set(key, value);
         if (key.startsWith(UI_PREFERENCE_PREFIX)) uiPreferences.set(key.slice(UI_PREFERENCE_PREFIX.length), value);
+      },
+      "Storage.on": (_event: string, listener: (change: { key?: string | null; value?: string | null }) => void) => {
+        const wrapped = (change: { key: string | null; value: string | null }) => listener(change);
+        storageListeners.add(wrapped);
+        return () => { storageListeners.delete(wrapped); };
       },
     },
     "nsh/desktop": {

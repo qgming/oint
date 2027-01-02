@@ -6,6 +6,7 @@ import { Icon } from "./icons";
 import { closeImageLightbox, imageLightboxOpen, previewImage, type ImageSize, type PreviewImage } from "./image-lightbox-state";
 import { Hint } from "./hint";
 import { resolveBlobImageSource } from "./image-urls";
+import { dialogMotion, spinnerClass } from "./motion";
 import { t } from "../i18n";
 
 const ACTION = `h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-40 ${FOCUS}`;
@@ -18,7 +19,7 @@ export function ImageLightbox() {
       backdropTestID="image-lightbox-backdrop"
       open={imageLightboxOpen()}
       onOpenChange={({ open }) => { if (!open) closeImageLightbox(); }}
-      animation="fade"
+      animation={dialogMotion()}
       closeOnEscape
       closeOnBackdropPress
       accessibilityLabel={previewImage()?.label || t("design.imagePreview.label")}
@@ -123,7 +124,7 @@ function ImageLightboxContent(props: { image: PreviewImage }) {
           <Button testID="image-lightbox-copy-image" class={ACTION} disabled={copying()}
             accessibilityLabel={t(copied() ? "design.imagePreview.copied" : "design.imagePreview.copyImage")}
             tooltip={<Hint text={t(copied() ? "design.imagePreview.copied" : "design.imagePreview.copyImage")} />} onPress={() => { void copyImage(); }}>
-            <Icon name={copying() ? "loader" : copied() ? "check" : "copy"} size={16} class={copying() ? "animate-spin motion-reduce:animate-none" : ""} />
+            <Icon name={copying() ? "loader" : copied() ? "check" : "copy"} size={16} class={copying() ? spinnerClass() : ""} />
           </Button>
           {image.onOpenExternal && <Button testID="image-lightbox-open-external" class={ACTION} accessibilityLabel={t("design.imagePreview.openExternal")}
             tooltip={<Hint text={t("design.imagePreview.openExternal")} />} onPress={image.onOpenExternal}><Icon name="external" size={16} /></Button>}

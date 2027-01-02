@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { createPreferenceStore, UI_PREFERENCE_MIGRATION_KEY, UI_PREFERENCE_PREFIX } from "../src/preferences";
+import { createPreferenceStore, normalizeMotionPreference, parseMotionPreference, resolvesReducedMotion, UI_PREFERENCE_MIGRATION_KEY, UI_PREFERENCE_PREFIX } from "../src/preferences";
 
 function fixture(legacy: [string, string][] = []) {
   const storage = new Map<string, string>();
@@ -23,6 +23,7 @@ function fixture(legacy: [string, string][] = []) {
 test("migrates validated legacy UI preferences but leaves runtime settings in Rust", async () => {
   const value = fixture([
     ["appearance", "dark"],
+    ["reduceMotion", "true"],
     ["sidebarWidth", "260"],
     ["sidebarWidth", "broken"],
     ["builtinTool.oint_search", "false"],
@@ -32,8 +33,10 @@ test("migrates validated legacy UI preferences but leaves runtime settings in Ru
     { key: "builtinTool.oint_search", value: "false" },
   );
   expect(preferences).toContainEqual({ key: "appearance", value: "dark" });
+  expect(preferences).toContainEqual({ key: "reduceMotion", value: "on" });
   expect(preferences).toContainEqual({ key: "sidebarWidth", value: "260" });
   expect(value.storage.get(UI_PREFERENCE_PREFIX + "appearance")).toBe("dark");
+  expect(value.storage.get(UI_PREFERENCE_PREFIX + "reduceMotion")).toBe("on");
   expect(value.storage.get(UI_PREFERENCE_PREFIX + "sidebarWidth")).toBe("260");
   expect(value.storage.has(UI_PREFERENCE_PREFIX + "builtinTool.oint_search")).toBe(false);
   expect(value.storage.get(UI_PREFERENCE_MIGRATION_KEY)).toBe("1");
@@ -72,14 +75,38 @@ test("invalid UI values reject and failed migrations can retry", async () => {
   const value = fixture();
   await expect(value.store.write("sidebarWidth", "12")).rejects.toThrow("面板宽度超出范围");
   await expect(value.store.write("appearance", "unknown")).rejects.toThrow("外观设置无效");
+  await expect(value.store.write("reduceMotion", "true-ish")).rejects.toThrow("动效设置无效");
+  await expect(value.store.write("reduceMotion", "systematic")).rejects.toThrow("动效设置无效");
+  await value.store.write("reduceMotion", "system");
+  await value.store.write("reduceMotion", "on");
+  await value.store.write("reduceMotion", "off");
+  expect(value.storage.get(UI_PREFERENCE_PREFIX + "reduceMotion")).toBe("off");
   await expect(value.store.write("navigationSections", JSON.stringify({ projectsOpen: false, collapsedHistoryGroupIds: [1] }))).rejects.toThrow("侧边栏分组状态无效");
-  value.failStorage(true);
-  await expect(value.store.read()).rejects.toThrow("storage unavailable");
-  value.failStorage(false);
+  const failedMigration = fixture();
+  failedMigration.failStorage(true);
+  await expect(failedMigration.store.read()).rejects.toThrow("storage unavailable");
+  failedMigration.failStorage(false);
+  await failedMigration.store.read();
   await value.store.write("navigationSections", JSON.stringify({ projectsOpen: false, collapsedHistoryGroupIds: ["week"] }));
   await value.store.write("sidebarWidth", "260");
   expect(value.storage.get(UI_PREFERENCE_MIGRATION_KEY)).toBe("1");
   expect(value.storage.get(UI_PREFERENCE_PREFIX + "sidebarWidth")).toBe("260");
+});
+
+test("legacy motion booleans migrate while the new mode defaults to off", async () => {
+  const disabled = fixture();
+  expect(parseMotionPreference(await disabled.store.readUi("reduceMotion"))).toBe("off");
+  expect(parseMotionPreference(undefined)).toBe("off");
+  expect(parseMotionPreference("true")).toBe("on");
+  expect(parseMotionPreference("false")).toBe("off");
+  expect(normalizeMotionPreference("true")).toBe("on");
+  expect(resolvesReducedMotion("off", true)).toBe(false);
+  expect(resolvesReducedMotion("on", false)).toBe(true);
+  expect(resolvesReducedMotion("system", true)).toBe(true);
+  expect(resolvesReducedMotion("system", false)).toBe(false);
+  const enabled = fixture([["reduceMotion", "true"]]);
+  expect((await enabled.store.read()).find(({ key }) => key === "reduceMotion")?.value).toBe("on");
+  expect(enabled.storage.get(UI_PREFERENCE_PREFIX + "reduceMotion")).toBe("on");
 });
 
 test("fresh reads observe writes while an earlier snapshot waits for UI storage", async () => {
